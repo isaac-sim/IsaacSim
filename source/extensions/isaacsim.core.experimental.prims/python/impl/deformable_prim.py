@@ -1621,17 +1621,22 @@ def _wk_compute_deformable_stress(
     tetrahedron_rotation = simulation_rotations[body_index][tetrahedron_index]
     q = wp.quat(tetrahedron_rotation[0], tetrahedron_rotation[1], tetrahedron_rotation[2], tetrahedron_rotation[3])
 
-    F = _wf_compute_deformation_gradient(
+    rotation = wp.quat_to_matrix(q)
+    # Co-rotated deformation gradient S = R^T * F_world
+    corotated_grad = _wf_compute_deformation_gradient(
         rest_pose, q, simulation_indices, simulation_positions, body_index, tetrahedron_index
     )
-    E = youngs_modulus[body_index][0]
+    youngs = youngs_modulus[body_index][0]
     nu = poissons_ratio[body_index][0]
-    mu = E / (1.0 + nu) / 2.0
-    lmbda = E * nu / (1.0 + nu) / (1.0 - 2.0 * nu)
+    mu = youngs / (1.0 + nu) / 2.0
+    lmbda = youngs * nu / (1.0 + nu) / (1.0 - 2.0 * nu)
     identity = wp.mat33(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
-    eps = (wp.transpose(F) + F) * 0.5 - identity
-    J = wp.determinant(F)
+    eps = (wp.transpose(corotated_grad) + corotated_grad) * 0.5 - identity
+    det_j = wp.determinant(corotated_grad)
     trace = eps[0][0] + eps[1][1] + eps[2][2]
-    P = wp.quat_to_matrix(q) * eps * (2.0 * mu) + identity * (lmbda * trace)
+    # First Piola-Kirchhoff stress P = R * (2 * mu * eps + lambda * tr(eps) * I)
+    # and world-frame Cauchy stress sigma = (1 / J) * P * F_world^T, where F_world = R * S
+    pk1 = rotation * (eps * (2.0 * mu) + identity * (lmbda * trace))
+    world_grad = rotation * corotated_grad
 
-    simulation_stresses[body_index][tetrahedron_index] = (1.0 / J) * P * wp.transpose(F)
+    simulation_stresses[body_index][tetrahedron_index] = (1.0 / det_j) * pk1 * wp.transpose(world_grad)

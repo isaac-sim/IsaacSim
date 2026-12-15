@@ -1084,6 +1084,83 @@ class TestDeformablePrim(omni.kit.test.AsyncTestCase):
             check_array(output, shape=(expected_count, 1), dtype=wp.mat33, device=device)
             check_allclose(np.zeros((expected_count, 1, 3, 3)), output)
 
+    @parametrize(
+        devices=["cuda"],
+        backends=["tensor"],
+        operations=["wrap"],
+        instances=["one"],
+        prim_class=DeformablePrim,
+        prim_class_kwargs={},
+        populate_stage_func=populate_stage,
+        populate_stage_func_kwargs={"deformable_case": "volume"},
+    )
+    async def test_volume_element_stresses_rotated_world_frame(
+        self, prim: Any, num_prims: Any, device: Any, backend: Any
+    ) -> None:
+        """Test symmetry and world-frame transformation of Cauchy stress on rotated deformed elements.
+
+        Args:
+            prim: Prim or prim wrapper under test.
+            num_prims: Number of prims under test.
+            device: Device under test.
+            backend: Backend name under test.
+        """
+        from isaacsim.core.experimental.materials import VolumeDeformableMaterial
+
+        self.check_backend(backend, prim)
+
+        youngs = 10000.0
+        nu = 0.3
+        mu = youngs / (2.0 * (1.0 + nu))
+        lmbda = youngs * nu / ((1.0 + nu) * (1.0 - 2.0 * nu))
+        material = VolumeDeformableMaterial(
+            "/physics_materials/volume_stress_world_frame", poissons_ratios=[nu], youngs_moduli=[youngs]
+        )
+        with use_backend("usd", raise_on_unsupported=True, raise_on_fallback=True):
+            prim.apply_physics_materials(material)
+
+        with use_backend(backend, raise_on_unsupported=True, raise_on_fallback=True):
+            _, _, rest_pos = prim.get_nodal_positions()
+        rest_np = rest_pos.numpy().copy()
+
+        # 1. Uniform 10% dilation rotated 90 deg about Z must produce symmetric isotropic Cauchy stress.
+        rot_z = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], dtype=np.float32)
+        dilated_rot = (rest_np * 1.1) @ rot_z.T
+        with use_backend(backend, raise_on_unsupported=True, raise_on_fallback=True):
+            prim.set_nodal_positions(dilated_rot)
+            stress_iso = prim.get_nodal_stresses().numpy()[0, 0].copy()
+
+        j_iso = 1.1**3
+        expected_scalar = (1.1 / j_iso) * (2.0 * mu * 0.1 + 3.0 * lmbda * 0.1)
+        expected_iso = np.eye(3, dtype=np.float32) * expected_scalar
+        check_allclose(stress_iso.T, stress_iso, atol=1e-2, rtol=1e-4)
+        check_allclose(expected_iso, stress_iso, atol=1.0, rtol=1e-3)
+
+        # 2. Anisotropic stretch under rigid rotation Q must satisfy sigma(Q * F) = Q * sigma(F) * Q^T.
+        stretch = np.diag([1.15, 0.95, 1.0]).astype(np.float32)
+        deformed_unrot = rest_np @ stretch.T
+        with use_backend(backend, raise_on_unsupported=True, raise_on_fallback=True):
+            prim.set_nodal_positions(deformed_unrot)
+            stress_unrot = prim.get_nodal_stresses().numpy()[0, 0].copy()
+
+        angle = np.deg2rad(60.0)
+        rot_y = np.array(
+            [
+                [np.cos(angle), 0.0, np.sin(angle)],
+                [0.0, 1.0, 0.0],
+                [-np.sin(angle), 0.0, np.cos(angle)],
+            ],
+            dtype=np.float32,
+        )
+        deformed_rot = deformed_unrot @ rot_y.T
+        with use_backend(backend, raise_on_unsupported=True, raise_on_fallback=True):
+            prim.set_nodal_positions(deformed_rot)
+            stress_rot = prim.get_nodal_stresses().numpy()[0, 0].copy()
+
+        expected_rot = rot_y @ stress_unrot @ rot_y.T
+        check_allclose(stress_rot.T, stress_rot, atol=1e-2, rtol=1e-4)
+        check_allclose(expected_rot, stress_rot, atol=1.0, rtol=1e-3)
+
     # --------------------------------------------------------------------
     # auto-volume
     # --------------------------------------------------------------------
