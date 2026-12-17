@@ -23,6 +23,7 @@ from typing import Any
 import numpy as np
 
 from .trajectory_csv import TrajectoryDataset
+from .trajectory_csv_core import timestamp_comparison_tolerance
 
 SAMPLING_MODE_OFF = "off"
 SAMPLING_MODE_AUTO = "auto"
@@ -259,7 +260,15 @@ def _target_time_grid(times: np.ndarray, *, physics_dt: float, max_steps: int) -
     # timestep while the simulation continues to advance by ``physics_dt``.
     ratio = duration / base_dt
     nearest_steps = round(ratio)
-    if np.isclose(ratio, nearest_steps, rtol=1e-12, atol=1e-12):
+    # Subtracting epoch timestamps can lose precision. Check the duration
+    # rather than scaling a relative tolerance by the absolute end time.
+    ends_on_step = np.isclose(
+        duration,
+        nearest_steps * base_dt,
+        rtol=1e-12,
+        atol=timestamp_comparison_tolerance(start, end),
+    )
+    if ends_on_step:
         available_steps = int(nearest_steps)
     else:
         available_steps = int(np.floor(ratio))
@@ -273,7 +282,7 @@ def _target_time_grid(times: np.ndarray, *, physics_dt: float, max_steps: int) -
     count = max(2, min(max_steps, desired_count))
     target = start + np.arange(count, dtype=np.float64) * base_dt
     target[0] = start
-    if count == desired_count and np.isclose(target[-1], end, rtol=1e-12, atol=1e-12):
+    if count == desired_count and ends_on_step:
         target[-1] = end
     target_dt = base_dt
     return target, target_dt, capped

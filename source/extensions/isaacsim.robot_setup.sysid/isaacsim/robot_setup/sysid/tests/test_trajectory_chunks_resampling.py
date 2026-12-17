@@ -415,6 +415,21 @@ class TrajectoryChunkingAndResamplingTests(omni.kit.test.AsyncTestCase):
             (result.diagnostic.resampled_sample_count - 1) * 0.1,
         )
 
+    async def test_resampling_epoch_timestamps_keep_fixed_step(self) -> None:
+        """Keep a full step and exclude a partial step at large time offsets."""
+        start = 1_700_000_000.0
+        for duration in (0.1, 0.1005):
+            with self.subTest(duration=duration):
+                trajectory = _trajectory(sample_count=2)
+                trajectory.times = np.array([start, start + duration])
+                result = resample_trajectory_for_rollout(
+                    trajectory,
+                    physics_dt=0.1,
+                    config=SamplingConfig(mode="always"),
+                    max_rollout_steps=10,
+                )
+                np.testing.assert_array_equal(result.trajectory.times, [start, start + 0.1])
+
     async def test_resampling_rejects_invalid_physics_dt(self) -> None:
         """Reject timing configurations that cannot define fixed simulation steps."""
         trajectory = _trajectory()
