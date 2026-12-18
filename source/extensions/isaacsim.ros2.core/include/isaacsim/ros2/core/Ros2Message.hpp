@@ -221,6 +221,8 @@ public:
      * @details
      * Allocates memory for the `data` field, and computes and fills in the values of the other message fields.
      * When usePinnedMemory is true, allocates CUDA (page-locked) memory for faster GPU transfers.
+     * If the encoding is unknown, or `nv12`/`nv21` is requested with an odd width or height, an error is reported
+     * on stderr and `step`, `data`, and getTotalBytes() are reset to zero.
      *
      * @param[in] height Image height.
      * @param[in] width Image width.
@@ -237,20 +239,22 @@ public:
      * @details
      * Provides direct access to the underlying buffer containing the image data.
      * Returns pinned memory pointer if allocated, otherwise returns vector buffer pointer.
+     * Use getNativeBuffer() for explicit access to native storage.
      *
-     * @return Pointer to the buffer.
+     * @return CPU buffer pointer, or nullptr when native storage is active.
      */
     void* getBufferPtr()
     {
-        return m_isPinnedMemory ? m_pinnedBuffer : &m_buffer[0];
+        return getNativeBuffer() ? nullptr : (m_isPinnedMemory ? m_pinnedBuffer : m_buffer.data());
     }
 
     /**
-     * @brief Get the total size (`step * height`) of the buffer, in bytes.
+     * @brief Get the total size of the buffer, in bytes.
      * @details
-     * Returns the total size of the image buffer in bytes.
+     * Returns the total size of the image buffer in bytes: `step * height` for packed encodings,
+     * `step * height * 3 / 2` for `nv12`/`nv21`, and `step * height * 3` for `nv24`.
      *
-     * @return Buffer size.
+     * @return Buffer size, or 0 if the last generateBuffer() call rejected the encoding or dimensions.
      */
     size_t getTotalBytes()
     {
@@ -368,11 +372,12 @@ public:
     }
 
     /**
-     * @brief Get the total size (`step * height`) of the buffer, in bytes.
+     * @brief Get the total size of the image data, in bytes.
      * @details
-     * Returns the total size of the image data in bytes.
+     * Returns the total size of the image data in bytes: `step * height` for packed encodings,
+     * `step * height * 3 / 2` for `nv12`/`nv21`, and `step * height * 3` for `nv24`.
      *
-     * @return Buffer size.
+     * @return Data size, or 0 if the last generateBuffer() call rejected the encoding or dimensions.
      */
     size_t getTotalBytes()
     {
@@ -723,6 +728,7 @@ public:
      * @param[in] echoIdPtr Pointer to the echo ID data
      * @param[in] tickStatePtr Pointer to the tick states data
      * @param[in] radialVelocityMSPtr Pointer to the radial velocity data
+     * @note Invalid dimensions or buffer sizes clear the payload; getTotalBytes() returns zero.
      */
     virtual void generateBuffer(const double& timeStamp,
                                 const std::string& frameId,
@@ -744,16 +750,17 @@ public:
      * @brief Get the pointer to the buffer (data).
      * @details
      * Provides direct access to the underlying buffer containing the point cloud data.
+     * Use getNativeBuffer() for explicit access to native storage.
      *
-     * @return Pointer to the buffer.
+     * @return CPU buffer pointer, or nullptr when native storage is active.
      */
     void* getBufferPtr()
     {
-        return m_usePinnedBuffer ? m_bufferPinned.data() : m_buffer.data();
+        return getNativeBuffer() ? nullptr : (m_usePinnedBuffer ? m_bufferPinned.data() : m_buffer.data());
     }
 
     /**
-     * @brief Get the total size (`width * point_step`) of the buffer, in bytes.
+     * @brief Get the total size (`height * width * point_step`) of the buffer, in bytes.
      * @details
      * Returns the total size of the point cloud buffer in bytes.
      *
@@ -808,6 +815,23 @@ public:
         m_usePinnedBuffer = usePinnedBuffer;
     }
 
+    /**
+     * @brief Set the dimensions used by subsequent generateBuffer() calls.
+     * @param[in] height Number of rows. Must be positive; defaults to one.
+     * @param[in] width Points per row, or zero to infer from the point count and height. Defaults to zero.
+     * @note Dimensions are validated against the XYZ buffer size by generateBuffer().
+     */
+    virtual void setDimensions(uint32_t height, uint32_t width) = 0;
+
+    /**
+     * @brief Set whether every point is valid in the next generated buffer.
+     * @param[in] isDense Whether all points are valid.
+     */
+    void setIsDense(bool isDense)
+    {
+        m_isDense = isDense;
+    }
+
 protected:
     /**
      * @brief Buffer (data) in pinned host memory.
@@ -843,6 +867,7 @@ protected:
      * @brief Whether to use the pinned buffer for the message data.
      */
     bool m_usePinnedBuffer{ false };
+    bool m_isDense{ true }; ///< Density flag written by generateBuffer().
 };
 
 /**

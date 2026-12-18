@@ -29,7 +29,7 @@ class Extension(omni.ext.IExt, MenuHelperExtensionFull):
     """Extension for the Isaac Sim Wheeled Robots UI.
 
     This extension provides user interface components for working with wheeled robots in Isaac Sim.
-    It adds a "Differential Controller" menu item under "Tools/Robotics/OmniGraph Controllers"
+    It adds a "Differential Controller" menu item under "Tools/Robotics"
     that opens a window for configuring differential drive controllers for wheeled robots.
     """
 
@@ -43,7 +43,7 @@ class Extension(omni.ext.IExt, MenuHelperExtensionFull):
             lambda: DifferentialControllerWindow(),
             "Differential Controller",
             "Differential Controller",
-            "Tools/Robotics/OmniGraph Controllers",
+            "Tools/Robotics",
         )
 
     def on_shutdown(self) -> None:

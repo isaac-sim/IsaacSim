@@ -48,7 +48,7 @@ class SingleParticleSystem:
 
     Reference:
         [1] https://mmacklin.com/pbf_sig_preprint.pdf
-        [2] https://docs.omniverse.nvidia.com/prod_extensions/prod_extensions/ext_physics.html#particle-simulation
+        [2] https://docs.omniverse.nvidia.com/kit/docs/omni_physics/latest/dev_guide/particles/particles.html
 
     Args:
         prim_path: The path to the particle system.

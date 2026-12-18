@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.4.2] - 2026-12-08
+### Fixed
+- Keep authenticated task-result polling responsive during blocking Kit updates. Scene operations continue to execute on the Kit thread.
+
+## [1.4.1] - 2026-12-01
+### Fixed
+- Cancel asynchronous code when its execution timeout expires, as `asyncio.Task.cancel()` does, instead of letting it resume after the `TimeoutError` reply.
+- Store the `TimeoutError` result of a fire-and-forget request as soon as its timeout expires, even while the awaited operation is still pending.
+- Report `CancelledError` when other code cancels an operation that an async request awaits, instead of sending no reply or storing no result.
+- Allow several async requests to await the same pending future.
+
 ## [1.4.0] - 2026-06-30
 ### Added
 - Add temporary listener stop/start and transactional IPv4 host/port restart with rollback.

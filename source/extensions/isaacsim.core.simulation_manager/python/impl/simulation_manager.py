@@ -35,6 +35,7 @@ from omni.physics.core import SimulationRegistryEventType
 from pxr import PhysxSchema
 
 from .isaac_events import IsaacEvents
+from .newton_solver import remove_api_with_dependents
 from .physics_scene import PhysicsScene
 from .physx_scene import PhysxScene
 from .simulation_event import SimulationEvent
@@ -43,6 +44,37 @@ _SETTING_PLAY_SIMULATION = "/app/player/playSimulations"
 _SETTING_ENABLE_DEFAULT_CALLBACKS = "/exts/isaacsim.core.simulation_manager/enable_default_callbacks"
 _SETTING_PHYSICS_CUDA_DEVICE = "/physics/cudaDevice"
 _SETTING_PHYSICS_SUPPRESS_READBACK = "/physics/suppressReadback"
+
+
+def _make_weak_callback(callback: Callable) -> Callable:
+    """Wrap a bound-method callback so that its instance is only weakly referenced.
+
+    Only the method name and a weak reference to the instance are captured, so registering
+    a bound method does not keep its owner alive. Once the owner has been garbage collected,
+    the returned callable does nothing and returns ``None``. Other callables are returned unchanged.
+
+    The method is looked up by name on each call (late binding), so the owner must support weak references
+    and the method must be reachable as ``getattr(owner, callback.__name__)``.
+
+    Args:
+        callback: The callback to wrap.
+
+    Returns:
+        The wrapped callback, or the callback itself if it is not a bound method.
+    """
+    if not hasattr(callback, "__self__"):
+        return callback
+    owner_ref = weakref.ref(callback.__self__)
+    method_name = callback.__name__
+    # note: do not reference `callback` inside the closure, since the bound method holds its owner strongly
+
+    def on_event(*args: Any) -> Any:
+        owner = owner_ref()
+        if owner is None:
+            return None
+        return getattr(owner, method_name)(*args)
+
+    return on_event
 
 
 class SimulationManager:
@@ -172,11 +204,15 @@ class SimulationManager:
 
     @classmethod
     def switch_physics_engine(cls, engine_name: Literal["physx", "newton", "remotesim"], verbose: bool = False) -> bool:
-        """Switch to a specific physics engine.
+        """Stop the timeline if needed and switch to a specific physics engine.
+
+        A valid request while playing or paused stops the timeline and runs stop
+        callbacks before changing engines. The timeline remains stopped after the
+        switch. An unavailable engine leaves the timeline and active engine unchanged.
 
         Args:
             engine_name: Name of the engine to switch to.
-            verbose: If True, log switch details to console.
+            verbose: If True, log additional switch details to console. Engine changes are always logged.
 
         Returns:
             True if switch was successful, False otherwise.
@@ -185,7 +221,6 @@ class SimulationManager:
             carb.log_error(f"Cannot switch to {engine_name}: physics interface not available")
             return False
 
-        old_engine = cls._engine
         simulation_ids = cls._physics_interface.get_simulation_ids()
         target_id = None
 
@@ -200,6 +235,10 @@ class SimulationManager:
             available = [cls._physics_interface.get_simulation_name(sid) for sid in simulation_ids]
             carb.log_error(f"Engine '{engine_name}' not found. Available: {', '.join(available)}")
             return False
+
+        if not app_utils.is_stopped():
+            # Run stop callbacks on the current engine before detaching it.
+            app_utils.stop(commit=True)
 
         # Deactivate all other engines for mutual exclusivity
         deactivated_any = False
@@ -237,11 +276,8 @@ class SimulationManager:
         # Update internal state after engine switch is complete
         cls._on_engine_switched(engine_name.lower())
 
-        if verbose:
-            if was_already_active and not deactivated_any:
-                carb.log_warn(f"Physics engine is already set to {engine_name}")
-            else:
-                carb.log_warn(f"Simulation engine switched from {old_engine} to {engine_name}")
+        if verbose and was_already_active and not deactivated_any:
+            carb.log_warn(f"Physics engine is already set to {engine_name}")
 
         return True
 
@@ -252,6 +288,7 @@ class SimulationManager:
         Args:
             engine_name: The name of the newly active engine (lowercase).
         """
+        old_engine = cls._engine
         cls._engine = engine_name
         if cls._physics_sim_view:
             cls._physics_sim_view.invalidate()
@@ -265,21 +302,25 @@ class SimulationManager:
 
         for path in list(cls._physics_scenes):
             prim = cls._physics_scenes[path]
-            if engine_name == "physx":
+            if engine_name != "newton":
                 # in case we do not have newton enabled, the import can fail, but it is fine
                 try:
                     from isaacsim.physics.newton import newton_solver_to_api_schema as newton_solver_to_api_schema
 
                     # iterate through all newton solver api and remove them
                     for api in newton_solver_to_api_schema.values():
-                        if prim.HasAPI(api):
-                            prim.RemoveAPI(api)
+                        remove_api_with_dependents(prim, api)
                 except Exception as e:
                     pass
             else:
+                # engine_name == "newton"
                 if prim.HasAPI(PhysxSchema.PhysxSceneAPI):
                     prim.RemoveAPI(PhysxSchema.PhysxSceneAPI)
+
             cls._physics_scenes[path] = cls._ensure_physics_scene_prim(path)
+
+        if old_engine != engine_name:
+            carb.log_warn(f"Simulation engine switched from {old_engine} to {engine_name}")
 
     @classmethod
     def _sync_engine_state(cls) -> None:
@@ -325,7 +366,7 @@ class SimulationManager:
 
     @staticmethod
     def _on_simulation_registry_event(event_type: SimulationRegistryEventType, simulation_id: int, name: str) -> None:
-        """Handle simulation registry events to keep _engine in sync.
+        """Stop playback on backend activation changes and keep the engine state in sync.
 
         Args:
             event_type: Type of simulation registry event.
@@ -333,6 +374,25 @@ class SimulationManager:
             name: Name of the simulation.
         """
         engine_name = name.lower()
+        if (
+            event_type == SimulationRegistryEventType.SIMULATION_DEACTIVATED
+            and engine_name != SimulationManager._engine
+        ):
+            # Registration may deactivate a new backend without changing the selected engine.
+            return
+
+        if (
+            event_type
+            in (
+                SimulationRegistryEventType.SIMULATION_ACTIVATED,
+                SimulationRegistryEventType.SIMULATION_DEACTIVATED,
+            )
+            and not app_utils.is_stopped()
+        ):
+            # UI changes bypass `switch_physics_engine`; deliver STOP before updating manager state.
+            app_utils.stop(commit=True)
+            carb.log_warn("Stopped simulation because physics backends changed. Press Play to resume.")
+
         if event_type == SimulationRegistryEventType.SIMULATION_ACTIVATED:
             if SimulationManager._engine != engine_name:
                 SimulationManager._on_engine_switched(engine_name)
@@ -510,6 +570,8 @@ class SimulationManager:
             The created physics scene prim, or None if creation failed.
         """
         try:
+            # Always ensure it is a valid PhysicsScene first, and it will always apply NewtonPhysicsScene
+            PhysicsScene(path)
             if cls._engine == "physx":
                 return PhysxScene(path).prim
             elif cls._engine == "newton":
@@ -685,6 +747,14 @@ class SimulationManager:
 
     @classmethod
     def get_physics_scene_object(cls, prim: Usd.Prim | None) -> PhysicsScene | None:
+        """Construct the scene wrapper selected by the active engine and applied schema.
+
+        Args:
+            prim: Physics scene prim to wrap, or None when no scene is selected.
+
+        Returns:
+            Matching engine-specific scene wrapper, or None when the prim or engine has no matching wrapper.
+        """
         if not prim:
             return None
         # Check if the prim's API, if it matches one of the PhysicsScene API, return the correct Python object API wrapper
@@ -731,6 +801,7 @@ class SimulationManager:
                 return
         # initialize physics engine
         cls._physics_stage_update_interface.force_load_physics_from_usd()
+        supports_tensor_views = True
         # Engine-specific pre-initialization, initialize Newton stage before calling simulate
         if cls._engine == "newton":
             try:
@@ -744,6 +815,9 @@ class SimulationManager:
                 requested_device_str = requested_device if isinstance(requested_device, str) else str(requested_device)
                 # initialize_newton checks device and solver and only re-initialize itself if one of them changes
                 newton_stage.initialize_newton(requested_device_str)
+                supports_tensor_views = getattr(
+                    getattr(newton_stage, "solver_adapter", None), "supports_tensor_views", True
+                )
                 if not newton_stage.initialized:
                     cls._warmup_needed = False
                     # If newton stage has not been initialized, it might be issues such as no physics scene
@@ -758,43 +832,47 @@ class SimulationManager:
 
         cls._physics_stage_update_interface.start_simulation()
         cls._physics_sim_interface.simulate(cls.get_physics_dt(), 0.0)
-        # create simulation view
-        stage_id = stage_utils.get_stage_id(stage_utils.get_current_stage(backend="usd"))
-        # - deprecated simulation view
-        create_simulation_view = True
-        if "cuda" in cls.get_physics_sim_device() and cls._backend == "numpy":
-            cls._backend = "torch"
-            carb.log_warn("Changing backend from 'numpy' to 'torch' since NumPy cannot be used with GPU piplines")
-        if cls.get_backend() == "torch":
-            try:
-                import importlib.util
+        # Particle-only solvers can initialize without a rigid-body tensor backend.
+        # Dispatch setup/readiness normally, but only advertise a view when one exists.
+        if supports_tensor_views:
+            # create simulation view
+            stage_id = stage_utils.get_stage_id(stage_utils.get_current_stage(backend="usd"))
+            # - deprecated simulation view
+            create_simulation_view = True
+            if "cuda" in cls.get_physics_sim_device() and cls._backend == "numpy":
+                cls._backend = "torch"
+                carb.log_warn("Changing backend from 'numpy' to 'torch' since NumPy cannot be used with GPU piplines")
+            if cls.get_backend() == "torch":
+                try:
+                    import importlib.util
 
-                if importlib.util.find_spec("torch") is None:
-                    raise ModuleNotFoundError("torch not found")
-            except ModuleNotFoundError:
-                create_simulation_view = False
+                    if importlib.util.find_spec("torch") is None:
+                        raise ModuleNotFoundError("torch not found")
+                except ModuleNotFoundError:
+                    create_simulation_view = False
 
-        # Create simulation views (unified path for all backends)
-        cls._physics_sim_view__warp = omni.physics.tensors.create_simulation_view(
-            "warp", stage_id=stage_id, backend=cls._engine
-        )
-        cls._physics_sim_view__warp.set_subspace_roots("/")
-        if create_simulation_view:
-            cls._physics_sim_view = omni.physics.tensors.create_simulation_view(
-                cls.get_backend(), stage_id=stage_id, backend=cls._engine
+            # Create simulation views (unified path for all backends)
+            cls._physics_sim_view__warp = omni.physics.tensors.create_simulation_view(
+                "warp", stage_id=stage_id, backend=cls._engine
             )
-            cls._physics_sim_view.set_subspace_roots("/")
-        carb.log_info(f"Created simulation views (engine: {cls._engine}, backend: {cls.get_backend()})")
+            cls._physics_sim_view__warp.set_subspace_roots("/")
+            if create_simulation_view:
+                cls._physics_sim_view = omni.physics.tensors.create_simulation_view(
+                    cls.get_backend(), stage_id=stage_id, backend=cls._engine
+                )
+                cls._physics_sim_view.set_subspace_roots("/")
+            carb.log_info(f"Created simulation views (engine: {cls._engine}, backend: {cls.get_backend()})")
 
         cls._physics_sim_interface.simulate(cls.get_physics_dt(), 0.0)
         # set internal states
         cls._warmup_needed = False
-        cls._simulation_view_created = True
+        cls._simulation_view_created = supports_tensor_views
         # dispatch events
         cls._message_bus.dispatch_event(SimulationEvent.SIMULATION_SETUP.value, payload={})
         # - deprecated events
         cls._message_bus.dispatch_event(IsaacEvents.PHYSICS_WARMUP.value, payload={})
-        cls._message_bus.dispatch_event(IsaacEvents.SIMULATION_VIEW_CREATED.value, payload={})
+        if supports_tensor_views:
+            cls._message_bus.dispatch_event(IsaacEvents.SIMULATION_VIEW_CREATED.value, payload={})
         cls._message_bus.dispatch_event(IsaacEvents.PHYSICS_READY.value, payload={})
 
     @classmethod
@@ -879,7 +957,8 @@ class SimulationManager:
         """Get the physics (tensor API) simulation view.
 
         Returns:
-            Physics (tensor API) simulation view, or ``None`` if the physics is not initialized.
+            Physics (tensor API) simulation view, or ``None`` if physics is not initialized
+            or the selected solver does not provide tensor views (for example, MPM).
 
         Example:
 
@@ -909,6 +988,61 @@ class SimulationManager:
             0.0333...
         """
         return cls._simulation_manager_interface.get_simulation_time()
+
+    @classmethod
+    def set_simulation_time_origin(cls, origin: float) -> bool:
+        """Set the simulation time origin (start time offset) applied to published timestamps.
+
+        The origin is added to the output of the ``IsaacReadSimulationTime`` nodes, so every publisher wired to them
+        (ROS 2 ``/clock``, sensor stamps, synthetic data camera and ``CameraInfo`` writers) starts at the origin
+        instead of zero. :meth:`get_simulation_time` is not affected and stays zero-based, so deltas and sensors
+        keep full precision. The origin defaults to ``0.0`` and is preserved across stop, reset and stage attach. It can
+        only be set while the simulation is stopped, so stamps never jump mid-run; the call is rejected from the
+        timeline's play until stop (paused included). The
+        ``/exts/isaacsim.core.simulation_manager/simulation_time_origin`` Carb setting configures the same value and
+        follows the same stopped-state restriction.
+
+        Note:
+            Times are 64-bit floats, so an origin near a current Unix timestamp (~1.7e9 s) limits timestamp
+            resolution to about 240 ns. ROS 2 ``Clock`` seconds are int32, so origin plus simulation time must stay
+            below 2**31 s.
+
+        Args:
+            origin: Origin in seconds (for example a Unix timestamp). Must be finite and in ``[0, 2**31)``.
+
+        Returns:
+            True if the origin was applied, False if it was rejected (invalid value, or the timeline is playing or paused).
+
+        Example:
+
+        .. code-block:: python
+
+            >>> from isaacsim.core.simulation_manager import SimulationManager
+            >>>
+            >>> SimulationManager.set_simulation_time_origin(1_700_000_000.0)
+            True
+            >>> SimulationManager.set_simulation_time_origin(0.0)
+            True
+        """
+        return cls._simulation_manager_interface.set_simulation_time_origin(float(origin))
+
+    @classmethod
+    def get_simulation_time_origin(cls) -> float:
+        """Get the simulation time origin.
+
+        Returns:
+            The origin in seconds (``0.0`` by default).
+
+        Example:
+
+        .. code-block:: python
+
+            >>> from isaacsim.core.simulation_manager import SimulationManager
+            >>>
+            >>> SimulationManager.get_simulation_time_origin()
+            0.0
+        """
+        return cls._simulation_manager_interface.get_simulation_time_origin()
 
     @classmethod
     def get_num_physics_steps(cls) -> int:
@@ -1003,6 +1137,9 @@ class SimulationManager:
             physics step 2/10
             physics step 3/10
         """
+        # a note: ``newton_stage`` parses and acquire its own physics_dt using a schema resolver (in most cases it will resolve to newton:timeStepsPerSecond).
+        # We are using the ``get_dt`` from ``PhysicsScene`` python class here.
+        # It will always set/acquire the ``newton:timeStepsPerSecond`` for newton solvers.
         dt = cls.get_physics_dt()
         for step in range(steps):
             simulation_time = cls.get_simulation_time()
@@ -1208,14 +1345,8 @@ class SimulationManager:
         # handle deprecations
         if "name" in kwargs:
             carb.log_warn("The parameter 'name' is not longer supported and will be removed in a future version")
-        # check for weak reference support (when the callback is a method of a class)
-        if hasattr(callback, "__self__"):
-
-            def on_event(e: Any, obj: Any = weakref.proxy(callback.__self__)) -> Any:
-                return getattr(obj, callback.__name__)(e)
-
-        else:
-            on_event = callback
+        # hold the instance weakly when the callback is a method of a class
+        on_event = _make_weak_callback(callback)
         # get a unique id for the callback
         uid = cls._simulation_manager_interface.get_callback_iter()
         name = f"isaacsim.core.simulation_manager:callback.{event.value}.{uid}"
@@ -1239,18 +1370,12 @@ class SimulationManager:
             IsaacEvents.PRE_PHYSICS_STEP,
             IsaacEvents.POST_PHYSICS_STEP,
         ]:
-            if hasattr(callback, "__self__"):
 
-                def on_event(step_dt: float, context: Any, obj: Any = weakref.proxy(callback.__self__)) -> Any:
-                    return getattr(obj, callback.__name__)(step_dt, context) if cls._simulation_view_created else None
-
-            else:
-
-                def on_event(step_dt: float, context: Any) -> Any:
-                    return callback(step_dt, context) if cls._simulation_view_created else None
+            def on_step(step_dt: float, context: Any) -> Any:
+                return on_event(step_dt, context) if cls._simulation_view_created else None
 
             cls._callbacks[uid] = cls._physics_sim_interface.subscribe_physics_on_step_events(
-                on_update=on_event,
+                on_update=on_step,
                 pre_step=event in [SimulationEvent.PHYSICS_PRE_STEP, IsaacEvents.PRE_PHYSICS_STEP],
                 order=order,
             )

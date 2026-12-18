@@ -51,7 +51,7 @@ _MECANUM_ANGLES = [45.0, 135.0, 135.0, 45.0]
 
 def _make_controller(**kwargs) -> ctrl.HolonomicController:
     defaults = dict(
-        robot_joint_space=_JOINT_SPACE,
+        robot_spec=SPEC,
         wheel_joint_names=_WHEEL_JOINTS,
         wheel_radius=_R,
         wheel_positions=_WHEEL_POSITIONS,
@@ -62,22 +62,33 @@ def _make_controller(**kwargs) -> ctrl.HolonomicController:
     return ctrl.HolonomicController(**defaults)
 
 
-def _site_setpoint(vx: float, vy: float, wz: float, site: str = "control_point") -> mg.RobotState:
+SPEC = mg.RobotSpec(joint_space=_JOINT_SPACE, site_space=["control_point", "my_site", "wrong_name"])
+
+
+def _site_setpoint(
+    vx: float, vy: float, wz: float, site: str = "control_point", robot_spec: mg.RobotSpec = SPEC
+) -> mg.RobotState:
+    """Create a planar site twist using the controller's shared spec."""
     return mg.RobotState(
+        robot_spec=robot_spec,
         sites=mg.SpatialState.from_name(
-            spatial_space=[site],
+            spatial_space=robot_spec.site_space,
             linear_velocities=([site], wp.array([[vx, vy, 0.0]], dtype=wp.float32)),
             angular_velocities=([site], wp.array([[0.0, 0.0, wz]], dtype=wp.float32)),
-        )
+        ),
     )
 
 
-_EMPTY_STATE = mg.RobotState()
+_EMPTY_STATE = mg.RobotState(robot_spec=SPEC)
 
 
 def _command(controller: ctrl.HolonomicController, vx: float, vy: float, wz: float) -> dict[str, float]:
     """Return {joint_name: velocity} for the given command-site twist."""
-    result = controller.forward(_EMPTY_STATE, _site_setpoint(vx, vy, wz), 0.0)
+    result = controller.forward(
+        estimated_state=mg.RobotState(controller.robot_spec),
+        setpoint_state=_site_setpoint(vx, vy, wz, robot_spec=controller.robot_spec),
+        t=0.0,
+    )
     assert result is not None, "controller.forward() returned None"
     return dict(zip(result.joints.velocity_names, result.joints.velocities.numpy()))
 
@@ -119,6 +130,22 @@ class TestHolonomicController(omni.kit.test.AsyncTestCase):
     #   RL: (-s)*(-L/2) - (+s)*(W/2) = +sL/2 - sW/2   = +s*(L-W)/2 = +0.05s
     #   RR: (-s)*(-L/2) - (-s)*(-W/2)= +sL/2 - sW/2   = +s*(L-W)/2 = +0.05s
     #   (L=0.3, W=0.2 → (L-W)/2 = 0.05)
+
+    async def test_without_estimated_state(self) -> None:
+        """Compute the same wheel commands without an unused estimated state."""
+        controller = _make_controller()
+        setpoint = _site_setpoint(1.0, 0.2, 0.1)
+        self.assertTrue(controller.reset(setpoint_state=setpoint, t=0.0))
+        result = controller.forward(setpoint_state=setpoint, t=0.0)
+        self.assertIsNotNone(result)
+
+        # Supplying an empty estimate must not change the computed command.
+        self.assertTrue(controller.reset(estimated_state=_EMPTY_STATE, setpoint_state=setpoint, t=0.0))
+        expected = controller.forward(estimated_state=_EMPTY_STATE, setpoint_state=setpoint, t=0.0)
+        np.testing.assert_allclose(result.joints.velocities.numpy(), expected.joints.velocities.numpy())
+
+        # The setpoint is still required even though feedback is optional.
+        self.assertIsNone(controller.forward(t=0.0))
 
     async def test_kinematics_matrices_match_hand_derivation(self) -> None:
         """M and K match values derived independently from the wheel geometry."""
@@ -249,28 +276,46 @@ class TestHolonomicController(omni.kit.test.AsyncTestCase):
 
     async def test_none_setpoint_returns_none(self) -> None:
         """forward() with setpoint_state=None returns None."""
-        self.assertIsNone(self._ctrl.forward(_EMPTY_STATE, None, 0.0))
+        self.assertIsNone(
+            self._ctrl.forward(estimated_state=mg.RobotState(self._ctrl.robot_spec), setpoint_state=None, t=0.0)
+        )
 
     async def test_missing_sites_returns_none(self) -> None:
         """forward() with a setpoint that has no sites returns None."""
-        self.assertIsNone(self._ctrl.forward(_EMPTY_STATE, _EMPTY_STATE, 0.0))
+        self.assertIsNone(
+            self._ctrl.forward(
+                estimated_state=mg.RobotState(self._ctrl.robot_spec),
+                setpoint_state=mg.RobotState(self._ctrl.robot_spec),
+                t=0.0,
+            )
+        )
 
     async def test_wrong_site_name_returns_none(self) -> None:
         """forward() with a site under the wrong name returns None."""
         setpoint = _site_setpoint(0.1, 0.0, 0.0, site="wrong_name")
-        self.assertIsNone(self._ctrl.forward(_EMPTY_STATE, setpoint, 0.0))
+        self.assertIsNone(
+            self._ctrl.forward(estimated_state=mg.RobotState(self._ctrl.robot_spec), setpoint_state=setpoint, t=0.0)
+        )
 
     # ── Joint name mapping ────────────────────────────────────────────────────
 
     async def test_velocity_names_match_wheel_joints(self) -> None:
         """The returned velocity names are exactly the wheel joint names."""
-        result = self._ctrl.forward(_EMPTY_STATE, _site_setpoint(0.1, 0.0, 0.0), 0.0)
+        result = self._ctrl.forward(
+            estimated_state=mg.RobotState(self._ctrl.robot_spec),
+            setpoint_state=_site_setpoint(0.1, 0.0, 0.0, robot_spec=self._ctrl.robot_spec),
+            t=0.0,
+        )
         self.assertIsNotNone(result)
         self.assertEqual(sorted(result.joints.velocity_names), sorted(_WHEEL_JOINTS))
 
     async def test_unrelated_joints_not_in_output(self) -> None:
         """Joints outside wheel_joint_names do not appear in the velocity output."""
-        result = self._ctrl.forward(_EMPTY_STATE, _site_setpoint(0.1, 0.0, 0.0), 0.0)
+        result = self._ctrl.forward(
+            estimated_state=mg.RobotState(self._ctrl.robot_spec),
+            setpoint_state=_site_setpoint(0.1, 0.0, 0.0, robot_spec=self._ctrl.robot_spec),
+            t=0.0,
+        )
         self.assertIsNotNone(result)
         for name in result.joints.velocity_names:
             self.assertIn(name, _WHEEL_JOINTS, f"unexpected joint '{name}' in output")
@@ -279,14 +324,14 @@ class TestHolonomicController(omni.kit.test.AsyncTestCase):
 
     async def test_reset_returns_true(self) -> None:
         """reset() always returns True (stateless controller)."""
-        self.assertTrue(self._ctrl.reset(None, None, 0.0))
+        self.assertTrue(self._ctrl.reset(t=0.0))
 
     # ── Construction error handling ───────────────────────────────────────────
 
     async def test_missing_wheel_radius_raises(self) -> None:
         with self.assertRaises(ValueError):
             ctrl.HolonomicController(
-                robot_joint_space=_JOINT_SPACE,
+                robot_spec=SPEC,
                 wheel_joint_names=_WHEEL_JOINTS,
                 wheel_radius=None,
                 wheel_positions=_WHEEL_POSITIONS,
@@ -296,7 +341,7 @@ class TestHolonomicController(omni.kit.test.AsyncTestCase):
     async def test_duplicate_wheel_joint_names_raises(self) -> None:
         with self.assertRaises(ValueError):
             ctrl.HolonomicController(
-                robot_joint_space=_JOINT_SPACE,
+                robot_spec=SPEC,
                 wheel_joint_names=["wheel_fl", "wheel_fl", "wheel_rl", "wheel_rr"],
                 wheel_radius=_R,
                 wheel_positions=_WHEEL_POSITIONS,
@@ -306,7 +351,7 @@ class TestHolonomicController(omni.kit.test.AsyncTestCase):
     async def test_joint_not_in_space_raises(self) -> None:
         with self.assertRaises(ValueError):
             ctrl.HolonomicController(
-                robot_joint_space=_JOINT_SPACE,
+                robot_spec=SPEC,
                 wheel_joint_names=["wheel_fl", "wheel_fr", "wheel_rl", "ghost_joint"],
                 wheel_radius=_R,
                 wheel_positions=_WHEEL_POSITIONS,
@@ -396,13 +441,23 @@ class TestHolonomicController(omni.kit.test.AsyncTestCase):
     async def test_custom_control_point_name_is_read(self) -> None:
         """Controller with a custom site name reads from that site."""
         my_ctrl = _make_controller(control_point_name="my_site")
-        result = my_ctrl.forward(_EMPTY_STATE, _site_setpoint(0.5, 0.0, 0.0, site="my_site"), 0.0)
+        result = my_ctrl.forward(
+            estimated_state=mg.RobotState(my_ctrl.robot_spec),
+            setpoint_state=_site_setpoint(0.5, 0.0, 0.0, site="my_site", robot_spec=my_ctrl.robot_spec),
+            t=0.0,
+        )
         self.assertIsNotNone(result)
 
     async def test_custom_control_point_name_ignores_default_site(self) -> None:
         """Controller with a custom site name ignores 'control_point'."""
         my_ctrl = _make_controller(control_point_name="my_site")
-        self.assertIsNone(my_ctrl.forward(_EMPTY_STATE, _site_setpoint(0.5, 0.0, 0.0), 0.0))
+        self.assertIsNone(
+            my_ctrl.forward(
+                estimated_state=mg.RobotState(my_ctrl.robot_spec),
+                setpoint_state=_site_setpoint(0.5, 0.0, 0.0, robot_spec=my_ctrl.robot_spec),
+                t=0.0,
+            )
+        )
 
     # ── Negative commands ─────────────────────────────────────────────────────
 
@@ -440,7 +495,7 @@ class TestHolonomicControllerOmni(omni.kit.test.AsyncTestCase):
 
     async def setUp(self) -> None:
         self._ctrl = ctrl.HolonomicController(
-            robot_joint_space=_THREE_WHEEL_SPACE,
+            robot_spec=mg.RobotSpec(joint_space=_THREE_WHEEL_SPACE, site_space=SPEC.site_space),
             wheel_joint_names=_THREE_WHEEL_SPACE,
             wheel_radius=0.04,
             wheel_positions=_THREE_WHEEL_POSITIONS,
@@ -452,13 +507,21 @@ class TestHolonomicControllerOmni(omni.kit.test.AsyncTestCase):
 
     async def test_three_wheel_omni_forward_returns_three_velocities(self) -> None:
         """3-wheel omni controller returns velocity targets for all three wheels."""
-        result = self._ctrl.forward(_EMPTY_STATE, _site_setpoint(0.4, 0.0, 0.0), 0.0)
+        result = self._ctrl.forward(
+            estimated_state=mg.RobotState(self._ctrl.robot_spec),
+            setpoint_state=_site_setpoint(0.4, 0.0, 0.0, robot_spec=self._ctrl.robot_spec),
+            t=0.0,
+        )
         self.assertIsNotNone(result)
         self.assertEqual(len(result.joints.velocity_names), 3)
 
     async def test_three_wheel_omni_matches_analytical(self) -> None:
         """3-wheel omni output matches K * (M @ twist)."""
-        result = self._ctrl.forward(_EMPTY_STATE, _site_setpoint(0.3, 0.1, 0.2), 0.0)
+        result = self._ctrl.forward(
+            estimated_state=mg.RobotState(self._ctrl.robot_spec),
+            setpoint_state=_site_setpoint(0.3, 0.1, 0.2, robot_spec=self._ctrl.robot_spec),
+            t=0.0,
+        )
         got = dict(zip(result.joints.velocity_names, result.joints.velocities.numpy()))
         exp = dict(zip(_THREE_WHEEL_SPACE, self._ctrl._k * (self._ctrl._m @ np.array([0.3, 0.1, 0.2]))))
         for name in _THREE_WHEEL_SPACE:
@@ -504,7 +567,7 @@ class TestHolonomicControllerKinematics(omni.kit.test.AsyncTestCase):
 
     async def setUp(self) -> None:
         self._ctrl = ctrl.HolonomicController(
-            robot_joint_space=["w1", "w2", "w3"],
+            robot_spec=mg.RobotSpec(joint_space=["w1", "w2", "w3"], site_space=SPEC.site_space),
             wheel_joint_names=["w1", "w2", "w3"],
             wheel_radius=1.0,
             wheel_positions=[[0, 1, 0], [-1, -1, 0], [1, -1, 0]],
@@ -517,7 +580,11 @@ class TestHolonomicControllerKinematics(omni.kit.test.AsyncTestCase):
 
     async def test_independently_derived_wheel_speeds(self) -> None:
         """Wheel speeds match values derived from first-principles kinematics."""
-        result = self._ctrl.forward(_EMPTY_STATE, _site_setpoint(4.0, 5.0, -5.0), 0.0)
+        result = self._ctrl.forward(
+            estimated_state=mg.RobotState(self._ctrl.robot_spec),
+            setpoint_state=_site_setpoint(4.0, 5.0, -5.0, robot_spec=self._ctrl.robot_spec),
+            t=0.0,
+        )
         self.assertIsNotNone(result)
         speeds = dict(zip(result.joints.velocity_names, result.joints.velocities.numpy()))
         self.assertAlmostEqual(speeds["w1"], 9.0, places=4)
@@ -540,7 +607,7 @@ class TestHolonomicControllerKinematics(omni.kit.test.AsyncTestCase):
         Expected φ̇: 9, 11/√2, 1/√2  (unchanged)
         """
         rotated_frame_ctrl = ctrl.HolonomicController(
-            robot_joint_space=["w1", "w2", "w3"],
+            robot_spec=mg.RobotSpec(joint_space=["w1", "w2", "w3"], site_space=SPEC.site_space),
             wheel_joint_names=["w1", "w2", "w3"],
             wheel_radius=1.0,
             wheel_positions=[[-1, 0, 0], [1, -1, 0], [1, 1, 0]],
@@ -548,7 +615,11 @@ class TestHolonomicControllerKinematics(omni.kit.test.AsyncTestCase):
             mecanum_angles=90.0,
             command_site_quaternion=_rot_z(90),
         )
-        result = rotated_frame_ctrl.forward(_EMPTY_STATE, _site_setpoint(4.0, 5.0, -5.0), 0.0)
+        result = rotated_frame_ctrl.forward(
+            estimated_state=mg.RobotState(rotated_frame_ctrl.robot_spec),
+            setpoint_state=_site_setpoint(4.0, 5.0, -5.0, robot_spec=rotated_frame_ctrl.robot_spec),
+            t=0.0,
+        )
         self.assertIsNotNone(result)
         speeds = dict(zip(result.joints.velocity_names, result.joints.velocities.numpy()))
         self.assertAlmostEqual(speeds["w1"], 9.0, places=4)
@@ -572,7 +643,7 @@ class TestHolonomicControllerKinematics(omni.kit.test.AsyncTestCase):
         so the assertion genuinely pins the site-frame interpretation.
         """
         rotated_site_ctrl = ctrl.HolonomicController(
-            robot_joint_space=["w1", "w2", "w3"],
+            robot_spec=mg.RobotSpec(joint_space=["w1", "w2", "w3"], site_space=SPEC.site_space),
             wheel_joint_names=["w1", "w2", "w3"],
             wheel_radius=1.0,
             wheel_positions=[[0, 1, 0], [-1, -1, 0], [1, -1, 0]],
@@ -580,7 +651,11 @@ class TestHolonomicControllerKinematics(omni.kit.test.AsyncTestCase):
             mecanum_angles=90.0,
             command_site_quaternion=_rot_z(90),
         )
-        result = rotated_site_ctrl.forward(_EMPTY_STATE, _site_setpoint(5.0, -4.0, -5.0), 0.0)
+        result = rotated_site_ctrl.forward(
+            estimated_state=mg.RobotState(rotated_site_ctrl.robot_spec),
+            setpoint_state=_site_setpoint(5.0, -4.0, -5.0, robot_spec=rotated_site_ctrl.robot_spec),
+            t=0.0,
+        )
         self.assertIsNotNone(result)
         speeds = dict(zip(result.joints.velocity_names, result.joints.velocities.numpy()))
         self.assertAlmostEqual(speeds["w1"], 9.0, places=4)
@@ -604,7 +679,7 @@ class TestHolonomicControllerKinematics(omni.kit.test.AsyncTestCase):
         reduces to −r_y and an x-offset alone would leave w1 untouched.
         """
         offset_ctrl = ctrl.HolonomicController(
-            robot_joint_space=["w1", "w2", "w3"],
+            robot_spec=mg.RobotSpec(joint_space=["w1", "w2", "w3"], site_space=SPEC.site_space),
             wheel_joint_names=["w1", "w2", "w3"],
             wheel_radius=1.0,
             wheel_positions=[[0, 1, 0], [-1, -1, 0], [1, -1, 0]],
@@ -612,7 +687,11 @@ class TestHolonomicControllerKinematics(omni.kit.test.AsyncTestCase):
             mecanum_angles=90.0,
             command_site_position=[0.0, 0.5, 0.0],
         )
-        result = offset_ctrl.forward(_EMPTY_STATE, _site_setpoint(4.0, 5.0, -5.0), 0.0)
+        result = offset_ctrl.forward(
+            estimated_state=mg.RobotState(offset_ctrl.robot_spec),
+            setpoint_state=_site_setpoint(4.0, 5.0, -5.0, robot_spec=offset_ctrl.robot_spec),
+            t=0.0,
+        )
         self.assertIsNotNone(result)
         speeds = dict(zip(result.joints.velocity_names, result.joints.velocities.numpy()))
         self.assertAlmostEqual(speeds["w1"], 6.5, places=4)
@@ -628,7 +707,7 @@ class TestHolonomicControllerKinematics(omni.kit.test.AsyncTestCase):
         ):
             with self.assertRaises(ValueError):
                 ctrl.HolonomicController(
-                    robot_joint_space=["w1", "w2", "w3"],
+                    robot_spec=mg.RobotSpec(joint_space=["w1", "w2", "w3"], site_space=SPEC.site_space),
                     wheel_joint_names=["w1", "w2", "w3"],
                     wheel_radius=1.0,
                     wheel_positions=[[0, 1, 0], [-1, -1, 0], [1, -1, 0]],
@@ -648,7 +727,7 @@ class TestHolonomicControllerYUp(omni.kit.test.AsyncTestCase):
 
     async def setUp(self) -> None:
         self._ctrl = ctrl.HolonomicController(
-            robot_joint_space=["w1", "w2", "w3"],
+            robot_spec=mg.RobotSpec(joint_space=["w1", "w2", "w3"], site_space=SPEC.site_space),
             wheel_joint_names=["w1", "w2", "w3"],
             wheel_radius=1.0,
             wheel_positions=[[0, 0, -1], [-1, 0, 1], [1, 0, 1]],
@@ -663,13 +742,16 @@ class TestHolonomicControllerYUp(omni.kit.test.AsyncTestCase):
     async def test_y_up_gives_same_wheel_speeds_as_z_up(self) -> None:
         """Y-up frame with rotated geometry produces the same wheel speeds as the Z-up scenario."""
         setpoint = mg.RobotState(
+            robot_spec=self._ctrl.robot_spec,
             sites=mg.SpatialState.from_name(
-                spatial_space=["control_point"],
+                spatial_space=SPEC.site_space,
                 linear_velocities=(["control_point"], wp.array([[4.0, 0.0, -5.0]], dtype=wp.float32)),
                 angular_velocities=(["control_point"], wp.array([[0.0, -5.0, 0.0]], dtype=wp.float32)),
-            )
+            ),
         )
-        result = self._ctrl.forward(_EMPTY_STATE, setpoint, 0.0)
+        result = self._ctrl.forward(
+            estimated_state=mg.RobotState(self._ctrl.robot_spec), setpoint_state=setpoint, t=0.0
+        )
         self.assertIsNotNone(result)
         speeds = dict(zip(result.joints.velocity_names, result.joints.velocities.numpy()))
         self.assertAlmostEqual(speeds["w1"], 9.0, places=4)

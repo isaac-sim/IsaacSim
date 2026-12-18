@@ -51,7 +51,7 @@ class Extension(omni.ext.IExt):
     - Directional pad (D-pad) controllers for robot control
     - Custom UI grouping and organization patterns
 
-    The extension creates a dockable window accessible through the "Window > Examples > GUI Templates"
+    The extension creates a dockable window accessible through the "Window > Browsers > GUI Templates"
     menu, demonstrating best practices for UI layout, styling, and event handling in Isaac Sim extensions.
     """
 

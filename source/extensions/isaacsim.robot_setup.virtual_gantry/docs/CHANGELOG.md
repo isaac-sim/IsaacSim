@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.0] - 2026-11-10
+### Changed
+- Discover gantries only while inactive and admit enabled, wired ropes at Play/resume; new or re-enabled ropes wait for the next start boundary.
+
+### Fixed
+- Release the physics callback when no ropes remain, and avoid disabled/unwired resource construction and repeated failed builds.
+- Isolate rope overlays in owned viewport scenes so cleanup preserves other extensions' drawings.
+
+## [0.3.2] - 2026-10-13
+### Changed
+- Document PhysX and Newton selection through the standard Isaac Sim application.
+
 ## [0.3.1] - 2026-09-03
 ### Fixed
 - Avoid touching the global debug-draw interface when an empty manager resets during timeline or stage teardown.
@@ -16,7 +28,7 @@
 - `newton` test lane, so the extension is exercised with `default_engine=newton` alongside the default PhysX lane.
 
 ### Changed
-- Documented that the extension runs on both the PhysX and Newton backends. No code change was needed: the articulation tensor view used for the pose read and the wrench application is engine-agnostic. Verified in a local build on both `isaac-sim.sh` and `isaac-sim.newton.sh`.
+- Documented that the extension runs on both the PhysX and Newton backends. No code change was needed: the articulation tensor view used for the pose read and the wrench application is engine-agnostic. Verified in a local build with both PhysX and Newton.
 
 ## [0.1.0] - 2026-06-26
 ### Added

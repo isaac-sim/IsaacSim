@@ -351,24 +351,8 @@ void BaseRigidContactView::_refreshContactPointers() const
     m_cachedContactNormal = ptr(contacts.attr("rigid_contact_normal"));
     m_cachedBodyQ = ptr(m_newtonStage.attr("state_0").attr("body_q"));
 
-    py::object spatialForce = py::none();
-    if (py::hasattr(contacts, "force"))
-        spatialForce = contacts.attr("force");
-    if (!spatialForce.is_none())
-    {
-        m_cachedSpatialForce = ptr(spatialForce);
-        m_hasSpatialForce = true;
-        m_cachedContactForce = nullptr;
-    }
-    else
-    {
-        m_cachedSpatialForce = nullptr;
-        m_hasSpatialForce = false;
-        py::object rcForce = py::none();
-        if (py::hasattr(contacts, "rigid_contact_force"))
-            rcForce = contacts.attr("rigid_contact_force");
-        m_cachedContactForce = rcForce.is_none() ? nullptr : ptr(rcForce);
-    }
+    py::object contactForce = m_newtonStage.attr("solver_adapter").attr("contact_f");
+    m_cachedSpatialForce = contactForce.is_none() ? nullptr : ptr(contactForce);
 
     m_cachedContactPoint0 = nullptr;
     m_cachedContactPoint1 = nullptr;

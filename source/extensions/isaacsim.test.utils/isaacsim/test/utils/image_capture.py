@@ -62,6 +62,8 @@ async def capture_annotator_data_async(
     .. code-block:: python
 
         >>> from isaacsim.test.utils.image_capture import capture_annotator_data_async
+        >>> import omni.replicator.core as rep
+        >>> import omni.usd
         >>>
         >>> # Capture RGB data with temporary camera
         >>> rgb_data = await capture_annotator_data_async(
@@ -74,23 +76,25 @@ async def capture_annotator_data_async(
         (512, 512, 4)
         >>>
         >>> # Capture distance to camera data using existing camera
+        >>> camera_path = rep.functional.create.camera(position=(10, 10, 10), look_at=(0, 0, 0)).GetPath()
         >>> distance_data = await capture_annotator_data_async(
         ...     "distance_to_camera",
         ...     resolution=(512, 512),
-        ...     camera_prim_path="/World/Camera"
+        ...     camera_prim_path=camera_path
         ... )
-        >>> distance_data.shape
-        (512, 512, 1)
+        >>> distance_data.shape[:2]
+        (512, 512)
         >>>
         >>> # Capture using existing render product
-        >>> import omni.replicator.core as rep
-        >>> existing_rp = rep.create.render_product("/World/Camera", (1920, 1080))
+        >>> existing_rp = rep.create.render_product(camera_path, (1920, 1080))
         >>> rgb_data = await capture_annotator_data_async(
         ...     "rgb",
         ...     render_product=existing_rp
         ... )
         >>> rgb_data.shape
         (1080, 1920, 4)
+        >>> existing_rp.destroy()
+        >>> removed = omni.usd.get_context().get_stage().RemovePrim(camera_path)
     """
     import omni.replicator.core as rep
 
@@ -159,6 +163,8 @@ async def capture_rgb_data_async(
     .. code-block:: python
 
         >>> from isaacsim.test.utils.image_capture import capture_rgb_data_async
+        >>> import omni.replicator.core as rep
+        >>> import omni.usd
         >>>
         >>> # Using temporary camera creation
         >>> rgb_data = await capture_rgb_data_async(
@@ -170,19 +176,21 @@ async def capture_rgb_data_async(
         (512, 512, 4)
         >>>
         >>> # Using existing camera prim
+        >>> camera_path = rep.functional.create.camera(position=(10, 10, 10), look_at=(0, 0, 0)).GetPath()
         >>> rgb_data = await capture_rgb_data_async(
         ...     resolution=(512, 512),
-        ...     camera_prim_path="/World/Camera"
+        ...     camera_prim_path=camera_path
         ... )
         >>> rgb_data.shape
         (512, 512, 4)
         >>>
         >>> # Using existing render product
-        >>> import omni.replicator.core as rep
-        >>> existing_rp = rep.create.render_product("/World/Camera", (1920, 1080))
+        >>> existing_rp = rep.create.render_product(camera_path, (1920, 1080))
         >>> rgb_data = await capture_rgb_data_async(render_product=existing_rp)
         >>> rgb_data.shape
         (1080, 1920, 4)
+        >>> existing_rp.destroy()
+        >>> removed = omni.usd.get_context().get_stage().RemovePrim(camera_path)
     """
     return await capture_annotator_data_async(
         "rgb", camera_position, camera_look_at, resolution, camera_prim_path, render_product
@@ -228,6 +236,8 @@ async def capture_depth_data_async(
     .. code-block:: python
 
         >>> from isaacsim.test.utils.image_capture import capture_depth_data_async
+        >>> import omni.replicator.core as rep
+        >>> import omni.usd
         >>>
         >>> # Capture radial distance (distance to camera origin)
         >>> radial_depth = await capture_depth_data_async(
@@ -236,27 +246,29 @@ async def capture_depth_data_async(
         ...     camera_look_at=(0, 0, 0),
         ...     resolution=(512, 512)
         ... )
-        >>> radial_depth.shape
-        (512, 512, 1)
+        >>> radial_depth.shape[:2]
+        (512, 512)
         >>>
         >>> # Capture Z-depth (distance to image plane)
+        >>> camera_path = rep.functional.create.camera(position=(10, 10, 10), look_at=(0, 0, 0)).GetPath()
         >>> z_depth = await capture_depth_data_async(
         ...     depth_type="distance_to_image_plane",
         ...     resolution=(512, 512),
-        ...     camera_prim_path="/World/Camera"
+        ...     camera_prim_path=camera_path
         ... )
-        >>> z_depth.shape
-        (512, 512, 1)
+        >>> z_depth.shape[:2]
+        (512, 512)
         >>>
         >>> # Using existing render product
-        >>> import omni.replicator.core as rep
-        >>> existing_rp = rep.create.render_product("/World/Camera", (1920, 1080))
+        >>> existing_rp = rep.create.render_product(camera_path, (1920, 1080))
         >>> depth_data = await capture_depth_data_async(
         ...     depth_type="distance_to_camera",
         ...     render_product=existing_rp
         ... )
-        >>> depth_data.shape
-        (1080, 1920, 1)
+        >>> depth_data.shape[:2]
+        (1080, 1920)
+        >>> existing_rp.destroy()
+        >>> removed = omni.usd.get_context().get_stage().RemovePrim(camera_path)
     """
     valid_depth_types = ["distance_to_camera", "distance_to_image_plane"]
     if depth_type not in valid_depth_types:
@@ -290,10 +302,14 @@ async def capture_app_screenshot_async(output_path: str, *, max_wait_frames: int
     .. code-block:: python
 
         >>> from isaacsim.test.utils.image_capture import capture_app_screenshot_async
+        >>> from pathlib import Path
+        >>> from tempfile import TemporaryDirectory
         >>>
-        >>> ok = await capture_app_screenshot_async("/tmp/app.png")
-        App screenshot saved: /tmp/app.png (12345 bytes)
-        >>> ok
+        >>> with TemporaryDirectory() as directory:  # doctest: +ELLIPSIS
+        ...     output_path = Path(directory) / "app.png"
+        ...     ok = await capture_app_screenshot_async(str(output_path))
+        ...     print(ok and output_path.stat().st_size > 0)
+        App screenshot saved: ...app.png (... bytes)
         True
     """
     import omni.kit.app
@@ -342,10 +358,15 @@ async def capture_viewport_screenshot_async(output_path: str, *, viewport_api: A
     .. code-block:: python
 
         >>> from isaacsim.test.utils.image_capture import capture_viewport_screenshot_async
+        >>> from pathlib import Path
+        >>> from tempfile import TemporaryDirectory
         >>>
-        >>> ok = await capture_viewport_screenshot_async("/tmp/viewport.png")
-        Viewport screenshot saved: /tmp/viewport.png (98765 bytes)
-        >>> ok
+        >>> with TemporaryDirectory() as directory:  # doctest: +ELLIPSIS
+        ...     output_path = Path(directory) / "viewport.png"
+        ...     ok = await capture_viewport_screenshot_async(str(output_path))
+        ...     print(ok and output_path.stat().st_size > 0)
+        Saved image to ...viewport.png with shape ...
+        Viewport screenshot saved: ...viewport.png (... bytes)
         True
     """
     import omni.kit.viewport.utility
@@ -409,16 +430,16 @@ async def capture_viewport_annotator_data_async(viewport_api: Any, annotator_nam
         ...     viewport_api,
         ...     annotator_name="rgb"
         ... )
-        >>> rgb_data.shape
-        (720, 1280, 4)
+        >>> rgb_data.ndim == 3 and rgb_data.shape[-1] == 4 and rgb_data.size > 0
+        True
         >>>
         >>> # Capture depth data from the viewport
         >>> depth_data = await capture_viewport_annotator_data_async(
         ...     viewport_api,
         ...     annotator_name="distance_to_camera"
         ... )
-        >>> depth_data.shape
-        (720, 1280, 1)
+        >>> depth_data.shape[:2] == rgb_data.shape[:2]
+        True
     """
     render_product_path = viewport_api.render_product_path
     if not render_product_path:
@@ -483,32 +504,35 @@ async def capture_frame_sequence_async(
     .. code-block:: python
 
         >>> from isaacsim.test.utils.image_capture import capture_frame_sequence_async
+        >>> import numpy as np
+        >>> from pathlib import Path
+        >>> from tempfile import TemporaryDirectory
         >>>
-        >>> # Capture 60 frames of the full app
-        >>> paths = await capture_frame_sequence_async("/tmp/recording", num_frames=60)
-        Captured 60 frames in /tmp/recording
-        >>>
-        >>> # Capture viewport-only frames with more sim steps between captures
-        >>> paths = await capture_frame_sequence_async(
-        ...     "/tmp/recording", num_frames=30, updates_per_frame=4, mode="viewport"
-        ... )
-        >>>
-        >>> # Capture RGB at 1080p from a specific camera via replicator
-        >>> paths = await capture_frame_sequence_async(
-        ...     "/tmp/recording",
-        ...     num_frames=60,
-        ...     mode="replicator",
-        ...     resolution=(1920, 1080),
-        ...     camera_prim_path="/World/Camera",
-        ... )
-        >>>
-        >>> # Capture depth frames via replicator
-        >>> paths = await capture_frame_sequence_async(
-        ...     "/tmp/depth_recording",
-        ...     num_frames=30,
-        ...     mode="replicator",
-        ...     annotator_name="distance_to_camera",
-        ... )
+        >>> with TemporaryDirectory() as directory:  # doctest: +ELLIPSIS
+        ...     app_paths = await capture_frame_sequence_async(directory, num_frames=2)
+        ...     viewport_paths = await capture_frame_sequence_async(
+        ...         directory, num_frames=2, updates_per_frame=4, mode="viewport", prefix="viewport"
+        ...     )
+        ...     rgb_paths = await capture_frame_sequence_async(
+        ...         directory, num_frames=2, mode="replicator", resolution=(640, 360), prefix="rgb"
+        ...     )
+        ...     depth_paths = await capture_frame_sequence_async(
+        ...         directory, num_frames=2, mode="replicator",
+        ...         annotator_name="distance_to_camera", resolution=(640, 360), prefix="depth"
+        ...     )
+        ...     paths = app_paths + viewport_paths + rgb_paths + depth_paths
+        ...     print(len(paths), all(Path(path).stat().st_size > 0 for path in paths))
+        ...     print(all(np.load(path).shape[:2] == (360, 640) for path in depth_paths))
+        Captured 2 frames in ...
+        Saved image to ...viewport_0000.png with shape ...
+        Saved image to ...viewport_0001.png with shape ...
+        Captured 2 frames in ...
+        Saved image to ...rgb_0000.png with shape ...
+        Saved image to ...rgb_0001.png with shape ...
+        Captured 2 frames in ...
+        Captured 2 frames in ...
+        8 True
+        True
     """
     import omni.kit.app
 

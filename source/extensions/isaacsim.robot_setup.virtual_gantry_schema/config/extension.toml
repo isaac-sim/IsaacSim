@@ -4,7 +4,7 @@ reloadable = false
 order = -100
 
 [package]
-version = "1.0.1"
+version = "1.0.2"
 category = "Simulation"
 title = "Isaac Sim Virtual Gantry Schema"
 description = "Extension that provides the USD schema for the Isaac Virtual Gantry."
@@ -20,14 +20,19 @@ writeTarget.kit = true
 "omni.usd.libs" = {}
 
 [[python.module]]
-path = "pip_prebundle"
+name = "isaacsim.robot_setup.virtual_gantry_schema"
 
 [[python.module]]
-name = "isaacsim.robot_setup.virtual_gantry_schema"
+name = "isaacsim.robot_setup.virtual_gantry_schema.tests"
 
 [[test]]
 name = "startup"
 
+stdoutFailPatterns.exclude = [
+    '*The NumPy module was reloaded*',
+]
+
+[[test]]
 stdoutFailPatterns.exclude = [
     '*The NumPy module was reloaded*',
 ]

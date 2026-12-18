@@ -1,14 +1,27 @@
-# Contributing to Isaac Sim
+# Contributing to Isaac Sim 6.x
 
-Isaac Sim accepts a limited set of external code and documentation
-contributions. Before opening a pull request, read these contribution terms and
-the [external contribution path policy](CONTRIBUTING_PATHS.md). A pull request
-that changes any path outside that policy is out of scope and will be closed.
+Isaac Sim 6.x accepts a limited set of external code and documentation
+contributions under the terms and scope below.
 
 Use [GitHub Discussions](https://github.com/isaac-sim/IsaacSim/discussions) for
 questions and feature proposals. Use GitHub Issues only for work with an agreed,
 executable scope. Do not report security vulnerabilities through GitHub; follow
 [SECURITY.md](SECURITY.md) instead.
+
+## Choose the target branch
+
+Create your topic branch from `release/6.3` and select it as the PR's **base**
+branch in `isaac-sim/IsaacSim`. After cloning your fork:
+
+```bash
+git remote add upstream https://github.com/isaac-sim/IsaacSim.git
+git fetch upstream release/6.3
+git switch -c fix/my-change upstream/release/6.3
+```
+
+Skip `git remote add` if `upstream` is already configured. If a maintainer directs
+you to another 6.x branch, follow its guidelines and use it for your checkout,
+PR base, and Git comparison commands.
 
 ## Contribution terms
 
@@ -60,46 +73,48 @@ If you amend or rebase a pull request, retain a valid sign-off on every commit.
 
 ## Contribution scope
 
-External pull requests may change only Python, C, C++, CUDA, Markdown, and
-reStructuredText files under `source/extensions/`. CI evaluates the
-machine-readable policy in
-[`tools/github/ci/path_filter.yml`](tools/github/ci/path_filter.yml).
-[CONTRIBUTING_PATHS.md](CONTRIBUTING_PATHS.md) presents that policy for
-contributors and is generated from the machine-readable policy.
+Changes must follow the [external contribution path policy](CONTRIBUTING_PATHS.md);
+PRs outside that policy will be closed. If your change needs prohibited files,
+discuss it with a maintainer before implementation. Maintainers handle required
+metadata or build changes separately.
 
-The initial scope does not include manifests, build files, dependencies,
-workflows, generated files, assets, or binaries. If your change requires one of
-those files, open an Issue or Discussion for a maintainer before writing the
-change.
+## AI-generated and AI-assisted contributions
 
-NVIDIA maintainers handle any required changes to prohibited metadata, such as
-extension version manifests, through a separate internal change. Do not include
-such files in an external pull request.
+AI assistance is allowed. You must review and understand
+all submitted code, tests, and documentation, validate correctness and security,
+and have the right to submit the material. The same contribution terms, testing,
+and review requirements apply, including DCO certification.
 
-## Validate your change
+## Coding conventions
 
-Run the repository formatter before opening or updating a pull request:
+Follow the [coding style guidelines](docs/overview/guidelines.rst) and existing
+code conventions. From the repository root, run:
 
 ```bash
 ./format_code.sh
+./format_code.sh --verify
+git diff --check
 ```
 
-On Windows, run `format_code.bat`. See the
-[coding style guidelines](docs/overview/guidelines.rst) for language-specific
-requirements and the [quick start](README.md#quick-start) for build
-instructions.
+On Windows, use `.\format_code.bat` with the same arguments. The formatter edits
+C/C++ and Python files; `--verify` checks without editing. Review the diff and
+avoid unrelated formatting changes. No `pre-commit` configuration is provided.
+For committed changes, run `git diff --check upstream/release/6.3...HEAD` too.
 
-After building, run the test launcher for each affected extension. For example,
-on Linux x86-64, run:
+## Validate your change
 
-```bash
-./_build/linux-x86_64/release/tests/tests-<extension-name>.sh
-```
+For code changes, [build](README.md#2-build) and run the affected tests on **at
+least one supported platform**; both Windows and Linux are recommended. See
+[TESTING.md](TESTING.md) for commands and test authoring. Add regression tests
+for behavior changes, or explain why they cannot be included. Broader tests
+and related examples are recommended where relevant. For UI changes, include
+manual reproduction steps and the observed result.
 
-On Windows, run
-`_build\windows-x86_64\release\tests\tests-<extension-name>.bat`. Record the
-commands and results in the pull request. If you cannot run a relevant test,
-state why so maintainers can determine the required coverage.
+For documentation-only changes, review content, links, and rendering; runtime
+tests can be marked not applicable. Record results and reasons for skipped
+checks or platforms in the [PR template](.github/PULL_REQUEST_TEMPLATE.md#local-validation).
+Maintainers assess missing coverage before merge. Rerun affected checks after
+updating the PR.
 
 ## Pull request process
 
@@ -120,6 +135,8 @@ as `release/6.3` track their respective release lines.
 4. Add or update tests when they can be expressed in allowed source files, and
    complete the validation steps above.
 5. Sign off every commit and open the pull request against that same branch.
+   Fill in the automatically populated [PR template](.github/PULL_REQUEST_TEMPLATE.md),
+   or copy it into the description if your PR creation tool does not populate it.
 6. Respond to public review and continuous integration feedback. Push a new
    revision when a maintainer requests a change.
 

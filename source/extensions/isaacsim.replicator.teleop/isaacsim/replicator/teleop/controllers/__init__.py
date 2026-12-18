@@ -39,7 +39,12 @@ from .grasp import (
     resolve_grasp_config_path,
 )
 from .lm_ik import LMIKController
-from .locomotion import LocomotionController, LocomotionDriveMode
+from .locomotion import (
+    LOCOMOTION_TARGET_KINDS,
+    LocomotionController,
+    LocomotionDriveMode,
+    classify_locomotion_target,
+)
 from .pink_ik import PinkIKController
 from .position_ik import PositionBasedIKController
 from .robot_ik import (
@@ -67,8 +72,10 @@ __all__ = [
     "IKSolverType",
     "IKValidationResult",
     "LMIKController",
+    "LOCOMOTION_TARGET_KINDS",
     "LocomotionController",
     "LocomotionDriveMode",
+    "classify_locomotion_target",
     "PinkIKController",
     "PositionBasedIKController",
     "RobotIKController",

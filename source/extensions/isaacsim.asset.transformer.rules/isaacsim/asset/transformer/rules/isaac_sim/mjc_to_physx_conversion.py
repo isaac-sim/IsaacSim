@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Rule for converting MJCF actuator and joint attributes to PhysX schemas."""
+"""Rule for converting MJCF actuators to standard drives and preparing PhysX D6 joints."""
 
 from __future__ import annotations
 
@@ -22,14 +22,16 @@ from isaacsim.asset.transformer import RuleConfigurationParam, RuleInterface
 
 
 class MjcToPhysxConversionRule(RuleInterface):
-    """Convert MJCF actuator and joint attributes to PhysX drive and joint schemas.
+    """Convert MJCF actuators to standard drives and prepare PhysX D6 joints.
 
     Walks all ``MjcActuator`` prims and revolute/prismatic joints in the
-    stage, converting MJCF gain/bias parameters to PhysX drive stiffness
-    and damping, and MJCF joint attributes (friction, armature, ref) to
-    their PhysX equivalents.  Mimic joints are left as ``NewtonMimicAPI``
-    on the joint prim and consumed directly by the runtime; no equivalent
-    ``PhysxMimicJointAPI`` is authored.
+    stage, converting MJCF gain/bias parameters to USD drive stiffness
+    and damping and ``mjc:ref`` to the drive target. Newton joint properties
+    authored by the MJCF importer remain unchanged. Mimic joints are left as
+    ``NewtonMimicAPI`` on the joint prim and consumed directly by the runtime;
+    no equivalent ``PhysxMimicJointAPI`` is authored. When over-constrained
+    joints are collapsed into a PhysX D6 joint, their tuning is authored per
+    axis with ``PhysxJointAxisAPI``.
     """
 
     def get_configuration_parameters(self) -> list[RuleConfigurationParam]:
@@ -48,7 +50,7 @@ class MjcToPhysxConversionRule(RuleInterface):
         return []
 
     def process_rule(self) -> str | None:
-        """Convert all MJCF actuators and joints to PhysX equivalents.
+        """Convert MJCF actuators and prepare solver-specific joint data.
 
         Returns:
             None (this rule does not change the working stage).

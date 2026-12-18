@@ -67,6 +67,7 @@ files_exclude = [
     ["compile_commands.json"],
     ["exts/*/pip_*/**/*.exe"],
     ["extscache/*/pip_*/**/*.exe"],
+    ["**/EXTERNALLY-MANAGED"], # Kit 110.4.2-398366+ ships a PEP 668 marker; Isaac Sim supports ./python.sh -m pip install
 ]
 
 files_strip = [
@@ -81,7 +82,8 @@ files_strip_exclude = [
     ["*exts/omni.pip.compute/pip_prebundle/**"],
     ["*libscipy_openblas*.so"],
     ["*extscache/omni.kit.livestream.*/**"],
-    ["*exts/isaacsim.replicator.teleop/pip_prebundle/isaacteleop/cloudxr/native/**"],
+    ["*exts/isaacsim.replicator.teleop/pip_prebundle/isaaccapture/cloudxr/native/**"],
+    ["*exts/isaacsim.replicator.teleop/pip_prebundle/isaaccapture/cloudxr_exp/native/**"],
     ["*exts/isaacsim.pip.newton/pip_prebundle/**"],
     ["*exts/isaacsim.pip.nv/pip_prebundle/**"],
     ["*exts/isaacsim.pip.onnx/pip_prebundle/**"],

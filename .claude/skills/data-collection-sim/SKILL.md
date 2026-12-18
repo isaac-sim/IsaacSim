@@ -1,6 +1,6 @@
 ---
 name: data-collection-sim
-description: "Headless Replicator SDG for static scenes (writers, poses, Kitti). Use when collecting annotated training data. Do NOT use for mobile-robot SDG (use mobility-gen)."
+description: "Use for annotated static-scene capture and pilot validation with Replicator writers, including RGB/boxes from an existing scene and camera. Mobile-robot recording/replay belongs to mobility-gen."
 license: Apache-2.0
 metadata:
   author: Renato Gasoto <info@nvidia.com>
@@ -11,6 +11,10 @@ metadata:
 ## Purpose
 
 Produce annotated static-scene synthetic data with Replicator writers (RGB, depth, segmentation, pose, Kitti/COCO variants) in headless batch runs.
+
+Own focused annotated capture from an existing scene and camera directly. Before accepting a pilot,
+require matching RGB/annotation frame IDs and nonzero boxes for a known visible labeled target.
+File count or minimum file size alone cannot establish those conditions.
 
 ## Prerequisites
 
@@ -37,9 +41,9 @@ Build headless SDG pipelines using Isaac Sim 6.0 Replicator. Outputs annotated f
 
 | Script | Purpose | Arguments |
 |---|---|---|
-| `scripts/minimal_sdg_pipeline.py` | Minimal static-scene SDG pipeline using Isaac Sim Replicator | see script --help |
+| `scripts/minimal_sdg_pipeline.py` | Importable static-scene SDG function; no capture CLI or app bootstrap | call `run_minimal_sdg_pipeline(...)` after creating the app |
 | `scripts/shelf_pose_grid_capture.py` | Shelf pose grid capture for static-scene SDG | CLI flags via argparse (see script --help) |
-| `scripts/validate_sdg_output.sh` | Validate sdg output | positional args per script header (see script) |
+| `scripts/validate_sdg_output.sh` | Broad image-count smoke check; does not validate annotations/content | positional args per script header (see script) |
 | `scripts/warehouse_sdg.py` | Warehouse sdg | CLI flags via argparse (see script --help) |
 
 ## Running scripts
@@ -47,10 +51,13 @@ Build headless SDG pipelines using Isaac Sim 6.0 Replicator. Outputs annotated f
 From agent runtimes that expose skill execution helpers, invoke helpers with `run_script()`:
 
 ```python
-run_script("scripts/minimal_sdg_pipeline.py", args=["--help"])
+run_script("scripts/validate_sdg_output.sh", args=[output_dir, "3"])
 ```
 
-From a built Isaac Sim tree, run the same file with `./python.sh` (Linux) or `python.bat` (Windows) from `_build/*/release`, or execute shell helpers directly when they do not require the simulator.
+Run standalone capture entry points with `./python.sh` (Linux) or `python.bat` (Windows) from
+`_build/*/release`. The minimal pipeline requires a caller that creates `SimulationApp`, imports
+and calls the function, and closes the app; executing the module alone does not capture data.
+Execute shell helpers directly when they do not require the simulator.
 
 ## Related Skills
 
@@ -161,6 +168,12 @@ bash scripts/validate_sdg_output.sh <output_dir> [expected_frames]
 Use `rep.functional` API for randomization each frame:
 
 ```python
+import numpy as np
+
+seed = 17  # Use the seed from the data contract.
+rng = np.random.default_rng(seed)
+rep.set_global_seed(seed)
+
 # Scatter objects on surface
 rep.functional.randomizer.scatter_2d(prims=objects, surface_prims=plane, check_for_collisions=True, rng=rng)
 
@@ -218,12 +231,21 @@ objects:
 
 ## Validation Checklist
 
-1. Output directory contains expected number of frames
-2. RGB images are non-black (mean RGB > 30)
-3. Annotation files match frame count
-4. Semantic labels appear in segmentation maps
-5. Bounding boxes have non-zero area
-6. No NaN in depth maps
+Run a two- or three-frame pilot with every requested modality before scaling. After the writer
+flushes, pair frame IDs per camera and modality, decode representative images, inspect semantic
+ID-to-class mappings, and confirm nonzero boxes for known visible labeled targets. Use a fresh
+output directory so files from an earlier run cannot satisfy the count.
+
+`validate_sdg_output.sh` is a file-count smoke check. It counts all PNG/JPG files, including
+segmentation images; it does not establish RGB/annotation pairing or correct labels. A zero exit
+from that helper alone cannot pass a dataset's content gate. Keep full collection blocked when
+the pilot is missing a requested modality, label, or visible target box.
+
+1. Compare exact frame-ID sets for every requested camera/modality; equal aggregate counts alone fail.
+2. Decode RGB and depth at the contracted dimensions; inspect framing and reject corrupt/empty output.
+3. Resolve semantic IDs to the requested classes and verify the known visible target has a box with
+   positive width/height within the image bounds; inspect an overlay on its paired RGB frame.
+4. Check finite depth where valid; handle background sentinels only as the data contract permits.
 
 ## Key Rules
 

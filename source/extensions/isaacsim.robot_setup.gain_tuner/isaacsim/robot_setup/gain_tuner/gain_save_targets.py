@@ -37,7 +37,9 @@ from .joint_schema_attrs import (
     JOINT_PARAM_SPECS,
     NEWTON_JOINT_API,
     PHYSX_JOINT_API,
+    PHYSX_JOINT_AXIS_API,
     authored_joint_param_attrs,
+    joint_param_axis,
 )
 from .usd_layer_utils import (
     find_layer_by_save_identifier,
@@ -1074,6 +1076,18 @@ def build_gain_save_plan(
                 if layer is None:
                     continue
                 _append(layer, _attr_spec_edit(attr, layer, apply_api=api))
+
+        # Preserve the selected D6 instance or single-axis compatibility mirror
+        # on the PhysX overlay, including both friction efforts.
+        parameter_axis = joint_param_axis(joint, drive_axis)
+        for spec in JOINT_PARAM_SPECS:
+            for name in spec.axis_attrs(parameter_axis):
+                attr = joint.GetAttribute(name)
+                if not attr or not attr.HasAuthoredValue():
+                    continue
+                layer = physx_overlay_layer or get_defining_layer(attr)
+                if layer is not None:
+                    _append(layer, _attr_spec_edit(attr, layer, apply_api=f"{PHYSX_JOINT_AXIS_API}:{parameter_axis}"))
 
         # Newton actuator writeback: persist tuned actuator gains to their layer.
         if mirror_enabled and joint_path in actuator_map:

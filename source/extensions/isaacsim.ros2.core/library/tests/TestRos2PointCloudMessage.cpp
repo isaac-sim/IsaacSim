@@ -17,6 +17,8 @@
 
 #include <doctest/doctest.h>
 
+#include <limits>
+
 TEST_SUITE("isaacsim.ros2.core.point_cloud_message_tests")
 {
     TEST_CASE("Ros2PointCloudMessage: factory creates non-null message")
@@ -209,33 +211,84 @@ TEST_SUITE("isaacsim.ros2.core.point_cloud_message_tests")
     TEST_CASE("Ros2PointCloudMessage: generate buffer for organized cloud")
     {
         ROS2_TEST_SETUP();
-
         auto msg = testBase.getFactory()->createPointCloudMessage();
         REQUIRE(msg != nullptr);
 
-        double timestamp = 123.456;
-        std::string frameId = "camera_frame";
-        size_t width = 640; // Image width
-        size_t height = 480; // Image height
-        uint32_t pointStep = 16; // x, y, z, intensity * 4 bytes each
-        size_t bufferSize = width * height * pointStep;
-        float* intensityPtr = nullptr;
-        uint64_t* timestampPtr = nullptr;
-        uint32_t* emitterIdPtr = nullptr;
-        uint32_t* channelIdPtr = nullptr;
-        uint32_t* materialIdPtr = nullptr;
-        uint32_t* tickIdPtr = nullptr;
-        pxr::GfVec3f* hitNormalPtr = nullptr;
-        pxr::GfVec3f* velocityPtr = nullptr;
-        uint32_t* objectIdPtr = nullptr;
-        uint8_t* echoIdPtr = nullptr;
-        uint8_t* tickStatePtr = nullptr;
-        float* radialVelocityMSPtr = nullptr;
+        constexpr uint32_t height = 2;
+        constexpr uint32_t width = 3;
+        constexpr size_t numPoints = height * width;
+        constexpr size_t bufferSize = numPoints * sizeof(pxr::GfVec3f);
+        std::array<float, numPoints> intensityData{};
+        for (uint32_t requestedWidth : { width, 0u })
+        {
+            msg->setIsDense(false);
+            msg->setDimensions(height, requestedWidth);
+            msg->generateBuffer(1.25, "lidar_frame", bufferSize, intensityData.data(), nullptr, nullptr, nullptr,
+                                nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+            CHECK(msg->getNumPoints() == numPoints);
+            CHECK(msg->getPointStep() == sizeof(pxr::GfVec3f) + sizeof(float));
+            CHECK(msg->getTotalBytes() == numPoints * (sizeof(pxr::GfVec3f) + sizeof(float)));
+        }
+    }
 
-        // Should not crash when generating organized cloud buffer
-        CHECK_NOTHROW(msg->generateBuffer(timestamp, frameId, bufferSize, intensityPtr, timestampPtr, emitterIdPtr,
-                                          channelIdPtr, materialIdPtr, tickIdPtr, hitNormalPtr, velocityPtr,
-                                          objectIdPtr, echoIdPtr, tickStatePtr, radialVelocityMSPtr));
+    TEST_CASE("Ros2PointCloudMessage: invalid shape clears stale payload and allows recovery")
+    {
+        ROS2_TEST_SETUP();
+        auto msg = testBase.getFactory()->createPointCloudMessage();
+        REQUIRE(msg != nullptr);
+
+        auto generate = [&](size_t bytes, uint32_t height, uint32_t width, float* intensityPtr = nullptr)
+        {
+            msg->setDimensions(height, width);
+            msg->generateBuffer(1.25, "lidar_frame", bytes, intensityPtr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+        };
+        constexpr size_t bufferSize = 6 * sizeof(pxr::GfVec3f);
+        generate(bufferSize, 2, 3);
+        REQUIRE(msg->getTotalBytes() == bufferSize);
+
+        SUBCASE("Zero height")
+        {
+            generate(bufferSize, 0, 3);
+        }
+        SUBCASE("Explicit dimensions disagree with point count")
+        {
+            generate(bufferSize, 2, 4);
+        }
+        SUBCASE("Automatic width is not integral")
+        {
+            generate(bufferSize, 4, 0);
+        }
+        SUBCASE("Input has a partial XYZ point")
+        {
+            generate(bufferSize + 1, 2, 3);
+        }
+        SUBCASE("Row step cannot fit uint32")
+        {
+            const size_t numPoints = static_cast<size_t>(std::numeric_limits<uint32_t>::max()) / sizeof(pxr::GfVec3f) + 1;
+            generate(numPoints * sizeof(pxr::GfVec3f), 1, 0);
+        }
+        SUBCASE("Metadata makes total payload exceed uint32 although each row fits")
+        {
+            constexpr uint32_t width = 1u << 27;
+            float intensity = 0.0f;
+            // The 3 GiB XYZ input would become a 4 GiB payload with intensity. Reject before allocation.
+            generate(static_cast<size_t>(2) * width * sizeof(pxr::GfVec3f), 2, width, &intensity);
+        }
+        SUBCASE("Automatic width cannot fit uint32")
+        {
+            const size_t numPoints = static_cast<size_t>(std::numeric_limits<uint32_t>::max()) + 1;
+            generate(numPoints * sizeof(pxr::GfVec3f), 1, 0);
+        }
+        CHECK(msg->getTotalBytes() == 0);
+        CHECK(msg->getNumPoints() == 0);
+        CHECK(msg->getPointStep() == 0);
+        CHECK(msg->getOrderedFields().empty());
+        CHECK(msg->getNativeBuffer() == nullptr);
+
+        generate(bufferSize, 1, 0);
+        CHECK(msg->getTotalBytes() == bufferSize);
+        CHECK(msg->getNumPoints() == 6);
     }
 
     TEST_CASE("Ros2PointCloudMessage: generate buffer with minimal data")

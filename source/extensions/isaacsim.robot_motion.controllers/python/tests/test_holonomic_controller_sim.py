@@ -93,7 +93,7 @@ class TestHolonomicControllerSim(omni.kit.test.AsyncTestCase):
         await app_utils.update_app_async(steps=5)
 
         controller = ctrl.HolonomicController(
-            robot_joint_space=list(kaya.dof_names),
+            robot_spec=mg.RobotSpec(joint_space=list(kaya.dof_names), site_space=["control_point"]),
             wheel_joint_names=KAYA_WHEEL_JOINTS,
             wheel_radius=wheel_radius,
             wheel_positions=wheel_positions,
@@ -143,7 +143,7 @@ class TestHolonomicControllerSim(omni.kit.test.AsyncTestCase):
 
         wheel_joint_names = list(setup.get_articulation_controller_params())
         controller = ctrl.HolonomicController(
-            robot_joint_space=list(o3dyn.dof_names),
+            robot_spec=mg.RobotSpec(joint_space=list(o3dyn.dof_names), site_space=["control_point"]),
             wheel_joint_names=wheel_joint_names,
             wheel_radius=wheel_radius,
             wheel_positions=wheel_positions,
@@ -165,13 +165,16 @@ class TestHolonomicControllerSim(omni.kit.test.AsyncTestCase):
         """Compute and apply wheel velocity targets for a command-site twist."""
         site = "control_point"
         setpoint = mg.RobotState(
+            robot_spec=controller.robot_spec,
             sites=mg.SpatialState.from_name(
                 spatial_space=[site],
                 linear_velocities=([site], wp.array([[vx, vy, 0.0]], dtype=wp.float32)),
                 angular_velocities=([site], wp.array([[0.0, 0.0, wz]], dtype=wp.float32)),
-            )
+            ),
         )
-        desired = controller.forward(mg.RobotState(), setpoint, 0.0)
+        desired = controller.forward(
+            estimated_state=mg.RobotState(controller.robot_spec), setpoint_state=setpoint, t=0.0
+        )
         self.assertIsNotNone(desired, "controller returned no command")
         robot.set_dof_velocity_targets(
             desired.joints.velocities,

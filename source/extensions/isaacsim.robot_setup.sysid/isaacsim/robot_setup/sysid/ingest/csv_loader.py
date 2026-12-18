@@ -22,10 +22,7 @@ from typing import Any
 
 import numpy as np
 
-from ..trajectory_csv import TrajectoryDataset, load_sysid_trajectory_csv
-from ..trajectory_csv_core import (
-    load_csv_with_header,
-)
+from ..contracts.trajectory import TrajectoryDataset
 from .config_types import (
     CsvColumnMapping,
     TrajectoryIngestError,
@@ -33,13 +30,22 @@ from .config_types import (
     load_mapping_file,
 )
 from .trajectory_builder import build_trajectory_dataset
+from .trajectory_csv import load_sysid_trajectory_csv
+from .trajectory_csv_core import load_csv_with_header
 
 
 def _normalize_header(name: str) -> str:
+    """Strip a header cell, lower-case it and replace spaces with underscores."""
     return name.strip().lower().replace(" ", "_")
 
 
 def _resolve_column_index(key: str | int, header_names: list[str] | None, num_columns: int) -> int:
+    """Resolve a column given by index or header name to a column index.
+
+    Raises:
+        TrajectoryIngestError: If an index is out of range, a name is used without a header row, or the name is not
+            in the header.
+    """
     if isinstance(key, int):
         if key < 0 or key >= num_columns:
             raise TrajectoryIngestError(f"Column index out of range: {key}")
@@ -58,6 +64,7 @@ def _extract_columns(
     header_names: list[str] | None,
     keys: list[str | int],
 ) -> np.ndarray:
+    """Return the columns selected by index or header name as a float64 array."""
     indices = [_resolve_column_index(key, header_names, data.shape[1]) for key in keys]
     return data[:, indices].astype(np.float64)
 
@@ -78,7 +85,7 @@ def load_csv_trajectory(config: TrajectoryLoadConfig) -> TrajectoryDataset:
     if mapping is None or not mapping.position_columns:
         dataset = load_sysid_trajectory_csv(config.source_path)
         if dataset.metadata is None:
-            from ..provenance import build_dataset_metadata
+            from ..contracts.trajectory import build_dataset_metadata
 
             dataset.metadata = build_dataset_metadata(
                 source_type="csv",
@@ -122,6 +129,7 @@ def load_csv_trajectory(config: TrajectoryLoadConfig) -> TrajectoryDataset:
 
 
 def _mapping_to_dict(mapping: CsvColumnMapping) -> dict[str, Any]:
+    """Convert a CSV column mapping to a plain dictionary."""
     return {
         "time_column": mapping.time_column,
         "position_columns": mapping.position_columns,

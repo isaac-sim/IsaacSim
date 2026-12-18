@@ -29,6 +29,7 @@ from isaacsim.replicator.behavior.global_variables import EXPOSED_ATTR_NS
 from isaacsim.replicator.behavior.utils.behavior_utils import (
     check_if_exposed_variables_should_be_removed,
     create_exposed_variables,
+    ensure_prim_spec_in_edit_target,
     get_exposed_variable,
     remove_exposed_variables,
 )
@@ -162,6 +163,7 @@ class LookAtBehavior(BehaviorScript):
 
         # Save the initial local orientations of the prims.
         for prim in self._valid_prims:
+            ensure_prim_spec_in_edit_target(prim)
             _, orientation = xform_utils.get_local_pose(prim, device="cpu")
             self._initial_rotations[prim] = orientation.numpy().tolist()
 

@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import tempfile
 from unittest.mock import patch
 
 import numpy as np
@@ -121,6 +122,7 @@ class TestIRABasicWriter(omni.kit.test.AsyncTestCase):
     async def test_init_initialization(self):
         # Mock dependencies to test __init__
         with (
+            tempfile.TemporaryDirectory() as output_dir,
             patch(
                 "isaacsim.replicator.agent.core.data_generation.writers.writer.BasicWriter.__init__"
             ) as mock_super_init,
@@ -133,9 +135,9 @@ class TestIRABasicWriter(omni.kit.test.AsyncTestCase):
         ):
 
             mock_settings.return_value.get.return_value = 0
-            mock_init_writer.return_value = {"output_dir": "/tmp"}
+            mock_init_writer.return_value = {"output_dir": output_dir}
 
-            writer = IRABasicWriter(output_dir="/tmp", custom_arg="value")
+            writer = IRABasicWriter(output_dir=output_dir, custom_arg="value")
 
             # Verify super init called
             self.assertTrue(mock_super_init.called)

@@ -3,7 +3,7 @@
     <package name="repo_man" version="2.6.5" />
   </dependency>
   <dependency name="repo_build" linkPath="../_repo/deps/repo_build">
-    <package name="repo_build" version="1.34.6" />
+    <package name="repo_build" version="1.41.1" />
   </dependency>
   <dependency name="repo_test" linkPath="../_repo/deps/repo_test">
     <package name="repo_test" version="2.46.1" />

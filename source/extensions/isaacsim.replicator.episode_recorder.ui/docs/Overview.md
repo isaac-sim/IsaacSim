@@ -37,6 +37,11 @@ for any stage whose prims expose an articulation, rigid body, or xform.
   anonymous USD sublayer the replayer wrote into, visibly reverting the stage
   to its pre-replay state.
 
+Each window owns its recording session, replay reader, and replay preparation task.
+Recording controls stay locked while replay is preparing or cancelled preparation
+is cleaning up. Closing the stage or window releases its resources and discards
+late events from the previous session.
+
 ## Extending the UI from another extension
 
 The panel uses the built-in recordables
@@ -78,3 +83,13 @@ Start / end / toggle events are dispatched through the shared
 <isaacsim.replicator.episode_recorder.EPISODE_CMD_EVENT>` carb event, so
 external callers (e.g. a VR button, a remote script, a keyboard shortcut)
 can drive the same session without the UI in focus.
+
+The **Recorded channels** section lists the frozen tracks in an open session. Hover over a track to inspect its
+channel names and coordinate spaces. Input plugins can report live source and pose availability below each track.
+The summary shows recording state, channel counts, and frames in the current episode; the file label shows the full
+output path. A valid input target does not establish that the robot reached it or grasped an object.
+
+The window uses shared Isaac Sim buttons, fields, checkboxes, and dropdowns. **Recording** shows the recorder's
+current state and **Start Recording / End Episode** action, including changes from timeline or external commands.
+**Recording setup** contains target discovery and output settings. **Advanced** contains the record and replay
+backend selectors; its controls are disabled while their active session or replay owns those settings.

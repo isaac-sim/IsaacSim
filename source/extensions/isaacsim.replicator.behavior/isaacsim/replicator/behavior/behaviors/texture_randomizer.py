@@ -79,7 +79,7 @@ class TextureRandomizer(BehaviorScript):
             "attr_name": "projectUvwProbability",
             "attr_type": Sdf.ValueTypeNames.Float,
             "default_value": 0.9,
-            "doc": "Probability that 'project_uvw' is set to True.",
+            "doc": "Probability that 'project_uvw' is set to True. Values outside [0, 1] are clamped.",
         },
         {
             "attr_name": "textureScaleRange",
@@ -157,7 +157,13 @@ class TextureRandomizer(BehaviorScript):
         self._interval = self._get_exposed_variable("interval")
         textures_assets = self._get_exposed_variable("textures:assets")
         textures_csv = self._get_exposed_variable("textures:csv")
-        self._project_uvw_probability = self._get_exposed_variable("projectUvwProbability")
+        project_uvw_probability = self._get_exposed_variable("projectUvwProbability")
+        self._project_uvw_probability = min(max(project_uvw_probability, 0.0), 1.0)
+        if self._project_uvw_probability != project_uvw_probability:
+            carb.log_warn(
+                f"[{self.prim_path}] projectUvwProbability {project_uvw_probability} is outside [0, 1]; "
+                f"clamped to {self._project_uvw_probability}."
+            )
         self._texture_scale_range = order_scalar_range(
             self._get_exposed_variable("textureScaleRange"), owner=self.prim_path, label="textureScaleRange"
         )
@@ -312,13 +318,27 @@ class TextureRandomizer(BehaviorScript):
                     stage_utils.delete_prim(material.materials[0].GetPrim())
         self._texture_materials.clear()
 
-    def set_rng(self, rng: np.random.Generator | None = None) -> None:
+    def set_rng(self, rng: np.random.Generator | None = None, *, seed: int | None = None) -> None:
         """Set the random number generator, overriding the USD seed attribute.
 
         The injected generator is kept until the USD seed changes or the behavior resets.
 
         Args:
-            rng: Numpy random generator. If None, creates a new default generator.
+            rng: Numpy random generator. If None, creates a generator from ``seed``.
+            seed: Optional seed for a reproducible injected generator. Negative or missing seeds remain
+                non-deterministic.
+
+        Raises:
+            ValueError: If both ``rng`` and ``seed`` are provided.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> behavior.set_rng(seed=42)
         """
-        self._rng = rng if rng is not None else np.random.default_rng()
+        if rng is not None and seed is not None:
+            raise ValueError("Pass either rng or seed, not both.")
+        rng_seed = None if seed is None or seed < 0 else seed
+        self._rng = rng if rng is not None else np.random.default_rng(rng_seed)
         self._rng_injected = True

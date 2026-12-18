@@ -107,11 +107,14 @@ class TestTeleopResolver(omni.kit.test.AsyncTestCase):
         report = resolve_teleop_profile(profile)
         floating_issues = [issue for issue in report.issues if issue.source == "Floating Left"]
         self.assertEqual(len(floating_issues), 1)
-        self.assertIn("must already have RigidBodyAPI", floating_issues[0].message)
+        self.assertEqual(floating_issues[0].code, "missing_rigid_body")
 
         RigidPrim(path)
         report = resolve_teleop_profile(profile)
-        self.assertFalse([issue for issue in report.issues if issue.source == "Floating Left"])
+        issues = [issue for issue in report.issues if issue.source == "Floating Left"]
+        self.assertFalse([issue for issue in issues if issue.severity == "error"])
+        self.assertEqual({issue.code for issue in issues}, {"transform_ops"})
+        self.assertTrue(report.assessments["Floating Left"].structural_ready)
 
     @staticmethod
     def _define_grasp_joint(root_path: str, joint_name: str) -> None:
@@ -168,3 +171,64 @@ class TestTeleopResolver(omni.kit.test.AsyncTestCase):
         self.assertIn("Unknown TriHand semantic alias(es): ring_proximal", messages)
         self.assertIn("missing from grasp config: missing_from_config", messages)
         self.assertIn("not controllable below grasp prim", messages)
+
+    def test_unknown_locomotion_mode_reports_an_issue(self) -> None:
+        """A validation request returns invalid-mode diagnostics rather than raising."""
+        stage_utils.define_prim("/Base", "Xform")
+        profile = TeleopProfile(
+            locomotion=LocomotionProfile(enabled=True, settings={"prim_path": "/Base", "drive_mode": "typo"})
+        )
+        report = resolve_teleop_profile(profile)
+        self.assertIn("invalid_drive_mode", [issue.code for issue in report.issues])
+
+    def test_disabled_controllers_keep_paths_without_stage_diagnostics(self) -> None:
+        """Retained settings for disabled controllers must not make the current session unready."""
+        profile = TeleopProfile()
+        profile.floating.right.settings = {"prim_path": "/Missing/Body"}
+        profile.ik.right.settings = {"robot_path": "/Missing/Arm", "ee_link": "tip"}
+        profile.grasp.right.prim_path = "/Missing/Hand"
+        profile.grasp.right.config_path = "/missing/grasp.yaml"
+        profile.locomotion.settings = {"prim_path": "/Missing/Base"}
+        profile.visual_cues.right.prim_path = "/Missing/Tcp"
+        report = resolve_teleop_profile(profile)
+        self.assertTrue(report.ready, report.issues)
+        self.assertEqual(report.issues, [])
+        self.assertEqual(report.assessments, {})
+        for section, source in (
+            (profile.floating.right, "Floating Right"),
+            (profile.ik.right, "IK Right"),
+            (profile.grasp.right, "Grasp Right"),
+            (profile.locomotion, "Locomotion"),
+            (profile.visual_cues.right, "Visual Cues Right"),
+        ):
+            with self.subTest(source=source):
+                section.enabled = True
+                report = resolve_teleop_profile(profile)
+                self.assertFalse(report.ready)
+                self.assertTrue(any(issue.source == source for issue in report.issues))
+                section.enabled = False
+
+    def test_retargeted_alias_can_use_a_relative_source_joint_path(self) -> None:
+        """Assessment retains exact and scope-relative mapping names without collapsing duplicates."""
+        import tempfile
+        from pathlib import Path
+
+        self._define_grasp_joint("/World/Hand", "axis")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "grasp.yaml"
+            path.write_text("joints: [{name: Hand/axis}]\n")
+            profile = TeleopProfile(
+                grasp=GraspControllerProfile(
+                    right=GraspSideProfile(
+                        enabled=True,
+                        prim_path="/World",
+                        config_path=str(path),
+                        drive_mode="retargeted",
+                        retargeter_kind="trihand",
+                        joint_aliases={"index_proximal": "Hand/axis"},
+                    )
+                )
+            )
+            report = resolve_teleop_profile(profile)
+        errors = [issue for issue in report.issues if issue.severity == "error"]
+        self.assertEqual(errors, [])

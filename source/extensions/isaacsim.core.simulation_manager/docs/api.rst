@@ -13,6 +13,7 @@ Python API
     PhysxScene
     NewtonMjcScene
     NewtonXpbdScene
+    NewtonKaminoScene
     SimulationEvent
     SimulationManager
     IsaacEvents
@@ -52,5 +53,10 @@ Python API
 .. autoclass:: isaacsim.core.simulation_manager.IsaacEvents
     :members:
     :undoc-members:
+    :inherited-members:
+    :show-inheritance:
+
+.. autoclass:: isaacsim.core.simulation_manager.NewtonKaminoScene
+    :members:
     :inherited-members:
     :show-inheritance:

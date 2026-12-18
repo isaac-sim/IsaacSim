@@ -24,6 +24,19 @@ import omni.physics.tensors
 from pxr import Usd, UsdPhysics
 
 
+def _get_joint_path_from_dof_path(dof_path: str) -> str:
+    """Return the owning joint path for a tensor DOF path with an optional numeric axis suffix.
+
+    Args:
+        dof_path: Joint path or tensor axis path ending in ``:N``.
+
+    Returns:
+        The canonical USD joint prim path.
+    """
+    joint_path, separator, axis = dof_path.rpartition(":")
+    return joint_path if separator and axis.isdecimal() else dof_path
+
+
 def _query_articulation_metadata_from_usd(
     stage: Usd.Stage, path: str
 ) -> tuple[list[str], list[str], list[str], list[omni.physics.tensors.DofType]]:

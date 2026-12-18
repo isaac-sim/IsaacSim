@@ -36,6 +36,7 @@ from isaacsim.ros2.nodes.impl.ros2_common import (
     prepare_srtx_sensor_set,
     validate_srtx_platform,
 )
+from isaacsim.ros2.nodes.ogn.OgnROS2RtxLidarHelperDatabase import OgnROS2RtxLidarHelperDatabase
 from pxr import Usd, UsdGeom
 
 LIDAR_AOV = "GenericModelOutput"
@@ -177,16 +178,22 @@ class OgnROS2RtxLidarHelper:
 
         if scan_type == "SOLID_STATE":
             azimuth_deg = prim.GetAttribute("omni:sensor:Core:emitterState:s001:azimuthDeg").Get()
-            if not azimuth_deg or len(azimuth_deg) == 0:
-                carb.log_error("LaserScan SRTX: Could not read azimuthDeg from lidar prim")
+            if azimuth_deg is None or len(azimuth_deg) < 2:
+                carb.log_error("LaserScan requires at least two distinct azimuth samples")
                 return None
             az_start = float(min(azimuth_deg))
             az_end = float(max(azimuth_deg))
             h_fov = az_end - az_start
-            h_res = h_fov / float(len(azimuth_deg))
+            if not math.isfinite(h_fov) or h_fov <= 0.0:
+                carb.log_error("LaserScan requires a finite, positive azimuth span")
+                return None
+            h_res = h_fov / float(len(azimuth_deg) - 1)
             if az_end > 180.0:
                 az_start -= 180.0
                 az_end -= 180.0
+            if math.isclose(h_fov, 360.0, abs_tol=1e-3):
+                # The full-circle endpoint duplicates the first beam.
+                az_end -= h_res
         else:
             if rotation_rate <= 0 or firing_rate <= 0:
                 carb.log_error("LaserScan SRTX: scanRateBaseHz or patternFiringRateHz is 0")
@@ -298,7 +305,7 @@ class OgnROS2RtxLidarHelper:
             db: OmniGraph database for the node.
 
         Returns:
-            True if the node was configured or can retry later, otherwise False.
+            True if the node is disabled or initialized. False if setup failed or needs to be retried.
         """
         state = db.per_instance_state
         if not db.inputs.enabled:
@@ -315,12 +322,15 @@ class OgnROS2RtxLidarHelper:
         if not render_product_path:
             carb.log_warn(f"Render product '{render_product_path}' not valid")
             return False
-        if stage.GetPrimAtPath(render_product_path) is None:
-            # Invalid Render Product Path
+        if not stage.GetPrimAtPath(render_product_path).IsValid():
             carb.log_warn(f"Render product '{render_product_path}' not created yet, retrying on next call")
             return False
-        prim = ViewportManager.get_camera(render_product_path).GetPrim()
-        if not (prim.GetTypeName() == "OmniLidar" and prim.HasAPI("OmniSensorGenericLidarCoreAPI")):
+        try:
+            prim = ViewportManager.get_camera(render_product_path).GetPrim()
+        except ValueError as error:
+            carb.log_warn(f"Render product '{render_product_path}' not ready: {error}, retrying on next call")
+            return False
+        if not prim or prim.GetTypeName() != "OmniLidar" or not prim.HasAPI("OmniSensorGenericLidarCoreAPI"):
             carb.log_warn(
                 f"Render product '{render_product_path}' not attached to RTX Lidar (OmniLidar prim is required)."
             )
@@ -388,6 +398,7 @@ class OgnROS2RtxLidarHelper:
                     ]
                     writer = rep.writers.get("RtxLidar" + f"ROS2{time_type}PublishLaserScan")
                 elif sensor_type == "point_cloud":
+                    init_params["isDense"] = not prim.GetAttribute("omni:sensor:Core:skipDroppingInvalidPoints").Get()
                     for metadata_item in db.inputs.selectedMetadata:
                         init_params[f"output{metadata_item[0].upper()}{metadata_item[1:]}"] = True
                     writer = rep.writers.get(f"RtxLidarROS2{time_type}PublishPointCloud")
@@ -437,10 +448,12 @@ class OgnROS2RtxLidarHelper:
             graph_instance_id: Graph instance identifier.
         """
         try:
-            state = OgnROS2RtxLidarHelperInternalState.per_instance_internal_state(node)
-        except Exception:
+            state = OgnROS2RtxLidarHelperDatabase.get_internal_state(node, graph_instance_id)
+        except Exception as e:
+            carb.log_warn(f"ROS2RtxLidarHelper: could not get the internal state to release: {e}")
             state = None
 
         if state is not None:
-            cleanup_srtx_state(state)
+            # `custom_reset()` detaches the writers; `reset()` only drops the timeline-stop subscription.
+            state.custom_reset()
             state.reset()

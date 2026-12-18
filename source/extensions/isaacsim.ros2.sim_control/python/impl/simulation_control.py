@@ -18,6 +18,7 @@
 import asyncio
 import os
 import threading
+from concurrent.futures import CancelledError
 
 import carb
 import isaacsim.core.experimental.utils.prim as prim_utils
@@ -116,6 +117,8 @@ class ROS2ServiceManager:
         self.executor = None
         self.executor_thread = None
         self.loop = None
+        self._callback_lock = threading.Lock()
+        self._pending_callbacks = None
         # Single callback group for parallel execution of both services and actions
         self.callback_group = None
 
@@ -155,6 +158,7 @@ class ROS2ServiceManager:
             self.is_initialized = True
 
             self.loop = asyncio.get_event_loop()
+            self._pending_callbacks = {}
 
             nest_asyncio.apply(self.loop)
 
@@ -184,6 +188,15 @@ class ROS2ServiceManager:
             return
 
         import rclpy
+
+        # Kit cannot advance its loop while shutdown waits for ROS workers. Stop
+        # submissions and unblock workers before asking the executor to join them.
+        with self._callback_lock:
+            pending, self._pending_callbacks = self._pending_callbacks, None
+        for future, task in (pending or {}).items():
+            if task is not None:
+                task.cancel()
+            future.cancel()
 
         if self.executor:
             self.executor.shutdown()
@@ -237,10 +250,16 @@ class ROS2ServiceManager:
             carb.log_warn(f"Service '{service_name}' is already registered")
             return False
 
+        def on_stop(_request, response):
+            return self._shutdown_response(response)
+
         try:
             # Create service with callback group for parallel execution
             service = self.node.create_service(
-                service_type, service_name, self._wrap_async_callback(callback), callback_group=self.callback_group
+                service_type,
+                service_name,
+                self._wrap_async_callback(callback, on_stop),
+                callback_group=self.callback_group,
             )
             self.services[service_name] = service
             carb.log_info(f"Registered ROS2 service: {service_name} with parallel callback execution")
@@ -327,6 +346,11 @@ class ROS2ServiceManager:
             carb.log_warn(f"Action server '{action_name}' is already registered")
             return False
 
+        def on_stop(goal_handle):
+            if goal_handle.is_active:
+                goal_handle.abort()
+            return self._shutdown_response(action_type.Result())
+
         try:
             from rclpy.action import ActionServer
 
@@ -335,7 +359,7 @@ class ROS2ServiceManager:
                 node=self.node,
                 action_type=action_type,
                 action_name=action_name,
-                execute_callback=self._wrap_async_callback(execute_callback),
+                execute_callback=self._wrap_async_callback(execute_callback, on_stop),
                 goal_callback=goal_callback,
                 cancel_callback=cancel_callback,
                 callback_group=self.callback_group,
@@ -349,23 +373,50 @@ class ROS2ServiceManager:
             carb.log_error(f"Failed to register action server '{action_name}': {e}")
             return False
 
-    def _wrap_async_callback(self, async_callback: callable) -> callable:
-        """Wrap any async callback to work with ROS2 services and actions.
+    @staticmethod
+    def _shutdown_response(response: object) -> object:
+        from simulation_interfaces.msg import Result
 
-        Args:
-            async_callback: Async callback function
+        if isinstance(getattr(response, "result", None), Result):
+            response.result.result = Result.RESULT_OPERATION_FAILED
+            response.result.error_message = "Simulation control is shutting down"
+        return response
 
-        Returns:
-            callable: Wrapped callback that handles the event loop
-
-        """
+    def _wrap_async_callback(self, async_callback: callable, on_stop: callable) -> callable:
+        """Run a ROS 2 callback on the Kit loop and return a typed response on shutdown."""
+        pending = self._pending_callbacks
 
         def wrapper(*args: object, **kwargs: object) -> object:
-            if not self.loop:
-                self.loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(self.loop)
-            future = asyncio.run_coroutine_threadsafe(async_callback(*args, **kwargs), self.loop)
-            return future.result()
+            async def run_callback():
+                with self._callback_lock:
+                    if pending is not self._pending_callbacks:
+                        raise asyncio.CancelledError
+                    pending[future] = asyncio.current_task()
+                return await async_callback(*args, **kwargs)
+
+            with self._callback_lock:
+                future = None
+                if pending is self._pending_callbacks:
+                    future = asyncio.run_coroutine_threadsafe(run_callback(), self.loop)
+                    pending[future] = None
+            if future is None:
+                return on_stop(*args, **kwargs)
+            try:
+                return future.result()
+            except CancelledError:
+                with self._callback_lock:
+                    if pending is self._pending_callbacks:
+                        raise
+                    task = pending[future]
+                # The Kit thread is joining workers. Its task can already be done
+                # even if asyncio has not yet copied the result to the worker future.
+                if task is not None and task.done() and not task.cancelled():
+                    return task.result()
+                return on_stop(*args, **kwargs)
+            finally:
+                with self._callback_lock:
+                    if pending is self._pending_callbacks:
+                        pending.pop(future)
 
         return wrapper
 
@@ -467,6 +518,7 @@ class SimulationControl:
 
     def __init__(self) -> None:
         self.timeline = omni.timeline.get_timeline_interface()
+        self._step_players = set()
         self.service_manager = ROS2ServiceManager()
         self.is_initialized = False
 
@@ -824,11 +876,12 @@ class SimulationControl:
         try:
             from simulation_interfaces.msg import Result
 
+            resource = getattr(request, "entity_resource", request)
             result_code, error_msg, entity_name = await self._spawn_single_entity_core(
                 request.name,
                 request.allow_renaming,
-                request.uri,
-                getattr(request, "resource_string", ""),
+                resource.uri,
+                getattr(resource, "resource_string", ""),
                 getattr(request, "entity_namespace", ""),
                 request.initial_pose,
             )
@@ -1007,8 +1060,6 @@ class SimulationControl:
         processed independently using the SpawnEntity.msg format, which carries the
         resource as an entity_resource (Resource) field instead of flat uri/resource_string
         fields. Individual failures are reported per-entry in the results list.
-
-        Available in simulation_interfaces >= 1.4.0 (humble) and >= 1.5.0 (jazzy).
 
         Args:
             request: SpawnEntities request with list of SpawnEntity msg spawn requests.
@@ -1199,7 +1250,8 @@ class SimulationControl:
             empty_bounds.type = Bounds.TYPE_EMPTY
             for uri in usd_files:
                 spawnable = Spawnable()
-                spawnable.uri = uri
+                resource = getattr(spawnable, "entity_resource", spawnable)
+                resource.uri = uri
                 spawnable.description = os.path.splitext(os.path.basename(uri))[0]
                 spawnable.spawn_bounds = empty_bounds
                 response.spawnables.append(spawnable)
@@ -1326,6 +1378,7 @@ class SimulationControl:
             # Get application instance
             app = omni.kit.app.get_app()
             self.timeline.play()
+            self._step_players.add(asyncio.current_task())
             self.timeline.commit()
 
             # Step through the requested number of frames
@@ -1342,6 +1395,7 @@ class SimulationControl:
             # Pause the simulation when done
             self.timeline.pause()
             self.timeline.commit()
+            self._step_players.discard(asyncio.current_task())
             # Ensure the pause takes effect
             await app.next_update_async()
             await app.next_update_async()
@@ -1351,12 +1405,15 @@ class SimulationControl:
             try:
                 self.timeline.pause()
                 self.timeline.commit()
+                self._step_players.discard(asyncio.current_task())
                 await app.next_update_async()
             except Exception:
                 pass
 
             response.result.result = Result.RESULT_OPERATION_FAILED
             response.result.error_message = f"Error stepping simulation: {e}"
+        finally:
+            self._step_players.discard(asyncio.current_task())
 
         return response
 
@@ -1658,6 +1715,7 @@ class SimulationControl:
             # Get application instance
             app = omni.kit.app.get_app()
             self.timeline.play()
+            self._step_players.add(asyncio.current_task())
 
             # Initialize feedback
             feedback_msg.completed_steps = 0
@@ -1690,6 +1748,7 @@ class SimulationControl:
             # Pause the simulation when done
             self.timeline.pause()
             self.timeline.commit()
+            self._step_players.discard(asyncio.current_task())
 
             # Ensure the pause takes effect
             await app.next_update_async()
@@ -1701,11 +1760,17 @@ class SimulationControl:
             result_msg.result.error_message = f"Successfully stepped simulation by {steps} frames"
             goal_handle.succeed()
 
+        except asyncio.CancelledError:
+            if asyncio.current_task() in self._step_players:
+                self.timeline.pause()
+                self.timeline.commit()
+            raise
         except Exception as e:
             # Ensure simulation is paused if an error occurs
             try:
                 self.timeline.pause()
                 self.timeline.commit()
+                self._step_players.discard(asyncio.current_task())
                 await app.next_update_async()
                 await app.next_update_async()
             except Exception:
@@ -1714,6 +1779,8 @@ class SimulationControl:
             result_msg.result.result = Result.RESULT_OPERATION_FAILED
             result_msg.result.error_message = f"Error stepping simulation: {e}"
             goal_handle.abort()
+        finally:
+            self._step_players.discard(asyncio.current_task())
 
         return result_msg
 
@@ -1775,6 +1842,7 @@ class SimulationControl:
             # Initialize response
             response.result = Result()
             response.world = WorldResource()
+            request_uri = getattr(request, "world_resource", request).uri
 
             # Check if simulation is playing - load world is only allowed when simulation is not playing
             if self.timeline.is_playing():
@@ -1785,15 +1853,15 @@ class SimulationControl:
                 return response
 
             # Validate USD format
-            if not is_valid_usd_file(request.uri, []):
+            if not is_valid_usd_file(request_uri, []):
                 response.result.result = response.UNSUPPORTED_FORMAT
                 response.result.error_message = (
-                    f"Unsupported format. Only USD files (.usd, .usda, .usdc, .usdz) are supported. Got: {request.uri}"
+                    f"Unsupported format. Only USD files (.usd, .usda, .usdc, .usdz) are supported. Got: {request_uri}"
                 )
                 return response
 
             # Use the new utility function to resolve the asset path
-            path_to_load = await resolve_asset_path_async(request.uri)
+            path_to_load = await resolve_asset_path_async(request_uri)
 
             # Load the path that exists, or report error if neither exists
             if path_to_load:
@@ -1811,7 +1879,7 @@ class SimulationControl:
                     return response
             else:
                 response.result.result = response.RESOURCE_PARSE_ERROR
-                response.result.error_message = f"Could not find path '{request.uri}' or default asset root based path"
+                response.result.error_message = f"Could not find path '{request_uri}' or default asset root based path"
                 return response
 
             await omni.kit.app.get_app().next_update_async()
@@ -1826,7 +1894,7 @@ class SimulationControl:
             response.world.world_resource.uri = path_to_load
             response.world.name = os.path.splitext(os.path.basename(path_to_load))[0]
             response.result.result = Result.RESULT_OK
-            if path_to_load != request.uri:
+            if path_to_load != request_uri:
                 response.result.error_message = (
                     f"Successfully loaded world: {response.world.name} (using default asset root path)"
                 )
@@ -2157,6 +2225,10 @@ class SimulationControl:
         Cleanly shuts down the ROS2 service manager and all registered
         services and action servers.
         """
+        if self._step_players:
+            self._step_players.clear()
+            self.timeline.pause()
+            self.timeline.commit()
         if self.service_manager:
             self.service_manager.shutdown()
 

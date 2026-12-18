@@ -15,20 +15,66 @@
 
 """Tests for PhysxToMjcConversionRule."""
 
+import contextlib
+import math
 import os
 import shutil
 import tempfile
+from collections.abc import Iterator
 
+import carb
 import omni.kit.test
 from isaacsim.asset.importer.utils.impl.physx_asset_to_mjc import (
     convert_physx_asset_to_mjc,
     make_delta_stage,
     warn_unconverted_multi_dof_joints,
 )
-from isaacsim.asset.transformer.rules.isaac_sim.physx_to_mjc_conversion import PhysxToMjcConversionRule
+from isaacsim.asset.transformer.rules.isaac_sim.mjc_to_physx_conversion import (
+    MjcToPhysxConversionRule,
+)
+from isaacsim.asset.transformer.rules.isaac_sim.physx_to_mjc_conversion import (
+    PhysxToMjcConversionRule,
+)
 from pxr import PhysxSchema, Sdf, Usd, UsdGeom, UsdPhysics
 
 _CONV_LOGGER = "isaacsim.asset.importer.utils.impl.physx_asset_to_mjc"
+
+
+@contextlib.contextmanager
+def _carb_records(source: str) -> Iterator[list[tuple[int, str]]]:
+    """Collect the level and message of each Carbonite log record that ``source`` emits.
+
+    Args:
+        source: Log source to observe; Python ``carb.log_*`` calls use the calling module's name.
+
+    Yields:
+        The ``(level, message)`` records observed while the context is open.
+    """
+    records: list[tuple[int, str]] = []
+
+    def _capture(record_source: str, level: int, filename: str, line_number: int, message: str) -> None:
+        if record_source == source:
+            records.append((level, message))
+
+    kit_logging = carb.logging.acquire_logging()
+    handle = kit_logging.add_logger(_capture)
+    try:
+        yield records
+    finally:
+        kit_logging.remove_logger(handle)
+
+
+def _warned(records: list[tuple[int, str]], text: str) -> bool:
+    """Return whether a warning-level record contains ``text``.
+
+    Args:
+        records: Records collected by :func:`_carb_records`.
+        text: Substring to look for.
+
+    Returns:
+        True if a record at warning level contains ``text``.
+    """
+    return any(level == carb.logging.LEVEL_WARN and text in message for level, message in records)
 
 
 def _build_physx_stage() -> Usd.Stage:
@@ -156,11 +202,35 @@ class TestPhysxToMjcConversionRule(omni.kit.test.AsyncTestCase):
 
         gain_prm = list(actuator.GetAttribute("mjc:gainPrm").Get())
         bias_prm = list(actuator.GetAttribute("mjc:biasPrm").Get())
-        self.assertAlmostEqual(gain_prm[0], 100.0)
-        self.assertAlmostEqual(bias_prm[1], -100.0)
-        self.assertAlmostEqual(bias_prm[2], -10.0)
+        self.assertAlmostEqual(gain_prm[0], math.degrees(100.0), delta=1e-3)
+        self.assertAlmostEqual(bias_prm[1], math.degrees(-100.0), delta=1e-3)
+        self.assertAlmostEqual(bias_prm[2], math.degrees(-10.0), delta=1e-3)
         self.assertEqual(actuator.GetAttribute("mjc:gainType").Get(), "fixed")
         self.assertEqual(actuator.GetAttribute("mjc:biasType").Get(), "affine")
+        self._success = True
+
+    async def test_composed_conversion_rules_preserve_drive_gains(self) -> None:
+        """Composing reverse and forward rules preserves angular and linear drive gains."""
+        stage = _build_physx_stage()
+        drives = (
+            (UsdPhysics.DriveAPI(stage.GetPrimAtPath("/robot/revolute_j"), "angular"), 100.0, 10.0),
+            (UsdPhysics.DriveAPI(stage.GetPrimAtPath("/robot/prismatic_j"), "linear"), 200.0, 5.0),
+        )
+        self._create_rule(stage).process_rule()
+        for drive, *_ in drives:
+            drive.GetStiffnessAttr().Clear()
+            drive.GetDampingAttr().Clear()
+
+        MjcToPhysxConversionRule(
+            source_stage=stage,
+            package_root=self._tmpdir,
+            destination_path="",
+            args={"params": {}},
+        ).process_rule()
+
+        for drive, stiffness, damping in drives:
+            self.assertAlmostEqual(drive.GetStiffnessAttr().Get(), stiffness, delta=1e-5)
+            self.assertAlmostEqual(drive.GetDampingAttr().Get(), damping, delta=1e-5)
         self._success = True
 
     async def test_missing_source_gains_report_new_actuators(self) -> None:
@@ -191,14 +261,18 @@ class TestPhysxToMjcConversionRule(omni.kit.test.AsyncTestCase):
         self.assertNotIn("Control readiness warning:", log)
         self._success = True
 
-    async def test_physx_joint_attrs_to_mjc(self) -> None:
-        """PhysX friction/armature and drive target become mjc:* attributes."""
+    async def test_joint_tuning_to_newton(self) -> None:
+        """Author converted joint tuning on the Newton joint API."""
         stage = _build_physx_stage()
         self._create_rule(stage).process_rule()
 
         joint = stage.GetPrimAtPath("/robot/revolute_j")
-        self.assertAlmostEqual(joint.GetAttribute("mjc:frictionloss").Get(), 0.1)
-        self.assertAlmostEqual(joint.GetAttribute("mjc:armature").Get(), 0.05)
+        self.assertTrue(joint.HasAPI("NewtonJointAPI"))
+        self.assertAlmostEqual(joint.GetAttribute("newton:friction").Get(), 0.1)
+        self.assertAlmostEqual(joint.GetAttribute("newton:armature").Get(), 0.05)
+        self.assertFalse(joint.GetAttribute("mjc:frictionloss").HasAuthoredValue())
+        self.assertFalse(joint.GetAttribute("mjc:armature").HasAuthoredValue())
+        self.assertFalse(joint.HasAPI(PhysxSchema.PhysxJointAPI))
         # mjc:ref is the joint zero point, not a drive target, so the drive targetPosition is not copied to it.
         self.assertFalse(joint.GetAttribute("mjc:ref").HasAuthoredValue())
         self._success = True
@@ -277,12 +351,11 @@ class TestPhysxToMjcConversionRule(omni.kit.test.AsyncTestCase):
         stage = _build_multi_dof_stage()
         rule = self._create_rule(stage)
 
-        with self.assertLogs(_CONV_LOGGER, level="WARNING") as cm:
+        with _carb_records(_CONV_LOGGER) as logs:
             rule.process_rule()
 
-        joined = "\n".join(cm.output)
-        self.assertIn("d6_j", joined)
-        self.assertIn("spherical_j", joined)
+        self.assertTrue(_warned(logs, "d6_j"), logs)
+        self.assertTrue(_warned(logs, "spherical_j"), logs)
 
         # D6 stays active and is not expanded into per-axis joints.
         self.assertTrue(stage.GetPrimAtPath("/robot/d6_j").IsActive())

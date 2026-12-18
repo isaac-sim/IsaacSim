@@ -68,6 +68,8 @@ class Term:
         history_length: Number of frames retained for an observation term.
         task_refs: Explicit task-context namespace names read by task observation terms.
         binary_positions: Closed/open targets for a ``binary_joint_position`` action.
+        rescale_to_limits: Map clipped normalized position actions into the soft joint range.
+        alpha: Weight of the new position target in the exponential moving average, or None.
 
     Raises:
         ValueError: If ``history_length`` is less than one.
@@ -82,6 +84,8 @@ class Term:
     history_length: int = 1
     task_refs: tuple[str, ...] = ()
     binary_positions: tuple[float, float] | None = None
+    rescale_to_limits: bool = False
+    alpha: float | Sequence[float] | None = None
 
     def __post_init__(self) -> None:
         """Validate the history length."""
@@ -110,6 +114,7 @@ class PolicyBinding:
 _ACTION_CONTROL_MODES: dict[str, str] = {
     "binary_joint_position": "position",
     "joint_position": "position",
+    "joint_position_to_limits": "position",
     "joint_velocity": "velocity",
     "joint_effort": "effort",
 }
@@ -320,20 +325,40 @@ def _read_observation(
     """
     match term.semantic:
         case "base_lin_vel":
-            rotation = quaternion_wxyz_to_rotation_matrix(estimated_state.root.orientation.numpy())
-            value = rotation.T @ estimated_state.root.linear_velocity.numpy()
+            rotation = quaternion_wxyz_to_rotation_matrix(
+                estimated_state.sites.orientations.numpy()[estimated_state.sites.orientation_names.index("base")]
+            )
+            value = (
+                rotation.T
+                @ estimated_state.sites.linear_velocities.numpy()[
+                    estimated_state.sites.linear_velocity_names.index("base")
+                ]
+            )
 
         case "base_ang_vel":
-            rotation = quaternion_wxyz_to_rotation_matrix(estimated_state.root.orientation.numpy())
-            value = rotation.T @ estimated_state.root.angular_velocity.numpy()
+            rotation = quaternion_wxyz_to_rotation_matrix(
+                estimated_state.sites.orientations.numpy()[estimated_state.sites.orientation_names.index("base")]
+            )
+            value = (
+                rotation.T
+                @ estimated_state.sites.angular_velocities.numpy()[
+                    estimated_state.sites.angular_velocity_names.index("base")
+                ]
+            )
 
         case "projected_gravity":
-            rotation = quaternion_wxyz_to_rotation_matrix(estimated_state.root.orientation.numpy())
+            rotation = quaternion_wxyz_to_rotation_matrix(
+                estimated_state.sites.orientations.numpy()[estimated_state.sites.orientation_names.index("base")]
+            )
             value = rotation.T @ _GRAVITY_DIRECTION_W
 
         case "generated_commands":
-            linear = setpoint_state.root.linear_velocity.numpy()
-            angular = setpoint_state.root.angular_velocity.numpy()
+            linear = setpoint_state.sites.linear_velocities.numpy()[
+                setpoint_state.sites.linear_velocity_names.index("base")
+            ]
+            angular = setpoint_state.sites.angular_velocities.numpy()[
+                setpoint_state.sites.angular_velocity_names.index("base")
+            ]
             value = np.array([linear[0], linear[1], angular[2]], dtype=np.float32)
 
         case "joint_pos":
@@ -409,19 +434,28 @@ class BoundPolicy:
 
     Args:
         binding: Policy interface to resolve or deploy.
-        robot_joint_space: Deployed articulation's DOF names, in order.
+        robot_spec: Shared robot interface, with articulation DOFs in order and a "base" site for root observations.
+        joint_limits: Soft lower/upper position limits by joint name for position-to-limits actions.
     """
 
-    def __init__(self, binding: PolicyBinding, robot_joint_space: Sequence[str]) -> None:
+    def __init__(
+        self,
+        binding: PolicyBinding,
+        robot_spec: mg.RobotSpec,
+        joint_limits: Mapping[str, Sequence[float]] | None = None,
+    ) -> None:
         self.binding = binding
-        self.robot_joint_space = tuple(str(name) for name in robot_joint_space)
+        self._joint_limits = joint_limits or {}
+        self.robot_spec: mg.RobotSpec = robot_spec
+        self.robot_joint_space = tuple(robot_spec.joint_space)
         self.observation_sample_width = sum(term.width for term in binding.observation_terms)
         self.observation_width = sum(term.width * term.history_length for term in binding.observation_terms)
         self.action_width = sum(term.width for term in binding.action_terms)
 
         semantics = {term.semantic for term in binding.observation_terms}
         self.estimated_state_read_spec = RobotStateReadSpec(
-            joint_positions=bool({"joint_pos", "joint_pos_rel"} & semantics),
+            joint_positions=bool({"joint_pos", "joint_pos_rel"} & semantics)
+            or any(term.alpha is not None for term in binding.action_terms),
             joint_velocities=bool({"joint_vel", "joint_vel_rel"} & semantics),
             root_orientation=bool({"base_lin_vel", "base_ang_vel", "projected_gravity"} & semantics),
             root_linear_velocity="base_lin_vel" in semantics,
@@ -453,6 +487,24 @@ class BoundPolicy:
                     raise ValueError(f"{owner}: binary position actions require width 1 and closed/open positions.")
             else:
                 joint_indices.reshape(term.width)
+            if term.semantic == "joint_position_to_limits":
+                if any(name not in self._joint_limits for name in term.joint_names):
+                    raise ValueError(f"{owner}: soft joint limits are required for every action joint.")
+                limits = np.asarray([self._joint_limits[name] for name in term.joint_names], dtype=np.float32)
+                if (
+                    limits.shape != (term.width, 2)
+                    or not np.isfinite(limits).all()
+                    or np.any(limits[:, 0] > limits[:, 1])
+                ):
+                    raise ValueError(f"{owner}: finite ordered joint limits are required.")
+            if term.alpha is not None:
+                alpha = np.broadcast_to(np.asarray(term.alpha), (term.width,))
+                if (
+                    term.semantic != "joint_position_to_limits"
+                    or not np.isfinite(alpha).all()
+                    or np.any((alpha < 0) | (alpha > 1))
+                ):
+                    raise ValueError(f"{owner}: EMA requires position-to-limits actions and alpha in [0, 1].")
             for joint_name in term.joint_names:
                 self.joint_control_modes[joint_name] = control_mode
 
@@ -491,11 +543,12 @@ class BoundPolicy:
             observations.append(observation)
         return np.concatenate(observations)
 
-    def action(self, raw_action: np.ndarray) -> mg.RobotState:
+    def action(self, raw_action: np.ndarray, *, previous_targets: dict[int, np.ndarray] | None = None) -> mg.RobotState:
         """Decode the flat model output into a partial named desired robot state.
 
         Args:
             raw_action: Flat raw model output for this tick.
+            previous_targets: Per-controller filtered targets, seeded from joint positions on reset and updated in place.
 
         Returns:
             The resulting mg.RobotState.
@@ -511,7 +564,7 @@ class BoundPolicy:
         effort_values = []
 
         start = 0
-        for term in self.binding.action_terms:
+        for index, term in enumerate(self.binding.action_terms):
             stop = start + term.width
             values = _decode_action_term(term, raw_action[start:stop])
             start = stop
@@ -521,6 +574,22 @@ class BoundPolicy:
                     target = term.binary_positions[0] if values[0] < 0.0 else term.binary_positions[1]
                     position_names.extend(term.joint_names)
                     position_values.append(np.full(len(term.joint_names), target, dtype=np.float32))
+                case "joint_position_to_limits":
+                    limits = np.asarray([self._joint_limits[name] for name in term.joint_names], dtype=np.float32)
+                    if term.rescale_to_limits:
+                        values = limits[:, 0] + (np.clip(values, -1.0, 1.0) + 1.0) * 0.5 * (limits[:, 1] - limits[:, 0])
+                    if term.alpha is not None:
+                        if previous_targets is None or index not in previous_targets:
+                            raise ValueError(
+                                "EMA action state must be reset from current joint positions before inference."
+                            )
+                        alpha = np.asarray(term.alpha, dtype=np.float32)
+                        values = np.clip(
+                            alpha * values + (1.0 - alpha) * previous_targets[index], limits[:, 0], limits[:, 1]
+                        )
+                        previous_targets[index] = values.copy()
+                    position_names.extend(term.joint_names)
+                    position_values.append(values)
                 case "joint_position":
                     position_names.extend(term.joint_names)
                     position_values.append(values)
@@ -549,17 +618,20 @@ class BoundPolicy:
             velocities=velocities,
             efforts=efforts,
         )
-        return mg.RobotState(joints=joints)
+        return mg.RobotState(robot_spec=self.robot_spec, joints=joints)
 
 
-def bind_policy(binding: PolicyBinding, *, robot_joint_space: Sequence[str]) -> BoundPolicy:
+def bind_policy(
+    binding: PolicyBinding, *, robot_spec: mg.RobotSpec, joint_limits: Mapping[str, Sequence[float]] | None = None
+) -> BoundPolicy:
     """Resolve a policy binding's trained joint names against a deployed robot.
 
     Args:
         binding: Policy interface to resolve or deploy.
-        robot_joint_space: Deployed articulation's DOF names, in order.
+        robot_spec: Shared robot interface, with articulation DOFs in order and a "base" site for root observations.
+        joint_limits: Soft lower/upper position limits by joint name for position-to-limits actions.
 
     Returns:
         The resulting :class:`BoundPolicy`.
     """
-    return BoundPolicy(binding, robot_joint_space)
+    return BoundPolicy(binding, robot_spec, joint_limits)

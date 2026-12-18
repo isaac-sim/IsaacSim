@@ -27,9 +27,9 @@ import numpy as np
 import omni.kit.test
 import omni.timeline
 from isaacsim.core.experimental.objects import Cube
-from isaacsim.core.experimental.prims import GeomPrim, RigidPrim, XformPrim
+from isaacsim.core.experimental.prims import Articulation, GeomPrim, RigidPrim, XformPrim
 from isaacsim.replicator.teleop import LocomotionController, LocomotionDriveMode
-from pxr import Gf, PhysxSchema, UsdPhysics
+from pxr import Gf, PhysxSchema, UsdGeom, UsdPhysics
 
 _CUBE_PATH = "/World/VelocityBase"
 
@@ -122,7 +122,7 @@ class TestLocomotionVelocity(omni.kit.test.AsyncTestCase):
         controller = self._controller
         controller.set_prim_path(teleport_path)
         controller.set_drive_mode(LocomotionDriveMode.TELEPORT)
-        controller.set_linear_step(0.1)
+        controller.set_linear_speed(6.0)
         ok, message = controller.enable()
         self.assertTrue(ok, message)
 
@@ -211,3 +211,55 @@ class TestLocomotionVelocity(omni.kit.test.AsyncTestCase):
         ok, message = self._controller.validate()
         self.assertTrue(ok, message)
         self.assertEqual(self._controller.effective_drive_mode, LocomotionDriveMode.VELOCITY)
+
+    async def test_idle_planar_control_preserves_gravity_and_tilt_motion(self) -> None:
+        """Idle XY/yaw control must not act as an implicit vertical or attitude hold."""
+        stage = stage_utils.get_current_stage()
+        UsdPhysics.Scene(stage.GetPrimAtPath("/World/PhysicsScene")).GetGravityMagnitudeAttr().Set(9.81)
+        self._controller.set_prim_path(_CUBE_PATH)
+        self._controller.set_drive_mode(LocomotionDriveMode.VELOCITY)
+        self.assertTrue(self._controller.enable()[0])
+        app_utils.play()
+        await app_utils.update_app_async(steps=5)
+        body = self._controller._ensure_rigid_prim()
+        body.set_velocities(linear_velocities=[[0.3, 0.2, -0.7]], angular_velocities=[[0.4, 0.2, 0.3]])
+        self._controller._apply_velocity(0, 0, 0, 0, False)
+        linear, angular = (value.numpy()[0] for value in body.get_velocities())
+        np.testing.assert_allclose(linear, [0, 0, -0.7], atol=1e-6)
+        np.testing.assert_allclose(angular, [0.4, 0.2, 0], atol=1e-6)
+        self._controller.stop_motion()
+        self.assertAlmostEqual(float(body.get_velocities()[0].numpy()[0, 2]), -0.7, delta=1e-6)
+        start_z = float(body.get_world_poses()[0].numpy()[0, 2])
+        for _ in range(20):
+            self._controller.update(None, None)
+            await app_utils.update_app_async()
+        self.assertLess(float(body.get_world_poses()[0].numpy()[0, 2]), start_z - 0.1)
+        self.assertLess(float(body.get_velocities()[0].numpy()[0, 2]), -1.0)
+
+    async def test_velocity_locomotion_drives_an_articulation_root(self) -> None:
+        """Root velocities move a free articulation and its physically joined payload."""
+        stage = stage_utils.get_current_stage()
+        UsdPhysics.ArticulationRootAPI.Apply(stage.GetPrimAtPath(_CUBE_PATH))
+        payload = UsdGeom.Cube.Define(stage, _CUBE_PATH + "/payload")
+        payload.CreateSizeAttr(0.1)
+        payload.AddTranslateOp().Set(Gf.Vec3d(0.3, 0, 0))
+        UsdPhysics.RigidBodyAPI.Apply(payload.GetPrim())
+        UsdPhysics.MassAPI.Apply(payload.GetPrim()).CreateMassAttr(0.2)
+        joint = UsdPhysics.FixedJoint.Define(stage, _CUBE_PATH + "/payload_joint")
+        joint.CreateBody0Rel().SetTargets([_CUBE_PATH])
+        joint.CreateBody1Rel().SetTargets([payload.GetPath()])
+        joint.CreateLocalPos0Attr(Gf.Vec3f(0.3, 0, 0))
+        self._controller.set_prim_path(_CUBE_PATH)
+        self._controller.set_drive_mode(LocomotionDriveMode.VELOCITY)
+        ok, message = self._controller.enable()
+        self.assertTrue(ok, message)
+        self.assertEqual(self._controller.drive_mode_report["target_kind"], "floating_articulation")
+        app_utils.play()
+        await app_utils.update_app_async(steps=5)
+        handle = self._controller._ensure_rigid_prim()
+        self.assertIsInstance(handle, Articulation)
+        before = float(handle.get_world_poses()[0].numpy()[0, 0])
+        for _ in range(30):
+            self._controller._apply_velocity(1.0, 0, 0, 0, False)
+            await app_utils.update_app_async()
+        self.assertGreater(float(handle.get_world_poses()[0].numpy()[0, 0]), before + 0.05)

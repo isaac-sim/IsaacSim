@@ -17,7 +17,6 @@
 
 from __future__ import annotations
 
-import isaacsim.robot_motion.experimental.motion_generation as mg
 import numpy as np
 import warp as wp
 from isaacsim.robot_motion.cumotion import RmpFlowController, load_cumotion_supported_robot
@@ -57,13 +56,11 @@ class FrankaMotionAdapter:
             raise RuntimeError(
                 f"cuMotion configuration for {config.name!r} does not support tool frame {tool_frame!r}."
             )
-        self._site_space = site_space
         self._tool_frame = tool_frame
         self._controller = RmpFlowController(
             cumotion_robot=cumotion_robot,
             cumotion_world_interface=self._scenario.world_interface,
-            robot_joint_space=self._scenario.joint_space,
-            robot_site_space=site_space,
+            robot_spec=self._scenario.robot_spec,
             tool_frame=tool_frame,
         )
         self._motion_time = 0.0
@@ -104,17 +101,21 @@ class FrankaMotionAdapter:
         if not np.isfinite((*target_position[0], *target_orientation[0], delta_time)).all() or delta_time < 0.0:
             raise ValueError("Franka motion targets and delta time must be finite, with non-negative delta time.")
 
-        estimated = self._scenario.read_robot_state()
-        setpoint = self._make_setpoint(target_position[0], target_orientation[0])
+        setpoint = self._scenario.robot_spec.spatial_state(
+            names=[self._tool_frame],
+            positions=wp.array([target_position[0]], dtype=wp.float32, device="cpu"),
+            orientations=wp.array([target_orientation[0]], dtype=wp.float32, device="cpu"),
+            as_robot_state=True,
+        )
         self._scenario.sync_world()
         if reset or self._motion_reset_needed:
             self._motion_time = 0.0
-            if not self._controller.reset(estimated, setpoint, self._motion_time):
+            if not self._controller.reset(estimated_state=self._scenario.read_robot_state(), t=self._motion_time):
                 self._motion_reset_needed = True
                 raise RuntimeError("RmpFlowController reset failed.")
             self._motion_reset_needed = False
 
-        desired = self._controller.forward(estimated, setpoint, self._motion_time)
+        desired = self._controller.forward(setpoint_state=setpoint, t=self._motion_time)
         self._scenario.apply_robot_state(desired)
         self._motion_time += delta_time
 
@@ -160,15 +161,6 @@ class FrankaMotionAdapter:
     def cleanup(self) -> None:
         """Release references owned by this controller."""
         self._scenario.cleanup()
-
-    def _make_setpoint(self, position: np.ndarray, orientation: np.ndarray) -> mg.RobotState:
-        return mg.RobotState(
-            sites=mg.SpatialState.from_name(
-                spatial_space=self._site_space,
-                positions=([self._tool_frame], wp.array([position], dtype=wp.float32, device="cpu")),
-                orientations=([self._tool_frame], wp.array([orientation], dtype=wp.float32, device="cpu")),
-            )
-        )
 
 
 _ADAPTERS: dict[str, FrankaMotionAdapter] = {}

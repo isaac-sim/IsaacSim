@@ -94,6 +94,6 @@ class Extension(omni.ext.IExt):
     def _unregister_nodes(self) -> None:
         unregister_writer_spec(SENSOR_RUNTIME_WRITER)
         for writer in WriterRegistry.get_writers(category=CATEGORY):
-            WriterRegistry.unregister_writer(writer)
+            WriterRegistry.unregister(writer)
         for annotator in self._registered_annotators:
             AnnotatorRegistry.unregister_annotator(annotator)

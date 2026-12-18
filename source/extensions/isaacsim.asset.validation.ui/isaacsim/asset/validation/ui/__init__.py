@@ -13,6 +13,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from isaacsim.asset.validation.ui.integration import start_saved_asset_validation
+from isaacsim.asset.validation.ui.profile_selector import ProfileCatalog, ProfileSelection, ProfileSelector
+from isaacsim.asset.validation.ui.saved_validation import SavedValidationOutcome, default_report_uri
+
 from .extension import SimReadyValidationUIExtension
 
-__all__ = ["SimReadyValidationUIExtension"]
+__all__ = [
+    "SimReadyValidationUIExtension",
+    "start_saved_asset_validation",
+    "ProfileCatalog",
+    "ProfileSelection",
+    "ProfileSelector",
+    "SavedValidationOutcome",
+    "default_report_uri",
+]

@@ -172,6 +172,24 @@ def _recording_field_row(built: list):
     return wrapper
 
 
+class TestUntouchedAxisDetailField(_AdvFieldCase):
+    async def test_first_edit_creates_only_the_selected_axis_schema(self) -> None:
+        joint = UsdPhysics.Joint.Define(self._stage, "/Robot/joint").GetPrim()
+        UsdPhysics.DriveAPI.Apply(joint, "rotY")
+        entry = SimpleNamespace(joint=joint, drive_axis="rotY")
+        builder = self._builder(PHYSX)
+        before = self._stage.GetRootLayer().ExportToString()
+        with mock.patch.object(BackendContext, "active_backend_label", return_value=PHYSX):
+            built = self._build_fields(builder, joint, "armature", entry=entry)
+            self.assertEqual(self._stage.GetRootLayer().ExportToString(), before)
+            self.assertIsNotNone(built[0].model)
+            self.assertTrue(built[0].widget.enabled)
+            built[0].model.set_value(0.5)
+        self.assertEqual(joint.GetAttribute("physxJointAxis:rotY:armature").Get(), 0.5)
+        self.assertFalse(joint.HasAPI(gain_tuner.PHYSX_JOINT_AXIS_API, "rotX"))
+        self.assertFalse(joint.HasAPI(gain_tuner.NEWTON_JOINT_API))
+
+
 class TestTheDefaultMarkerFollowsTheEdit(_AdvFieldCase):
     """The critical one: a field that keeps claiming a value is the engine's."""
 
@@ -343,7 +361,7 @@ class TestTheExplanationFollowsTheEdit(_AdvFieldCase):
 
             built[0].model.set_value(16.0)
 
-        self.assertAlmostEqual(joint.GetAttribute(spec.physx_attr).Get(), 16.0, places=3)
+        self.assertAlmostEqual(joint.GetAttribute(spec.newton_attr).Get(), 16.0, places=3)
         after = self._visible_lines(builder)
         self.assertEqual(
             [line for line in after if UNLIMITED_TEXT in line],
@@ -351,7 +369,7 @@ class TestTheExplanationFollowsTheEdit(_AdvFieldCase):
             f"the panel still denies the limit it just authored: {after!r}",
         )
 
-    async def test_a_divergence_the_edit_creates_gets_a_line_of_its_own(self) -> None:
+    async def test_ignored_legacy_data_gets_a_line_after_shared_edit(self) -> None:
         """The half that rewriting text in place cannot do: a line appearing.
 
         Both backends authored to the same number have nothing to point out, so the
@@ -363,9 +381,9 @@ class TestTheExplanationFollowsTheEdit(_AdvFieldCase):
         spec = gain_tuner.joint_param_spec("armature")
         joint.GetAttribute(spec.newton_attr).Set(0.5)
         joint.GetAttribute(spec.physx_attr).Set(0.5)
-        builder = self._builder(NEWTON, XPBD)
+        builder = self._builder(PHYSX)
 
-        with mock.patch.object(BackendContext, "active_backend_label", return_value=NEWTON):
+        with mock.patch.object(BackendContext, "active_backend_label", return_value=PHYSX):
             self._build_fields(builder, joint, "armature")
             self.assertEqual(self._visible_lines(builder), [], "precondition: the backends agree, so nothing is said")
 
@@ -415,7 +433,7 @@ class TestTheExplanationFollowsTheEdit(_AdvFieldCase):
             msg="the dragged field moved under the cursor",
         )
 
-    async def test_an_explanation_that_only_changes_wording_is_rewritten(self) -> None:
+    async def test_fallback_explanation_clears_after_shared_edit(self) -> None:
         """The ordinary case: the same row, a different sentence.
 
         Newton authors nothing, so it falls back to PhysX's half and says which one
@@ -443,10 +461,8 @@ class TestTheExplanationFollowsTheEdit(_AdvFieldCase):
             [],
             f"the panel still says Newton falls back, over its own authored value: {after!r}",
         )
-        self.assertTrue(
-            any(f"{spec.newton_attr} (0.7)" in line for line in after),
-            f"the panel does not name the value the edit authored: {after!r}",
-        )
+        self.assertEqual(after, [], "the field now shows the primary shared value without an obsolete fallback note")
+        self.assertAlmostEqual(joint.GetAttribute(spec.newton_attr).Get(), 0.7, places=5)
 
     async def test_a_quiet_field_is_not_given_something_to_say(self) -> None:
         """The control: the refresh must not invent an explanation.

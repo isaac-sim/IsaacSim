@@ -65,6 +65,13 @@ from isaacsim.core.utils.extensions import enable_extension
 
 enable_extension("isaacsim.benchmark.services")
 from isaacsim.benchmark.services import DEFAULT_RECORDERS, BaseIsaacBenchmark
+from isaacsim.benchmark.services.validation_capture import (
+    CaptureSession,
+    capture_images,
+    check_products,
+    describe_product,
+)
+from isaacsim.benchmark.services.validation_report import ValidationReport, finish_validation
 
 # Create the benchmark
 # Define recorders to use, use default set, other combinations, or custom data recorders
@@ -107,16 +114,44 @@ for i, cam in enumerate(cameras):
 omni.kit.app.get_app().update()
 cameras = rep.create.group(cameras)
 
+# Evaluate the Replicator graph once during loading, as before the fixed-step start.
 rep.orchestrator.preview()
 
-benchmark.store_measurements()
-# perform benchmark
-timeline.play()
-benchmark.set_phase("benchmark", warmup_frames=15)
-for _ in range(n_frames):
-    omni.kit.app.get_app().update()
-benchmark.store_measurements()
-benchmark.stop()
+stage = omni.usd.get_context().get_stage()
+products = [describe_product(stage, product.path) for product in render_products]
 
-timeline.stop()
-simulation_app.close()
+
+def collect_validation(report: ValidationReport) -> None:
+    """Capture the golden RGB and instance coverage of camera 0, and check every camera's frame.
+
+    Args:
+        report: Validation report.
+    """
+    check_products(report, stage, products)
+    with CaptureSession(report) as session:
+        # The camera count scales (up to 8 GPUs), so only camera 0, whose pose does not depend on the count,
+        # has reference images; the other cameras are checked for a delivered, non-empty frame.
+        capture_images(report, session, products, rgb=True, segmentation=True, reference_products=[0])
+
+
+exit_code = 1
+try:
+    # Readiness runs paused; finish_loading plays the profile's fixed warmup, then starts measurement.
+    benchmark.finish_loading([product.path for product in render_products])
+    for _ in range(n_frames):
+        omni.kit.app.get_app().update()
+    finish_validation(
+        benchmark,
+        {
+            "scene": scene_path,
+            "num_cameras": n_camera,
+            "num_frames": n_frames,
+            "tick_rate": tick_rate,
+            "products": products,
+        },
+        collect_validation,
+    )
+    exit_code = 0
+finally:
+    timeline.stop()
+    simulation_app.close(exit_code=exit_code)

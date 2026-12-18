@@ -21,8 +21,8 @@ scale; the pole joint is passive and never commanded, and there is no command ch
 descriptor serves both engines, since the trained interface does not depend on the training
 engine.
 
-The spec declares no robot USD -- the runner spawns from the env config's ``spawn.usd_path`` --
-and ``zero_targets_on_initialize`` clears targets and efforts across the articulation before the
+The bundled spec loads the trained robot USD from the configured asset root.
+``zero_targets_on_initialize`` clears targets and efforts across the articulation before the
 first control tick, which effort-mode start semantics require.
 """
 
@@ -68,7 +68,7 @@ def _get_default_cartpole_spec() -> PolicySpec:
                 descriptor_path,
             ),
         },
-        usd_path=None,
+        usd_path=f"{assets_root_path}/Isaac/IsaacLab/Robots/Classic/Cartpole/cartpole.usd",
         default_spawn_orientation=(1.0, 0.0, 0.0, 0.0),
         zero_targets_on_initialize=True,
     )
@@ -87,7 +87,8 @@ def get_cartpole_spec(
     """Return the bundled Cartpole spec; omitted :class:`PolicySpec` fields keep their defaults.
 
     Args:
-        engines: Per-engine artifacts keyed by engine name.
+        engines: Per-engine artifacts keyed by engine name. When supplied without ``usd_path``,
+            each artifact's environment config supplies the robot USD.
         usd_path: Robot USD path, or an engine-keyed mapping of them.
         name: Diagnostic label used in runner error messages.
         default_spawn_position: World-frame spawn position used when the caller passes none.
@@ -99,5 +100,7 @@ def get_cartpole_spec(
         The resulting :class:`PolicySpec`.
     """
     overrides = {field: value for field, value in locals().items() if value is not ...}
+    if engines is not ... and usd_path is ...:
+        overrides["usd_path"] = None
     spec = _get_default_cartpole_spec()
     return replace(spec, **overrides) if overrides else spec

@@ -25,7 +25,7 @@ published until Play is pressed** — the graphs remain dormant in the stopped
 state.
 
 Reference scenario in the repo:
-    source/standalone_examples/api/isaacsim.ros2.bridge/carter_multiple_robot_navigation.py
+    source/standalone_examples/api/isaacsim.ros2.bridge/dd100_navigation.py
 
 Use the current `isaacsim.ros2.bridge.*` node names; the legacy
 `omni.isaac.ros2_bridge.*` namespace will not load on Kit 110.

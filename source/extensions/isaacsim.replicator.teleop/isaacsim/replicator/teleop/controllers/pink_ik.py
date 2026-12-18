@@ -24,7 +24,7 @@ Drop-in compatible with the other IK solvers -- matches the same
 three-method interface::
 
     set_target(position, orientation)
-    compute() -> np.ndarray | None
+    compute(*, dt=None) -> np.ndarray | None
     reset()
 
 If the USD-to-URDF conversion fails (kinematic loops, inconsistent
@@ -39,19 +39,22 @@ from __future__ import annotations
 
 import importlib
 import os
-import time
 import warnings
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from functools import lru_cache
 from typing import Any
 
+import carb
 import numpy as np
 from isaacsim.core.experimental.prims import Articulation, RigidPrim
 
 from .._xform_utils import WorldPosePrimCache, read_world_pose_arrays
-from ._utils import ema_blend
+from ._utils import (
+    ema_blend,
+)
 from .pink_urdf_export import _export_urdf
+from .timing import IKTiming, resolve_control_dt
 
 _PINK_QP_SOLVER_IMPORTS = {
     "daqp": "daqp",
@@ -70,7 +73,7 @@ def _resolve_name_from_candidates(name: str, candidates: list[str], kind: str) -
     Returns:
         The requested value.
     """
-    if name in candidates:
+    if candidates.count(name) == 1:
         return name
 
     suffix = f"_{name}"
@@ -78,14 +81,8 @@ def _resolve_name_from_candidates(name: str, candidates: list[str], kind: str) -
     if len(suffix_candidates) == 1:
         return suffix_candidates[0]
 
-    contains_candidates = [candidate for candidate in candidates if name in candidate]
-    if len(contains_candidates) == 1:
-        return contains_candidates[0]
-
     raise RuntimeError(
-        f"Cannot resolve {kind} '{name}'. "
-        f"Suffix candidates: {suffix_candidates}; "
-        f"Contains candidates: {contains_candidates}; "
+        f"Cannot uniquely resolve {kind} '{name}'. Suffix candidates: {suffix_candidates}; "
         f"Available candidates: {candidates}"
     )
 
@@ -257,10 +254,11 @@ class PinkIKController:
     Implements the same interface as ``PositionBasedIKController``::
 
         set_target(position, orientation)
-        compute() -> np.ndarray | None
+        compute(*, dt=None) -> np.ndarray | None
         reset()
 
     Args:
+        timing: Smoothing time, joint-target speed limit, and PINK response in physical units.
         robot: Value for robot.
         ee_link: Value for ee link.
         ee_link_index: Value for ee link index.
@@ -274,9 +272,6 @@ class PinkIKController:
         orientation_cost: Value for orientation cost.
         posture_cost: Value for posture cost.
         lm_damping: Value for lm damping.
-        gain: Value for gain.
-        max_joint_step_rad: Value for max joint step rad.
-        vr_target_filter: Value for vr target filter.
         solver: Value for solver.
 
     Raises:
@@ -357,13 +352,12 @@ class PinkIKController:
         orientation_cost: float = 1.0,
         posture_cost: float = 1e-3,
         lm_damping: float = 1.0,
-        gain: float = 0.5,
-        max_joint_step_rad: float = 0.0,
-        vr_target_filter: float = 0.0,
         solver: str = "daqp",
         *,
         arm_dof_indices: Sequence[int] | None = None,
+        timing: IKTiming | None = None,
     ) -> None:
+        self.timing = timing.copy() if timing is not None else IKTiming()
         if arm_dof_indices is None:
             arm_dof_indices = range(num_arm_dofs)
         if len(arm_dof_indices) != num_arm_dofs:
@@ -386,17 +380,13 @@ class PinkIKController:
         self._ee_link_index = ee_link_index
         self._arm_dof_indices = np.asarray(arm_dof_indices, dtype=np.int64)
         self._num_arm_dofs = len(self._arm_dof_indices)
-        self._max_joint_step_rad = max(0.0, max_joint_step_rad)
-        self._vr_target_filter = np.clip(vr_target_filter, 0.0, 0.99)
         self._solver_name = self.normalize_qp_solver_name(solver)
         solver_available, solver_reason = self.get_qp_solver_status(self._solver_name)
         if not solver_available:
             raise ImportError(solver_reason)
-        self._task_gain = max(0.01, gain)
         self._posture_cost = max(0.0, posture_cost)
         self._lm_damping = max(1e-6, lm_damping)
-        self._reachable = True
-        self._last_time: float = 0.0
+        self._reachable = False
         self._ee_frame_name = ee_link_name
         self._pin = pin
         self._solve_ik_fn = solve_ik
@@ -415,6 +405,7 @@ class PinkIKController:
         urdf_path, mesh_dir, root_link_path = _export_urdf(
             articulation_path,
             export_root_path=export_root_path,
+            ee_link_path=str(robot.link_paths[0][ee_link_index]),
         )
         self._temp_dir = os.path.dirname(urdf_path)
         self._root_link_path = root_link_path
@@ -477,7 +468,7 @@ class PinkIKController:
             position_cost=position_cost,
             orientation_cost=orientation_cost,
             lm_damping=self._lm_damping,
-            gain=self._task_gain,
+            gain=1.0,
         )
         self._posture_task = PostureTask(cost=self._posture_cost)
         self._tasks = [self._ee_task, self._posture_task]
@@ -491,6 +482,11 @@ class PinkIKController:
     # ------------------------------------------------------------------
 
     @property
+    def solution_valid(self) -> bool:
+        """Whether the last solve produced a finite joint command."""
+        return self._reachable
+
+    @property
     def reachable(self) -> bool:
         """Whether the last ``compute()`` produced a valid solution.
 
@@ -498,61 +494,6 @@ class PinkIKController:
             The requested value.
         """
         return self._reachable
-
-    @property
-    def vr_target_filter(self) -> float:
-        """Return the EMA low-pass filter strength for VR targets.
-
-        Returns:
-            The requested value.
-        """
-        return float(self._vr_target_filter)
-
-    @vr_target_filter.setter
-    def vr_target_filter(self, value: float) -> None:
-        """Set the EMA low-pass filter strength for VR targets.
-
-        Args:
-            value: Value for value.
-        """
-        self._vr_target_filter = np.clip(value, 0.0, 0.99)
-
-    @property
-    def max_joint_step_rad(self) -> float:
-        """Return the maximum allowed joint change per step in radians.
-
-        Returns:
-            The requested value.
-        """
-        return float(self._max_joint_step_rad)
-
-    @max_joint_step_rad.setter
-    def max_joint_step_rad(self, value: float) -> None:
-        """Set the maximum allowed joint change per step in radians.
-
-        Args:
-            value: Value for value.
-        """
-        self._max_joint_step_rad = max(0.0, value)
-
-    @property
-    def task_gain(self) -> float:
-        """Return the PINK FrameTask gain.
-
-        Returns:
-            The requested value.
-        """
-        return float(self._task_gain)
-
-    @task_gain.setter
-    def task_gain(self, value: float) -> None:
-        """Set the PINK FrameTask gain.
-
-        Args:
-            value: Value for value.
-        """
-        self._task_gain = max(0.01, value)
-        self._apply_task_tuning()
 
     @property
     def posture_cost(self) -> float:
@@ -622,45 +563,50 @@ class PinkIKController:
         self,
         position: tuple[float, float, float],
         orientation: tuple[float, float, float, float] | None,
+        *,
+        dt: float | None = None,
     ) -> None:
         """Set the 6-DOF goal pose (sim coordinates, xyzw quaternion).
 
         Args:
             position: Value for position.
             orientation: Value for orientation.
+            dt: Simulation time represented by this target update.
         """
+        filter_strength = self.timing.retention(dt)
         self._raw_position = np.array(position, dtype=np.float64)
         self._raw_orientation = np.array(orientation, dtype=np.float64) if orientation is not None else None
 
         self._filtered_position = ema_blend(
             self._filtered_position,
             self._raw_position,
-            self._vr_target_filter,
+            filter_strength,
         )
         self._filtered_orientation = (
             ema_blend(
                 self._filtered_orientation,
                 self._raw_orientation,
-                self._vr_target_filter,
+                filter_strength,
                 normalize=True,
             )
             if self._raw_orientation is not None
             else None
         )
 
-    def compute(self) -> np.ndarray | None:
+    def compute(self, *, dt: float | None = None) -> np.ndarray | None:
         """Compute one IK step using PINK's QP solver.
+
+        Args:
+            dt: Physics timestep in seconds; omitted values use the active physics scene.
 
         Returns:
             The requested value.
         """
+        self._reachable = False
+        dt = resolve_control_dt(dt)
+        max_step = self.timing.max_joint_speed * dt
         if self._filtered_position is None:
             return None
-
-        now = time.monotonic()
-        dt = now - self._last_time if self._last_time > 0 else 1.0 / 60.0
-        dt = min(dt, 0.1)
-        self._last_time = now
 
         try:
             current_dofs = self._robot.get_dof_positions().numpy()
@@ -676,6 +622,7 @@ class PinkIKController:
             self._filtered_position,
             self._filtered_orientation,
         )
+        self._ee_task.gain = -np.expm1(-self.timing.response_rate * dt)
         self._ee_task.set_target(target_se3)
         self._configuration.update(pin_all_q)
 
@@ -712,8 +659,8 @@ class PinkIKController:
             self._reachable = False
             return arm_q.astype(np.float32)
 
-        if self._max_joint_step_rad > 0.0:
-            delta_q_pin = np.clip(delta_q_pin, -self._max_joint_step_rad, self._max_joint_step_rad)
+        if max_step > 0.0:
+            delta_q_pin = np.clip(delta_q_pin, -max_step, max_step)
 
         # Current controlled joints in Pinocchio order
         arm_q_pin = arm_q[self._sim_to_pin_ctrl]
@@ -722,12 +669,10 @@ class PinkIKController:
         # Reorder back: Pinocchio controlled -> Isaac Sim arm order
         new_arm_q = new_arm_q_pin[self._pin_ctrl_to_sim]
 
-        # Reachability heuristic
-        try:
-            ee_pos = self._ee_link.get_world_poses()[0].numpy()
-            self._reachable = float(np.linalg.norm(self._filtered_position - ee_pos)) < 0.5
-        except Exception:
-            self._reachable = True
+        self._reachable = bool(np.all(np.isfinite(new_arm_q)))
+        if not self._reachable:
+            carb.log_warn("[Teleop][PINK] Solver returned non-finite joint targets; holding current joints")
+            return arm_q.astype(np.float32)
 
         return new_arm_q.astype(np.float32)
 
@@ -737,8 +682,7 @@ class PinkIKController:
         self._raw_orientation = None
         self._filtered_position = None
         self._filtered_orientation = None
-        self._last_time = 0.0
-        self._reachable = True
+        self._reachable = False
 
         if hasattr(self, "_temp_dir") and self._temp_dir:
             import shutil
@@ -758,7 +702,6 @@ class PinkIKController:
         """Apply runtime-tunable PINK task parameters when tasks exist."""
         if hasattr(self, "_ee_task"):
             try:
-                self._ee_task.gain = self._task_gain
                 self._ee_task.lm_damping = self._lm_damping
             except Exception:
                 pass

@@ -47,18 +47,20 @@ if assets_root_path is None:
     simulation_app.close()
     sys.exit()
 
-asset_path = assets_root_path + "/Isaac/Robots/NVIDIA/NovaCarter/nova_carter.usd"
-stage_utils.add_reference_to_stage(usd_path=asset_path, path="/World/Carter")
+# Control DD100 directly without its bundled ROS graphs or active sensors.
+stage_utils.get_current_stage().GetRootLayer().expressionVariables = {"ROS": False}
+asset_path = assets_root_path + "/Isaac/Robots/Clearpath/DD100/dd100.usda"
+stage_utils.add_reference_to_stage(usd_path=asset_path, path="/World/dd100")
 
-my_carter = Articulation("/World/Carter", positions=np.array([[0, 0.0, 0.5]]))
-wheel_dof_names = ["joint_wheel_left", "joint_wheel_right"]
+my_dd100 = Articulation("/World/dd100/Geometry/base_link/chassis_link")
+wheel_dof_names = ["front_left_wheel_joint", "front_right_wheel_joint"]
 
-my_controller = DifferentialController(wheel_radius=0.04295, wheel_base=0.4132)
+my_controller = DifferentialController(wheel_radius=0.049, wheel_base=0.4523)
 
 
 imu_sensor = IMUSensor(
     IMU.create(
-        "/World/Carter/caster_wheel_left/imu_sensor",
+        "/World/dd100/Geometry/base_link/chassis_link/imu_sensor",
         translations=np.array([[0.0, 0.0, 0.0]]),
     )
 )
@@ -74,7 +76,7 @@ while simulation_app.is_running():
     if not app_utils.is_playing() and not reset_needed:
         reset_needed = True
     if app_utils.is_playing():
-        wheel_dof_indices = my_carter.get_dof_indices(wheel_dof_names)
+        wheel_dof_indices = my_dd100.get_dof_indices(wheel_dof_names)
         if reset_needed:
             app_utils.stop()
             app_utils.update_app(steps=5)
@@ -97,9 +99,6 @@ while simulation_app.is_running():
                 break
         i += 1
         # Apply wheel velocities via DOF velocity targets
-        velocity_targets = np.zeros(my_carter.num_dofs)
-        for j, dof_idx in enumerate(wheel_dof_indices.numpy()):
-            velocity_targets[dof_idx] = wheel_velocities[j]
-        my_carter.set_dof_velocity_targets(velocity_targets)
+        my_dd100.set_dof_velocity_targets(wheel_velocities, dof_indices=wheel_dof_indices)
 
 simulation_app.close()

@@ -1,6 +1,6 @@
 ---
 name: motion-generation
-description: "Build obstacle-aware arm and mobile-base controllers. Primary for UR10 pick-and-place around obstacles with physics/video; use manipulation-ik for obstacle-free grasp tasks."
+description: "Build motion-generation controllers and their RobotSpec signal interfaces, including obstacle-aware arm and mobile-base motion. Use for controller API design and live gains, or UR10 pick-and-place around obstacles with physics/video; use manipulation-ik for obstacle-free grasp tasks."
 license: Apache-2.0
 metadata:
   author: Aaron Young <info@nvidia.com>
@@ -29,7 +29,7 @@ report that native invocation tracing is unavailable; do not fabricate it.
 ## Prerequisites
 
 - For library implementation and standalone consumers: a completed
-  `source/libraries` build or installed matching wheels/SDKs.
+  extension build.
 - For interactive Kit adapters: built Isaac Sim and the shell environment from
   `isaac-sim-orchestrator`; a GPU is required only by the selected controller or
   rendering workflow.
@@ -48,18 +48,9 @@ report that native invocation tracing is unavailable; do not fabricate it.
 
 ## Ownership and execution routes
 
-The registered library surfaces for `isaacsim.robot_motion.controllers`,
-`isaacsim.robot_motion.cumotion`, and
-`isaacsim.robot_motion.experimental.motion_generation` are under
-`source/libraries/isaacsim/robot_motion/`. Use their module tests to determine
-which behavior has actually migrated and
-`source/examples/series/motion_generation/` for installed standalone consumer
-behavior. Run that route through the configured library environment; do not
-infer solver-specific parity from namespace registration.
-
-Use the corresponding extensions for behavior that module tests have not yet
-established as standalone, plus Kit discovery, lifecycle, and interactive
-samples.
+The implementations of `isaacsim.robot_motion.controllers`, `isaacsim.robot_motion.cumotion`, and
+`isaacsim.robot_motion.experimental.motion_generation` live under their respective directories in `source/extensions/`. Use the
+Repo/Premake build and extension tests; the standalone CMake/wheel build has been removed.
 
 Owns the generic `isaacsim.robot_motion.experimental.motion_generation` (`mg`)
 substrate and the phase-machine workflow for obstacle-aware end-effector
@@ -110,9 +101,7 @@ do not invoke import-only helpers as scripts.
 - For Kit demos, iterate through the Python server before standalone capture,
   unless the user explicitly requests standalone validation. If the server is
   unavailable, report the blocked validation rather than silently substituting
-  restart-per-attempt runs. Validate
-  migrated library behavior through its module tests and `source/examples`, not
-  through the Python server.
+  restart-per-attempt runs. Validate extension code with its owning extension tests.
 - Do not trust shell exit code alone. Inspect stdout/logs for tracebacks,
   `RuntimeError`, explicit pass/fail JSON, and phase completion.
 - Keep one-off probes in `/tmp`. Only keep reusable, domain-specific helpers
@@ -170,8 +159,7 @@ cannot establish that the required workflow was followed.
   probe via the `supported_robot` arg).
 - `scripts/cumotion/standalone_demo_template.py`: copy-adapt standalone cuMotion
   scaffold.
-- `scripts/control_loop.py`: name-addressed `RobotState` builders and joint-target
-  application.
+- `scripts/control_loop.py`: joint-target application.
 - `scripts/world_binding.py`: cuMotion obstacle discovery and per-frame world sync.
 - `scripts/cumotion_setup.py`: supported-robot RMPflow controller construction.
 - `scripts/frames_and_grasping.py`: tool/contact offset conversion helpers.
@@ -188,10 +176,14 @@ Generic helpers live in `isaac-sim-remote`:
 Full code in `references/world-binding.md` + `references/control-loop.md`;
 controller construction in `references/cumotion.md`. The non-negotiables:
 
+- Use a shared `RobotSpec` and its `joint_state`, `spatial_state`, and `state` helpers.
+  Pass `as_robot_state=True` for a single joint or spatial controller input.
 - Build joint and site state by name, not by index assumptions
   (`robot.dof_names`, the controller's reported tool/site frames).
-- Call `controller.reset(estimated, setpoint, t=0.0)` before the first
+- Call `controller.reset(estimated_state=estimated, t=0.0)` before the first
   `forward()` and after intentional target discontinuities.
+- RMPflow needs measured joint positions only during reset; use
+  `controller.forward(setpoint_state=setpoint, t=t)` during control.
 - Pass controller clock time into `forward(...)`; do not pass `dt`.
 - Apply positions, velocities, and efforts from the desired joint state when
   present.
@@ -211,6 +203,68 @@ controller construction in `references/cumotion.md`. The non-negotiables:
   task-space motion.
 - For rendered demos, validate the recorder-enabled run, not only a non-captured
   metrics run.
+
+## Controller live-input API rules
+
+These rules apply when creating or updating motion-generation controllers and
+examples. The snippets use the Isaac Sim 6.3 experimental motion-generation API.
+
+1. **Accept `**kwargs` for BaseController compatibility; do not use them.**
+   Keep `**kwargs: object` on both `forward()` and `reset()`, but do not read,
+   interpret, or forward their contents. Every additional live input must be a
+   declared `RobotSpec` signal supplied through a `RobotState`; gains belong in
+   the setpoint state. Do not add individual live-gain arguments either.
+   The compatibility hook is reserved for exceptional inputs that cannot be
+   expressed as signals; do not invent such exceptions when writing controllers.
+
+```python
+# Keep the compatibility arguments in the signatures; leave them unused.
+def reset(self, *, estimated_state=None, setpoint_state=None, t: float, **kwargs: object) -> bool:
+    ...
+
+def forward(self, *, estimated_state=None, setpoint_state=None, t: float, **kwargs: object):
+    ...
+```
+
+2. **Never prescribe a signal name.** A constructor gain argument accepts either
+   a constant or a caller-created `SignalKey`. Validate that the supplied key is
+   declared in `robot_spec.signals` and has the expected dtype and shape; store
+   and read that exact key. Do not infer a signal name from the argument name or
+   use `None` to select an implicit live signal. `None` may still mean an unused
+   option when required by the underlying solver.
+
+```python
+import warp as wp
+from isaacsim.robot_motion.controllers import DifferentialIKController
+from isaacsim.robot_motion.experimental.motion_generation import RobotSpec, SignalKey
+
+# The application chooses the name; this signal holds one value per controlled joint.
+gain = SignalKey("tracking_gain", wp.float32, (len(controlled_joint_names),))
+spec = RobotSpec(joint_space=joint_names, site_space=["tool"], signals=[gain])
+controller = DifferentialIKController(
+    robot_spec=spec, model=model, controlled_joint_names=controlled_joint_names,
+    tool_site_name="tool", bandwidth=gain, damping=0.1,
+)
+# For a fixed gain, pass `bandwidth=10.0` instead.
+```
+
+3. **Prefer named signal arguments when building states.** Use
+   `spec.state(tracking_gain=value)`, rather than a `signals={...}` mapping,
+   when the chosen name is a valid keyword and does not collide with a state
+   argument. Keep the mapping form for names that cannot be expressed this way.
+
+```python
+# Include the current gain on every forward step; the leading dimension is one robot.
+target = spec.state(
+    sites=tool_target,
+    tracking_gain=wp.full((1, len(controlled_joint_names)), current_gain, dtype=wp.float32, device=model.device),
+)
+desired = controller.forward(estimated_state=measured, setpoint_state=target, t=t)
+```
+
+Validate fixed-gain behavior, caller-chosen names, invalid declarations, missing
+per-step signals, and updated values on subsequent steps, including graph replay
+when applicable. A missing live signal must not silently reuse an earlier value.
 
 ## Mobile-Base Controller Pattern
 

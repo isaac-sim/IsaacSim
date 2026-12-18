@@ -9,10 +9,9 @@ The `isaacsim.robot_setup.sysid` extension identifies robot simulation parameter
 The extension is the headless backend for the interactive `isaacsim.robot_setup.sysid.ui` extension. Use the UI for guided identification in Isaac Sim, or use the Python API and command-line tools for repeatable and automated runs.
 
 Headless integrations import `run_sysid` from `isaacsim.robot_setup.sysid.execution` and call
-`await run_sysid(spec, ...)`. The package root contains no dynamic exports; import APIs from their owning
-modules. The backend requires the Isaac Sim Python environment and logs through Carbonite. Isaac Sim stage,
-PhysX, and Fabric execution requires a bootstrapped Kit runtime; Newton execution opens the USD directly
-instead of using the Kit stage.
+`await run_sysid(spec, ...)`. The command-line tools start a headless `SimulationApp`; Isaac Sim stage,
+PhysX, Fabric, and direct Newton execution all use that Kit runtime. Enable this extension in Isaac Sim
+or use the bundled Python launcher for headless jobs.
 
 For a complete Kit-hosted lifecycle,
 {func}`run_headless_sysid_job <isaacsim.robot_setup.sysid.headless_job.run_headless_sysid_job>` loads the stage and
@@ -20,6 +19,21 @@ telemetry, runs preflight and preparation, starts the timeline, and executes the
 closing `SimulationApp`.
 {class}`SysIdJobService <isaacsim.robot_setup.sysid.job_service.SysIdJobService>` serializes these jobs for automation clients that
 reuse one headless Kit process through `isaacsim.code_editor.python_server`.
+
+## Key components
+
+### Telemetry and checks
+
+- {func}`load_trajectory <isaacsim.robot_setup.sysid.ingest.load_trajectory>` loads CSV, ROS 2 bag, MCAP, or LeRobot telemetry into the common trajectory model.
+- {func}`build_sysid_check_report <isaacsim.robot_setup.sysid.host.check_report.build_sysid_check_report>` checks telemetry quality and parameter identifiability before optimization.
+- {func}`build_parameter_confidence_report <isaacsim.robot_setup.sysid.calibration.analysis.build_parameter_confidence_report>` estimates a local sensitivity range around each identified parameter.
+
+### Optimization and simulation
+
+- {class}`ParameterSpace <isaacsim.robot_setup.sysid.calibration.parameter_space.ParameterSpace>` maps bounded optimizer variables to physical robot parameters.
+- {func}`create_optimizer <isaacsim.robot_setup.sysid.calibration.optimizers.create_optimizer>` provides Levenberg-Marquardt, CMA-ES, Bayesian, and Adam gradient-descent backends.
+- {class}`IsaacSimSysIdBridge <isaacsim.robot_setup.sysid.runtimes.isaac_sim.IsaacSimSysIdBridge>` evaluates candidates in an Isaac Sim-hosted rollout.
+- {class}`NewtonSysIdBridge <isaacsim.robot_setup.sysid.runtimes.newton_mujoco.NewtonSysIdBridge>` and {class}`NewtonDifferentiableSysIdBridge <isaacsim.robot_setup.sysid.runtimes.newton_featherstone.NewtonDifferentiableSysIdBridge>` provide direct Newton MuJoCo and differentiable Featherstone rollouts inside Isaac Sim.
 
 ## Local LeRobot-format telemetry
 
@@ -29,10 +43,6 @@ PyArrow 24.0.0 in the active environment. CSV, MCAP, and ROS bag ingestion do no
 The local dataset must contain `meta/info.json` and Parquet files under `data/`. Joint positions must use a
 recognized signal such as `observation.state` or `observation.qpos`; SysID does not guess joint state from
 unrelated numeric columns. The dataset's own license and usage terms remain the user's responsibility.
-
-- {func}`load_trajectory <isaacsim.robot_setup.sysid.ingest.load_trajectory>` loads CSV, ROS 2 bag, MCAP, or LeRobot telemetry into the common trajectory model.
-- {func}`build_sysid_check_report <isaacsim.robot_setup.sysid.check_report.build_sysid_check_report>` checks telemetry quality and parameter identifiability before optimization.
-- {func}`build_parameter_confidence_report <isaacsim.robot_setup.sysid.analysis.build_parameter_confidence_report>` estimates how strongly the final data constrains each identified parameter.
 
 ## Trajectory ingestion and quality checks
 
@@ -45,6 +55,10 @@ provenance.
 When a topic map explicitly names a command channel, that channel must decode and align successfully.
 The loader reports an error instead of substituting measured positions. Position-only sources may omit
 command mapping and intentionally use positions as the command fallback.
+
+Example mapping files ship under `isaacsim/robot_setup/sysid/resources/config/`: `column_map_example.json`
+for CSV columns and `topic_map_schema.yaml` for MCAP and ROS 2 bag topics. See
+{ref}`isaac_sim_robot_setup_sysid_telemetry` for the signal, column, and mapping reference.
 
 Nearby phase-event and collection-manifest files can supply train and validation chunks when their
 timestamps overlap the loaded trajectory. Unrelated or stale event logs are ignored rather than rebased
@@ -66,67 +80,81 @@ unspecified torque channels are excluded rather than guessed.
 
 The pre-solve check report combines telemetry quality with per-parameter identifiability and
 uses `unknown` when a stage or compatible analytical equation is unavailable. Unknown verdicts
-do not produce an `ok` result. The run report records configuration, optimizer status, paired
+do not produce an `ok` result, but they do not block a solve:
+{meth}`SysIdCheckReport.decision <isaacsim.robot_setup.sysid.host.check_report.SysIdCheckReport.decision>` blocks only
+on telemetry errors and non-identifiable parameters. The UI and `run_sysid` both enforce that decision:
+a blocked run raises
+{class}`SysIdCheckBlockedError <isaacsim.robot_setup.sysid.host.check_report.SysIdCheckBlockedError>`.
+Set `solver.ignore_check_blockers` in the run spec to solve anyway. The run report records configuration, optimizer status, paired
 untuned/tuned validation metrics and artifacts, delay quantization, tuning assessment, and parameter sensitivity. The
 reported `sens. span` is the parameter offset associated with a 10% modeled cost rise; it is not
 a statistical confidence interval.
 
-Both reports have versioned JSON schemas under `resources/schemas/`.
+Both reports have versioned JSON schemas under `resources/schemas/`. The run report retains measured
+assessment checks; version 5 removed canned next-parameter/action recommendations and schematic animation
+artifacts, and version 6 removed the duplicate tuned validation fields and added `cancelled`.
+Tuning assessment schema version 3 contains the checks, issues, metrics, and parameter summary.
+
+## Cost and sensitivity conventions
+
+Each enabled residual signal contributes `sqrt(w) * s_t * (simulated - measured)` for every sample `t`, where
+`w` is the signal weight (`residuals.position_weight` and its siblings) and `s_t` is the per-sample weight. A
+chunk's cost is `0.5 * ||r||^2`, so a signal weight scales cost linearly while a per-sample weight scales that
+sample's contribution by `s_t^2`. `s_t` is the product of `residuals.sample_weights` and the time weights that
+resampling attaches to a resampled trajectory. To scale one sample's cost contribution by `k`, set its sample
+weight to `sqrt(k)`.
+
+With one training chunk, the optimizer cost is that chunk's full sum, so it grows with the chunk's length and number
+of residual channels. With several training chunks, each chunk's cost is divided by its residual dimension and
+multiplied by its `weight` normalized so the chunk weights sum to one, making the total a weighted per-residual
+mean. Compare raw optimizer costs only between runs with the same chunk layout; use the validation
+`normalized_cost` (cost divided by residual dimension) and per-signal RMSE values to compare across layouts.
+
+"Confidence" in {func}`build_parameter_confidence_report <isaacsim.robot_setup.sysid.calibration.analysis.build_parameter_confidence_report>`,
+`outputs.compute_parameter_confidence`, and the Results panel refers to local sensitivity: the offset from each
+identified value at which the modeled cost rises 10%, estimated from cost curvature with one parameter varied at a
+time. It does not capture correlated parameters or model error, and it is neither a statistical confidence interval
+nor a full identifiability analysis.
 
 ## Recipes and validation artifacts
 
 Bundled recipes configure parameter families, solver settings, chunking, and compatible residual
-channels for common robot classes. Changing parameter-space flags clears an existing selection so
+channels for common robot classes. A recipe, a workflow preset in the UI, and the `--recipe` option of the
+headless solve tool are the same thing. Changing parameter-space flags clears an existing selection so
 stale parameter rows cannot survive a recipe change. Optional validation artifacts include
-position, velocity, effort, and angle-delta plots, grouped untuned/tuned RMSE summaries, and a trajectory animation or
-storyboard. After optimization, validation replays both the authored launch values and the accepted values on
+position, velocity, effort, and angle-delta plots and grouped untuned/tuned RMSE summaries. After optimization, validation replays both the authored launch values and the accepted values on
 the identical chunk sequence. Generated artifact paths are contained beneath the configured artifact directory.
-
-Importing the package root does not bootstrap Kit. Kit-dependent services are imported only when their
-adapters are called.
-
-## Getting started with a new robot
-
-### Optimization and simulation
-
-- {class}`ParameterSpace <isaacsim.robot_setup.sysid.parameter_space.ParameterSpace>` maps bounded optimizer variables to physical robot parameters.
-- {func}`create_optimizer <isaacsim.robot_setup.sysid.optimizer_factory.create_optimizer>` provides Levenberg-Marquardt, CMA-ES, Bayesian, and Adam gradient-descent backends.
-- {class}`IsaacSimSysIdBridge <isaacsim.robot_setup.sysid.isaac_sim_sysid_bridge.IsaacSimSysIdBridge>` evaluates candidates in an Isaac Sim-hosted rollout.
-- {class}`NewtonSysIdBridge <isaacsim.robot_setup.sysid.newton_sysid_bridge.NewtonSysIdBridge>` and {class}`NewtonDifferentiableSysIdBridge <isaacsim.robot_setup.sysid.newton_diff_sysid_bridge.NewtonDifferentiableSysIdBridge>` provide Newton rollout paths that do not use the Kit stage.
-
-Importing contracts and portable helpers does not bootstrap Kit, USD, or a simulator. Isaac Sim rollouts still require a bootstrapped Kit runtime.
 
 ## Interactive workflow
 
-Enable `isaacsim.robot_setup.sysid.ui`, then open **Tools > Robotics > Asset Editors > System Identification**. The UI guides you through six stages:
+Enable `isaacsim.robot_setup.sysid.ui`, then open **Tools > Robotics > Asset Editors > System Identification**. The UI guides you through five steps:
 
-1. **Robot** selects the articulation, physics engine, and actuator runtime.
-2. **Data** loads telemetry and defines training and validation chunks.
-3. **Parameters** selects the values and bounds to optimize.
-4. **Check** evaluates data quality and identifiability before spending rollout time.
-5. **Solve** configures and runs the optimizer.
-6. **Results** compares parameter values, residuals, confidence ranges, and untuned-versus-tuned validation metrics.
+1. **Robot** selects the articulation, simulation engine, device, and clone layout.
+2. **Parameters** selects the joints and links to identify and each parameter's initial value and bounds.
+3. **Motion Data** loads telemetry, aligns commands, and defines training and validation segments. Validating the step runs the Check, which evaluates data quality and identifiability before spending rollout time.
+4. **Solve** repeats preflight and the Check on the whole setup; errors and Check blockers prevent the solve. It then runs the optimizer with progress and cancellation.
+5. **Results** compares authored and identified parameter values with their sensitivity-based confidence and validation metrics, and exports the run report.
 
-Start with a built-in recipe when possible. Recipes pre-fill the workflow for common robot classes while leaving every setting editable.
+A built-in recipe from the workflow preset menu sets solver and residual settings for common robot classes while leaving every setting editable.
 
 ## Headless quick start
 
 Synthesize a complete run specification from a robot, telemetry source, and recipe. The tools ship
 with the extension under its `tools/` directory and run through the Isaac Sim Python launcher
-(`python.sh` on Linux, `python.bat` on Windows):
+(`python.sh` on Linux, `python.bat` on Windows). From the Isaac Sim installation directory:
 
 ```bash
-./python.sh tools/headless_sysid_solve.py --robot /World/Robot --telemetry data.csv --recipe drive_calibration_inair --stage robot.usd
+./python.sh exts/isaacsim.robot_setup.sysid/tools/headless_sysid_solve.py --robot /World/Robot --telemetry data.csv --recipe drive_calibration_inair --stage robot.usd
 ```
 
-The command synthesizes a complete run spec (saved next to the results for later editing), prints the
-pre-solve check, and runs the solve. The UI follows a gated pipeline — Robot → Data →
-Parameters → **Check** → Solve → Results: the Check stage validates telemetry quality and
-per-parameter identifiability before any rollouts are spent, and the Run button requires a
-fresh check. After a solve, the Results panel reports each identified value with a sensitivity
-range and a verdict (well/weakly constrained) so you can tell which parameters to trust.
+The command synthesizes a complete run spec, saves it as `sysid_run_spec_synthesized.json` for later
+editing, prints the pre-solve check, and runs the solve. The Check validates telemetry quality and per-parameter
+identifiability before any rollouts are spent. The run report lists each identified value with a
+sensitivity range and a verdict (well or weakly constrained) so you can tell which parameters to trust.
 Quick-start parallel cloning is disabled unless `--source-env` identifies a cloneable environment
-prim such as `/World/envs/env_0`.
+prim such as `/World/envs/env_0`. The tool exits with a non-zero status when the run fails, when the
+Check refuses it, and when `--save-stage` is requested and the stage cannot be saved. See
+{ref}`isaac_sim_robot_setup_sysid_headless` for every option.
 
 Filesystem paths stored in a RunSpec are portable: relative stage, telemetry, mapping, manifest, and output
 paths resolve from the directory containing the RunSpec JSON file, independent of the shell's working directory.
@@ -146,11 +174,11 @@ simulation and creates a clean empty stage after each terminal job.
 The Python server is a trusted-code interface, not an authentication or sandbox boundary. Its process-wide
 job service rejects all filesystem-backed requests until the host calls
 `get_sysid_job_service(allowed_roots=["C:/trusted/sysid"])` before the first submission. Every request,
-run-spec, telemetry, stage, mapping, provenance, animation, and result path that addresses the local filesystem
+run-spec, telemetry, stage, mapping, provenance, and result path that addresses the local filesystem
 must resolve beneath one of those roots; paths escaping through `..`, symlinks, or `file://` URLs are rejected.
 Keep the server bound to trusted clients and grant the Kit process only the filesystem permissions it needs.
 
-The standalone `tools/headless_sysid_solve.py` command uses the same public headless job API while continuing
+The `tools/headless_sysid_solve.py` command uses the same public headless job API while continuing
 to own `SimulationApp` only at its outer process boundary.
 
 ## Fast offline PhysX stepping
@@ -165,13 +193,13 @@ and debugging.
 ## Physics backend and actuator compatibility
 
 The rollout host, physics backend, and actuator implementation are independent run-spec axes.
-`simulation.engine` selects `isaac_sim` or standalone `newton`; `simulation.physics_backend`
+`simulation.engine` selects `isaac_sim` or direct `newton`; `simulation.physics_backend`
 selects `auto`, `physx`, or `newton`; and `simulation.actuator_runtime` selects `auto`,
 `implicit_drive`, `newton_explicit`, or `mixed`. Isaac Sim + Newton requires the optional
-`isaacsim.physics.newton` extension and switches through `SimulationManager`, while standalone
-Newton uses the Newton 1.6 dependency set delivered by `isaacsim.pip.newton` in the Isaac Sim Python environment.
+`isaacsim.physics.newton` extension and switches through `SimulationManager`. Direct Newton uses the
+Newton 1.9 dependency set bundled by `isaacsim.pip.newton` to own its model and solver inside the same Kit application.
 
-For standalone Newton, `mixed` is the recommended actuator mode. Existing USD Newton actuator prims own only their
+For direct Newton, `mixed` is the recommended actuator mode. Existing USD Newton actuator prims own only their
 target joints; the remaining joints continue to use implicit USD drives. Stateful parameters
 such as PID integral gain and `actuator_command_delay_seconds` can promote only the selected joints into temporary
 session-layer actuator prims by setting `explicit_actuator_policy` to `promote_selected`.
@@ -179,10 +207,16 @@ Promotion is non-destructive during a run. Accepted results are copied to the ro
 when actuator writeback is requested and both validation passes succeed; cancellation, validation failure,
 writeback failure, or cleanup discards/restores the session edits.
 
-The interactive Robot page exposes these axes independently under **Advanced simulation settings**.
-`auto` resolves to implicit drives for in-app Isaac Sim, mixed ownership for standalone Newton MuJoCo,
+The interactive Robot step sets the engine, the solver, and the PhysX control method. The remaining axes are set in the run specification.
+`auto` resolves to implicit drives for in-app Isaac Sim, mixed ownership for direct Newton MuJoCo,
 and explicit ownership for differentiable Featherstone. The pre-solve Check rejects unsupported combinations
 instead of silently changing the selected runtime.
+
+Direct Newton MuJoCo requires uniformly spaced telemetry timestamps. With sampling set to `auto` or
+`always`, run preparation resamples irregular chunks onto a uniform grid at the recording's sample period,
+including mild timestamp jitter. The rollout takes as many physics steps between two samples as that period
+needs, so `solver.max_rollout_steps` counts samples of the recording, not physics steps. With sampling `off`, irregular chunks are rejected; enable sampling or supply uniformly sampled
+telemetry. Direct bridge callers must resample irregular trajectories before rollout.
 
 ### Backend capability boundaries
 
@@ -192,7 +226,7 @@ instead of silently changing the selected runtime.
   interface provides position, velocity, and end-effector pose for residuals, but does not provide projected joint
   force or incoming link force. Commanded actuator effort is not substituted for those missing measurements, so
   torque and contact-force residuals are rejected.
-- **Standalone Newton MuJoCo** supports joint friction, drive gains, integral gain, armature, command delay, mass,
+- **Direct Newton MuJoCo** supports joint friction, drive gains, integral gain, armature, command delay, mass,
   center of mass, and inertia. Joint-limit scales, end-effector pose residuals, and contact-force residuals are not
   supported by this bridge.
 - **Differentiable Newton Featherstone** supports joint friction/stiffness/damping, link mass, center-of-mass
@@ -218,9 +252,9 @@ improvement is intentionally unavailable when the untuned RMSE is zero. If no in
 validation chunk is configured, the same comparison replays every prepared training chunk, but reports and the UI
 label it **training-data replay (not a holdout)**.
 
-In report schema version 4, `untuned_validation_metrics` describes the authored launch values before analytical
-presolve, while `tuned_validation_metrics` describes the selected accepted optimizer output. The legacy
-`validation_metrics` and `validation_summary` fields remain aliases of their tuned counterparts. A true
+In the run report, `untuned_validation_metrics` describes the authored launch values before analytical
+presolve, while `tuned_validation_metrics` describes the selected accepted optimizer output. Report schema
+version 6 removes the `validation_metrics` and `validation_summary` fields, which repeated the tuned ones. A true
 `parameters_written` value means authoring to the requested USD edit targets succeeded; it does not prove that the
 layers were saved or reopened. `extra.writeback.live_parameters_applied` separately records verified mutation of the
 current live articulation. Save and reopen the USD in a fresh process when durable composition is required evidence.
@@ -231,7 +265,7 @@ parameter is per-DOF plant behavior, is applied once inside the explicit actuato
 and is persisted as integer `newton:delaySteps`.
 
 Supported mutable explicit actuator schemas include PD, PID, physics-step delay, maximum-effort
-and DC-motor clamping. Standalone Newton can execute already-authored neural controllers, but they
+and DC-motor clamping. Direct Newton can execute already-authored neural controllers, but they
 are not mutable SysID parameter targets; the Isaac Sim compatibility adapter rejects them.
 Position clamping is also rejected because this extension does not yet expose a compatible
 optimization contract. A joint has exactly one control owner: explicit joints have
@@ -259,7 +293,7 @@ Example run-spec fragment:
 
 ## Newton MuJoCo CUDA graph capture
 
-Standalone Newton MuJoCo rollouts enable `simulation.newton.cuda_graph_capture` by default on CUDA devices.
+Direct Newton MuJoCo rollouts enable `simulation.newton.cuda_graph_capture` by default on CUDA devices.
 The first rollout for a fixed trajectory and population shape runs uncaptured to compile kernels and allocate
 solver storage. The bridge then captures that shape and reuses the graph for later optimizer evaluations.
 Capture failures are reported and fall back to the uncaptured path; CPU execution is unchanged.
@@ -270,18 +304,15 @@ This prevents solver history from a preceding candidate batch from changing the 
 uncaptured CUDA results should be compared with numerical tolerances rather than bitwise equality because GPU
 kernel execution can still introduce small floating-point differences.
 
-Graph replay is intended for repeated, fixed-shape population evaluations. In a reference Franka run with
-16 candidates and 800 steps, replay reduced median evaluation time from 13.59 seconds uncaptured to 0.515
-seconds captured, a 26.4x speedup after warmup. Treat this result as workload- and hardware-specific rather
-than a guaranteed ratio. Set `simulation.newton.cuda_graph_capture` to `false` when diagnosing an individual
-rollout or when capture setup cannot be amortized.
+Graph replay amortizes capture setup over repeated evaluations with the same trajectory and population shape.
+Set `simulation.newton.cuda_graph_capture` to `false` when diagnosing an individual rollout.
 
 ## Newton MuJoCo stability
 
 MuJoCo integrates drive damping implicitly but drive stiffness explicitly. A drive of stiffness `k` on an
 effective inertia `I` is stable only when `h * sqrt(k / I)` stays well below 2, where `h` is the physics
 step. By default the bridge takes one MuJoCo step per telemetry sample. Set `simulation.newton.mujoco_substeps`
-(**MuJoCo substeps** on the Robot page) to split each sample into equal physics steps. Commands and explicit
+in the run specification to split each sample into equal physics steps. Commands and explicit
 actuators still update once per sample, so substeps do not stabilize a DOF owned by an explicit actuator.
 
 After every physics step, each candidate world is checked for non-finite joint state or joint rates above
@@ -343,3 +374,156 @@ the full scale. Raise `simulation.newton.featherstone_substeps` or author `physx
 recover the sharper Coulomb transition. If a candidate's drive damping grows until it would leave
 friction no influence at all, the run fails rather than reporting a friction value the result never
 depended on.
+
+## Architecture
+
+The UI and the headless entry points share one run path. The package is organized by responsibility; paths
+below are relative to `isaacsim/robot_setup/sysid/`.
+
+- **Entry points** (top level): `execution.py` (`run_sysid`), `run_spec.py` and `schema_validation.py`,
+  `headless_job.py`, and `job_service.py`.
+- **`contracts/`**: neutral types shared across the other packages: parameter descriptors, torque semantics,
+  actuator and backend capabilities, recorded trajectories, authored link/joint properties, the environment
+  bridge protocol, rollout results, schema issues, cooperative scheduling, and diagnostic logging.
+- **`calibration/`**: numerical work: parameter spaces and their application, residuals, rollout evaluation,
+  analytical presolve, telemetry quality, sensitivity analysis, and `optimizers/`.
+- **`ingest/`**: telemetry loaders (CSV, ROS 2 bag, MCAP, LeRobot), mapping files and companion-file discovery,
+  resampling, and chunk segmentation.
+- **`usd/`**: articulation discovery, kinematics, and USD parameter reads and writes.
+- **`runtimes/`**: simulation runtimes that execute candidates: the Isaac Sim hosted bridge, the direct Newton
+  MuJoCo and Featherstone bridges, and the Kit application, stage, and physics services they run on
+  (`kit_services.py`).
+- **`host/`**: the Isaac Sim workflow: preparation, session phases, authoring and rollback, Check and run reports,
+  provenance, preflight, recipes, and presets.
+
+<div align="center">
+
+```{mermaid}
+flowchart TD
+    ui["UI panels"] --> controller["host: controller"]
+    job["Headless job / run_sysid"] --> controller
+    controller --> preparation["host: preparation"]
+    check["host: Check report"] --> preparation
+    ui --> session["host: session"]
+    job --> session
+    session --> optimizer["calibration: optimizer"]
+    optimizer --> evaluator["calibration: rollout evaluator"]
+    session --> evaluator
+    session --> analysis["calibration: sensitivity analysis"]
+    analysis --> evaluator
+    evaluator --> residuals["calibration: residual engine"]
+    evaluator --> bridge["runtimes: bridge"]
+    session --> authoring["host: authoring"]
+    authoring --> usd["usd: parameters, host: provenance"]
+    job --> save["Host stage save"]
+```
+
+</div>
+
+- **Preparation** (`host/controller.py`, `host/preparation.py`): the controller loads and validates inputs, then
+  assembles the parameter space, chunks, optimizer, and bridge into a prepared run. Parameter ordering, USD
+  baselines, and initial/bound vectors live in `host/preparation.py`, which `host/check_report.py` also uses.
+- **Session** (`host/session.py`): orders the solve, replay, analysis, and authoring phases, selects the accepted
+  candidate, and cleans up the bridge in a `finally` block.
+- **Optimizers** (`calibration/optimizers/`): choose candidates and stopping rules. Each optimizer
+  owns one `RolloutEvaluator` (`calibration/rollout_evaluator.py`, reached through `optimizer.get_evaluator()`)
+  and calls it directly. The evaluator owns trajectory and weight
+  caches, chunk costs, and validation replay. Session replay and sensitivity analysis reuse that evaluator instead
+  of creating a second simulation runtime.
+- **Bridges** (`contracts/env_bridge.py` and `runtimes/`): step the simulation and return observations. Optional
+  callbacks such as asynchronous cleanup and stop requests are resolved once when the bridge is attached.
+- **Authoring** (`host/authoring.py`): resolves write targets, snapshots affected layers, writes accepted values,
+  optionally refreshes the live articulation, and writes provenance. Snapshots are restored if the run fails or
+  is cancelled before its result is built. Provenance sidecar files are not rolled back.
+- **Host**: the stage, timeline, and disk saves belong to the UI or the headless job; authoring only changes
+  in-memory layers.
+
+Dependencies point inward: `contracts/` depends on nothing else, `ingest/` on `contracts/`, `calibration/` on
+`contracts/` and `ingest/`, `usd/` on `contracts/` and `calibration/`, and `runtimes/` on all of these. `host/`
+may use every package. `contracts/`, `ingest/`, and `calibration/` do not import Kit, Carbonite, or USD, so the
+numerical code can be read and tested without a stage. Where calibration needs stage data, the work is split:
+
+- {class}`ParameterSpace <isaacsim.robot_setup.sysid.calibration.parameter_space.ParameterSpace>` turns authored
+  link/joint properties into baselines (`set_baselines_from_snapshots`) and plans the values to persist
+  (`plan_baseline_writeback`); `usd/parameter_io.py` reads and writes them on the stage
+  (`read_parameter_baselines`, `write_parameter_baselines`).
+- `calibration/analytical_presolve.py` fits the torque regressor from an `AnalyticalDynamicsContext`;
+  `usd/dynamics_context.py` builds that context from the articulation's joints and frames.
+- `calibration/validation_summary.py` pools validation metrics for both sensitivity analysis and the run report.
+
+Host services that inner packages need are reached through `contracts/` hooks that `runtimes/kit_services.py`
+installs when the extension is imported:
+
+- Optimizers and rollout loops yield between steps through `contracts/scheduling.py`, which advances the Kit
+  application. Tests and embedding applications can override it with `set_yield_hook`.
+- Calibration and ingest code logs through `contracts/log.py`, which writes to the Carbonite log. Outside Kit,
+  messages go to the standard `logging` module.
+
+`tests/test_package_boundaries.py` enforces these rules; any import that crosses a boundary fails it.
+
+### Resource lifetime and failure handling
+
+| Resource | Owner and acquisition | Successful release or handoff | Failure and cancellation |
+|---|---|---|---|
+| Kit application, stage and timeline | The embedding caller or CLI owns application startup; the job host opens the stage and optionally starts playback. | The host decides when to stop/reset/close. `SysIdJobService` performs the requested runtime reset after each job. | The session does not close the application or save the stage during cleanup. |
+| Bridge, models and clones | `host/controller.py` owns the bridge from successful construction. Concrete bridges own their allocations. | A successfully returned `SysIdPreparedRun` transfers cleanup responsibility to the optimizer/session. A caller that prepares but never executes must release the optimizer's bridge itself. | Any exception or cancellation before that handoff invokes synchronous cleanup once (through the optimizer when attached, otherwise through the bridge), including attachment, configuration and Check failures. A secondary cleanup exception is logged without replacing the original failure. Constructor failures remain the constructor's responsibility. |
+| Evaluation tensors and caches | The optimizer's single `RolloutEvaluator` owns trajectory/weight caches and the attached runtime. | Replay and sensitivity borrow the same evaluator. Bridge cleanup clears the attachment and caches. | Session `finally` invokes asynchronous cleanup when supported, otherwise synchronous cleanup. |
+| Differentiation tapes, captured graphs and backward buffers | The differentiable bridge owns allocations and their backward lifetime. | After optimization, the session asks the bridge to release rollout memory before forward validation and sensitivity. | Final bridge cleanup remains responsible for remaining buffers; a failed early memory-release request is logged. |
+| Temporary actuator/session opinions | The concrete runtime owns its temporary simulation changes. | Runtime cleanup restores owned temporary state; session layers are not durable output. | Cleanup must also run when solving, validation or authoring raises. |
+| USD snapshots and live parameter state | `host/authoring.py` captures snapshots before modifying affected layers and tracks live application. | Snapshots cover the run until the session constructs its result. | Authoring/session failure or cancellation restores snapshots and attempts live-state rollback. A later host save failure occurs after this transaction and does not roll back the completed solve. |
+| Provenance sidecar files | Authoring writes them only when requested. | The result reports the path. | Sidecars retain their existing nontransactional behavior and are not removed by USD rollback. |
+| Durable stage files | `headless_job.py` owns an explicitly requested save after session completion. | Save all dirty contributing non-session layers, including neutral and solver payload layers. This includes preexisting dirty opinions in those layers. | Reject anonymous roots or dirty anonymous non-session layers before writing. Exceptions or remaining dirty layers indicate failure; the service records `failed`, keeps any available summary and continues its queue. Saving several files is not atomic: some files may already have been written when another fails. |
+
+Stage saving follows [USD's layer save semantics](https://openusd.org/release/api/class_usd_stage.html): session
+layers and their sublayers remain temporary. Direct durable parameter/provenance edits to file-backed,
+non-session layers. `parameters_written`, `live_parameters_applied` and `stage_saved` describe different
+outcomes; a successful solve or an in-memory authored value does not prove a saved/reopened result.
+A false save result retains the completed-run summary. If saving raises before the job outcome is built,
+the service records the exception and failure fields without a completed-run summary.
+
+### Making a change
+
+Use the canonical package paths; keep existing defaults when extending them.
+
+| Change | Implementation path | Verification |
+|---|---|---|
+| Add a parameter | Extend `contracts/parameter_types.py` (type, category, bounds and spec builders), decode it in `calibration/parameter_apply.py` and the differentiable path when supported, then implement runtime application. Put authored baselines/property I/O in `contracts/articulation_properties.py` and `usd/parameter_io.py`. Update `contracts/backend_capabilities.py` only for combinations actually supported. Update relevant UI selectors, recipes and schemas. | Test decoding/bounds, candidate isolation, backend rejection/fallback and selective USD write/save/reopen behavior. |
+| Add an optimizer option | Define the serialized field in `run_spec.SolverRunSpec`, convert it in `to_backend_config`, carry it in `calibration/optimizers/optimizer_config.py`, and consume it in its algorithm. Update the run-spec schema and UI solver panel/request assembly where exposed. Keep default values and Auto selection stable unless the behavior change is explicitly intended. | Extend run-spec/schema and optimizer tests with an observable effect of the option, plus existing default-behavior fixtures. |
+| Add a diagnostic | Put numerical calculation in `calibration/`; adapt stage inputs in `usd/` or `host/`. Present the result through `host/check_report.py` or `host/run_report.py` and the UI as appropriate. Update report/schema versions when the serialized contract changes. Keep an advisory diagnostic distinct from execution/Apply policy. | Exercise the numerical fixture and the report/UI consumer; test any explicitly changed policy separately. |
+| Add a bridge capability | Extend the mandatory protocol in `contracts/env_bridge.py` only when every runtime must provide it. For optional operations, extend `BridgeCapabilities` with its typed callback, resolve it at attachment, implement supporting runtimes and retain the unsupported fallback. Keep USD saving and acceptance policy in the host. | Test both supporting and nonsupporting runtimes, repeated rollout/replay, cancellation and cleanup. Derivative capabilities also require forward/backward lifetime tests. |
+
+Every rollout must retain the row convention in `contracts/env_bridge.py`: row 0 is the measured initial
+state, command row `k` advances state to row `k+1`, and the last command does not drive another step. Preserve
+the documented weighting/normalization conventions when changing residuals or chunk preparation.
+
+### Tests by boundary
+
+All paths in this table are relative to the backend's `tests/` directory, except the UI rows.
+
+| Boundary | Tests | What they establish |
+|---|---|---|
+| Shared preparation and acquisition ownership | `test_run_preparation.py`, `test_preflight_validation.py`, `test_check_report.py` | Parameter ordering/bounds, supported inputs, shared preparation, cleanup on early failure/cancellation and successful ownership transfer. |
+| Shared evaluation | `test_rollout_evaluator.py`, `test_optimizer_backends.py`, `test_residual_engine.py`, `test_presolve_multichunk.py` | One evaluator/cache owner that optimizers call directly, residuals, weighting and multi-chunk behavior. |
+| End-to-end solve and environment | `test_end_to_end_solve.py`, `test_newton_stack_available.py` | A real Newton MuJoCo solve with USD writeback, and a failure instead of a skip when the Newton stack is unavailable. |
+| Numerical/runtime contracts | `test_runtime_bridge_adapter.py`, `test_bridge_capabilities.py`, `test_rollout_row_convention.py` | Optional callback fallbacks, runtime timing and row alignment. |
+| Newton execution and differentiation | `test_newton_mujoco_bridge.py`, `test_newton_diff_bridge.py`, `test_gradient_descent_optimizer.py` | Candidate isolation, reset/graph reuse, supported parameters and gradient-buffer lifetime on the available CPU/GPU backends. |
+| Run transaction and USD application | `test_execution.py`, `test_parameter_space_integration.py`, `test_usd_parameter_io.py`, `test_usd_write_layer.py` | Phase order, cancellation, selective authoring, live verification and rollback. |
+| Job save and service state | `test_headless_job_service.py` | Supplied/current-stage saving, multiphysics disk reopen with fresh layer identifiers, anonymous-layer rejection, save failures, service summaries/JSON, queue continuation and cancellation. |
+| Import layering | `test_package_boundaries.py` | Permitted import directions and fresh-process evaluator imports. |
+| UI workflow and solve wiring | UI extension: `test_solve_runner.py`, `test_solve_readiness.py`, `test_solve_page.py`, `test_backend_adapter.py` | Preflight and Check findings gate the solve, run preparation and cancellation, results and report export, and run-spec edits. |
+
+Run the full backend and UI suites from the repository root using a matching staged Repo/Premake build. Replace `<asset-root>` with the Isaac Sim asset root available to you:
+
+```bash
+ISAACSIM_ASSET_ROOT=<asset-root> \
+  _build/linux-x86_64/release/tests/tests-isaacsim.robot_setup.sysid.sh \
+  --/persistent/isaac/asset_root/default=<asset-root>
+
+ISAACSIM_ASSET_ROOT=<asset-root> \
+  _build/linux-x86_64/release/tests/tests-isaacsim.robot_setup.sysid.ui.sh \
+  --/persistent/isaac/asset_root/default=<asset-root>
+```
+
+For a focused job/save check, add `-f '*test_headless_job_service*'` to the backend command; similarly use
+`-f '*test_run_preparation*'` for preparation ownership. Report unavailable hardware/backend cases as skips,
+not passes. A pure import or fake runtime fixture does not establish simulator parity or physical accuracy.

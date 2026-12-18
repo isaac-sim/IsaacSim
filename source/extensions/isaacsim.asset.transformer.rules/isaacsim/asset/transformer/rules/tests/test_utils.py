@@ -29,6 +29,7 @@ import os
 import shutil
 import tempfile
 from typing import NoReturn
+from unittest.mock import patch
 
 import omni.kit.test
 from isaacsim.asset.transformer.rules import utils
@@ -121,6 +122,8 @@ class TestPureStringUtilities(omni.kit.test.AsyncTestCase):
         for p in ("omniverse://server/a.usd", "http://x.com/a.usd", "https://x.com/a.usd"):
             if not utils.is_remote_path(p):
                 failures.append(f"is_remote_path({p!r}) should be True")
+        if not utils.is_remote_path("ovstorage://example/a.usd"):
+            failures.append("Storage URLs should be remote")
         # is_remote_path: negative
         for p in ("/local/path/a.usd", "relative/a.usd", ""):
             if utils.is_remote_path(p):
@@ -637,6 +640,7 @@ class TestRemoteAssetPathHelpers(omni.kit.test.AsyncTestCase):
         failures = []
         cases = [
             ("omniverse://server/a.usd", True),
+            ("ovstorage://example/a.usd", True),
             ("http://x.com/a.usd", True),
             ("https://x.com/a.usd", True),
             ("/tmp/a.usda", True),
@@ -657,6 +661,8 @@ class TestRemoteAssetPathHelpers(omni.kit.test.AsyncTestCase):
             ("omniverse://host/a/b/c.usd", "omniverse://host/a/b"),
             ("omniverse://host/file.usd", "omniverse://host"),
             ("omniverse://host", "omniverse://host"),
+            ("ovstorage://example/a/b.usd", "ovstorage://example/a"),
+            ("ovstorage://example", "ovstorage://example"),
             ("http://example.com/a/b.usd", "http://example.com/a"),
             ("/tmp/dir/file.usda", "/tmp/dir"),
             ("", ""),
@@ -675,6 +681,9 @@ class TestRemoteAssetPathHelpers(omni.kit.test.AsyncTestCase):
             ("omniverse://host/dir", "./payloads/sensors.usda", "omniverse://host/dir/payloads/sensors.usda"),
             ("omniverse://host/dir", "../other/file.usda", "omniverse://host/other/file.usda"),
             ("omniverse://host/dir", "file.usda", "omniverse://host/dir/file.usda"),
+            ("ovstorage://example/dir", "../other/file.usda", "ovstorage://example/other/file.usda"),
+            ("ovstorage://example", "../../file.usda", "ovstorage://example/file.usda"),
+            ("local/dir", "ovstorage://example/file.usda", "ovstorage://example/file.usda"),
             ("omniverse://host", "file.usda", "omniverse://host/file.usda"),
             ("omniverse://host/a/b", "../../c.usd", "omniverse://host/c.usd"),
             # ``..`` does not consume the host portion.
@@ -711,7 +720,9 @@ class TestRemoteAssetPathHelpers(omni.kit.test.AsyncTestCase):
         failures = []
         for url in (
             "omniverse://server/dir/file.usda",
+            "ovstorage://example/Assets/Robots/../Materials/a.usd",
             "omniverse://host:port/a/b.usd",
+            "ovstorage://example/dir/file.usda",
             "http://x.com/a.usd",
             "https://x.com/a.usd",
         ):
@@ -824,6 +835,29 @@ class TestRemoteAwareResolution(omni.kit.test.AsyncTestCase):
             {},
         )
         self.assertEqual(result, "omniverse://server/dir/external.usda")
+
+    async def test_storage_dependency_copy_uses_client(self) -> None:
+        """Collect a Storage dependency through the client and preserve its remote tracking key."""
+        import omni.client
+
+        remote = "ovstorage://example/Assets/Robots/ur10/gripper.usda"
+        content = b"#usda 1.0\n"
+        with (
+            patch.object(omni.client, "stat", return_value=(omni.client.Result.OK, None)) as stat,
+            patch.object(omni.client, "read_file", return_value=(omni.client.Result.OK, None, content)) as read,
+        ):
+            self.assertTrue(utils.asset_exists(remote))
+            destination = os.path.join(self._tmpdir, "collected")
+            copied = utils.copy_file_to_directory(remote, destination)
+            self.assertIsNotNone(copied)
+            with open(copied, "rb") as stream:
+                self.assertEqual(stream.read(), content)
+            stat.assert_called_once_with(remote)
+            read.assert_called_once_with(remote)
+            self.assertEqual(utils.norm_path(remote), remote)
+            cached = {remote: copied}
+            self.assertEqual(utils.copy_file_to_directory(remote, destination, cached), copied)
+            read.assert_called_once_with(remote)
 
     async def test_asset_exists_local_paths(self) -> None:
         """``asset_exists`` mirrors ``os.path.isfile`` for local paths."""

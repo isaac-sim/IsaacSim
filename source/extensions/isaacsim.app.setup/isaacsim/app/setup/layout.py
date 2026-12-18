@@ -62,7 +62,7 @@ async def dock_windows(update_callback: Callable[[], Awaitable[None]]) -> None:
     """Configure default window docking order and focus.
 
     Sets up the standard Isaac Sim window arrangement with proper dock order
-    for Stage, Layer, Console, Content, and Assets windows.
+    for Stage, Layer, Console, and Content windows.
 
     Args:
         update_callback: Async callback to update the app without signaling ready.
@@ -78,7 +78,6 @@ async def dock_windows(update_callback: Callable[[], Awaitable[None]]) -> None:
     """
     await update_callback()
 
-    assets = ui.Workspace.get_window("Isaac Sim Assets")
     content = ui.Workspace.get_window("Content")
     stage = ui.Workspace.get_window("Stage")
     layer = ui.Workspace.get_window("Layer")
@@ -99,10 +98,8 @@ async def dock_windows(update_callback: Callable[[], Awaitable[None]]) -> None:
     if console:
         console.dock_order = 2
     if content:
-        content.dock_order = 1
-    if assets:
-        assets.dock_order = 0
-        assets.focus()
+        content.dock_order = 0
+        content.focus()
 
 
 async def setup_property_window(update_callback: Callable[[], Awaitable[None]]) -> None:

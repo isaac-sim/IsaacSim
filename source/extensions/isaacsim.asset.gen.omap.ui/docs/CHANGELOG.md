@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.6.6] - 2026-11-13
+
+### Fixed
+- Remove the retired Isaac Sim Assets window from the occupancy-map layout.
+
 ## [2.6.5] - 2026-08-20
 ### Fixed
 - Skip image generation when the occupancy map is empty, so a stale image or ROS config cannot be saved.

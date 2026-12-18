@@ -15,9 +15,14 @@
 
 """Tests for the Episode Recorder UI panel covering session, capture, and replay flows."""
 
+from __future__ import annotations
+
+import asyncio
 import glob
 import os
 import tempfile
+import threading
+from unittest.mock import AsyncMock, patch
 
 import isaacsim.core.experimental.utils.stage as stage_utils
 import omni.kit.app
@@ -100,28 +105,28 @@ async def _record_session(
     panel._auto_start_model.set_value(False)
     panel._on_session_toggle()
     await omni.kit.app.get_app().next_update_async()
-    test.assertIsNotNone(panel._recorder, "Recorder should exist after Open Session")
-    test.assertTrue(panel._recorder.is_session_open, "Session should be open after click")
+    test.assertIsNotNone(panel._session.recorder, "Recorder should exist after Open Session")
+    test.assertTrue(panel._session.recorder.is_session_open, "Session should be open after click")
     test.assertEqual(panel._session_btn.text, "Close Session")
 
     panel._on_episode_toggle()
     panel._sync_controls()
-    test.assertTrue(panel._recorder.is_recording, "Start button should start recording")
-    test.assertEqual(panel._episode_btn.text, "End")
+    test.assertTrue(panel._session.recorder.is_recording, "Start button should start recording")
+    test.assertEqual(panel._episode_btn.text, "End Episode")
 
     for _ in range(_NUM_FRAMES):
-        panel._recorder._tick()
-    test.assertEqual(panel._recorder.current_episode_frames, _NUM_FRAMES)
+        panel._session.recorder._tick()
+    test.assertEqual(panel._session.recorder.current_episode_frames, _NUM_FRAMES)
 
     panel._on_episode_toggle()
     panel._sync_controls()
     omni.timeline.get_timeline_interface().stop()
-    test.assertFalse(panel._recorder.is_recording, "End button should stop recording")
-    test.assertEqual(panel._episode_btn.text, "Start")
+    test.assertFalse(panel._session.recorder.is_recording, "End button should stop recording")
+    test.assertEqual(panel._episode_btn.text, "Start Recording")
 
     panel._on_session_toggle()
     await omni.kit.app.get_app().next_update_async()
-    test.assertIsNone(panel._recorder, "Recorder should be None after Close Session")
+    test.assertIsNone(panel._session.recorder, "Recorder should be None after Close Session")
     test.assertEqual(panel._session_btn.text, "Open Session")
 
     files = sorted(glob.glob(os.path.join(output_dir, f"{file_prefix}_*.hdf5")))
@@ -160,17 +165,228 @@ class TestEpisodeRecorderUICaptureReplay(MenuUITestCase):
 
                 panel._on_session_toggle()
                 await omni.kit.app.get_app().next_update_async()
-                self.assertIsNotNone(panel._recorder, "Recorder should be opened by the toggle button")
+                self.assertIsNotNone(panel._session.recorder, "Recorder should be opened by the toggle button")
                 self.assertEqual(panel._session_btn.text, "Close Session")
                 self.assertTrue(panel._episode_btn.enabled, "Episode button should enable once a session is open")
 
                 panel._on_session_toggle()
                 await omni.kit.app.get_app().next_update_async()
-                self.assertIsNone(panel._recorder, "Recorder should be cleared by the toggle button")
+                self.assertIsNone(panel._session.recorder, "Recorder should be cleared by the toggle button")
                 self.assertEqual(panel._session_btn.text, "Open Session")
                 self.assertFalse(panel._episode_btn.enabled, "Episode button should disable when no session is open")
             finally:
                 _close_panel(window, panel)
+
+    async def test_recorded_channels_show_injected_input_status_and_release_on_close(self) -> None:
+        """The summary includes contributed tracks without importing the contributing extension."""
+        import numpy as np
+        from isaacsim.replicator.episode_recorder import (
+            ChannelDescriptor,
+            Recordable,
+            register_session_injector,
+        )
+
+        class InputTrack(Recordable):
+            TYPE_ID = "ui_test_input_status"
+            available = False
+
+            def describe_channels(self) -> dict:
+                return {"valid": ChannelDescriptor(shape=(), dtype="u1")}
+
+            def describe_recording_status(self) -> str:
+                return "Manual Control: world target valid" if self.available else "Head tracking unavailable"
+
+            def sample(self) -> dict:
+                return {"valid": np.uint8(self.available)}
+
+            def apply(self, frame: dict, *, policy: object) -> None:
+                pass
+
+            def to_manifest(self) -> dict:
+                return {"type": self.TYPE_ID, "group": self.group}
+
+            @classmethod
+            def from_manifest(cls, entry: dict) -> InputTrack:
+                return cls(group=entry["group"])
+
+        _build_rigid_cube_scene()
+        window = panel = None
+        track = InputTrack(group="test/input")
+        unregister = register_session_injector(lambda recorder: recorder.add(track))
+        with tempfile.TemporaryDirectory(prefix="episode_channel_summary_") as directory:
+            try:
+                window, panel = await _open_panel(self)
+                _configure_panel(panel, directory)
+                panel._on_discover_clicked()
+                panel._auto_start_model.set_value(False)
+                panel._on_session_toggle()
+                self.assertIsNotNone(panel._session.recorder)
+                self.assertTrue(any(rec is track for rec, _label in panel._track_status_labels))
+                label = next(label for rec, label in panel._track_status_labels if rec is track)
+                self.assertEqual(label.text, "Head tracking unavailable")
+                self.assertIn("channels", panel._capture_summary_label.text)
+                self.assertIn(directory, panel._session_label.text)
+                track.available = True
+                panel._refresh_recorded_channels()
+                self.assertEqual(label.text, "Manual Control: world target valid")
+                panel._session.recorder.start_episode()
+                panel._session.recorder._tick()
+                panel._refresh_recorded_channels()
+                self.assertIn("Recording", panel._capture_summary_label.text)
+                self.assertIn("1 frames", panel._capture_summary_label.text)
+                panel._on_session_toggle()
+                self.assertIsNone(panel._recording_update_sub)
+                self.assertEqual(panel._track_status_labels, [])
+                self.assertIn("Open a session", panel._capture_summary_label.text)
+            finally:
+                unregister()
+                _close_panel(window, panel)
+
+    async def test_external_commands_update_recording_actions_and_state(self) -> None:
+        """External commands and timeline Stop update controls from recorder state."""
+        from isaacsim.replicator.episode_recorder import dispatch_episode_command
+
+        _build_rigid_cube_scene()
+        window = panel = None
+        with tempfile.TemporaryDirectory(prefix="recorder_external_controls_") as directory:
+            try:
+                window, panel = await _open_panel(self)
+                _configure_panel(panel, directory)
+                panel._on_discover_clicked()
+                panel._on_session_toggle()
+                recorder = panel._session.recorder
+                self.assertIsNotNone(recorder)
+                self.assertEqual(panel._recording_state_label.text, "Standby")
+                self.assertEqual(panel._episode_btn.text, "Start Recording")
+                # The VR binding dispatches the same command used here.
+                dispatch_episode_command("start", session_id=recorder.session_id)
+                await self.wait_n_frames(2)
+                self.assertTrue(recorder.is_recording)
+                self.assertEqual(panel._episode_btn.text, "End Episode")
+                self.assertEqual(panel._recording_state_label.text, "Recording")
+                self.assertFalse(panel._record_backend_dropdown.enabled)
+                self.assertFalse(panel._replay_backend_dropdown.enabled)
+                dispatch_episode_command("end", session_id=recorder.session_id)
+                await self.wait_n_frames(2)
+                self.assertEqual(panel._episode_btn.text, "Start Recording")
+                self.assertEqual(panel._recording_state_label.text, "Standby")
+                # Exercise the automatic timeline path without a UI click.
+                old_auto_start = panel._auto_start_model.get_value_as_bool()
+                try:
+                    panel._auto_start_model.set_value(True)
+                    omni.timeline.get_timeline_interface().play()
+                    for _ in range(30):
+                        await self.wait_n_frames(1)
+                        if recorder.is_recording:
+                            break
+                    self.assertTrue(recorder.is_recording)
+                    await self.wait_n_frames(2)
+                    self.assertEqual(panel._episode_btn.text, "End Episode")
+                    omni.timeline.get_timeline_interface().stop()
+                    await self.wait_n_frames(2)
+                    self.assertFalse(recorder.is_recording)
+                    self.assertEqual(panel._episode_btn.text, "Start Recording")
+                finally:
+                    omni.timeline.get_timeline_interface().stop()
+                    panel._auto_start_model.set_value(old_auto_start)
+                panel._on_session_toggle()
+                self.assertEqual(panel._recording_state_label.text, "No session")
+                self.assertTrue(panel._record_backend_dropdown.enabled)
+                self.assertTrue(panel._replay_backend_dropdown.enabled)
+                self.assertFalse(panel._channels_scroll.visible)
+            finally:
+                _close_panel(window, panel)
+
+    async def test_worker_episode_events_refresh_on_the_ui_thread(self) -> None:
+        """Marshal worker callbacks to the panel's loop, including workers with their own loop."""
+        window = panel = None
+        try:
+            window, panel = await _open_panel(self)
+            ui_thread = threading.get_ident()
+            updates = []
+
+            def notify(started: bool, *, own_loop: bool) -> int:
+                async def emit() -> None:
+                    panel._refresh_recording_state(started=started)
+                    await asyncio.sleep(0)
+
+                if own_loop:
+                    asyncio.run(emit())
+                else:
+                    panel._refresh_recording_state(started=started)
+                return threading.get_ident()
+
+            with patch.object(panel, "_sync_controls", side_effect=lambda: updates.append(threading.get_ident())):
+                for own_loop in (False, True):
+                    with self.subTest(own_loop=own_loop):
+                        worker = await asyncio.to_thread(notify, True, own_loop=own_loop)
+                        self.assertNotEqual(worker, ui_thread)
+                        await self.wait_n_frames(2)
+                        self.assertTrue(panel._session.was_recording)
+                        await asyncio.to_thread(notify, False, own_loop=own_loop)
+                        await self.wait_n_frames(2)
+                        self.assertFalse(panel._session.was_recording)
+            self.assertEqual(updates, [ui_thread] * 4)
+            self.assertEqual(panel._session.episode_count, 2)
+            self.assertIn("2 episode(s) captured", panel._status_label.text)
+        finally:
+            _close_panel(window, panel)
+
+    async def test_queued_episode_event_is_ignored_after_panel_destroy(self) -> None:
+        """A callback already queued by another thread cannot refresh a destroyed view."""
+        window = panel = None
+        try:
+            window, panel = await _open_panel(self)
+            worker = threading.Thread(target=panel._refresh_recording_state, kwargs={"started": True})
+            worker.start()
+            worker.join(timeout=5)
+            self.assertFalse(worker.is_alive())
+            panel.destroy()
+            with patch.object(panel, "_sync_controls") as refresh:
+                await self.wait_n_frames(2)
+                refresh.assert_not_called()
+            self.assertEqual(panel._session.episode_count, 0)
+        finally:
+            _close_panel(window, panel)
+
+    async def test_shared_dropdowns_preserve_backend_choices_and_repopulate_episodes(self) -> None:
+        """Shared dropdowns keep settings and replace episode lists without stale model items."""
+        from isaacsim.gui.components.element_wrappers import DropDown
+
+        _build_rigid_cube_scene()
+        window = panel = None
+        try:
+            window, panel = await _open_panel(self)
+            self.assertIsInstance(panel._record_backend_dropdown, DropDown)
+            self.assertIsInstance(panel._replay_backend_dropdown, DropDown)
+            self.assertIsInstance(panel._replay_episode_dropdown, DropDown)
+            self.assertTrue(panel._advanced_frame.collapsed)
+            old_record = panel._get_pose_backend_record()
+            old_replay = panel._get_pose_backend_replay()
+            try:
+                panel._record_backend_dropdown.set_selection("usdrt")
+                panel._replay_backend_dropdown.set_selection("fabric")
+                self.assertEqual(panel._get_pose_backend_record(), "usdrt")
+                self.assertEqual(panel._load_str("pose_backend_record"), "usdrt")
+                self.assertEqual(panel._get_pose_backend_replay(), "fabric")
+                self.assertEqual(panel._load_str("pose_backend_replay"), "fabric")
+            finally:
+                panel._record_backend_dropdown.set_selection(old_record)
+                panel._replay_backend_dropdown.set_selection(old_replay)
+            panel._session.replay_episodes = ["episode_00000", "episode_00001"]
+            panel._session.replay_frame_counts = [3, 5]
+            panel._populate_replay_episode_combo()
+            panel._replay_episode_dropdown.set_selection_by_index(1)
+            self.assertEqual(panel._replay_episode_dropdown.get_selection_index(), 1)
+            panel._session.replay_episodes = ["episode_00002"]
+            panel._session.replay_frame_counts = [7]
+            panel._populate_replay_episode_combo()
+            self.assertEqual(panel._replay_episode_dropdown.get_items(), ["episode_00002  (7 frames)"])
+            self.assertEqual(panel._replay_episode_dropdown.get_selection_index(), 0)
+            panel._close_replayer_silently()
+            self.assertEqual(panel._replay_episode_dropdown.get_items(), [])
+        finally:
+            _close_panel(window, panel)
 
     async def test_capture_writes_hdf5_with_recorded_frames(self) -> None:
         """Driving the panel through start/stop produces an HDF5 file with the expected frame count."""
@@ -209,9 +425,9 @@ class TestEpisodeRecorderUICaptureReplay(MenuUITestCase):
                 panel._on_replay_load()
                 await omni.kit.app.get_app().next_update_async()
 
-                self.assertIsNotNone(panel._replayer, "Replayer should be created after Load")
-                self.assertEqual(len(panel._replay_episodes), 1, "Replay should list one episode")
-                self.assertEqual(panel._replay_frame_counts[0], _NUM_FRAMES)
+                self.assertIsNotNone(panel._session.replayer, "Replayer should be created after Load")
+                self.assertEqual(len(panel._session.replay_episodes), 1, "Replay should list one episode")
+                self.assertEqual(panel._session.replay_frame_counts[0], _NUM_FRAMES)
                 self.assertTrue(panel._replay_btn.enabled, "Replay Play button should be enabled after Load")
             finally:
                 _close_panel(window, panel)
@@ -253,27 +469,29 @@ class TestEpisodeRecorderUICaptureReplay(MenuUITestCase):
                 await omni.kit.app.get_app().next_update_async()
                 panel._on_replay_load()
                 await omni.kit.app.get_app().next_update_async()
-                self.assertIsNotNone(panel._replayer, "Replayer should be loaded before Start Replay")
+                self.assertIsNotNone(panel._session.replayer, "Replayer should be loaded before Start Replay")
 
                 panel._on_replay_toggle()
 
                 attached = False
                 for _ in range(60):
                     await omni.kit.app.get_app().next_update_async()
-                    if panel._replay_attached:
+                    if panel._session.replay_attached:
                         attached = True
                         break
                 self.assertTrue(attached, "Replay should attach within the polling window")
-                self.assertIsNotNone(panel._replayer, "Replayer should still exist while attached")
-                self.assertTrue(panel._replayer.is_replaying, "Replayer should report is_replaying while attached")
+                self.assertIsNotNone(panel._session.replayer, "Replayer should still exist while attached")
+                self.assertTrue(
+                    panel._session.replayer.is_replaying, "Replayer should report is_replaying while attached"
+                )
 
                 panel._on_replay_toggle()
                 for _ in range(10):
                     await omni.kit.app.get_app().next_update_async()
 
-                self.assertFalse(panel._replay_attached, "Replay should detach after second toggle")
+                self.assertFalse(panel._session.replay_attached, "Replay should detach after second toggle")
                 self.assertFalse(
-                    panel._replayer.is_replaying if panel._replayer is not None else False,
+                    panel._session.replayer.is_replaying if panel._session.replayer is not None else False,
                     "Replayer should not be replaying after stop",
                 )
             finally:
@@ -297,25 +515,25 @@ class TestEpisodeRecorderUICaptureReplay(MenuUITestCase):
                 panel._on_replay_toggle()
                 for _ in range(60):
                     await omni.kit.app.get_app().next_update_async()
-                    if panel._replay_attached:
+                    if panel._session.replay_attached:
                         break
-                self.assertTrue(panel._replay_attached, "Replay should attach before pause test")
+                self.assertTrue(panel._session.replay_attached, "Replay should attach before pause test")
 
                 panel._on_replay_pause_toggle()
                 await omni.kit.app.get_app().next_update_async()
-                self.assertTrue(panel._replayer.is_paused, "Pause toggle should put replayer in paused state")
-                paused_frame = panel._replayer.current_frame
+                self.assertTrue(panel._session.replayer.is_paused, "Pause toggle should put replayer in paused state")
+                paused_frame = panel._session.replayer.current_frame
                 for _ in range(10):
                     await omni.kit.app.get_app().next_update_async()
                 self.assertEqual(
-                    panel._replayer.current_frame,
+                    panel._session.replayer.current_frame,
                     paused_frame,
                     "Frame cursor should not advance while paused",
                 )
 
                 panel._on_replay_pause_toggle()
                 await omni.kit.app.get_app().next_update_async()
-                self.assertFalse(panel._replayer.is_paused, "Second pause toggle should resume the replay")
+                self.assertFalse(panel._session.replayer.is_paused, "Second pause toggle should resume the replay")
             finally:
                 _close_panel(window, panel)
 
@@ -337,13 +555,13 @@ class TestEpisodeRecorderUICaptureReplay(MenuUITestCase):
                 panel._on_replay_toggle()
                 for _ in range(60):
                     await omni.kit.app.get_app().next_update_async()
-                    if panel._replay_attached:
+                    if panel._session.replay_attached:
                         break
 
                 panel._on_replay_pause_toggle()
                 await omni.kit.app.get_app().next_update_async()
 
-                panel._replayer._replay_frame = 0
+                panel._session.replayer._replay_frame = 0
                 panel._sync_controls()
                 self.assertFalse(
                     panel._replay_prev_btn.enabled,
@@ -351,10 +569,12 @@ class TestEpisodeRecorderUICaptureReplay(MenuUITestCase):
                 )
                 panel._on_replay_step(-1)
                 await omni.kit.app.get_app().next_update_async()
-                self.assertEqual(panel._replayer.current_frame, 0, "step_frame(-1) at frame 0 should be a no-op")
+                self.assertEqual(
+                    panel._session.replayer.current_frame, 0, "step_frame(-1) at frame 0 should be a no-op"
+                )
 
-                last_frame = panel._replayer.total_frames - 1
-                panel._replayer._replay_frame = last_frame
+                last_frame = panel._session.replayer.total_frames - 1
+                panel._session.replayer._replay_frame = last_frame
                 panel._sync_controls()
                 self.assertFalse(
                     panel._replay_next_btn.enabled,
@@ -363,7 +583,7 @@ class TestEpisodeRecorderUICaptureReplay(MenuUITestCase):
                 panel._on_replay_step(1)
                 await omni.kit.app.get_app().next_update_async()
                 self.assertEqual(
-                    panel._replayer.current_frame,
+                    panel._session.replayer.current_frame,
                     last_frame,
                     "step_frame(+1) at the last frame should not advance past total_frames - 1",
                 )
@@ -388,13 +608,47 @@ class TestEpisodeRecorderUICaptureReplay(MenuUITestCase):
                 panel._on_replay_toggle()
                 for _ in range(60):
                     await omni.kit.app.get_app().next_update_async()
-                    if panel._replay_attached:
+                    if panel._session.replay_attached:
                         break
-                self.assertFalse(panel._replayer.is_paused, "Replay should be running before step")
+                self.assertFalse(panel._session.replayer.is_paused, "Replay should be running before step")
 
                 panel._on_replay_step(1)
                 await omni.kit.app.get_app().next_update_async()
-                self.assertTrue(panel._replayer.is_paused, "Step should auto-pause the replay")
+                self.assertTrue(panel._session.replayer.is_paused, "Step should auto-pause the replay")
+            finally:
+                _close_panel(window, panel)
+
+    async def test_replay_preparation_locks_capture_and_can_be_cancelled(self) -> None:
+        """Keep recording disabled while preparation owns resources, then unlock after cancellation."""
+        _build_rigid_cube_scene()
+        window = panel = None
+        with tempfile.TemporaryDirectory(prefix="episode_recorder_ui_") as tmp_dir:
+            try:
+                window, panel = await _open_panel(self)
+                path = await _record_session(self, panel, tmp_dir)
+                panel._replay_file_field.model.set_value(path)
+                panel._on_replay_load()
+                entered = asyncio.Event()
+                release = asyncio.Event()
+
+                async def prepare(**_kwargs: object) -> None:
+                    entered.set()
+                    await release.wait()
+
+                with patch.object(panel._session.replayer, "start_replay_async", new=AsyncMock(side_effect=prepare)):
+                    panel._on_replay_toggle()
+                    await entered.wait()
+                    self.assertTrue(panel._session.replay_preparing)
+                    self.assertFalse(panel._session_btn.enabled)
+                    self.assertTrue(panel._replay_btn.enabled)
+                    panel._on_replay_toggle()
+                    for _ in range(5):
+                        await self.wait_n_frames(1)
+                        if not panel._session.replay_busy:
+                            break
+                    self.assertFalse(panel._session.replay_busy)
+                    self.assertTrue(panel._session_btn.enabled)
+                    self.assertFalse(panel._session.replay_attached)
             finally:
                 _close_panel(window, panel)
 
@@ -416,9 +670,9 @@ class TestEpisodeRecorderUICaptureReplay(MenuUITestCase):
                 panel._on_replay_toggle()
                 for _ in range(60):
                     await omni.kit.app.get_app().next_update_async()
-                    if panel._replay_attached:
+                    if panel._session.replay_attached:
                         break
-                self.assertTrue(panel._replay_attached, "Replay must be attached for the lock test")
+                self.assertTrue(panel._session.replay_attached, "Replay must be attached for the lock test")
 
                 self.assertFalse(panel._session_btn.enabled, "Open Session should be disabled while replay is attached")
                 self.assertFalse(
@@ -446,7 +700,7 @@ class TestEpisodeRecorderUICaptureReplay(MenuUITestCase):
                 panel._auto_start_model.set_value(False)
                 panel._on_session_toggle()
                 await omni.kit.app.get_app().next_update_async()
-                self.assertTrue(panel._recorder.is_session_open, "Session should be open before lock check")
+                self.assertTrue(panel._session.recorder.is_session_open, "Session should be open before lock check")
 
                 self.assertFalse(panel._replay_file_field.enabled, "Replay file field should be locked during session")
                 self.assertFalse(panel._replay_load_btn.enabled, "Replay Load should be locked during session")
@@ -470,7 +724,7 @@ class TestEpisodeRecorderUICaptureReplay(MenuUITestCase):
                 panel._on_replay_load()
                 await omni.kit.app.get_app().next_update_async()
 
-                self.assertIsNone(panel._replayer, "No replayer should be attached after a missing-file load")
+                self.assertIsNone(panel._session.replayer, "No replayer should be attached after a missing-file load")
                 self.assertFalse(panel._replay_btn.enabled, "Replay Play should remain disabled after a failed load")
             finally:
                 _close_panel(window, panel)
@@ -590,7 +844,7 @@ class TestEpisodeRecorderUICaptureReplay(MenuUITestCase):
 
         try:
             window, panel = await _open_panel(self)
-            self.assertIsNone(panel._recorder, "Panel should not own a recorder before opening a session")
+            self.assertIsNone(panel._session.recorder, "Panel should not own a recorder before opening a session")
 
             dispatch_episode_binding(
                 "attach",

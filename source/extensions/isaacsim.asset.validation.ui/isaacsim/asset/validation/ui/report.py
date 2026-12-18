@@ -23,9 +23,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from isaacsim.asset.validation.ui.controller import ReportIssue, RequirementResult, RequirementStatus
 from omni.asset_validator.core import Issue
 
-from .controller import RequirementResult, RequirementStatus
 from .profile_resolver import ResolvedProfile
 
 
@@ -54,7 +54,7 @@ def location_text(at: Any) -> str:
     return str(at)
 
 
-def rule_text(issue: Issue) -> str:
+def rule_text(issue: Issue | ReportIssue) -> str:
     """Get the validator class name that emitted a finding.
 
     Args:
@@ -63,6 +63,8 @@ def rule_text(issue: Issue) -> str:
     Returns:
         Rule class name, or an empty string when unavailable.
     """
+    if isinstance(issue, ReportIssue):
+        return issue.reported_rule
     rule = getattr(issue, "rule", None)
     return getattr(rule, "__name__", "") if rule is not None else ""
 

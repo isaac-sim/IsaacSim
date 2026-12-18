@@ -221,11 +221,11 @@ class UR10ePickPlace:
             )
         self._site_space = tool_frames
 
+        self._robot_spec = mg.RobotSpec(joint_space=self._articulation.dof_names, site_space=self._site_space)
         self._controller = RmpFlowController(
             cumotion_robot=self._cumotion_robot,
             cumotion_world_interface=self._world_binding.get_world_interface(),
-            robot_joint_space=self._articulation.dof_names,
-            robot_site_space=self._site_space,
+            robot_spec=self._robot_spec,
             tool_frame=self._tool_frame,
         )
         cfg = self._controller.get_rmp_flow_config()
@@ -268,25 +268,6 @@ class UR10ePickPlace:
             7: [p[0], p[1], p[2] + hi],
         }
         return np.array(targets[self._event], dtype=np.float32)
-
-    def _make_setpoint(self, position: np.ndarray) -> mg.RobotState:
-        return mg.RobotState(
-            sites=mg.SpatialState.from_name(
-                spatial_space=self._site_space,
-                positions=([self._tool_frame], wp.array([position.tolist()], dtype=wp.float32)),
-                orientations=([self._tool_frame], wp.array([self._DOWN_ORI.tolist()], dtype=wp.float32)),
-            ),
-        )
-
-    def _estimated_state(self) -> mg.RobotState:
-        names = self._articulation.dof_names
-        return mg.RobotState(
-            joints=mg.JointState.from_name(
-                robot_joint_space=names,
-                positions=(names, self._articulation.get_dof_positions()),
-                velocities=(names, self._articulation.get_dof_velocities()),
-            )
-        )
 
     def _set_gripper(self, pos: float) -> None:
         if self._finger_idx is not None:
@@ -342,7 +323,12 @@ class UR10ePickPlace:
             print(f"  Phase {self._event}: {self._PHASE_LABELS[self._event]}")
             if self._event in (0, 3, 7):
                 if not self._controller.reset(
-                    self._estimated_state(), self._make_setpoint(self._phase_ee_target()), t=0.0
+                    estimated_state=self._robot_spec.joint_state(
+                        names=self._articulation.dof_names,
+                        positions=self._articulation.get_dof_positions(),
+                        as_robot_state=True,
+                    ),
+                    t=0.0,
                 ):
                     raise RuntimeError("RmpFlowController reset failed.")
                 self._t = 0.0
@@ -357,7 +343,13 @@ class UR10ePickPlace:
             )
             self._world_binding.synchronize_transforms()
             desired = self._controller.forward(
-                self._estimated_state(), self._make_setpoint(self._phase_ee_target()), self._t
+                setpoint_state=self._robot_spec.spatial_state(
+                    names=[self._tool_frame],
+                    positions=wp.array([self._phase_ee_target().tolist()], dtype=wp.float32),
+                    orientations=wp.array([self._DOWN_ORI.tolist()], dtype=wp.float32),
+                    as_robot_state=True,
+                ),
+                t=self._t,
             )
             if desired is not None and desired.joints.positions is not None:
                 self._articulation.set_dof_position_targets(

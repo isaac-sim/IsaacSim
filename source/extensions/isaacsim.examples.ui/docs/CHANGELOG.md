@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.2.4] - 2026-10-30
+
+### Fixed
+- Correct the documented GUI Templates menu path to Window > Browsers.
+
 ## [1.2.3] - 2026-06-09
 ### Fixed
 - Fix linter errors and missing or incomplete docstrings.

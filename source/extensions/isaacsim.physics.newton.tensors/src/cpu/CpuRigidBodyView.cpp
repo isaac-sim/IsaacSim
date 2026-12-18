@@ -186,6 +186,7 @@ bool CpuRigidBodyView::setMasses(const TensorDesc* srcTensor, const TensorDesc* 
         indirectScatterFloat(static_cast<const float*>(srcTensor->data), m_cachedBodyMass, m_scratchSourceOffset.data(),
                              m_scratchDestinationIndex.data(), m_scratchSourceOffset.size());
     _updateInverseMasses();
+    _notifyBodyInertialPropertiesChanged();
     return true;
 }
 
@@ -216,6 +217,7 @@ bool CpuRigidBodyView::setCOMs(const TensorDesc* srcTensor, const TensorDesc* in
     if (!m_scratchSourceOffset.empty())
         indirectScatterFloat(srcData, m_cachedBodyCenterOfMass, m_scratchSourceOffset.data(),
                              m_scratchDestinationIndex.data(), m_scratchSourceOffset.size());
+    _notifyBodyInertialPropertiesChanged();
     return true;
 }
 
@@ -235,6 +237,7 @@ bool CpuRigidBodyView::setInertias(const TensorDesc* srcTensor, const TensorDesc
                              m_scratchSourceOffset.data(), m_scratchDestinationIndex.data(),
                              m_scratchSourceOffset.size());
     _updateInverseInertias();
+    _notifyBodyInertialPropertiesChanged();
     return true;
 }
 

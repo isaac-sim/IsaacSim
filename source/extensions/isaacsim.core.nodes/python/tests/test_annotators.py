@@ -15,12 +15,14 @@
 
 """Verifies core annotator OmniGraph nodes for time reads and image data conversions. Covers no-op execution, render time outputs, RGBA-to-RGB conversion, and depth-to-point-cloud conversion."""
 
+import ctypes
 import time
 
 import isaacsim.core.experimental.utils.app as app_utils
 import isaacsim.core.experimental.utils.prim as prim_utils
 import isaacsim.core.experimental.utils.stage as stage_utils
 import numpy as np
+import omni.graph.core as og
 import omni.kit.test
 import omni.replicator.core as rep
 from isaacsim.core.experimental.objects import GroundPlane
@@ -113,6 +115,154 @@ class TestAnnotators(omni.kit.test.AsyncTestCase):
         data = annotator.get_data()
         self.assertTrue(np.all(data["data"] > 150))
         annotator.detach()
+
+    async def test_convert_rgba_to_rgb_skips_empty_frames(self) -> None:
+        """Skip missing frames, clear stale output, and resume downstream execution on the next valid frame."""
+        rgba = np.array([255, 0, 0, 255], dtype=np.uint8)
+        keys = og.Controller.Keys
+        graph, (impulse, convert, counter), _, _ = og.Controller.edit(
+            {"graph_path": "/TestRgb", "evaluator_name": "execution"},
+            {
+                keys.CREATE_NODES: [
+                    ("Impulse", "omni.graph.action.OnImpulseEvent"),
+                    ("Convert", "isaacsim.core.nodes.IsaacConvertRGBAToRGB"),
+                    ("Counter", "omni.graph.action.Counter"),
+                ],
+                keys.CONNECT: [
+                    ("Impulse.outputs:execOut", "Convert.inputs:execIn"),
+                    ("Convert.outputs:execOut", "Counter.inputs:execIn"),
+                ],
+                keys.SET_VALUES: [("Impulse.inputs:onlyPlayback", False), ("Convert.inputs:bufferSize", rgba.nbytes)],
+            },
+        )
+        pointer = rgba.ctypes.data
+        for width, height, data_ptr, expected_count in (
+            (0, 0, 0, 0),
+            (1, 1, pointer, 1),
+            (0, 1, pointer, 1),
+            (1, 0, pointer, 1),
+            (1, 1, 0, 1),
+            (1, 1, pointer, 2),
+        ):
+            with self.subTest(width=width, height=height, data_ptr=data_ptr):
+                convert.get_attribute("inputs:width").set(width)
+                convert.get_attribute("inputs:height").set(height)
+                convert.get_attribute("inputs:dataPtr").set(data_ptr)
+                impulse.get_attribute("state:enableImpulse").set(True)
+                await og.Controller.evaluate(graph)
+                self.assertEqual(counter.get_attribute("outputs:count").get(), expected_count)
+                for name in ("width", "height", "dataPtr", "bufferSize"):
+                    expected = convert.get_attribute(f"inputs:{name}").get() if width and height and data_ptr else 0
+                    self.assertEqual(convert.get_attribute(f"outputs:{name}").get(), expected, name)
+
+    async def test_convert_rgba_to_yuv(self) -> None:
+        """Verify chroma packing on a known RGBA frame, including an odd-sized NV24 frame."""
+        # The left 2x2 block contains red, green, blue and white. The right block is solid red.
+        red, green, blue, white = (255, 0, 0, 0), (0, 255, 0, 0), (0, 0, 255, 255), (255, 255, 255, 255)
+        rgba = np.array([[red, green, red, red], [blue, white, red, red]], dtype=np.uint8)
+        keys = og.Controller.Keys
+        graph, _, _, _ = og.Controller.edit(
+            {"graph_path": "/TestYuv", "evaluator_name": "execution"},
+            {
+                keys.CREATE_NODES: [
+                    ("Impulse", "omni.graph.action.OnImpulseEvent"),
+                    ("Convert", "isaacsim.core.nodes.IsaacConvertRGBAToYUV"),
+                ],
+                keys.CONNECT: [("Impulse.outputs:execOut", "Convert.inputs:execIn")],
+                keys.SET_VALUES: [
+                    ("Impulse.inputs:onlyPlayback", False),
+                    ("Convert.inputs:dataPtr", rgba.ctypes.data),
+                    ("Convert.inputs:bufferSize", rgba.nbytes),
+                    ("Convert.inputs:width", 4),
+                    ("Convert.inputs:height", 2),
+                ],
+            },
+        )
+        inputs = "/TestYuv/Convert.inputs:"
+        outputs = "/TestYuv/Convert.outputs:"
+        luma = [82, 144, 82, 82, 41, 235, 82, 82]
+        for encoding, width, height, expected in (
+            ("nv12", 4, 2, luma + [128, 128, 90, 240]),
+            ("nv21", 4, 2, luma + [128, 128, 240, 90]),
+            ("nv24", 3, 1, [82, 144, 82, 90, 240, 54, 34, 90, 240]),
+        ):
+            with self.subTest(encoding=encoding):
+                og.Controller.attribute(inputs + "outputEncoding").set(encoding)
+                og.Controller.attribute(inputs + "width").set(width)
+                og.Controller.attribute(inputs + "height").set(height)
+                og.Controller.attribute(inputs + "bufferSize").set(width * height * 4)
+                og.Controller.attribute("/TestYuv/Impulse.state:enableImpulse").set(True)
+                await og.Controller.evaluate(graph)
+                size = og.Controller.get(outputs + "bufferSize")
+                pointer = og.Controller.get(outputs + "dataPtr")
+                self.assertEqual(og.Controller.get(outputs + "encoding"), encoding)
+                self.assertEqual(og.Controller.get(outputs + "width"), width)
+                self.assertEqual(og.Controller.get(outputs + "height"), height)
+                self.assertEqual(list(og.Controller.get(outputs + "dataShape")), [len(expected) // width, width])
+                self.assertEqual(size, len(expected))
+                self.assertTrue(pointer)
+                self.assertEqual(ctypes.string_at(pointer, size), bytes(expected))
+
+    async def test_yuv_render_product_readback(self) -> None:
+        """Check CUDA texture conversion and both planes of all three render-product annotators."""
+        product = rep.create.render_product("/OmniverseKit_Persp", (128, 64))
+        annotators = {
+            encoding: rep.AnnotatorRegistry.get_annotator("LdrColorSDIsaacConvertRGBATo" + encoding)
+            for encoding in ("NV12", "NV21", "NV24")
+        }
+        try:
+            for annotator in annotators.values():
+                annotator.attach([product.path])
+            app_utils.play()
+            await app_utils.update_app_async(steps=10)
+            frames = {encoding: annotator.get_data()["data"] for encoding, annotator in annotators.items()}
+            for encoding, frame in frames.items():
+                with self.subTest(encoding=encoding):
+                    self.assertEqual(frame.shape, (192 if encoding == "NV24" else 96, 128))
+                    self.assertEqual(frame.dtype, np.uint8)
+                    self.assertTrue(np.all((frame[:64] >= 16) & (frame[:64] <= 235)))
+                    self.assertTrue(np.all((frame[64:] >= 16) & (frame[64:] <= 240)))
+                    np.testing.assert_array_equal(frame[:64], frames["NV12"][:64])
+            np.testing.assert_array_equal(frames["NV21"][64:, ::2], frames["NV12"][64:, 1::2])
+            np.testing.assert_array_equal(frames["NV21"][64:, 1::2], frames["NV12"][64:, ::2])
+        finally:
+            for annotator in annotators.values():
+                annotator.detach()
+            product.destroy()
+
+    async def test_camera_image_annotator_frame_skip(self) -> None:
+        """Count RGB, NV12 and depth executions on a shared viewport with independent simulation gates."""
+        annotators = []
+        counters = []
+        try:
+            for name in (
+                "LdrColorSDIsaacConvertRGBAToRGB",
+                "LdrColorSDIsaacConvertRGBAToNV12",
+                "DistanceToImagePlaneSDIsaacPassthroughImagePtr",
+            ):
+                annotator = rep.AnnotatorRegistry.get_annotator(name)
+                annotator.attach([self._render_product_path])
+                annotators.append(annotator)
+                node = annotator.get_node()
+                counter = og.Controller.create_node(
+                    f"{node.get_graph().get_path_to_graph()}/{name}Counter", "omni.graph.action.Counter"
+                )
+                og.Controller.connect(node.get_attribute("outputs:execOut"), counter.get_attribute("inputs:execIn"))
+                counters.append(counter.get_attribute("outputs:count"))
+            omni.syntheticdata.SyntheticData.Get().set_node_attributes(
+                "LdrColorSDIsaacSimulationGate", {"inputs:step": 3}, self._render_product_path
+            )
+            app_utils.play()
+            await app_utils.update_app_async(steps=12)
+            initial = [counter.get() for counter in counters]
+            await app_utils.update_app_async(steps=30)
+            rgb, nv12, depth = [counter.get() - baseline for counter, baseline in zip(counters, initial)]
+            self.assertGreater(rgb, 0)
+            self.assertEqual(rgb, nv12)
+            self.assertAlmostEqual(3 * rgb, depth, delta=2)
+        finally:
+            for annotator in annotators:
+                annotator.detach()
 
     async def test_convert_depth_to_point_cloud(self) -> None:
         """Verify the depth-to-point-cloud annotator emits nonzero 3D points."""

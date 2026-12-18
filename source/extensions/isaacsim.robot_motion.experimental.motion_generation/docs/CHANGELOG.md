@@ -1,5 +1,106 @@
 # Changelog
 
+## [10.0.7] - 2026-12-11
+
+### Fixed
+
+- Synchronize planning obstacles with live rigid-body poses during Newton simulation.
+
+## [10.0.6] - 2026-12-08
+
+### Changed
+
+- Log warnings with `carb.log_warn` and drop the `isaacsim.common` dependency. Warning records now name the calling module as their source instead of the `isaacsim.robot_motion.experimental.motion_generation` channel, and `/log/channels` overrides for that channel no longer apply.
+
+### Removed
+
+- Remove the private `impl._logging` module and its `configure_logging_channel`; the Kit extension no longer configures a logging channel.
+
+## [10.0.5] - 2026-12-01
+
+### Fixed
+
+- Correct import paths in the bounding geometry, bounds, mesh triangulation, and prim shape type examples.
+
+## [10.0.4] - 2026-11-30
+
+### Fixed
+
+- Provide robot and child controller fixtures for the controller API examples.
+
+## [10.0.3] - 2026-11-24
+
+### Changed
+
+- Package the motion generation implementation from this extension and run its API and spatial wrench tests through Kit.
+
+## [10.0.2] - 2026-11-10
+### Changed
+- Stage Python sources directly without invoking the standalone library wheel build.
+
+## [10.0.1] - 2026-11-09
+
+### Changed
+
+- Resolve the published common runtime through the `isaacsim.common` extension.
+
+## [10.0.0] - 2026-10-28
+
+### Added
+
+- Add forces, moments, and force application positions to `SpatialState`, `RobotSpec.spatial_state()`, and state combination.
+
+### Changed
+
+- Require force, moment, and force-position arrays in the raw `SpatialState` constructor; expand validity masks from four to seven columns.
+
+## [9.1.0] - 2026-10-15
+
+### Added
+
+- Add RobotSpec state helpers with shared names, optional state wrapping, and signal keywords or mappings.
+
+### Changed
+
+- Allow absent estimated states in controller reset and forward calls; keep state arguments explicit.
+
+## [9.0.0] - 2026-10-15
+
+### Added
+
+- Allow `SelectableController` to read a configured integer selection signal from its setpoint state.
+
+- Add typed `SignalKey` declarations to `RobotSpec` and validated, optional signal arrays to `RobotState`.
+- Accept `int` and `float` signal dtypes as aliases for `wp.int32` and `wp.float32`.
+
+### Changed
+
+- Require a boolean completion signal for `TrajectoryFollower`; report persistent completion instead of returning None or exposing `has_trajectory()`.
+
+- Include signal names, dtypes, and shapes in `RobotSpec` equality; signal declaration order does not matter.
+
+## [8.0.0] - 2026-10-13
+
+### Added
+
+- Add `RobotSpec` to share ordered joint and site layouts across states, controllers, and trajectories.
+
+### Changed
+
+- Require keyword arguments for `RobotSpec` joint and site declarations.
+
+- Keep `Trajectory` interface-only; concrete trajectories own and validate their specs.
+
+- Keep `BaseController` abstract; concrete controllers own specs and use `check_robot_state_specs` for shared validation.
+- Require concrete controllers to implement the `robot_spec` property.
+
+- Compare ordered spec layouts when composing controllers, assigning trajectories, or combining states.
+- Require `RobotState` joint and site layouts to match its spec; partial data remains supported.
+
+### Removed
+
+- Remove `RootState` and `RobotState.root`/`links`. Represent root and link frames as named sites.
+
 ## [7.2.0] - 2026-09-22
 ### Changed
 - Deliver the motion generation implementation from the Kit-independent `isaacsim-robot-motion` library wheel. The `isaacsim.robot_motion.experimental.motion_generation` import path and public API are unchanged; the extension stages the wheel in `pip_prebundle` and depends on the `isaacsim.common`, `isaacsim.core.experimental.objects`, `isaacsim.core.experimental.prims`, `isaacsim.core.experimental.utils`, and `isaacsim.robot_motion.schema` extensions.

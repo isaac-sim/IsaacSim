@@ -19,6 +19,11 @@
 
 #include <cstdint>
 
+namespace carb
+{
+struct Framework;
+}
+
 namespace omni
 {
 namespace physics
@@ -39,12 +44,12 @@ namespace control
 namespace details
 {
 
-constexpr std::uint32_t kControlBackendAbiVersion = 1;
+constexpr std::uint32_t kControlBackendAbiVersion = 2;
 
 class IControlBackend
 {
 public:
-    virtual bool initialize(omni::physics::tensors::TensorApi* tensorApi) noexcept = 0;
+    virtual bool initialize(omni::physics::tensors::TensorApi* tensorApi, carb::Framework* framework) noexcept = 0;
     virtual int createControllerManager(const char* articulationPath,
                                         const char* urdfXml,
                                         const char* controllerYamlPath,

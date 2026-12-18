@@ -39,3 +39,39 @@ class TestAsyncDocTest(isaacsim.test.docstring.AsyncDocTestCase):
         from isaacsim.test.docstring import AsyncDocTestCase
 
         await self.assertDocTests(AsyncDocTestCase)
+
+    async def test_top_level_await(self) -> None:
+        """Run mixed async and synchronous examples with ordinary doctest directives."""
+
+        class Examples:
+            """
+            >>> import asyncio
+            >>> async def get_value():
+            ...     await asyncio.sleep(0)
+            ...     return 42
+            ...
+            >>> value = await get_value()
+            >>> value
+            42
+            >>> await get_value()
+            42
+            >>> await get_value()  # doctest: +NO_CHECK
+            >>> await missing()  # doctest: +SKIP
+            >>> async def fail():
+            ...     await asyncio.sleep(0)
+            ...     raise ValueError("from the example")
+            ...
+            >>> await fail()
+            Traceback (most recent call last):
+            ...
+            ValueError: from the example
+            >>> async def cancel():
+            ...     raise asyncio.CancelledError
+            ...
+            >>> await cancel()
+            Traceback (most recent call last):
+            ...
+            asyncio.exceptions.CancelledError
+            """
+
+        await self.assertDocTests(Examples, await_update=False)

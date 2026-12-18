@@ -17,8 +17,12 @@
 
 from __future__ import annotations
 
+import copy
+import math
 import os
+from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import omni.kit.test
 import yaml
@@ -30,6 +34,7 @@ from isaacsim.replicator.teleop import (
     GraspSideProfile,
     LocomotionProfile,
     MarkersManager,
+    ProfileLoadReport,
     TeleopProfile,
     TeleopSettingsProfile,
     VisualCueSideProfile,
@@ -39,19 +44,40 @@ from isaacsim.replicator.teleop import (
     get_last_teleop_profile_path,
     load_grasp_config,
     load_teleop_profile,
+    load_teleop_profile_report,
     normalize_grasp_config_path,
+    prepare_teleop_profile,
     save_teleop_profile,
     scan_teleop_profiles,
+    validate_teleop_profile,
 )
 
 
 class TestTeleopProfiles(omni.kit.test.AsyncTestCase):
     """Verify teleop profiles round-trip through YAML."""
 
-    async def test_curated_scene_profiles_use_existing_ui_offsets(self) -> None:
-        """Curated scenes use rotation choices exposed by the Teleop UI."""
-        from isaacsim.replicator.teleop.controllers._utils import ROTATION_OFFSET_DEGREES
+    async def test_builtin_profiles_show_cues_only_on_used_motion_sides(self) -> None:
+        """Tutorial presets show measured tool frames without unused input-hand cues."""
+        for name, path in scan_teleop_profiles(get_builtin_teleop_profiles_dir()):
+            with self.subTest(profile=name):
+                profile, errors = load_teleop_profile(path)
+                self.assertFalse(errors)
+                assert profile is not None
+                for side in ("left", "right"):
+                    cue = getattr(profile.visual_cues, side)
+                    active = getattr(profile.floating, side).enabled or getattr(profile.ik, side).enabled
+                    self.assertEqual(cue.enabled, active)
+                    if active:
+                        self.assertTrue(cue.prim_path.startswith("/World/"))
+                        if "dex3_1_r" in cue.prim_path:
+                            self.assertTrue(cue.prim_path.endswith("/right_hand_palm_link"))
+                        else:
+                            self.assertIn(cue.prim_path.rsplit("/", 1)[-1], ("Tcp", "link_tcp"))
+                    else:
+                        self.assertEqual(cue.prim_path, "")
 
+    async def test_curated_scene_profiles_load_with_finite_offsets(self) -> None:
+        """Curated scenes load cleanly and carry finite target rotation offsets."""
         profiles = dict(scan_teleop_profiles(get_builtin_teleop_profiles_dir()))
         for name in ("xarm", "robotiq_2f85", "hand_e"):
             profile, errors = load_teleop_profile(profiles[f"floating_{name}"])
@@ -63,7 +89,7 @@ class TestTeleopProfiles(omni.kit.test.AsyncTestCase):
             self.assertTrue(profile.floating.right.settings["prim_path"].startswith(f"/World/teleop_{name}/"))
             self.assertTrue(profile.grasp.right.prim_path.startswith(f"/World/teleop_{name}/"))
             for axis in "xyz":
-                self.assertIn(profile.floating.right.settings[f"target_rot_{axis}_deg"], ROTATION_OFFSET_DEGREES)
+                self.assertTrue(math.isfinite(profile.floating.right.settings[f"target_rot_{axis}_deg"]))
             grasp, errors = load_grasp_config(profile.grasp.right.config_path)
             self.assertEqual(errors, [])
             self.assertIsNotNone(grasp)
@@ -85,6 +111,8 @@ class TestTeleopProfiles(omni.kit.test.AsyncTestCase):
                 tracking_space_enabled=True,
                 tracking_space_path="/World/TeleopSpace",
                 marker_scale=0.08,
+                marker_axes_visible=False,
+                controller_meshes_visible=True,
                 anchor_x=1.0,
                 anchor_y=2.0,
                 anchor_z=3.0,
@@ -113,7 +141,7 @@ class TestTeleopProfiles(omni.kit.test.AsyncTestCase):
                         "robot_path": "/World/RobotLeft",
                         "ee_link": "tool0",
                         "solver": "position-based",
-                        "method": "svd",
+                        "method": "singular-value-decomposition",
                     },
                 ),
                 right=ControllerSideProfile(),
@@ -137,8 +165,8 @@ class TestTeleopProfiles(omni.kit.test.AsyncTestCase):
                 enabled=True,
                 settings={
                     "prim_path": "/World/Base",
-                    "linear_step": 0.01,
-                    "angular_step": 0.02,
+                    "linear_speed": 0.6,
+                    "angular_speed": 1.2,
                 },
             ),
             visual_cues=VisualCuesProfile(
@@ -163,6 +191,8 @@ class TestTeleopProfiles(omni.kit.test.AsyncTestCase):
             self.assertEqual(loaded.session.coordinate_system, "raw")
             self.assertEqual(loaded.session.tracking_space_path, "/World/TeleopSpace")
             self.assertAlmostEqual(loaded.session.marker_scale, 0.08)
+            self.assertFalse(loaded.session.marker_axes_visible)
+            self.assertTrue(loaded.session.controller_meshes_visible)
             self.assertTrue(loaded.floating.left.enabled)
             self.assertEqual(loaded.floating.left.settings["prim_path"], "/World/FloatingLeft")
             self.assertEqual(loaded.ik.left.settings["ee_link"], "tool0")
@@ -191,7 +221,7 @@ class TestTeleopProfiles(omni.kit.test.AsyncTestCase):
         with TemporaryDirectory() as tmp_dir:
             path = os.path.join(tmp_dir, "extra.yaml")
             with open(path, "w") as f:
-                yaml.dump(data, f)
+                yaml.dump({"schema_version": 2, **data} if isinstance(data, dict) else data, f)
 
             loaded, errors = load_teleop_profile(path)
             self.assertEqual(errors, [])
@@ -207,7 +237,7 @@ class TestTeleopProfiles(omni.kit.test.AsyncTestCase):
         with TemporaryDirectory() as tmp_dir:
             path = os.path.join(tmp_dir, "minimal.yaml")
             with open(path, "w") as f:
-                yaml.dump(data, f)
+                yaml.dump({"schema_version": 2, **data} if isinstance(data, dict) else data, f)
 
             loaded, errors = load_teleop_profile(path)
             self.assertEqual(errors, [])
@@ -216,6 +246,8 @@ class TestTeleopProfiles(omni.kit.test.AsyncTestCase):
             self.assertTrue(loaded.locomotion.enabled)
             self.assertFalse(loaded.floating.left.enabled)
             self.assertEqual(loaded.session.anchor_x, 0.0)
+            self.assertTrue(loaded.session.marker_axes_visible)
+            self.assertTrue(loaded.session.controller_meshes_visible)
 
     async def test_load_non_mapping_reports_error(self) -> None:
         """A syntactically valid YAML file still has to contain a mapping."""
@@ -229,8 +261,8 @@ class TestTeleopProfiles(omni.kit.test.AsyncTestCase):
             self.assertEqual(len(errors), 1)
             self.assertIn("Expected a YAML mapping", errors[0])
 
-    async def test_invalid_nested_settings_fall_back_to_defaults(self) -> None:
-        """Malformed nested settings should not poison loaded profile dataclasses."""
+    async def test_invalid_nested_settings_report_each_field(self) -> None:
+        """A malformed controller block cannot silently become an enabled default."""
         data = {
             "floating": {"left": {"enabled": True, "settings": None}},
             "ik": {"right": {"enabled": True, "settings": ["not", "a", "mapping"]}},
@@ -239,18 +271,13 @@ class TestTeleopProfiles(omni.kit.test.AsyncTestCase):
         with TemporaryDirectory() as tmp_dir:
             path = os.path.join(tmp_dir, "malformed_nested.yaml")
             with open(path, "w") as f:
-                yaml.dump(data, f)
+                yaml.dump({"schema_version": 2, **data} if isinstance(data, dict) else data, f)
 
             loaded, errors = load_teleop_profile(path)
-            self.assertEqual(errors, [])
-            self.assertIsNotNone(loaded)
-            assert loaded is not None
-            self.assertTrue(loaded.floating.left.enabled)
-            self.assertEqual(loaded.floating.left.settings, {})
-            self.assertTrue(loaded.ik.right.enabled)
-            self.assertEqual(loaded.ik.right.settings, {})
-            self.assertTrue(loaded.locomotion.enabled)
-            self.assertEqual(loaded.locomotion.settings, {})
+            self.assertIsNone(loaded)
+            self.assertEqual(len(errors), 3)
+            for field in ("floating.left.settings", "ik.right.settings", "locomotion.settings"):
+                self.assertTrue(any(field in error for error in errors), errors)
 
     async def test_scan_profiles_lists_yaml_and_yml_files(self) -> None:
         """Profile discovery ignores unrelated files while accepting both YAML suffixes."""
@@ -309,3 +336,138 @@ class TestTeleopProfiles(omni.kit.test.AsyncTestCase):
         self.assertIsNotNone(config)
         assert config is not None
         self.assertEqual(config.name, "xarm_grasp")
+
+
+class TestProfileValidation(omni.kit.test.AsyncTestCase):
+    """Validate strict schema 2, diagnostics, and preservation of saved data."""
+
+    def _load_mapping(self, data: dict) -> ProfileLoadReport:
+        """Read a temporary YAML mapping through the public report API."""
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "profile.yaml"
+            path.write_text(yaml.safe_dump(data))
+            return load_teleop_profile_report(str(path))
+
+    def test_preparation_is_independent_and_keeps_physical_units(self) -> None:
+        """Validation and canonical enum strings cannot alter physical settings."""
+        source = TeleopProfile()
+        source.grasp.left.drive_mode = " Trigger "
+        source.grasp.left.retargeter_kind = " NONE "
+        source.ik.left.settings = {"target_smoothing_time": 0.12, "max_joint_speed": 0.7, "pink_response_rate": 40.0}
+        source.locomotion.settings = {"drive_mode": "auto", "linear_speed": 0.2, "angular_speed": 0.5}
+        before = copy.deepcopy(source.to_dict())
+        prepared = prepare_teleop_profile(source)
+        self.assertEqual(source.to_dict(), before)
+        self.assertEqual(prepared.grasp.left.drive_mode, "trigger")
+        self.assertEqual(prepared.grasp.left.retargeter_kind, "")
+        self.assertEqual(prepared.ik.left.settings, source.ik.left.settings)
+        self.assertEqual(prepared.locomotion.settings, source.locomotion.settings)
+        self.assertEqual(prepare_teleop_profile(prepared).to_dict(), prepared.to_dict())
+
+    def test_removed_fields_block_loading_and_name_replacements(self) -> None:
+        """Even a schema 2 stamp or a simultaneous new value cannot hide an obsolete key."""
+        from isaacsim.replicator.teleop._definitions import REMOVED_TIMING_SETTINGS
+
+        for key, guidance in REMOVED_TIMING_SETTINGS.items():
+            with self.subTest(key=key):
+                section = "locomotion" if key in ("linear_step", "angular_step") else "ik"
+                settings = {key: 0.0, "max_joint_speed": 0.7}
+                data = {
+                    section: {"settings": settings} if section == "locomotion" else {"left": {"settings": settings}}
+                }
+                report = self._load_mapping({"schema_version": 2, **data})
+                self.assertIsNone(report.profile)
+                deprecated = [issue for issue in report.issues if issue.code == "deprecated_setting"]
+                self.assertEqual(len(deprecated), 1)
+                self.assertTrue(deprecated[0].path.endswith("." + key))
+                self.assertEqual(deprecated[0].message, guidance)
+
+    def test_unversioned_old_and_future_versions_require_manual_update(self) -> None:
+        """Only an explicit schema 2 file loads; no historical timestep is inferred."""
+        for version in (None, 1, 3):
+            data = {} if version is None else {"schema_version": version}
+            report = self._load_mapping(data)
+            self.assertIsNone(report.profile)
+            self.assertTrue(any(issue.path == "schema_version" for issue in report.issues))
+        report = self._load_mapping({"schema_version": 2})
+        self.assertEqual(report.issues, [])
+        self.assertEqual(report.profile.schema_version, 2)
+
+    def test_invalid_fields_have_structured_paths_and_codes(self) -> None:
+        """Invalid booleans, enums, shapes, rates, and versions fail before use."""
+        cases = (
+            ({"schema_version": 99}, "schema_version", "unsupported_version"),
+            ({"schema_version": True}, "schema_version", "invalid_type"),
+            ({"session": {"marker_axes_visible": "false"}}, "session.marker_axes_visible", "invalid_type"),
+            ({"session": {"anchor_x": float("nan")}}, "session.anchor_x", "nonfinite_value"),
+            ({"session": {"coordinate_system": "typo"}}, "session.coordinate_system", "invalid_choice"),
+            ({"ik": {"left": {"settings": {"gain": -1}}}}, "ik.left.settings.gain", "out_of_range"),
+            (
+                {"ik": {"left": {"settings": {"max_joint_speed": True}}}},
+                "ik.left.settings.max_joint_speed",
+                "invalid_type",
+            ),
+            ({"ik": {"left": {"settings": {"solver": "typo"}}}}, "ik.left.settings.solver", "invalid_choice"),
+            (
+                {"locomotion": {"settings": {"prim_path": "relative/path"}}},
+                "locomotion.settings.prim_path",
+                "invalid_path",
+            ),
+            ({"grasp": {"left": {"joint_aliases": {"finger": 3}}}}, "grasp.left.joint_aliases.finger", "invalid_type"),
+            (
+                {"stage": {"left": {"arm": "ur3e", "spawn_position": [0, float("inf"), 0]}}},
+                "stage.left.spawn_position[1]",
+                "nonfinite_value",
+            ),
+            ({"grasp": {"left": {"retargeter_kind": "typo"}}}, "grasp.left.retargeter_kind", "invalid_choice"),
+            ({"session": None}, "session", "invalid_type"),
+        )
+        for data, path, code in cases:
+            with self.subTest(data=data):
+                report = self._load_mapping({"schema_version": 2, **data})
+                self.assertIsNone(report.profile)
+                self.assertIn((path, code), {(issue.path, issue.code) for issue in report.issues})
+
+    def test_unknown_fields_warn_and_custom_controller_settings_survive(self) -> None:
+        """Compatibility warnings remain visible without discarding extension settings."""
+        report = self._load_mapping(
+            {
+                "schema_version": 2,
+                "future_field": True,
+                "session": {"unknown_knob": 42},
+                "ik": {"left": {"settings": {"custom_solver_setting": 3}}},
+            }
+        )
+        self.assertIsNotNone(report.profile)
+        self.assertEqual({issue.path for issue in report.issues}, {"future_field", "session.unknown_knob"})
+        self.assertTrue(all(issue.code == "unknown_field" and issue.severity == "warning" for issue in report.issues))
+        self.assertEqual(report.profile.ik.left.settings["custom_solver_setting"], 3)
+
+    def test_scripted_invalid_profile_is_rejected_before_application(self) -> None:
+        """Script-created dataclasses receive the same structural checks as files."""
+        profile = TeleopProfile()
+        profile.session = None
+        issues = validate_teleop_profile(profile)
+        self.assertEqual([(issue.path, issue.code) for issue in issues], [("session", "invalid_type")])
+
+    def test_invalid_save_and_failed_replace_preserve_existing_file(self) -> None:
+        """Validation and write failures cannot truncate a previously usable profile."""
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "profile.yaml"
+            original = "schema_version: 2\nsession: {coordinate_system: raw}\n"
+            path.write_text(original)
+            invalid = TeleopProfile()
+            invalid.session.anchor_x = float("nan")
+            ok, message = save_teleop_profile(str(path), invalid)
+            self.assertFalse(ok)
+            self.assertIn("session.anchor_x", message)
+            self.assertEqual(path.read_text(), original)
+            with patch("os.replace", side_effect=OSError("Write failed")):
+                ok, message = save_teleop_profile(str(path), TeleopProfile())
+            self.assertFalse(ok)
+            self.assertIn("Write failed", message)
+            self.assertEqual(path.read_text(), original)
+            self.assertEqual(list(Path(directory).iterdir()), [path])
+            ok, message = save_teleop_profile(str(path), TeleopProfile())
+            self.assertTrue(ok, message)
+            self.assertEqual(yaml.safe_load(path.read_text())["schema_version"], 2)

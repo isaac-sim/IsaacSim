@@ -1,6 +1,6 @@
 ---
 name: isaac-sim-troubleshooting
-description: "Diagnose standalone library import/load/link failures and Kit hangs, freezes, or performance stalls."
+description: "Use to diagnose standalone library import/load/link failures and Kit hangs, freezes, or performance stalls."
 license: Apache-2.0
 metadata:
   author: Renato Gasoto <info@nvidia.com>
@@ -29,7 +29,7 @@ Diagnose Isaac Sim startup hangs, stage-load stalls, MDL/shader compilation free
 | Extension or import not found | Wrong `$ISAAC_SIM_DIR` or stale build | Point env vars at `_build/linux-x86_64/release` or rebuild |
 | Black or empty frames | Missing lights or non-RTX render mode | Add dome/key light; confirm RTX / PathTracing settings |
 | Hang on stage load or first render | MDL compile or oversized stage | Follow isolation steps in `isaac-sim-troubleshooting` |
-| Hang on shutdown / `SimulationApp.close()` | `carb.tasking` thread pool deadlock during `shutdown_and_release_framework()` | Use SIGALRM watchdog (see Section 1a) — threading.Event cannot fire when GIL is held by the deadlocking C extension |
+| Hang on shutdown / `SimulationApp.close()` | `carb.tasking` thread pool deadlock during `shutdown_and_release_framework()` | Use the native shutdown watchdog or an external process deadline (see Section 1a); Python threads and signal callbacks can stall during native teardown |
 
 Diagnosis and resolution for Isaac Sim 6.0 (Kit 110) hangs, freezes, and perf degradation on large USD scenes (10K-150K+ prims, factory/warehouse twins).
 
@@ -39,8 +39,9 @@ Upstream debugging docs: `docs/isaacsim/utilities/debugging/` (profiling, Python
 
 Reproduce in a normal process without Kit. Inspect the installed distribution,
 wheel/native closure, loader paths, and relocation. Use
-`isaacsim.common.logging.Logger` for library diagnostics, `carb.log_*` for Kit,
-and `print()` only for an intentional stdout result.
+the owning component's logging facility for diagnostics (`carb.log_*` in Kit
+extensions; do not depend on the deprecated `isaacsim.common`), and `print()`
+only for an intentional stdout result.
 
 ## Quick Diagnosis Flowchart
 
@@ -114,32 +115,30 @@ simulation_app = SimulationApp({"headless": False, "limit_cpu_threads": 16})
 
 ### Root Cause
 
-`shutdown_and_release_framework()` calls `app->shutdown()` then `framework->unloadAllPlugins()`. These are C extension calls that hold the GIL while internally deadlocking on native thread joins. A Python-side `threading.Event.wait()` watchdog cannot fire because it needs the GIL to check its timeout and call `os.kill()` — it starves.
+`shutdown_and_release_framework()` calls `app->shutdown()` then `framework->unloadAllPlugins()`. Native teardown can deadlock while joining worker threads. If the blocked call holds the GIL, Python thread-based watchdogs cannot run. Python signal callbacks are also deferred until the main interpreter thread can handle pending signals; kernel delivery of `SIGALRM` does not guarantee that a Python callback executes during a blocked native call.
 
-### Fix: SIGALRM Watchdog
+### Fix: Native Shutdown Watchdog
 
-`SIGALRM` is kernel-delivered regardless of GIL state. Set an alarm before the blocking C call; if it deadlocks, the alarm handler SIGKILLs the process unconditionally.
+Use the existing `SimulationApp._arm_shutdown_watchdog()` behavior for fast shutdown. It calls `faulthandler.dump_traceback_later(timeout, exit=True)`, whose native watchdog thread does not need the GIL. On timeout, it dumps thread tracebacks and terminates the process.
 
-Pattern (generalized — apply to any potentially-deadlocking native teardown):
-1. Save the previous `SIGALRM` handler.
-2. Install a handler that calls `os.kill(os.getpid(), signal.SIGKILL)`.
-3. `signal.alarm(timeout_seconds)` — 120s for full shutdown, 30s for plugin unload.
-4. Call the blocking native function.
-5. In `finally`: cancel the alarm (`signal.alarm(0)`) and restore the previous handler.
+- The watchdog is armed only when `fast_shutdown` is enabled.
+- `shutdown_watchdog_timeout` defaults to 120 seconds. A nonpositive value disables the watchdog.
+- Graceful shutdown is not covered by this watchdog. When graceful teardown must also be bounded, use an external supervising process with a deadline for only the process or process group owned by this invocation. Preserve its logs and treat deadline expiry as incomplete validation, not a successful run.
+- Forced termination bypasses normal cleanup and does not flush buffered output. Save needed results and flush logs before teardown; retain the traceback for diagnosis.
+
+Do not replace this mechanism with a Python `signal.signal()` callback that calls `os.kill()`: that callback can remain pending indefinitely. The Unix alarm API is `signal.alarm()`; Python has no `os.alarm()` API.
 
 ### When to Suspect This
 
 - CI job hangs after all test assertions pass (shutdown phase).
 - `strace` shows the main thread stuck in `futex_wait` inside Kit's plugin system.
-- Python-based timeout mechanisms (threading, asyncio) silently fail to trigger.
-
-### Key Insight
-
-Any time a Python watchdog must guard a C extension call that can hold the GIL indefinitely, `threading.Event`/`threading.Timer` will be starved. Use `signal.alarm()` (Linux) or `os.alarm()` as the only reliable GIL-independent timeout mechanism in CPython.
+- Python-based timeout mechanisms (threading, asyncio, or signal callbacks) fail to trigger during a native call.
 
 ### Reference
 
-- File: `source/extensions/isaacsim.simulation_app/isaacsim/simulation_app/simulation_app.py`
+- Implementation: `source/extensions/isaacsim.simulation_app/isaacsim/simulation_app/simulation_app.py`, `SimulationApp._arm_shutdown_watchdog()`.
+- [Python signal handler execution](https://docs.python.org/3/library/signal.html#execution-of-python-signal-handlers).
+- [Native traceback watchdog](https://docs.python.org/3/library/faulthandler.html#faulthandler.dump_traceback_later).
 
 ## Section 2: Stage Loading Hangs
 

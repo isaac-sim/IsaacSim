@@ -60,6 +60,15 @@ ISAACSIM_ROS2_NODES_API SrtxFrameCallbackDescriptor* createImagePublisherDescrip
                                                                                     uint64_t queueSize,
                                                                                     const std::string& qosProfile);
 
+/// Convert color frames to rgb8, nv12, nv21, or nv24. An empty outputEncoding preserves the input encoding,
+/// including depth.
+ISAACSIM_ROS2_NODES_API SrtxFrameCallbackDescriptor* createImagePublisherDescriptor(const std::string& topicName,
+                                                                                    const std::string& frameId,
+                                                                                    const std::string& nodeNamespace,
+                                                                                    uint64_t queueSize,
+                                                                                    const std::string& qosProfile,
+                                                                                    const std::string& outputEncoding);
+
 /// Create a camera info publisher callback descriptor.
 /// Returns a heap-allocated descriptor (caller owns it), or nullptr on failure.
 ISAACSIM_ROS2_NODES_API SrtxFrameCallbackDescriptor* createCameraInfoPublisherDescriptor(const std::string& topicName,

@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.1.6] - 2026-10-30
+
+### Fixed
+- Keep the menu check mark in sync with window visibility.
+
 ## [1.1.5] - 2026-09-25
 ### Fixed
 - Report unsupported pose transforms at UI callback boundaries and stop failed tracking initialization.

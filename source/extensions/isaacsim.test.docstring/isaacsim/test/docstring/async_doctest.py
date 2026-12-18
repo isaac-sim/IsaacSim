@@ -41,6 +41,7 @@ class AsyncDocTestCase(omni.kit.test.AsyncTestCase):
     This class adds the following methods:
 
     * ``assertDocTest``: Check that the examples in docstrings pass for a class/module member.
+    * ``assertDocTestAsync``: Check a member's examples, including top-level await.
     * ``assertDocTests``: Check that the examples in docstrings pass for all class/module's members.
 
     **Available Doctest Directives:**
@@ -68,8 +69,8 @@ class AsyncDocTestCase(omni.kit.test.AsyncTestCase):
                 await self.assertDocTests(my_extension_module)
 
             async def test_single_function(self):
-                # Test a specific function (sync method)
-                self.assertDocTest(my_extension_module.some_function)
+                # Test a specific function with async examples
+                await self.assertDocTestAsync(my_extension_module.some_function)
 
             async def test_with_options(self):
                 # Test with custom options
@@ -116,7 +117,7 @@ class AsyncDocTestCase(omni.kit.test.AsyncTestCase):
         .. code-block:: python
 
             >>> from isaacsim.test.docstring import AsyncDocTestCase
-            >>>
+            >>> tester = AsyncDocTestCase()
             >>> tester.assertDocTest(AsyncDocTestCase)
         """
         result = self._doctest_checker.checkDocTest(expr, flags)
@@ -125,6 +126,26 @@ class AsyncDocTestCase(omni.kit.test.AsyncTestCase):
             self.fail("Examples in docstrings failed" if not msg else msg)
 
     assertDocTest = _assert_doc_test_impl
+
+    async def assertDocTestAsync(
+        self,
+        expr: object,
+        msg: str = "",
+        flags: int = doctest.NORMALIZE_WHITESPACE | doctest.ELLIPSIS | doctest.FAIL_FAST,
+    ) -> None:
+        """Check one member's examples, including top-level await on Kit's event loop.
+
+        Captures output from the example's task. Separately scheduled tasks can
+        write to the application's normal output.
+
+        Args:
+            expr: Module, function, class, property, or method whose docstring to check.
+            msg: Custom message to display when failing.
+            flags: Doctest option flags.
+        """
+        if not await self._doctest_checker.checkDocTestAsync(expr, flags):
+            sys.tracebacklimit = 0
+            self.fail(msg or "Examples in docstrings failed")
 
     async def _assert_doc_tests_impl(
         self,
@@ -152,12 +173,11 @@ class AsyncDocTestCase(omni.kit.test.AsyncTestCase):
         .. code-block:: python
 
             >>> from isaacsim.test.docstring import AsyncDocTestCase
-            >>> from omni.kit.async_engine import run_coroutine
-            >>>
-            >>> async def task():
-            ...     await tester.assertDocTests(AsyncDocTestCase, exclude=[AsyncDocTestCase.assertDocTests])
-            ...
-            >>> run_coroutine(task())  # doctest: +NO_CHECK
+            >>> tester = AsyncDocTestCase()
+            >>> await tester.assertDocTests(
+            ...     AsyncDocTestCase, exclude=[AsyncDocTestCase.assertDocTests]
+            ... )  # doctest: +ELLIPSIS
+            class/module members to check: ...
         """
         if order is None:
             order = []
@@ -175,7 +195,7 @@ class AsyncDocTestCase(omni.kit.test.AsyncTestCase):
             if await_update:
                 await omni.kit.app.get_app().next_update_async()
             try:
-                self.assertDocTest(obj, msg=msg, flags=flags)
+                await self.assertDocTestAsync(obj, msg=msg, flags=flags)
             except AssertionError as e:
                 failures += 1
                 if stop_on_failure:

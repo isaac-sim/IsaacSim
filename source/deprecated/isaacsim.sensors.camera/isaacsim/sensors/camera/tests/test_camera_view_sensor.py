@@ -15,6 +15,8 @@
 
 """Tests for camera view sensor functionality."""
 
+from __future__ import annotations
+
 import os
 
 import carb
@@ -46,6 +48,7 @@ class TestCameraViewSensor(omni.kit.test.AsyncTestCase):
     DEPTH_MEAN_DIFF_TOLERANCE = 2
     NUM_CAMERAS = 4  # Number of cameras to create for the tiled sensor
     CAMERA_VIEW_RESOLUTION = (256, 256)
+    MAX_DATA_WAIT_FRAMES: int = 100  # Extra frames to wait after warm-up for annotator data to arrive
     EXPECTED_ANNOTATOR_SPEC = {
         "rgb": {"name": "rgba", "channels": 3, "dtype": wp.uint8},
         "rgba": {"name": "rgba", "channels": 4, "dtype": wp.uint8},
@@ -117,19 +120,34 @@ class TestCameraViewSensor(omni.kit.test.AsyncTestCase):
             rep.functional.create.camera(position=pos, look_at=(pos[0], pos[1], 0), parent="/World")
         await omni.kit.app.get_app().next_update_async()
 
-    async def _start_data_capture(self, num_warm_up_frames: int = 0) -> None:
-        """Start the timeline and optionally wait for valid data to be available.
+    async def _start_data_capture(
+        self, camera_view: CameraView, annotator_types: list[str], num_warm_up_frames: int = 0
+    ) -> None:
+        """Start the timeline, render the warm-up frames, then wait until every annotator has data.
+
+        The first frames of a new tiled render product can take longer than the warm-up frames on
+        some runners, in which case ``CameraView.get_data`` returns an empty array.
 
         Args:
-            num_warm_up_frames: Number of warm-up frames to render before capturing data.
+            camera_view: Camera view whose annotators must produce data.
+            annotator_types: Annotator types to wait for.
+            num_warm_up_frames: Number of warm-up frames to render before checking for data.
 
         """
         timeline = omni.timeline.get_timeline_interface()
         timeline.play()
         for _ in range(num_warm_up_frames):
             await omni.kit.app.get_app().next_update_async()
+        pending = list(annotator_types)
+        for frame in range(self.MAX_DATA_WAIT_FRAMES + 1):
+            pending = [a for a in pending if camera_view.get_data(a)[0].shape[0] == 0]
+            if not pending:
+                return
+            if frame < self.MAX_DATA_WAIT_FRAMES:
+                await omni.kit.app.get_app().next_update_async()
+        self.fail(f"No data from annotators {pending} after {self.MAX_DATA_WAIT_FRAMES} extra frames")
 
-    async def _setup_default_camera_view(self) -> "CameraView":
+    async def _setup_default_camera_view(self) -> CameraView:
         """Set up the default square resolution camera view used by most tests.
 
         Returns:
@@ -146,7 +164,7 @@ class TestCameraViewSensor(omni.kit.test.AsyncTestCase):
             camera_resolution=self.CAMERA_VIEW_RESOLUTION,
             output_annotators=sorted(self.EXPECTED_ANNOTATOR_SPEC.keys()),
         )
-        await self._start_data_capture(num_warm_up_frames=5)
+        await self._start_data_capture(camera_view, sorted(self.EXPECTED_ANNOTATOR_SPEC.keys()), num_warm_up_frames=5)
         return camera_view
 
     async def test_tiled_rgb_data(self) -> None:
@@ -408,7 +426,7 @@ class TestCameraViewSensor(omni.kit.test.AsyncTestCase):
             output_annotators=["rgb", "depth"],
         )
 
-        await self._start_data_capture(num_warm_up_frames=5)
+        await self._start_data_capture(camera_view, ["rgb", "depth"], num_warm_up_frames=5)
 
         num_cameras = len(camera_view.prims)
 

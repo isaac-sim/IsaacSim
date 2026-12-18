@@ -26,11 +26,45 @@ import os
 import re
 import signal
 import sys
+import threading
 import time
+from types import FrameType
 from typing import Any
 
 import carb
 import omni.kit.app
+
+# Exit status for an exception that Python reported as uncaught, or None if there was none.
+_uncaught_exit_code: int | None = None
+_uncaught_exception_hook_installed = False
+# Whether Python started at the interactive prompt; Kit rewrites sys.argv once it starts.
+_started_without_script = False
+
+
+def _record_uncaught_exception(event: str, args: tuple) -> None:
+    """Record the exit status when Python reports an uncaught exception.
+
+    Python raises the ``sys.excepthook`` audit event when it reports an uncaught exception, but not
+    when code calls ``sys.excepthook`` itself (for example an embedded console), so caught exceptions
+    are not recorded.
+
+    Args:
+        event: The audit event name.
+        args: The event's arguments: the hook, the exception type, value and traceback.
+    """
+    global _uncaught_exit_code
+    if event != "sys.excepthook":
+        return
+    # Native code can also call PyErr_Print, from a worker thread or below active Python frames.
+    # Only an exception that unwinds the main thread's whole stack ends the script.
+    if threading.get_ident() != threading.main_thread().ident or sys._getframe().f_back is not None:
+        return
+    # With python -i, Python opens the prompt after any error and exits with the prompt's status.
+    # The plain prompt reports an error and continues. code.interact() also sets sys.ps1 but leaves
+    # it set, so check how Python was started too.
+    if sys.flags.interactive or (_started_without_script and hasattr(sys, "ps1")):
+        return
+    _uncaught_exit_code = 130 if isinstance(args[2], KeyboardInterrupt) else 1
 
 
 class SimulationApp:
@@ -247,6 +281,13 @@ class SimulationApp:
         # Initialize variables
         builtins.ISAAC_LAUNCHED_FROM_TERMINAL = False
         self._exiting = False
+        self._startup_complete = False
+        global _uncaught_exception_hook_installed, _started_without_script
+        if not _uncaught_exception_hook_installed:
+            # Audit hooks can't be removed, so install it once per process.
+            _started_without_script = not sys.argv or not sys.argv[0]
+            sys.addaudithook(_record_uncaught_exception)
+            _uncaught_exception_hook_installed = True
 
         # Override settings from input config
         self.config = self.DEFAULT_LAUNCHER_CONFIG
@@ -292,18 +333,14 @@ class SimulationApp:
         # Get Omniverse application
         self._app = omni.kit.app.get_app()
         self._start_app()
+        # Register as soon as Kit runs so a failure later in __init__ still keeps its exit status.
+        # atexit callbacks run in reverse order, so this one runs before Kit's own exit handlers.
+        atexit.register(self._atexit_close)
 
-        # Register signal handler to exit when ctrl-c happens
-        # This needs to happen after the app starts so that we can overide the default handler
-        def signal_handler(signal: int, frame: Any) -> None:
-            # Disable logging as we are forcefully exiting
-            _logging = carb.logging.acquire_logging()
-            _logging.set_log_enabled(False)
-            self._app.shutdown()
-            self._framework.unload_all_plugins()
-            sys.exit(0)
-
-        signal.signal(signal.SIGINT, signal_handler)
+        # Kit starts with /app/installSignalHandlers=0, so a SIGINT handler or SIG_IGN that the caller
+        # installed is still in place. Replace only Python's default handler.
+        if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+            signal.signal(signal.SIGINT, self._handle_sigint)
 
         # once app starts, we can set settings
         from .utils import create_new_stage, open_stage
@@ -382,8 +419,7 @@ class SimulationApp:
 
         self.update()  # This app update triggers app ready status.
         builtins.ISAACSIM_APP_LAUNCHED = True
-
-        atexit.register(self._atexit_close)
+        self._startup_complete = True
 
     def _apply_renderer_defaults(self, launch_config: dict | None) -> None:
         """Apply renderer-specific defaults when values are not provided in the launch config.
@@ -425,11 +461,43 @@ class SimulationApp:
                 + "\033[0m"
             )
 
+    def _handle_sigint(self, signum: int, frame: FrameType | None) -> None:
+        """Close the application and exit with the status of a process interrupted by the signal.
+
+        Args:
+            signum: The signal number.
+            frame: The Python frame that the signal interrupted.
+
+        Raises:
+            SystemExit: If shutdown returns to Python.
+            KeyboardInterrupt: If the application was already closed.
+        """
+        if self._exiting:
+            if self._app.is_running():
+                # Let the shutdown that is already running finish.
+                return
+            # close() returned (fast_shutdown=False), so behave like Python's default handler.
+            signal.default_int_handler(signum, frame)
+        exit_code = 128 + signum
+        self.close(skip_cleanup=True, exit_code=exit_code)
+        self._framework.unload_all_plugins()
+        sys.exit(exit_code)
+
     def _atexit_close(self) -> None:
-        """Automatically close the application during interpreter shutdown if close() was not called."""
-        if not self._exiting:
+        """Automatically close the application during interpreter shutdown if close() was not called.
+
+        After an uncaught exception, the exit status stays nonzero; Kit's fast shutdown would otherwise
+        replace it with 0. If a custom ``sys.excepthook`` handles that exception by calling ``sys.exit()``
+        or raising ``SystemExit``, the status is 1 rather than the hook's value. Kit keeps the status of a
+        ``sys.exit(n)`` call, but not of ``raise SystemExit(n)``, which exits with 0 under fast shutdown.
+        """
+        if self._exiting:
+            return
+        exit_code = 0 if _uncaught_exit_code is None else _uncaught_exit_code
+        if exit_code == 0:
             carb.log_warn("SimulationApp.close() was not called explicitly. Shutting down automatically")
-            self.close(wait_for_replicator=False)
+        # Skip stage cleanup when __init__ failed, because the app may be only partly set up.
+        self.close(wait_for_replicator=False, skip_cleanup=not self._startup_complete, exit_code=exit_code)
 
     ### Private methods
 
@@ -449,7 +517,7 @@ class SimulationApp:
                 # Forces kit to not render until all USD files are loaded
                 f'--/rtx/materialDb/syncLoads={self.config["sync_loads"]}',
                 f'--/rtx/hydra/materialSyncLoads={self.config["sync_loads"]}',
-                f'--/omni/kit/plugin/syncUsdLoads={self.config["sync_loads"]}',
+                f'--/omni.kit.plugin/syncUsdLoads={self.config["sync_loads"]}',
                 f'--/app/renderer/resolution/width={self.config["width"]}',
                 f'--/app/renderer/resolution/height={self.config["height"]}',
                 f'--/app/window/width={self.config["window_width"]}',
@@ -679,7 +747,7 @@ class SimulationApp:
         # Experimental, forces kit to not render until all USD files are loaded
         set_carb_setting(self._carb_settings, rtx_mode + "/materialDb/syncLoads", self.config["sync_loads"])
         set_carb_setting(self._carb_settings, rtx_mode + "/hydra/materialSyncLoads", self.config["sync_loads"])
-        set_carb_setting(self._carb_settings, "/omni/kit/plugin/syncUsdLoads", self.config["sync_loads"])
+        set_carb_setting(self._carb_settings, "/omni.kit.plugin/syncUsdLoads", self.config["sync_loads"])
         carb.log_info("SimulationApp._set_render_settings: Completed render settings configuration")
 
     def _prepare_ui(self) -> None:
@@ -865,7 +933,8 @@ class SimulationApp:
         for stream in (sys.stdout, sys.stderr):
             try:
                 stream.flush()
-            except (ValueError, OSError, AttributeError):
+            except (ValueError, OSError, AttributeError, RuntimeError):
+                # RuntimeError: a flush from a signal handler that interrupted another flush.
                 pass
         # Native Kit output (e.g. ``IApp.print_and_log``) goes through the C/C++ stdio
         # buffers, which ``os._exit`` abandons unflushed. ``fflush(NULL)`` flushes every
@@ -927,7 +996,7 @@ class SimulationApp:
         if not self._app.is_running():
             self._exiting = True
             carb.log_info("SimulationApp.close: app already stopped, skipping framework shutdown")
-            if self.config.get("fast_shutdown", False):
+            if self._is_fast_shutdown_enabled():
                 self._app.print_and_log("Simulation App Shutting Down")
                 self._flush_stdio()
                 os._exit(exit_code)
@@ -939,7 +1008,7 @@ class SimulationApp:
             _logging = carb.logging.acquire_logging()
             _logging.set_log_enabled(False)
             self._flush_stdio()
-            if exit_code != 0 and self.config.get("fast_shutdown", False):
+            if exit_code != 0 and self._is_fast_shutdown_enabled():
                 # app.shutdown() under fast shutdown exits the process with status 0;
                 # preserve the caller's exit status instead.
                 os._exit(exit_code)
@@ -999,12 +1068,20 @@ class SimulationApp:
         # immediately.  When false it performs full extension teardown and returns;
         # the framework/plugin unload is left to process exit.
         self._flush_stdio()
-        if exit_code != 0 and self.config.get("fast_shutdown", False):
+        if exit_code != 0 and self._is_fast_shutdown_enabled():
             # app.shutdown() under fast shutdown exits the process with status 0;
             # preserve the caller's exit status now that cleanup is complete.
             os._exit(exit_code)
         self._arm_shutdown_watchdog()
         self._app.shutdown()
+
+    def _is_fast_shutdown_enabled(self) -> bool:
+        """Read whether Kit shuts down fast, including overrides passed in ``extra_args``.
+
+        Returns:
+            True if Kit's ``/app/fastShutdown`` setting is enabled.
+        """
+        return carb.settings.get_settings().get_as_bool("/app/fastShutdown")
 
     def _arm_shutdown_watchdog(self) -> None:
         """Guard against Kit teardown deadlocks during fast shutdown.
@@ -1024,7 +1101,7 @@ class SimulationApp:
         near-immediate process termination; the graceful path may legitimately take
         longer and is left untouched.
         """
-        if not self.config.get("fast_shutdown", False):
+        if not self._is_fast_shutdown_enabled():
             return
         timeout = self.config.get("shutdown_watchdog_timeout", 120.0)
         if not timeout or timeout <= 0:

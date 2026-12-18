@@ -21,12 +21,15 @@ Provides per-side (left/right) controls:
 - IK method selection (for position-based solver)
 - End-effector local rotation offsets
 - Enable / Disable button
+- Live tracking verdict with the evidence behind it, from the runtime's own
+  arm-move taxonomy (see :mod:`~isaacsim.replicator.teleop.arm_tracking`)
 """
 
 from __future__ import annotations
 
 import carb.eventdispatcher
 import carb.settings
+import omni.kit.app
 import omni.timeline
 import omni.ui as ui
 from isaacsim.gui.components.ui_utils import get_style
@@ -35,16 +38,23 @@ from isaacsim.replicator.teleop import (
     ControllerSideProfile,
     IKMethod,
     IKSolverType,
+    IKValidationResult,
     RobotIKController,
     TeleopManager,
 )
-from isaacsim.replicator.teleop.controllers._utils import (
-    DEFAULT_ROTATION_OFFSET_DEG,
-    ROTATION_OFFSET_DEGREES,
-    ROTATION_OFFSET_LABELS,
+from isaacsim.replicator.teleop.arm_tracking import (
+    ARM_STATUS_UNKNOWN,
+    LIVE_ARM_STATUSES,
+    LiveArmDiagnostics,
+    format_arm_diagnostics,
 )
-from isaacsim.replicator.teleop.controllers.robot_ik import _METHOD_VALUE_MAP
+from isaacsim.replicator.teleop.controllers.robot_ik import IK_METHOD_VALUE_MAP
+from isaacsim.replicator.teleop.interactive_runtime import InteractiveTeleopRuntime
+from omni.kit.window.property.templates import LABEL_WIDTH
 
+from .controller_guide import build_controller_guide
+from .profile_binding import profile_edit, profile_values
+from .side_controller_panel import AXES, SideControllerPanel
 from .ui_helpers import (
     CLR_DIM,
     CLR_GREEN,
@@ -55,12 +65,35 @@ from .ui_helpers import (
     ROW_SPACING,
     SECTION_SPACING,
     STATUS_HEIGHT,
+    VerdictRow,
+    VerdictStyle,
     build_prim_path_row,
 )
 from .ui_helpers import set_status as _set_status_base
 
 _PANEL_NAME = "IK Controller"
 _LOG_NAMESPACE = "IK"
+
+# How each arm-move verdict is worded and coloured. Green is the arm doing what
+# was asked; yellow names a problem the user can act on from the evidence beside
+# it; red is reserved for the arm having stopped where it will stay. `unreachable`
+# is worded as a property of the target rather than of the arm, because it is a
+# task-authoring error and the fix is to move the target.
+_ARM_VERDICT_STYLES = {
+    "tracked": VerdictStyle("Tracking", CLR_GREEN),
+    "unreachable": VerdictStyle("Out of reach", CLR_YELLOW),
+    "singular": VerdictStyle("Singular", CLR_YELLOW),
+    "limited": VerdictStyle("Joint limit", CLR_YELLOW),
+    "untracked": VerdictStyle("Not arriving", CLR_RED),
+    ARM_STATUS_UNKNOWN: VerdictStyle("Unknown", CLR_DIM),
+}
+
+# Tooltip on the verdict row, which says what the row is before any arm is driven.
+_ARM_VERDICT_TOOLTIP = (
+    "Live tracking verdict, from the same taxonomy a scripted arm move reports.\n"
+    "Out of reach is a property of the target, not a fault in the arm - move the target.\n"
+    "Unknown means the verdict needs the target held still and cannot be guessed."
+)
 
 
 def set_status(
@@ -85,21 +118,51 @@ def set_status(
 _SETTINGS_PREFIX = "/persistent/exts/isaacsim.replicator.teleop/ik"
 
 
-class IKPanel:
+def _base_type_caveat(result: IKValidationResult) -> str:
+    """Note that an arm was validated without its base type being observable.
+
+    IK requires a fixed base, and the only reliable signal is the simulated
+    Jacobian layout, so ``is_fixed_base`` is None while the timeline is stopped -
+    which is the only state this panel configures an arm in. A mobile
+    manipulator therefore validates cleanly here and is refused on the first
+    press of Play, so the check that has not run yet is named rather than
+    implied.
+
+    Args:
+        result: Validation result for one side.
+
+    Returns:
+        Short suffix for the status line, empty when the base type is known.
+    """
+    return "" if result.is_fixed_base is not None else " (fixed base checked on Play)"
+
+
+class IKPanel(SideControllerPanel):
     """Panel for robot arm IK: path, EE link dropdown, tuning, enable/disable.
 
     Args:
         ik_controller: Controller backing robot IK tracking.
         teleop_manager: Shared teleop manager for controller state.
         collapsed_states: Mutable panel collapsed-state cache.
+        runtime: Shared runtime whose profile edits are published, or None for a standalone panel.
+        profile_section: Name of this panel's section in the teleop profile.
+        rendering_profile: Suppress widget edits until :meth:`enable_profile_edits`.
     """
+
+    _SETTINGS_PREFIX = _SETTINGS_PREFIX
+    _ROTATION_PREFIX = "ee_rot"
 
     def __init__(
         self,
         ik_controller: RobotIKController,
         teleop_manager: TeleopManager,
         collapsed_states: dict,
+        *,
+        runtime: InteractiveTeleopRuntime | None = None,
+        profile_section: str = "",
+        rendering_profile: bool = False,
     ) -> None:
+        self._init_profile_panel(runtime, profile_section, rendering_profile)
         self._ik = ik_controller
         self._tm = teleop_manager
         self._collapsed = collapsed_states
@@ -115,6 +178,14 @@ class IKPanel:
         self._desired_enabled: dict[str, bool] = {"left": False, "right": False}
         self._pending_ee_link: dict[str, str] = {"left": "", "right": ""}
         self._is_playing: bool = False
+        self._page_visible = True
+        self._panel_collapsed = bool(self._collapsed.get(_PANEL_NAME, True))
+        self._diagnostics_visible = not self._panel_collapsed
+        self._diagnostics: dict[str, LiveArmDiagnostics] = {
+            side: LiveArmDiagnostics(ik_controller, side) for side in ("left", "right")
+        }
+        self._last_diagnostic_revisions = {"left": -1, "right": -1}
+        self._update_sub = None
         event_dispatcher = carb.eventdispatcher.get_eventdispatcher()
         self._timeline_play_sub = event_dispatcher.observe_event(
             event_name=omni.timeline.GLOBAL_EVENT_PLAY,
@@ -144,30 +215,17 @@ class IKPanel:
                 self._pink_qp_unavailable[solver_name] = reason
 
         for side in ("left", "right"):
-            self._settings.set_default_string(f"{_SETTINGS_PREFIX}/{side}/path", "")
-            self._settings.set_default_int(f"{_SETTINGS_PREFIX}/{side}/ee_rot_x_deg", DEFAULT_ROTATION_OFFSET_DEG)
-            self._settings.set_default_int(f"{_SETTINGS_PREFIX}/{side}/ee_rot_y_deg", DEFAULT_ROTATION_OFFSET_DEG)
-            self._settings.set_default_int(f"{_SETTINGS_PREFIX}/{side}/ee_rot_z_deg", DEFAULT_ROTATION_OFFSET_DEG)
-            self._settings.set_default_string(f"{_SETTINGS_PREFIX}/{side}/ik_method", IKMethod.SVD.value)
+            defaults = {"ik_method": IKMethod.SVD.value}
             if self._pink_qp_solvers:
-                self._settings.set_default_string(f"{_SETTINGS_PREFIX}/{side}/pink_qp_solver", self._pink_qp_solvers[0])
+                defaults["pink_qp_solver"] = self._pink_qp_solvers[0]
+            self._register_setting_defaults(side, **defaults)
 
-    # ------------------------------------------------------------------
-    # Persistent settings helpers
-    # ------------------------------------------------------------------
+    @property
+    def _controller(self) -> RobotIKController:
+        return self._ik
 
-    def _save(self, side: str, key: str, value: object) -> None:
-        path = f"{_SETTINGS_PREFIX}/{side}/{key}"
-        if isinstance(value, str):
-            self._settings.set_string(path, value)
-        elif isinstance(value, (int, bool)):
-            self._settings.set_int(path, int(value))
-
-    def _load_str(self, side: str, key: str) -> str:
-        return self._settings.get_as_string(f"{_SETTINGS_PREFIX}/{side}/{key}") or ""
-
-    def _load_int(self, side: str, key: str) -> int:
-        return int(self._settings.get_as_int(f"{_SETTINGS_PREFIX}/{side}/{key}"))
+    def _set_rotation_offsets(self, side: str, x_deg: float, y_deg: float, z_deg: float) -> None:
+        self._ik.set_ee_rotation_offsets(side, x_deg, y_deg, z_deg)
 
     # ------------------------------------------------------------------
     # Build
@@ -182,10 +240,18 @@ class IKPanel:
             style=get_style(),
         )
         with frame:
-            frame.set_collapsed_changed_fn(lambda c, k=_PANEL_NAME: self._collapsed.__setitem__(k, c))
+            frame.set_collapsed_changed_fn(self._on_panel_collapsed)
             with ui.VStack(spacing=0):
+                build_controller_guide("ik")
                 self._build_arm_section("left")
                 self._build_arm_section("right")
+
+    @profile_edit
+    def _on_panel_collapsed(self, collapsed: bool) -> None:
+        """Update diagnostic sampling when the controller panel is collapsed."""
+        self._collapsed[_PANEL_NAME] = collapsed
+        self._panel_collapsed = collapsed
+        self._set_diagnostics_sampling_visible(self._page_visible and not collapsed)
 
     # ------------------------------------------------------------------
     # Arm section builder
@@ -220,7 +286,7 @@ class IKPanel:
 
                 with ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT):
                     ui.Spacer(width=INDENT)
-                    ui.Label("EE Link:", width=55, tooltip="End-effector link from the articulation")
+                    ui.Label("EE Link:", width=LABEL_WIDTH, tooltip="End-effector link from the articulation")
                     w["ee_combo"] = ui.ComboBox(
                         0,
                         style={"ComboBox": {"font_size": 14}},
@@ -230,12 +296,12 @@ class IKPanel:
 
                 with ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT):
                     ui.Spacer(width=INDENT)
-                    ui.Label("Solver:", width=55, tooltip="IK solver backend.")
+                    ui.Label("Solver:", width=LABEL_WIDTH, tooltip="IK solver backend.")
                     solver_labels = [s.label for s in self._available_solvers]
                     w["solver_combo"] = ui.ComboBox(
                         0,
                         *solver_labels,
-                        width=160,
+                        width=ui.Fraction(1),
                         tooltip="",
                     )
                     w["solver_combo"].model.add_item_changed_fn(
@@ -247,13 +313,13 @@ class IKPanel:
                     ui.Spacer(width=INDENT)
                     ui.Label(
                         "Method:",
-                        width=55,
+                        width=LABEL_WIDTH,
                         tooltip="Jacobian inversion method (only for solvers that support it).",
                     )
                     w["method_combo"] = ui.ComboBox(
                         0,
                         *self._METHOD_NAMES,
-                        width=160,
+                        width=ui.Fraction(1),
                         tooltip="",
                     )
                     w["method_combo"].model.add_item_changed_fn(
@@ -262,170 +328,194 @@ class IKPanel:
                     self._sync_method_combo(side)
                     self._refresh_solver_method_tooltips(side)
 
-                with ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT):
-                    ui.Spacer(width=INDENT)
-                    ui.Label(
-                        "EE Rot:",
-                        width=50,
-                        tooltip=(
-                            "Additional local rotation offset for the end-effector target.\n"
-                            "Read the EE local axes in the viewport and apply 90/180 degree corrections here.\n"
-                            "Offsets are composed in local X -> Y -> Z order.\n"
-                            "Live-editable during Play."
-                        ),
-                    )
-                    for axis_name in ("x", "y", "z"):
-                        ui.Label(f"{axis_name.upper()}:", width=18)
-                        combo_key = f"rot_{axis_name}_combo"
-                        w[combo_key] = ui.ComboBox(
-                            2,
-                            *self._ROTATION_OFFSET_LABELS,
-                            width=60,
-                            tooltip=f"Local {axis_name.upper()} rotation offset in degrees.",
-                        )
-                        w[combo_key].model.add_item_changed_fn(
-                            lambda m, _i, s=side, a=axis_name: self._on_rotation_offset_changed(
-                                s, a, m.get_item_value_model().as_int
+                self._build_offset_rows(
+                    side,
+                    "EE Rot:",
+                    "Additional local rotation offset for the end-effector target.\n"
+                    "Offsets are composed in local X -> Y -> Z order.\n"
+                    "Live-editable during Play.",
+                )
+
+                tuning_key = f"{side_key}:Solver tuning"
+                with ui.CollapsableFrame(
+                    "Solver tuning",
+                    height=0,
+                    collapsed=self._collapsed.get(tuning_key, True),
+                    style=get_style(),
+                ) as tuning_frame:
+                    tuning_frame.set_collapsed_changed_fn(lambda c, k=tuning_key: self._collapsed.__setitem__(k, c))
+                    with ui.VStack(spacing=SECTION_SPACING, height=0):
+                        for setting, label, default, maximum, tooltip in (
+                            (
+                                "scale",
+                                "Step scale:",
+                                self._ik.get_scale(side),
+                                2.0,
+                                "Position and LM trial-step multiplier. Zero pauses solver motion; joint-step limits still apply.",
+                            ),
+                            (
+                                "damping",
+                                "Damping:",
+                                self._ik.get_damping(side),
+                                2.0,
+                                "DLS/LM regularization strength. Larger values reduce motion near singularities. Inactive for other methods.",
+                            ),
+                        ):
+                            w[f"{setting}_row"] = ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT)
+                            with w[f"{setting}_row"]:
+                                ui.Spacer(width=INDENT)
+                                ui.Label(label, width=LABEL_WIDTH, tooltip=tooltip)
+                                w[setting] = ui.FloatDrag(
+                                    min=1e-6 if setting == "damping" else 0.0,
+                                    max=maximum,
+                                    step=0.005,
+                                    width=80,
+                                    tooltip=tooltip,
+                                )
+                                w[setting].model.set_value(default)
+                                w[setting].model.add_value_changed_fn(
+                                    lambda model, name=setting, s=side: self._on_numeric_changed(
+                                        s, name, model.as_float
+                                    )
+                                )
+                        w["gain_row"] = ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT, visible=False)
+                        with w["gain_row"]:
+                            ui.Spacer(width=INDENT)
+                            ui.Label(
+                                "Gain:",
+                                width=30,
+                                tooltip=(
+                                    "Velocity-based IK gain (only for Velocity solver).\n"
+                                    "Controls how aggressively the EE tracks the VR target:\n"
+                                    "  1-5: smooth, conservative tracking\n"
+                                    "  10-20: fast, aggressive tracking\n"
+                                    "  >30: may overshoot or oscillate"
+                                ),
                             )
-                        )
-                    self._apply_rotation_offsets(side)
+                            w["gain"] = ui.FloatDrag(min=0.1, max=50.0, step=0.5, width=65)
+                            w["gain"].model.set_value(self._ik.get_gain(side))
+                            w["gain"].model.add_value_changed_fn(
+                                lambda m, s=side: self._on_numeric_changed(s, "gain", m.get_value_as_float())
+                            )
 
-                w["gain_row"] = ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT, visible=False)
-                with w["gain_row"]:
-                    ui.Spacer(width=INDENT)
-                    ui.Label(
-                        "Gain:",
-                        width=30,
-                        tooltip=(
-                            "Velocity-based IK gain (only for Velocity solver).\n"
-                            "Controls how aggressively the EE tracks the VR target:\n"
-                            "  1-5: smooth, conservative tracking\n"
-                            "  10-20: fast, aggressive tracking\n"
-                            "  >30: may overshoot or oscillate"
-                        ),
-                    )
-                    w["gain"] = ui.FloatDrag(min=0.1, max=50.0, step=0.5, width=65)
-                    w["gain"].model.set_value(self._ik.get_gain(side))
-                    w["gain"].model.add_value_changed_fn(lambda m, s=side: self._ik.set_gain(s, m.get_value_as_float()))
+                        with ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT):
+                            ui.Spacer(width=INDENT)
+                            ui.Label(
+                                "Smoothing (s):",
+                                width=90,
+                                tooltip=(
+                                    "Target smoothing time constant in seconds.\n"
+                                    "Zero disables filtering. Larger values reduce jitter and add delay."
+                                ),
+                            )
+                            w["target_smoothing_time"] = ui.FloatDrag(min=0.0, max=10.0, step=0.01, width=65)
+                            w["target_smoothing_time"].model.set_value(0.0)
+                            w["target_smoothing_time"].model.add_value_changed_fn(
+                                lambda m, s=side: self._on_numeric_changed(
+                                    s, "target_smoothing_time", m.get_value_as_float()
+                                )
+                            )
+                            ui.Label(
+                                "Joint rate:",
+                                width=90,
+                                tooltip=(
+                                    "Maximum commanded joint rate in rad/s for revolute joints, or m/s for prismatic joints.\n"
+                                    "Zero disables the cap. Physics dt determines the allowed change each step.\n"
+                                    "This limits target changes, not physical motor velocity or effort."
+                                ),
+                            )
+                            w["max_joint_speed"] = ui.FloatDrag(min=0.0, max=100.0, step=0.1, width=65)
+                            w["max_joint_speed"].model.set_value(0.0)
+                            w["max_joint_speed"].model.add_value_changed_fn(
+                                lambda m, s=side: self._on_numeric_changed(s, "max_joint_speed", m.get_value_as_float())
+                            )
 
-                with ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT):
-                    ui.Spacer(width=INDENT)
-                    ui.Label(
-                        "VR Target Filter:",
-                        width=90,
-                        tooltip=(
-                            "Exponential moving average (EMA) low-pass filter on the incoming VR target pose before IK.\n"
-                            "Each new target is blended with the previous filtered target.\n"
-                            "Higher values reduce jitter, but add command delay and make the robot feel less responsive.\n"
-                            "Default: 0.0 (no filtering).\n"
-                            "  0.0: raw VR target\n"
-                            "  0.5: moderate filtering\n"
-                            "  0.9: heavy filtering with noticeable delay"
-                        ),
-                    )
-                    w["vr_target_filter"] = ui.FloatDrag(min=0.0, max=0.95, step=0.05, width=65)
-                    w["vr_target_filter"].model.set_value(0.0)
-                    w["vr_target_filter"].model.add_value_changed_fn(
-                        lambda m, s=side: self._ik.set_vr_target_filter(s, m.get_value_as_float())
-                    )
-                    ui.Label(
-                        "Max Joint Step:",
-                        width=90,
-                        tooltip=(
-                            "Maximum joint angle change per simulation step (radians).\n"
-                            "Safety clamp applied after the IK solve.\n"
-                            "Use it to prevent sudden joint jumps.\n"
-                            "Default: 0.0 (disabled, does not interfere with IK).\n"
-                            "  0.0: disabled\n"
-                            "  0.01-0.05: very conservative, slow but safe\n"
-                            "  0.10-0.20: balanced safety cap\n"
-                            "This is not a true velocity limit."
-                        ),
-                    )
-                    w["max_joint_step"] = ui.FloatDrag(min=0.0, max=0.5, step=0.01, width=65)
-                    w["max_joint_step"].model.set_value(0.0)
-                    w["max_joint_step"].model.add_value_changed_fn(
-                        lambda m, s=side: self._ik.set_max_joint_step(s, m.get_value_as_float())
-                    )
+                        w["pink_row1"] = ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT, visible=False)
+                        with w["pink_row1"]:
+                            ui.Spacer(width=INDENT)
+                            ui.Label("PINK:", width=35, tooltip="PINK-specific task tuning.")
+                            ui.Label(
+                                "Rate (1/s):",
+                                width=60,
+                                tooltip=(
+                                    "PINK task response rate in inverse seconds.\n"
+                                    "Higher values make the end-effector track more aggressively.\n"
+                                    "Lower values make tracking softer/slower without filtering the target."
+                                ),
+                            )
+                            w["pink_response_rate"] = ui.FloatDrag(min=0.01, max=5000.0, step=1.0, width=65)
+                            w["pink_response_rate"].model.set_value(self._ik.get_pink_response_rate(side))
+                            w["pink_response_rate"].model.add_value_changed_fn(
+                                lambda m, s=side: self._on_numeric_changed(
+                                    s, "pink_response_rate", m.get_value_as_float()
+                                )
+                            )
+                            ui.Label(
+                                "Posture:",
+                                width=50,
+                                tooltip=(
+                                    "PINK posture regularization cost.\n"
+                                    "Higher values keep the arm closer to its current posture.\n"
+                                    "Lower values give the end-effector task more freedom."
+                                ),
+                            )
+                            w["pink_posture_cost"] = ui.FloatDrag(min=0.0, max=0.1, step=0.001, width=70)
+                            w["pink_posture_cost"].model.set_value(self._ik.get_pink_posture_cost(side))
+                            w["pink_posture_cost"].model.add_value_changed_fn(
+                                lambda m, s=side: self._on_numeric_changed(
+                                    s, "pink_posture_cost", m.get_value_as_float()
+                                )
+                            )
 
-                w["pink_row1"] = ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT, visible=False)
-                with w["pink_row1"]:
-                    ui.Spacer(width=INDENT)
-                    ui.Label("PINK:", width=35, tooltip="PINK-specific task tuning.")
-                    ui.Label(
-                        "Task Gain:",
-                        width=60,
-                        tooltip=(
-                            "PINK FrameTask response gain.\n"
-                            "Higher values make the end-effector track more aggressively.\n"
-                            "Lower values make tracking softer/slower without filtering the target."
-                        ),
-                    )
-                    w["pink_task_gain"] = ui.FloatDrag(min=0.05, max=1.0, step=0.05, width=65)
-                    w["pink_task_gain"].model.set_value(self._ik.get_pink_task_gain(side))
-                    w["pink_task_gain"].model.add_value_changed_fn(
-                        lambda m, s=side: self._ik.set_pink_task_gain(s, m.get_value_as_float())
-                    )
-                    ui.Label(
-                        "Posture:",
-                        width=50,
-                        tooltip=(
-                            "PINK posture regularization cost.\n"
-                            "Higher values keep the arm closer to its current posture.\n"
-                            "Lower values give the end-effector task more freedom."
-                        ),
-                    )
-                    w["pink_posture_cost"] = ui.FloatDrag(min=0.0, max=0.1, step=0.001, width=70)
-                    w["pink_posture_cost"].model.set_value(self._ik.get_pink_posture_cost(side))
-                    w["pink_posture_cost"].model.add_value_changed_fn(
-                        lambda m, s=side: self._ik.set_pink_posture_cost(s, m.get_value_as_float())
-                    )
-
-                w["pink_row2"] = ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT, visible=False)
-                with w["pink_row2"]:
-                    ui.Spacer(width=INDENT)
-                    ui.Spacer(width=35)
-                    ui.Label(
-                        "QP:",
-                        width=25,
-                        tooltip=(
-                            "PINK quadratic-program solver backend.\n"
-                            "Use this to compare solve quality and performance across QP solvers."
-                        ),
-                    )
-                    pink_qp_solver_labels = [solver.upper() for solver in self._pink_qp_solvers]
-                    qp_combo_tooltip = "Choose the PINK QP solver backend."
-                    if self._pink_qp_unavailable:
-                        unavailable_summary = ", ".join(sorted(self._pink_qp_unavailable))
-                        qp_combo_tooltip += f"\nHidden (not importable): {unavailable_summary}"
-                    w["pink_qp_solver"] = ui.ComboBox(
-                        0,
-                        *pink_qp_solver_labels,
-                        width=70,
-                        tooltip=qp_combo_tooltip,
-                    )
-                    w["pink_qp_solver"].model.add_item_changed_fn(
-                        lambda m, _i, s=side: self._on_pink_qp_solver_changed(s, m.get_item_value_model().as_int)
-                    )
-                    saved_pink_qp_solver = self._load_str(side, "pink_qp_solver") or self._ik.get_pink_qp_solver(side)
-                    success, _ = self._ik.set_pink_qp_solver(side, saved_pink_qp_solver)
-                    if not success:
-                        self._ik.set_pink_qp_solver(side, self._ik.get_pink_qp_solver(side))
-                    self._set_pink_qp_solver_combo(side, self._ik.get_pink_qp_solver(side))
-                    ui.Label(
-                        "LM Damp:",
-                        width=60,
-                        tooltip=(
-                            "PINK FrameTask damping.\n"
-                            "Higher values improve stability near hard configurations but slow response.\n"
-                            "Lower values are more reactive but may twitch more."
-                        ),
-                    )
-                    w["pink_lm_damping"] = ui.FloatDrag(min=0.001, max=10.0, step=0.05, width=70)
-                    w["pink_lm_damping"].model.set_value(self._ik.get_pink_lm_damping(side))
-                    w["pink_lm_damping"].model.add_value_changed_fn(
-                        lambda m, s=side: self._ik.set_pink_lm_damping(s, m.get_value_as_float())
-                    )
+                        w["pink_row2"] = ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT, visible=False)
+                        with w["pink_row2"]:
+                            ui.Spacer(width=INDENT)
+                            ui.Spacer(width=35)
+                            ui.Label(
+                                "QP:",
+                                width=25,
+                                tooltip=(
+                                    "PINK quadratic-program solver backend.\n"
+                                    "Use this to compare solve quality and performance across QP solvers."
+                                ),
+                            )
+                            pink_qp_solver_labels = [solver.upper() for solver in self._pink_qp_solvers]
+                            qp_combo_tooltip = "Choose the PINK QP solver backend."
+                            if self._pink_qp_unavailable:
+                                unavailable_summary = ", ".join(sorted(self._pink_qp_unavailable))
+                                qp_combo_tooltip += f"\nHidden (not importable): {unavailable_summary}"
+                            w["pink_qp_solver"] = ui.ComboBox(
+                                0,
+                                *pink_qp_solver_labels,
+                                width=70,
+                                tooltip=qp_combo_tooltip,
+                            )
+                            w["pink_qp_solver"].model.add_item_changed_fn(
+                                lambda m, _i, s=side: self._on_pink_qp_solver_changed(
+                                    s, m.get_item_value_model().as_int
+                                )
+                            )
+                            saved_pink_qp_solver = self._load_str(
+                                side, "pink_qp_solver"
+                            ) or self._ik.get_pink_qp_solver(side)
+                            success, _ = self._ik.set_pink_qp_solver(side, saved_pink_qp_solver)
+                            if not success:
+                                self._ik.set_pink_qp_solver(side, self._ik.get_pink_qp_solver(side))
+                            self._set_pink_qp_solver_combo(side, self._ik.get_pink_qp_solver(side))
+                            ui.Label(
+                                "LM Damp:",
+                                width=60,
+                                tooltip=(
+                                    "PINK FrameTask damping.\n"
+                                    "Higher values improve stability near hard configurations but slow response.\n"
+                                    "Lower values are more reactive but may twitch more."
+                                ),
+                            )
+                            w["pink_lm_damping"] = ui.FloatDrag(min=0.001, max=10.0, step=0.05, width=70)
+                            w["pink_lm_damping"].model.set_value(self._ik.get_pink_lm_damping(side))
+                            w["pink_lm_damping"].model.add_value_changed_fn(
+                                lambda m, s=side: self._on_numeric_changed(s, "pink_lm_damping", m.get_value_as_float())
+                            )
 
                 with ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT):
                     ui.Spacer(width=INDENT)
@@ -447,25 +537,13 @@ class IKPanel:
                     ui.Spacer(width=INDENT)
                     w["status"] = ui.Label("", style={"color": CLR_DIM}, word_wrap=True)
 
+                w["verdict_row"] = VerdictRow(LIVE_ARM_STATUSES, _ARM_VERDICT_STYLES, label="Arm:")
+                w["verdict_row"].build()
+                w["verdict_row"].clear()
+
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
-
-    def _get_field(self, side: str, key: str) -> object:
-        """Return the widget stored under the given key for this side.
-
-        Args:
-            side: Controller side containing the widget.
-            key: Widget key to read.
-
-        Returns:
-            Stored widget, or None if the key is not present.
-        """
-        return self._widgets[side].get(key)
-
-    def _get_path(self, side: str) -> str:
-        f = self._get_field(side, "path")
-        return f.model.get_value_as_string() if f else ""
 
     def _get_ee_link_name(self, side: str) -> str:
         combo = self._get_field(side, "ee_combo")
@@ -549,6 +627,7 @@ class IKPanel:
         finally:
             self._updating_ee_combo[side] = False
 
+    @profile_edit
     def _push_side_settings(self, side: str) -> None:
         """Push current widget values to the controller for one side.
 
@@ -578,12 +657,23 @@ class IKPanel:
         for side in ("left", "right"):
             self._sync_side_controls(side)
             status = self._get_field(side, "status")
-            if self._ik.is_running(side):
-                set_status(status, "Active", CLR_GREEN, emit_terminal=True, side=side)
+            if not self._ik.is_running(side):
+                continue
+            # The articulation's base type is only observable once physics runs,
+            # so this is the first moment a floating base can be named. A GUI
+            # user configured the arm while the timeline was stopped and was
+            # told nothing, because there was nothing to tell.
+            result = self._ik.validate(side)
+            if not result.valid:
+                set_status(status, result.message, CLR_RED, emit_terminal=True, side=side)
+                continue
+            self._attach_diagnostics(side, result)
+            set_status(status, "Active", CLR_GREEN, emit_terminal=True, side=side)
 
     def _on_timeline_stop(self, _event: object) -> None:
         self._is_playing = False
         for side in ("left", "right"):
+            self._detach_diagnostics(side, preserve_workspace=True)
             self._sync_side_controls(side)
             status = self._get_field(side, "status")
             if self._ik.is_configured(side):
@@ -595,6 +685,7 @@ class IKPanel:
     # Callbacks
     # ------------------------------------------------------------------
 
+    @profile_edit
     def _on_ee_changed(self, side: str) -> None:
         if self._updating_ee_combo.get(side, False):
             return
@@ -629,9 +720,8 @@ class IKPanel:
         IKMethod.SVD,
     ]
     _METHOD_NAMES = ["Damped LS", "Pseudoinverse", "Transpose", "SVD"]
-    _ROTATION_OFFSET_VALUES = list(ROTATION_OFFSET_DEGREES)
-    _ROTATION_OFFSET_LABELS = list(ROTATION_OFFSET_LABELS)
 
+    @profile_edit
     def _on_solver_changed(self, side: str, index: int) -> None:
         """Switch IK solver type without USD queries.
 
@@ -657,8 +747,9 @@ class IKPanel:
             set_status(status, message, CLR_GREEN, emit_terminal=True, side=side)
         self._sync_side_controls(side)
 
+    @profile_edit
     def _set_method_from_string(self, side: str, method_str: str) -> None:
-        method = _METHOD_VALUE_MAP.get(method_str)
+        method = IK_METHOD_VALUE_MAP.get(method_str)
         self._ik.set_ik_method(side, method if method is not None else IKMethod.SVD)
 
     def _get_selected_method(self, side: str) -> IKMethod | None:
@@ -690,6 +781,7 @@ class IKPanel:
         if current_idx != idx:
             self._set_combo_silent(side, "method_combo", combo, idx)
 
+    @profile_edit
     def _on_method_changed(self, side: str, index: int) -> None:
         if self._updating_method_combo.get(side, False):
             return
@@ -698,11 +790,12 @@ class IKPanel:
         method = self._METHOD_MAP[index] if 0 <= index < len(self._METHOD_MAP) else IKMethod.SVD
         self._ik.set_ik_method(side, method)
         self._save(side, "ik_method", method.value)
-        self._refresh_solver_method_tooltips(side)
+        self._sync_side_controls(side)
         status = self._get_field(side, "status")
         if self._ik.is_running(side):
             set_status(status, f"Switched method to {method.value}", CLR_GREEN, emit_terminal=True, side=side)
 
+    @profile_edit
     def _on_pink_qp_solver_changed(self, side: str, index: int) -> None:
         if self._updating_pink_qp_solver_combo.get(side, False):
             return
@@ -736,48 +829,11 @@ class IKPanel:
                 method = self._get_selected_method(side) or IKMethod.SVD
                 method_combo.tooltip = method.description
 
-    def _get_rotation_offset_value(self, side: str, axis_name: str) -> int:
-        key = f"rot_{axis_name}_combo"
-        combo = self._get_field(side, key)
-        if combo is None:
-            return DEFAULT_ROTATION_OFFSET_DEG
-        idx = combo.model.get_item_value_model().get_value_as_int()
-        if 0 <= idx < len(self._ROTATION_OFFSET_VALUES):
-            return self._ROTATION_OFFSET_VALUES[idx]
-        return DEFAULT_ROTATION_OFFSET_DEG
-
-    def _set_rotation_offset_combo(self, side: str, axis_name: str, degrees: int) -> None:
-        key = f"rot_{axis_name}_combo"
-        combo = self._get_field(side, key)
-        if combo is None:
-            return
-        try:
-            idx = self._ROTATION_OFFSET_VALUES.index(int(degrees))
-        except ValueError:
-            idx = self._ROTATION_OFFSET_VALUES.index(DEFAULT_ROTATION_OFFSET_DEG)
-        combo.model.get_item_value_model().set_value(idx)
-
-    def _apply_rotation_offsets(self, side: str) -> None:
-        self._ik.set_ee_rotation_offsets(
-            side,
-            self._get_rotation_offset_value(side, "x"),
-            self._get_rotation_offset_value(side, "y"),
-            self._get_rotation_offset_value(side, "z"),
-        )
-
-    def _on_rotation_offset_changed(self, side: str, axis_name: str, index: int) -> None:
-        degrees = (
-            self._ROTATION_OFFSET_VALUES[index]
-            if 0 <= index < len(self._ROTATION_OFFSET_VALUES)
-            else DEFAULT_ROTATION_OFFSET_DEG
-        )
-        self._save(side, f"ee_rot_{axis_name}_deg", degrees)
-        self._apply_rotation_offsets(side)
-
     # ------------------------------------------------------------------
     # Config presets
     # ------------------------------------------------------------------
 
+    @profile_values
     def _apply_config_to_side(self, side: str, cfg: dict) -> None:
         """Populate one side's widgets from a config dict without auto-configuring.
 
@@ -792,7 +848,8 @@ class IKPanel:
         if path_field:
             path_field.model.set_value(robot_path)
             self._save(side, "path", robot_path)
-            self._ik.set_articulation_path(side, robot_path)
+            if not self._rendering_profile:
+                self._ik.set_articulation_path(side, robot_path)
 
         self._pending_ee_link[side] = str(cfg.get("ee_link", ""))
 
@@ -815,28 +872,35 @@ class IKPanel:
             self._sync_method_combo(side)
             self._save(side, "ik_method", cfg["method"])
 
+        for setting in ("scale", "damping"):
+            if setting in cfg and w.get(setting):
+                w[setting].model.set_value(float(cfg[setting]))
+
         if "gain" in cfg:
             gain_widget = w.get("gain")
             if gain_widget:
                 gain_widget.model.set_value(float(cfg["gain"]))
 
-        if "vr_target_filter" in cfg:
-            filter_widget = w.get("vr_target_filter")
+        if "target_smoothing_time" in cfg:
+            filter_widget = w.get("target_smoothing_time")
             if filter_widget:
-                filter_widget.model.set_value(float(cfg["vr_target_filter"]))
+                filter_widget.model.set_value(float(cfg["target_smoothing_time"]))
 
-        if "max_joint_step" in cfg:
-            step_widget = w.get("max_joint_step")
+        if "max_joint_speed" in cfg:
+            step_widget = w.get("max_joint_speed")
             if step_widget:
-                step_widget.model.set_value(float(cfg["max_joint_step"]))
+                step_widget.model.set_value(float(cfg["max_joint_speed"]))
 
-        if "pink_task_gain" in cfg:
-            pink_gain_widget = w.get("pink_task_gain")
+        if "pink_response_rate" in cfg:
+            pink_gain_widget = w.get("pink_response_rate")
             if pink_gain_widget:
-                pink_gain_widget.model.set_value(float(cfg["pink_task_gain"]))
+                pink_gain_widget.model.set_value(float(cfg["pink_response_rate"]))
 
         if "pink_qp_solver" in cfg:
-            success, reason = self._ik.set_pink_qp_solver(side, str(cfg["pink_qp_solver"]))
+            if self._rendering_profile:
+                success, reason = True, ""
+            else:
+                success, reason = self._ik.set_pink_qp_solver(side, str(cfg["pink_qp_solver"]))
             if success:
                 self._set_pink_qp_solver_combo(side, self._ik.get_pink_qp_solver(side))
                 self._save(side, "pink_qp_solver", self._ik.get_pink_qp_solver(side))
@@ -853,13 +917,8 @@ class IKPanel:
             if pink_lm_widget:
                 pink_lm_widget.model.set_value(float(cfg["pink_lm_damping"]))
 
-        for axis_name in ("x", "y", "z"):
-            key = f"ee_rot_{axis_name}_deg"
-            if key in cfg:
-                degrees = int(cfg[key])
-                self._set_rotation_offset_combo(side, axis_name, degrees)
-                self._save(side, key, degrees)
-
+        self._hydrate_offsets(side, cfg)
+        self._apply_position_offsets(side)
         self._apply_rotation_offsets(side)
         self._sync_side_controls(side)
 
@@ -890,23 +949,27 @@ class IKPanel:
             if method is not None:
                 settings["method"] = method.value
 
+        for setting in ("scale", "damping"):
+            if w.get(setting):
+                settings[setting] = float(w[setting].model.as_float)
+
         gain_widget = w.get("gain")
         if gain_widget:
             settings["gain"] = round(gain_widget.model.get_value_as_float(), 3)
 
-        filter_widget = w.get("vr_target_filter")
+        filter_widget = w.get("target_smoothing_time")
         if filter_widget:
-            settings["vr_target_filter"] = round(filter_widget.model.get_value_as_float(), 3)
+            settings["target_smoothing_time"] = round(filter_widget.model.get_value_as_float(), 3)
 
-        step_widget = w.get("max_joint_step")
+        step_widget = w.get("max_joint_speed")
         if step_widget:
-            settings["max_joint_step"] = round(step_widget.model.get_value_as_float(), 3)
+            settings["max_joint_speed"] = round(step_widget.model.get_value_as_float(), 3)
 
         if solver.supports_pink_advanced:
             settings["pink_qp_solver"] = self._ik.get_pink_qp_solver(side)
-            pink_gain_widget = w.get("pink_task_gain")
+            pink_gain_widget = w.get("pink_response_rate")
             if pink_gain_widget:
-                settings["pink_task_gain"] = round(pink_gain_widget.model.get_value_as_float(), 3)
+                settings["pink_response_rate"] = round(pink_gain_widget.model.get_value_as_float(), 3)
 
             pink_posture_widget = w.get("pink_posture_cost")
             if pink_posture_widget:
@@ -916,10 +979,12 @@ class IKPanel:
             if pink_lm_widget:
                 settings["pink_lm_damping"] = round(pink_lm_widget.model.get_value_as_float(), 4)
 
-        settings["ee_rot_x_deg"] = self._get_rotation_offset_value(side, "x")
-        settings["ee_rot_y_deg"] = self._get_rotation_offset_value(side, "y")
-        settings["ee_rot_z_deg"] = self._get_rotation_offset_value(side, "z")
+        settings.update(self._collect_offset_settings(side))
         return settings
+
+    @profile_edit
+    def _on_numeric_changed(self, side: str, name: str, value: float) -> None:
+        getattr(self._ik, f"set_{name}")(side, value)
 
     def collect_profile(self) -> BimanualControllerProfile:
         """Collect the current IK-controller state into a teleop profile section.
@@ -938,42 +1003,20 @@ class IKPanel:
             ),
         )
 
-    def apply_profile(self, profile: BimanualControllerProfile, resolve_stage: bool) -> None:
-        """Apply an IK-controller teleop profile section.
-
-        Args:
-            profile: IK-controller profile section to apply.
-            resolve_stage: Whether to validate profile paths against the active stage.
-        """
-        for side, side_profile in (("left", profile.left), ("right", profile.right)):
-            self._ik.disable(side)
-            self._ik.destroy(side)
-            self._configured[side] = False
-            desired_enabled = bool(side_profile.enabled)
-            self._desired_enabled[side] = False
-            self._apply_config_to_side(side, side_profile.settings)
-
-            status = self._get_field(side, "status")
-            path = str(side_profile.settings.get("robot_path", "")).strip()
-            if not path:
-                self._populate_ee_combo(side, [])
-                set_status(status, "", CLR_DIM)
-                self._sync_side_controls(side)
-                continue
-
-            if resolve_stage:
-                self._configure_side(side)
-                if desired_enabled and self._configured[side]:
-                    self._on_toggle(side)
-            else:
-                self._desired_enabled[side] = desired_enabled
-                set_status(status, "Profile loaded - stage resolution deferred", CLR_YELLOW)
-                self._sync_side_controls(side)
+    def _render_side_extras(self, side: str, settings: dict) -> None:
+        link = settings.get("ee_link", "")
+        names = self._link_names[side]
+        combo = self._get_field(side, "ee_combo")
+        if link and link in names and combo is not None:
+            self._set_combo_silent(side, "ee_combo", combo, names.index(link))
+        else:
+            self._populate_ee_combo(side, [link] if link else [])
 
     # ------------------------------------------------------------------
     # Configure / Clear / Toggle
     # ------------------------------------------------------------------
 
+    @profile_edit
     def _configure_side(self, side: str) -> None:
         """Configure one arm side and populate the EE dropdown from the articulation.
 
@@ -1025,7 +1068,13 @@ class IKPanel:
 
         if result.valid:
             self._configured[side] = True
-            set_status(status, f"Configured - {result.message}", CLR_YELLOW, emit_terminal=True, side=side)
+            set_status(
+                status,
+                f"Configured - {result.message}{_base_type_caveat(result)}",
+                CLR_YELLOW,
+                emit_terminal=True,
+                side=side,
+            )
         else:
             self._configured[side] = False
             color = CLR_YELLOW if result.link_names else CLR_RED
@@ -1033,6 +1082,7 @@ class IKPanel:
 
         self._sync_side_controls(side)
 
+    @profile_edit
     def _on_clear(self, side: str) -> None:
         """Disable and destroy solver and articulation resources.
 
@@ -1049,6 +1099,7 @@ class IKPanel:
         status = self._get_field(side, "status")
         set_status(status, "Cleared", CLR_DIM, emit_terminal=True, side=side)
 
+    @profile_edit
     def _on_toggle(self, side: str) -> None:
         if self._is_playing:
             return
@@ -1087,7 +1138,6 @@ class IKPanel:
             side: Controller side to sync.
         """
         configured = self._configured[side]
-        running = self._ik.is_running(side)
         solver = self._get_solver(side)
         path_editable = (not self._is_playing) and (not configured)
 
@@ -1100,10 +1150,10 @@ class IKPanel:
         if ee_combo:
             ee_combo.enabled = configured and (not self._is_playing)
 
-        for key in ("rot_x_combo", "rot_y_combo", "rot_z_combo"):
-            combo = self._get_field(side, key)
-            if combo:
-                combo.enabled = configured
+        for axis in AXES:
+            drag = self._get_field(side, f"rot_{axis}_drag")
+            if drag:
+                drag.enabled = configured
 
         enable_btn = self._get_field(side, "enable_btn")
         clear_btn = self._get_field(side, "clear_btn")
@@ -1116,6 +1166,12 @@ class IKPanel:
         solver_combo = self._get_field(side, "solver_combo")
         if solver_combo:
             solver_combo.enabled = True
+
+        supported = self._ik.get_supported_settings(side)
+        for setting in ("scale", "damping"):
+            row = self._get_field(side, f"{setting}_row")
+            if row is not None:
+                row.visible = setting in supported
 
         method_row = self._get_field(side, "method_row")
         if method_row:
@@ -1135,26 +1191,106 @@ class IKPanel:
 
         self._sync_method_combo(side)
         self._refresh_solver_method_tooltips(side)
+        self._sync_update_subscription()
 
-    def update_enable_buttons(self) -> None:
-        """Refresh Enable/Disable button labels (e.g. after external disable)."""
-        for side in ("left", "right"):
-            self._sync_side_controls(side)
+    # ------------------------------------------------------------------
+    # Live tracking verdict
+    # ------------------------------------------------------------------
 
-    def on_reachability_changed(self, side: str, reachable: bool) -> None:
-        """Handle IK reachability changes during play.
+    def _attach_diagnostics(self, side: str, result: IKValidationResult) -> None:
+        """Bind the live verdict sampler to one validated arm.
 
         Args:
-            side: Controller side whose reachability changed.
-            reachable: Whether the current target is reachable.
+            side: Controller side to bind.
+            result: Validation result for that side.
         """
-        if not self._ik.is_running(side):
-            return
-        status = self._get_field(side, "status")
-        if reachable:
-            set_status(status, "Active", CLR_GREEN, emit_terminal=True, side=side)
+        diagnostics = self._diagnostics[side]
+        attached = diagnostics.attach(
+            result,
+            self._get_ee_link_name(side),
+            tuple(self._get_rotation_offset_value(side, axis) for axis in AXES),
+        )
+        self._last_diagnostic_revisions[side] = -1
+        row = self._get_field(side, "verdict_row")
+        if row:
+            if attached:
+                row.show(ARM_STATUS_UNKNOWN, "waiting for a target", _ARM_VERDICT_TOOLTIP)
+            else:
+                row.clear()
+
+    def _detach_diagnostics(self, side: str, *, preserve_workspace: bool = False) -> None:
+        """Release one side's live verdict sampler and blank its row.
+
+        Args:
+            side: Controller side to release.
+            preserve_workspace: Retain a compatible workspace measurement for the next Play.
+        """
+        diagnostics = self._diagnostics[side]
+        if preserve_workspace:
+            diagnostics.suspend()
         else:
-            set_status(status, "Out of reach", CLR_YELLOW, emit_terminal=True, side=side)
+            diagnostics.detach()
+        self._last_diagnostic_revisions[side] = -1
+        row = self._get_field(side, "verdict_row")
+        if row:
+            row.clear()
+
+    def set_diagnostics_visible(self, visible: bool) -> None:
+        """Sample live diagnostics only while their page and panel are shown."""
+        self._page_visible = visible
+        self._set_diagnostics_sampling_visible(visible and not self._panel_collapsed)
+
+    def _set_diagnostics_sampling_visible(self, visible: bool) -> None:
+        """Apply effective diagnostic visibility and update frame sampling."""
+        if self._diagnostics_visible == visible:
+            return
+        self._diagnostics_visible = visible
+        for side, diagnostics in self._diagnostics.items():
+            # Hidden frames cannot contribute evidence that a target was held still.
+            diagnostics.reset()
+            self._last_diagnostic_revisions[side] = -1
+        self._sync_update_subscription()
+
+    def _sync_update_subscription(self) -> None:
+        """Observe app frames only while a displayed arm is being driven."""
+        wanted = (
+            self._diagnostics_visible
+            and self._is_playing
+            and any(self._ik.is_running(side) for side in ("left", "right"))
+        )
+        if wanted and self._update_sub is None:
+            self._update_sub = carb.eventdispatcher.get_eventdispatcher().observe_event(
+                event_name=omni.kit.app.GLOBAL_EVENT_UPDATE,
+                on_event=self._on_update,
+                observer_name="isaacsim.replicator.teleop.ui.IKPanel.update",
+            )
+        elif not wanted and self._update_sub is not None:
+            self._update_sub.reset()
+            self._update_sub = None
+
+    def _on_update(self, _event: object) -> None:
+        """Sample each driven arm's live verdict and paint it."""
+        frame = self._tm.last_input_frame if self._tm else None
+        for side in ("left", "right"):
+            diagnostics = self._diagnostics[side]
+            if not diagnostics.is_attached or not self._ik.is_running(side):
+                continue
+            # The manager hands the controller world-space aim poses and sets it
+            # to RAW, so this is the target the solver is chasing with no further
+            # conversion. Re-deriving it from the source pose here would rotate
+            # it a second time.
+            pose = getattr(frame, side).world_aim_pose if frame is not None else None
+            reading = diagnostics.sample(
+                pose.position if pose is not None and pose.is_valid else None,
+                pose.orientation_xyzw if pose is not None and pose.is_valid else None,
+            )
+            revision = diagnostics.revision
+            if revision == self._last_diagnostic_revisions[side]:
+                continue
+            self._last_diagnostic_revisions[side] = revision
+            row = self._get_field(side, "verdict_row")
+            if row:
+                row.show(reading.status, reading.evidence, format_arm_diagnostics(reading.diagnostics))
 
     def reset_ui(self) -> None:
         """Reset all UI widgets to idle state (e.g. after stage close)."""
@@ -1162,6 +1298,7 @@ class IKPanel:
         self._configured = {"left": False, "right": False}
         self._desired_enabled = {"left": False, "right": False}
         for side in ("left", "right"):
+            self._detach_diagnostics(side)
             self._sync_side_controls(side)
             status = self._get_field(side, "status")
             if status:
@@ -1172,6 +1309,7 @@ class IKPanel:
         self._is_playing = False
         self._configured = {"left": False, "right": False}
         for side in ("left", "right"):
+            self._detach_diagnostics(side)
             self._sync_side_controls(side)
             status = self._get_field(side, "status")
             if status:
@@ -1187,6 +1325,11 @@ class IKPanel:
                     set_status(status, "", CLR_DIM)
 
     def destroy(self) -> None:
-        """Release the timeline subscriptions."""
+        """Release the timeline and app-frame subscriptions."""
+        for side in ("left", "right"):
+            self._diagnostics[side].detach()
+        if self._update_sub is not None:
+            self._update_sub.reset()
+            self._update_sub = None
         self._timeline_play_sub = None
         self._timeline_stop_sub = None

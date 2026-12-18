@@ -13,6 +13,67 @@ The isaacsim.asset.importer.heightmap extension converts 2D heightmap and occupa
 - **Scene setup**: Optionally generates a ground plane and lighting for the imported environment
 - **Content protection**: Leaves everything already on the stage in place, unless asked to overwrite it
 
+## ROS occupancy-map YAML
+
+Choose **Image / ROS YAML > Load** and select a local `.yaml` or `.yml` file to
+load an occupancy map together with its placement and scale. The referenced image
+can be PNG or PGM; relative paths are resolved from the YAML file's directory.
+The preview shows occupied cells in black and other cells in white.
+
+```yaml
+image: maps/warehouse.png
+resolution: 0.05
+origin: [-10.0, -5.0, 0.0]
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.196
+mode: trinary
+```
+
+All fields except `mode` are required. `resolution` is a positive finite number
+in meters per pixel. `origin` is `[x, y, yaw]`: the map's lower-left corner in
+meters and rotation about Z in radians. The origin is applied to cell centers
+and rotates the obstacle geometry. Translation and cell size are converted to
+the current stage's units. Terrain is still generated in the XY plane.
+
+The YAML resolution is displayed in **Cell Size** and takes precedence over
+manual edits while that YAML map is loaded. Loading a plain PNG clears the YAML
+metadata and restores the existing manually configured image-import workflow.
+A failed load disables generation until another map is loaded successfully.
+
+`negate` is `0` (dark pixels occupied) or `1` (light pixels occupied), with YAML
+booleans also accepted. Image intensities are converted to grayscale and
+normalized to [0, 1]; occupancy is `1 - intensity` for `negate: 0` and `intensity`
+for `negate: 1`. Only occupancy **strictly greater than** `occupied_thresh`
+creates cubes. Free, unknown, and partially or fully transparent pixels create
+no cubes. Thresholds must satisfy `0 <= free_thresh < occupied_thresh <= 1`.
+Colors are converted using Pillow grayscale luminance; use opaque grayscale
+maps when matching maps across ROS versions, whose color/alpha handling differs.
+
+Only `trinary` mode is supported; omitting `mode` selects it. `scale`, `raw`, and
+remote image URLs are rejected with an error. Obstacles retain the importer's
+fixed height; YAML does not describe terrain elevation. Plain PNG imports retain
+their existing threshold and top-left placement.
+
+For Python, the same stage and overwrite options apply as for image imports:
+
+```python
+from isaacsim.asset.importer.heightmap import HeightmapImporter
+
+importer = HeightmapImporter()
+count = importer.create_heightmap_from_yaml(
+    "/path/to/warehouse.yaml",
+    configure_stage_metadata=False,
+    overwrite_existing=False,
+)
+print(count, importer.terrain_path)
+```
+
+`HeightmapImporter.load_yaml(path)` returns the processed RGBA obstacle image,
+resolution, and origin without changing the stage. Invalid metadata and missing
+or unreadable images raise `ValueError` with field/file context before any stage
+content is modified.
+
 ## Stage handling
 
 **Add to Current Stage** controls where generated terrain lands. It is enabled by default, so

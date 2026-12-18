@@ -52,8 +52,9 @@
         "env_paths_root": { "type": "string" },
         "parallel_clones": { "type": "boolean" },
         "co_locate_clones": { "type": "boolean" },
+        "clone_spacing": { "type": "number", "exclusiveMinimum": 0, "default": 2.0 },
         "fabric_clones": { "type": "boolean" },
-        "offline_stepping": { "type": "boolean", "default": false },
+        "offline_stepping": { "type": "boolean", "default": true },
         "physics_backend": { "enum": ["auto", "physx", "newton"], "default": "auto" },
         "actuator_runtime": {
           "enum": ["auto", "implicit_drive", "newton_explicit", "mixed"],
@@ -116,9 +117,25 @@
                   "joint_limit_upper_scale"
                 ]
               },
-              "dof_index": { "type": "integer" },
-              "link_index": { "type": "integer" },
-              "component_index": { "type": "integer" },
+              "dof_index": {
+                "type": "integer",
+                "minimum": -1,
+                "default": -1,
+                "description": "Joint the parameter applies to. -1 (all joints) is accepted only by actuator_command_delay_seconds; every other joint parameter needs a joint index."
+              },
+              "link_index": {
+                "type": "integer",
+                "minimum": -1,
+                "default": -1,
+                "description": "Link a link parameter applies to, or -1 for all links."
+              },
+              "component_index": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 5,
+                "default": 0,
+                "description": "Log-Cholesky component of link_inertia_log_cholesky."
+              },
               "category": { "enum": ["", "sysid", "calibration"] },
               "initial": { "type": "number" },
               "min": { "type": "number" },
@@ -148,7 +165,8 @@
         "bo_seed": { "type": "integer", "minimum": 0, "default": 0 },
         "gd_learning_rate": { "type": "number", "exclusiveMinimum": 0 },
         "gd_num_restarts": { "type": "integer", "minimum": 1 },
-        "gd_seed": { "type": "integer", "minimum": 0, "default": 0 }
+        "gd_seed": { "type": "integer", "minimum": 0, "default": 0 },
+        "ignore_check_blockers": { "type": "boolean", "default": false }
       }
     },
     "residuals": { "$ref": "residual_weights.schema.json" },
@@ -158,12 +176,11 @@
         "apply_parameters_to_usd": { "type": "boolean" },
         "write_usd_provenance": { "type": "boolean" },
         "export_provenance_sidecar": { "type": "boolean" },
-        "provenance_path": { "type": "string" },
+        "provenance_path": {
+          "type": "string",
+          "description": "Provenance sidecar destination. When empty and export_provenance_sidecar is true, headless_sysid_solve.py writes <result>_provenance.json next to --result-json, and other headless runs write <telemetry stem>_sysid_provenance.json next to the telemetry when that folder is writable. Otherwise no sidecar is written."
+        },
         "remove_clones_after_run": { "type": "boolean" },
-        "render_validation_animation": { "type": "boolean", "default": false },
-        "validation_animation_path": { "type": "string" },
-        "validation_animation_fps": { "type": "integer", "minimum": 1, "default": 24 },
-        "validation_animation_max_frames": { "type": "integer", "minimum": 1, "default": 240 },
         "validation_relative_change_threshold": {
           "type": "number",
           "minimum": 0,

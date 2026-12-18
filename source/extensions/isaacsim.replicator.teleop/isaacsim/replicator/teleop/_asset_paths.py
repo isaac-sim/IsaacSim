@@ -13,36 +13,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Resolve portable asset and grasp-map locations in floating-gripper definitions."""
+"""Resolve portable asset locations in floating-gripper definitions."""
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
-_URI_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://")
-
-
-def _resolve_definition_relative_asset_path(asset_path: str, base_dir: Path | None) -> tuple[str, str | None]:
-    """Resolve an existing definition-relative file, retaining the attempted location."""
-    from isaacsim.storage.native import is_absolute_path
-
-    if base_dir is None or _URI_SCHEME.match(asset_path) or is_absolute_path(asset_path):
-        return asset_path, None
-    candidate = base_dir.expanduser().joinpath(asset_path).resolve()
-    return (str(candidate) if candidate.is_file() else asset_path), str(candidate)
-
-
-def _resolve_definition_grasp_config_path(config_path: str, base_dir: Path) -> str:
-    """Resolve a local joint map beside its definition, preserving built-in and absolute paths."""
-    from isaacsim.storage.native import is_absolute_path
-
-    if config_path.startswith("builtin://") or is_absolute_path(config_path):
-        return config_path
-    candidate = base_dir.expanduser().joinpath(config_path).resolve()
-    if not candidate.is_file():
-        raise ValueError(f"Gripper grasp_controller.config_path '{config_path}' does not exist at '{candidate}'")
-    return str(candidate)
+from ._definitions import resolve_definition_asset_path_async
 
 
 async def resolve_floating_gripper_asset_path_async(
@@ -90,31 +67,6 @@ async def resolve_floating_gripper_asset_path_async(
         ...     "overlay.usda", base_dir="/data/my_gripper"))
         /data/my_gripper/overlay.usda
     """
-    from isaacsim.storage.native import get_assets_root_path_async, is_absolute_path, path_exists, path_join
-
-    authored = asset_path.strip()
-    if not authored:
-        raise ValueError("Gripper 'asset_path' is empty")
-    candidate, definition_relative = _resolve_definition_relative_asset_path(
-        authored, None if base_dir is None else Path(base_dir)
+    return await resolve_definition_asset_path_async(
+        asset_path, label="Gripper", assets_root=assets_root, base_dir=base_dir, verify=verify
     )
-    if _URI_SCHEME.match(candidate) or (is_absolute_path(candidate) and Path(candidate).is_file()):
-        resolved = candidate
-    else:
-        if assets_root is None:
-            assets_root = await get_assets_root_path_async()
-        if not assets_root:
-            detail = f"; no local file at '{definition_relative}'" if definition_relative is not None else ""
-            raise RuntimeError(f"Cannot resolve the Isaac assets root for gripper asset_path '{authored}'{detail}")
-        resolved = path_join(assets_root, candidate.lstrip("/"))
-    if verify and not await path_exists(resolved):
-        tried = [resolved] if definition_relative in (None, resolved) else [definition_relative, resolved]
-        message = (
-            f"Gripper asset_path '{authored}' cannot be accessed; tried {', '.join(f"'{path}'" for path in tried)}. "
-            "Check that the asset exists and is accessible. Use an assets-root fragment, a URI, "
-            "an absolute local file, or a file relative to its definition directory."
-        )
-        if base_dir is None and not _URI_SCHEME.match(authored) and not is_absolute_path(authored):
-            message += " No definition directory was supplied; pass base_dir to resolve a definition-relative file."
-        raise ValueError(message)
-    return resolved

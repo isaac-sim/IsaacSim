@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.11.3] - 2026-12-07
+### Changed
+- `RigidBodyMaterial.set_enabled_compliant_contacts` and `get_enabled_compliant_contacts` docstrings: document the spring mode switch (force-based vs acceleration-based gains) instead of enable/disable semantics, and note that compliant contacts are active only for a stiffness greater than 0.
+
+## [0.11.2] - 2026-11-30
+### Fixed
+- `OmniPbrMaterial` and `OmniGlassMaterial` tests: wait for the core MDL search paths to reach the asset resolver before checking the resolved MDL path, which is empty for a few frames after a cold start.
+
 ## [0.11.1] - 2026-09-23
 ### Fixed
 - `VisualMaterial`: handle shaderless USD materials in discovery APIs without raising an exception.

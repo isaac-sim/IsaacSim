@@ -42,6 +42,7 @@ trajectory_msgs/MultiDOFJointTrajectoryPoint multi_dof_actual
 
 
 def _default_ros2_typestore() -> Any | None:
+    """Return a rosbags typestore that includes ``JointTrajectoryControllerState``, or None when unavailable."""
     try:
         from rosbags.typesys import (  # type: ignore
             Stores,

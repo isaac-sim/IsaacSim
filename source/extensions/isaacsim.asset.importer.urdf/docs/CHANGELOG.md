@@ -1,5 +1,19 @@
 # Changelog
 
+## [3.12.0] - 2026-12-08
+### Changed
+- Ship the implementation in this extension instead of loading it from the published `isaacsim-asset` wheel.
+- Log through `carb.log_*` instead of Isaac Sim common logging. Records keep their module source names; per-channel `/log/channels/<name>` thresholds no longer apply to them.
+- Profile with `carb.profiler.profile`. Zones are recorded only when Kit's profiler is enabled before the extension loads.
+
+### Fixed
+- Preserve merged fixed-child links as named coordinate frames, including accumulated chain transforms, and honor joint-level `dont_collapse` exclusions while merging neighboring links. Merging now keeps the emptied child links and their fixed joints, so `merge_fixed_joints` output lists them.
+- Preserve geometry and downstream joint orientations when merging fixed joints with pitch near negative pi/2.
+
+## [3.11.13] - 2026-10-15
+### Fixed
+- Update URDF USD Converter to 0.3.4 to preserve parent-body inertia for KDL dummy-inertia links.
+
 ## [3.11.12] - 2026-10-01
 ### Fixed
 - Match textured OBJ and DAE import tests to the lowercase texture output directory.

@@ -36,7 +36,7 @@ Generate per-camera GIF animations showing the pixel-wise difference between cap
 
 | Script | Purpose | Arguments |
 |---|---|---|
-| `scripts/generate_diff_gifs.sh` | Benchmark per-camera diff GIFs (nested `Robots/` layout) | positional args per script header |
+| `scripts/generate_diff_gifs.sh` | Per-camera diff GIFs for two parallel trees of `rgb/` directories | positional args per script header |
 | `scripts/sdg_tolerance_diff_gifs.sh` | SDG golden-set diff GIFs (flat `rgb/` layout), optionally filtered to QA-failed frames | positional args per script header |
 
 ## Running scripts
@@ -52,26 +52,19 @@ From a built Isaac Sim tree, run the same file with `./python.sh` (Linux) or `py
 ## Prerequisites
 
 - ImageMagick (`composite`, `convert`) must be available on `PATH`.
-- A completed validation capture run with matching directory structure to the golden data.
+- A capture directory and a golden directory with the same layout.
 
 ## Paths
 
-Captures and golden data live under the Isaac Sim build release directory:
+`generate_diff_gifs.sh` takes any two directory trees that share their layout: one `rgb/` directory per camera
+holding `rgb_*.png` frames with matching file names, as Replicator's `BasicWriter` writes them (for example
+`<root>/Robots/Robot_0/.../camera_left/rgb/rgb_0.100000.png`). The user supplies both roots.
 
-```
-standalone_examples/benchmarks/validation/captures/<run_name>/
-standalone_examples/benchmarks/validation/golden_data/<benchmark_name>/
-```
-
-Both share a parallel directory tree (e.g. `Robots/Robot_0/.../front_hawk/left/camera_left/rgb/`).
+The standalone benchmarks no longer ship per-frame golden images: they validate through their shipped references
+(`standalone_examples/benchmarks/references/<benchmark>/<variant>/`), and only the camera and scene-loading
+references keep a golden RGB image.
 
 ## Usage
-
-### Find the latest capture
-
-```bash
-ls -td standalone_examples/benchmarks/validation/captures/benchmark_robots_nova_carter_ros2_*/ | head -1
-```
 
 ### Run the script
 
@@ -94,10 +87,10 @@ bash "${CLAUDE_SKILL_DIR:-skills/validation-diff-gifs}/scripts/generate_diff_gif
 ### Example
 
 ```bash
-LATEST=$(ls -td standalone_examples/benchmarks/validation/captures/benchmark_robots_nova_carter_ros2_*/ | head -1)
-GOLDEN="standalone_examples/benchmarks/validation/golden_data/benchmark_robots_nova_carter_ros2"
+CAPTURED="/data/captures/warehouse_run_42"
+GOLDEN="/data/golden/warehouse"
 
-bash "${CLAUDE_SKILL_DIR:-skills/validation-diff-gifs}/scripts/generate_diff_gifs.sh" "$LATEST" "$GOLDEN"
+bash "${CLAUDE_SKILL_DIR:-skills/validation-diff-gifs}/scripts/generate_diff_gifs.sh" "$CAPTURED" "$GOLDEN"
 ```
 
 ## Output

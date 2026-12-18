@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.7.8] - 2026-12-13
+
+### Fixed
+
+- Include third-party license notices in the Linux ARM64 extension archive.
+
+## [1.7.7] - 2026-12-01
+
+### Fixed
+
+- Create source prims in the Cloner and GridCloner examples and clarify collision-filter scene prerequisites.
+
 ## [1.7.6] - 2026-09-22
 ### Fixed
 - Support orientation values that are authored as `quatd`, `quatf` or `quath`.

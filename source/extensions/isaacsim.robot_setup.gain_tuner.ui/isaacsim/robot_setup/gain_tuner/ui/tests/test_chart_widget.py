@@ -31,7 +31,9 @@ from unittest import mock
 import numpy as np
 import omni.kit.app
 import omni.kit.test
+import omni.kit.ui_test as ui_test
 import omni.ui as ui
+from carb.input import MouseEventType
 from isaacsim.robot_setup.gain_tuner.ui import chart_widget
 from isaacsim.robot_setup.gain_tuner.ui.chart_widget import (
     VIEW_HEADROOM,
@@ -39,6 +41,8 @@ from isaacsim.robot_setup.gain_tuner.ui.chart_widget import (
     framed_window,
     window_placement,
 )
+from omni.kit.ui_test import Vec2
+from omni.kit.ui_test.input import emulate_mouse
 
 
 def _diverged_run(
@@ -1725,3 +1729,195 @@ class TestYAxisLabelNamesAGridLine(omni.kit.test.AsyncTestCase):
             _, value = widget._y_label_line()
             text = f"{chart_widget._fmt(value)}{widget._y_unit}"
             self.assertEqual(_unrenderable(text), [], f"unrenderable characters in {text!r}")
+
+
+class TestResponsiveTimelineSlider(omni.kit.test.AsyncTestCase):
+    """Window resizing preserves the time interval and uses the available width."""
+
+    async def test_rendered_handles_follow_values_and_resize(self) -> None:
+        """Value edits and resizing move the drawn handles before a drag starts."""
+        window = ui.Window("gt_timeline_rendered_handles_test", width=1000, height=600)
+        try:
+            with window.frame:
+                widget = JointGraphWidget(
+                    x_data=[np.array([0.0, 10.0])],
+                    y_data=[np.array([0.0, 1.0])],
+                    data_colors=[0xFFFFFFFF],
+                    header_count=1,
+                )
+            for _ in range(5):
+                await omni.kit.app.get_app().next_update_async()
+            slider = widget._x_slider
+            widget._on_x_min_commit(2.0)
+            widget._on_x_max_commit(8.0)
+            for width in (1000, 650, 1100):
+                window.width = width
+                for _ in range(5):
+                    await omni.kit.app.get_app().next_update_async()
+                self.assertAlmostEqual(widget._x_min, 2.0)
+                self.assertAlmostEqual(widget._x_max, 8.0)
+                for placer, fraction in ((slider._lo_placer, 0.2), (slider._hi_placer, 0.8)):
+                    handle = ui.Inspector.get_children(placer)[0]
+                    self.assertAlmostEqual(
+                        handle.screen_position_x,
+                        slider._track.screen_position_x + (slider._length - slider.HANDLE) * fraction,
+                        delta=1,
+                        msg=f"rendered handle must follow the selected time at window width {width}",
+                    )
+        finally:
+            window.destroy()
+
+    async def test_refreshed_handle_drag_and_clamp(self) -> None:
+        """The visible handle can be grabbed without snapping, including at a clamp."""
+        window = ui.Window("gt_timeline_pointer_test", width=1000, height=600)
+        window.setPosition(100, 100)
+        try:
+            with window.frame:
+                widget = JointGraphWidget(
+                    x_data=[np.array([0.0, 10.0])],
+                    y_data=[np.array([0.0, 1.0])],
+                    data_colors=[0xFFFFFFFF],
+                    header_count=1,
+                )
+            for _ in range(5):
+                await omni.kit.app.get_app().next_update_async()
+            widget._on_x_min_commit(2.0)
+            widget._on_x_max_commit(8.0)
+            window.width = 650
+            for _ in range(5):
+                await omni.kit.app.get_app().next_update_async()
+            window.width = 1100
+            for _ in range(5):
+                await omni.kit.app.get_app().next_update_async()
+            slider = widget._x_slider
+            handle = ui.Inspector.get_children(slider._lo_placer)[0]
+            x = handle.screen_position_x
+            start = Vec2(x + slider.HANDLE / 2, handle.screen_position_y + slider.HANDLE / 2)
+            await ui_test.emulate_mouse_move(start)
+            await emulate_mouse(MouseEventType.LEFT_BUTTON_DOWN)
+            for _ in range(5):
+                await omni.kit.app.get_app().next_update_async()
+            self.assertAlmostEqual(widget._x_min, 2.0)
+            await emulate_mouse(MouseEventType.MOVE, start + Vec2(1, 0))
+            for _ in range(5):
+                await omni.kit.app.get_app().next_update_async()
+            self.assertAlmostEqual(widget._x_min, 2.0 + 10.0 / slider._travel, places=5)
+            handle = ui.Inspector.get_children(slider._lo_placer)[0]
+            self.assertAlmostEqual(handle.screen_position_x - x, 1.0, delta=1)
+            # Move past the other handle, then back while the mouse stays held.
+            await emulate_mouse(MouseEventType.MOVE, start + Vec2(slider._travel * 0.8, 0))
+            for _ in range(5):
+                await omni.kit.app.get_app().next_update_async()
+            self.assertAlmostEqual(widget._x_min, 8.0)
+            await emulate_mouse(MouseEventType.MOVE, start + Vec2(slider._travel * 0.5, 0))
+            for _ in range(5):
+                await omni.kit.app.get_app().next_update_async()
+            self.assertLess(widget._x_min, 8.0)
+            self.assertAlmostEqual(widget._x_max, 8.0)
+            handle = ui.Inspector.get_children(slider._lo_placer)[0]
+            self.assertAlmostEqual(
+                handle.screen_position_x,
+                slider._track.screen_position_x + slider._travel * widget._x_min / 10.0,
+                delta=1,
+            )
+        finally:
+            await emulate_mouse(MouseEventType.LEFT_BUTTON_UP)
+            window.destroy()
+
+    async def test_vertical_handles_follow_values(self) -> None:
+        """The same retained-geometry correction applies to the value axis."""
+        window = ui.Window("gt_vertical_handle_test", width=100, height=350)
+        try:
+            with window.frame:
+                host = ui.ZStack(width=12, height=300)
+                with host:
+                    slider = chart_widget._RangeSlider(300, True, 0.0, 10.0, 0.0, 10.0, lambda *_: None)
+                    slider.build()
+            for _ in range(5):
+                await omni.kit.app.get_app().next_update_async()
+            slider.set_values(2.0, 8.0)
+            for _ in range(5):
+                await omni.kit.app.get_app().next_update_async()
+            for placer, fraction in ((slider._lo_placer, 0.8), (slider._hi_placer, 0.2)):
+                handle = ui.Inspector.get_children(placer)[0]
+                self.assertAlmostEqual(handle.screen_position_y, host.screen_position_y + 288 * fraction, delta=1)
+        finally:
+            window.destroy()
+
+    async def test_close_window_with_pending_handle_refresh(self) -> None:
+        """Closing a chart before its scheduled refresh completes is safe."""
+        window = ui.Window("gt_pending_handle_test", width=600, height=100)
+        with window.frame:
+            slider = chart_widget._RangeSlider(600, False, 0.0, 10.0, 0.0, 10.0, lambda *_: None)
+            slider.build()
+        for _ in range(5):
+            await omni.kit.app.get_app().next_update_async()
+        slider.set_values(2.0, 8.0)
+        task = slider._handle_refresh_task
+        self.assertIsNotNone(task)
+        window.destroy()
+        await task
+        self.assertIsNone(slider._handle_refresh_task)
+
+    async def test_timeline_expands_and_drags_correctly_after_resize(self) -> None:
+        """Resizing preserves the selected interval, handle geometry, and drag mapping."""
+        window = ui.Window("gt_timeline_resize_test", width=1000, height=600)
+        try:
+            with window.frame:
+                with ui.VStack():
+                    widget = JointGraphWidget(
+                        x_data=[np.array([0.0, 10.0])],
+                        y_data=[np.array([0.0, 1.0])],
+                        data_colors=[0xFFFFFFFF],
+                        header_count=1,
+                    )
+            for _ in range(5):
+                await omni.kit.app.get_app().next_update_async()
+            slider = widget._x_slider
+            for placer in (slider._lo_placer, slider._hi_placer):
+                handle = ui.Inspector.get_children(placer)[0]
+                self.assertAlmostEqual(
+                    handle.computed_width, 12, delta=1, msg="handles must not stretch over the track"
+                )
+            wide_length = slider._length
+            self.assertGreater(wide_length, 500, "timeline must fill the space between its value fields")
+            widget._on_x_slider(2.0, 8.0)
+            slider.set_values(2.0, 8.0)
+            window.width = 650
+            for _ in range(5):
+                await omni.kit.app.get_app().next_update_async()
+            self.assertLess(slider._length, wide_length - 250)
+            self.assertAlmostEqual(widget._x_min, 2.0)
+            self.assertAlmostEqual(widget._x_max, 8.0)
+            self.assertAlmostEqual(float(slider._lo_placer.offset_x.value), (slider._length - 12) * 0.2, delta=1)
+            self.assertAlmostEqual(float(slider._hi_placer.offset_x.value), (slider._length - 12) * 0.8, delta=1)
+            # Move the actual handle: mapping must use the resized track length.
+            slider._lo_placer.offset_x = (slider._length - 12) * 0.4
+            self.assertAlmostEqual(widget._x_min, 4.0, places=4)
+            self.assertAlmostEqual(widget._x_max, 8.0, places=4)
+            window.width = 300
+            for _ in range(5):
+                await omni.kit.app.get_app().next_update_async()
+            self.assertLessEqual(
+                slider._length,
+                max(slider._track.computed_width, 12),
+                f"window={window.width}, track={slider._track.computed_width}: handles must fit the actual track",
+            )
+            self.assertAlmostEqual(widget._x_min, 4.0, places=4)
+            self.assertAlmostEqual(widget._x_max, 8.0)
+            # The chart's minimum content width can prevent window resizing from
+            # collapsing the track. Exercise a handle-sized track explicitly too.
+            slider._track.width = ui.Pixel(12)
+            for _ in range(5):
+                await omni.kit.app.get_app().next_update_async()
+            self.assertLessEqual(float(slider._hi_placer.offset_x.value), 1)
+            self.assertAlmostEqual(widget._x_min, 4.0, places=4)
+            self.assertAlmostEqual(widget._x_max, 8.0)
+            slider._track.width = ui.Fraction(1)
+            window.width = 1000
+            for _ in range(5):
+                await omni.kit.app.get_app().next_update_async()
+            self.assertAlmostEqual(slider._length, wide_length, delta=1)
+            self.assertAlmostEqual(float(slider._lo_placer.offset_x.value), (wide_length - 12) * 0.4, delta=1)
+        finally:
+            window.destroy()

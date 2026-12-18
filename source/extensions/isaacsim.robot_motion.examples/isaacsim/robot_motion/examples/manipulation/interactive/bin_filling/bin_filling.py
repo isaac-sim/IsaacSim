@@ -304,44 +304,12 @@ class BinFilling(BaseSample):
         self._tool_frame = "tool0"
         if self._tool_frame not in self._site_space:
             raise RuntimeError("cuMotion UR10 configuration does not provide 'tool0'.")
+        self._robot_spec = mg.RobotSpec(joint_space=self._robot.dof_names, site_space=self._site_space)
         self._controller = RmpFlowController(
             cumotion_robot=self._cumotion_robot,
             cumotion_world_interface=self._world_binding.get_world_interface(),
-            robot_joint_space=self._robot.dof_names,
-            robot_site_space=self._site_space,
+            robot_spec=self._robot_spec,
             tool_frame=self._tool_frame,
-        )
-
-    def _get_estimated_state(self) -> mg.RobotState:
-        """Wrap the robot's current joint state for the motion-generation controller.
-
-        Returns:
-            Current robot joint state in the controller's joint-space format.
-        """
-        names = self._robot.dof_names
-        return mg.RobotState(
-            joints=mg.JointState.from_name(
-                robot_joint_space=names,
-                positions=(names, self._robot.get_dof_positions()),
-                velocities=(names, self._robot.get_dof_velocities()),
-            )
-        )
-
-    def _create_setpoint_state(self, target_position: np.ndarray) -> mg.RobotState:
-        """Build the desired tool-frame state for RMPflow.
-
-        Args:
-            target_position: Desired tool-frame position in world coordinates.
-
-        Returns:
-            Desired tool-frame state for the controller.
-        """
-        return mg.RobotState(
-            sites=mg.SpatialState.from_name(
-                spatial_space=self._site_space,
-                positions=([self._tool_frame], wp.array([target_position.tolist()], dtype=wp.float32)),
-                orientations=([self._tool_frame], wp.array([self._tool_orientation.tolist()], dtype=wp.float32)),
-            ),
         )
 
     def _move_to_target(self, target_position: np.ndarray, dt: float) -> None:
@@ -361,11 +329,22 @@ class BinFilling(BaseSample):
         ):
             return
 
-        estimated = self._get_estimated_state()
-        setpoint = self._create_setpoint_state(target_position)
+        setpoint = self._robot_spec.spatial_state(
+            names=[self._tool_frame],
+            positions=wp.array([target_position.tolist()], dtype=wp.float32),
+            orientations=wp.array([self._tool_orientation.tolist()], dtype=wp.float32),
+            as_robot_state=True,
+        )
         if self._rmpflow_reset_needed:
             self._motion_generation_t = 0.0
-            if not self._controller.reset(estimated, setpoint, t=self._motion_generation_t):
+            if not self._controller.reset(
+                estimated_state=self._robot_spec.joint_state(
+                    names=self._robot.dof_names,
+                    positions=self._robot.get_dof_positions(),
+                    as_robot_state=True,
+                ),
+                t=self._motion_generation_t,
+            ):
                 raise RuntimeError("RmpFlowController reset failed.")
             self._rmpflow_reset_needed = False
         else:
@@ -373,7 +352,7 @@ class BinFilling(BaseSample):
 
         self._world_binding.get_world_interface().update_world_to_robot_root_transforms(self._robot.get_world_poses())
         self._world_binding.synchronize_transforms()
-        desired = self._controller.forward(estimated, setpoint, self._motion_generation_t)
+        desired = self._controller.forward(setpoint_state=setpoint, t=self._motion_generation_t)
         if desired is None or desired.joints is None:
             return
 

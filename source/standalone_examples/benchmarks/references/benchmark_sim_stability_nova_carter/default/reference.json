@@ -1,0 +1,90 @@
+{
+  "benchmark_id": "benchmark_sim_stability_nova_carter",
+  "expectations": {
+    "measured_physics_steps": {
+      "expected": 59.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.001
+      }
+    },
+    "robot_0_joint_position_native": {
+      "expected": [
+        0.000112165595,
+        0.948918879,
+        3.37804627,
+        -1.43085814,
+        -0.971383929,
+        5.83391905,
+        -5.15079308
+      ],
+      "kind": "vector",
+      "limits": {
+        "max_abs": 0.0001
+      }
+    },
+    "robot_0_orientation_wxyz": {
+      "expected": [
+        0.920894369,
+        0.000298223259,
+        -0.000756086604,
+        0.389811365
+      ],
+      "kind": "quaternion",
+      "limits": {
+        "angle_rad": 0.0001
+      }
+    },
+    "robot_0_position_m": {
+      "expected": [
+        0.273797393,
+        0.0852328613,
+        9.4473362e-06
+      ],
+      "kind": "position",
+      "limits": {
+        "distance_m": 0.0001
+      }
+    },
+    "robot_1_joint_position_native": {
+      "expected": [
+        0.000143687983,
+        0.94879657,
+        3.37798119,
+        -1.43068349,
+        -0.972862303,
+        5.83279848,
+        -5.15164948
+      ],
+      "kind": "vector",
+      "limits": {
+        "max_abs": 0.0001
+      }
+    },
+    "robot_1_orientation_wxyz": {
+      "expected": [
+        0.920946819,
+        0.000297580908,
+        -0.000749427297,
+        0.389687446
+      ],
+      "kind": "quaternion",
+      "limits": {
+        "angle_rad": 0.0001
+      }
+    },
+    "robot_1_position_m": {
+      "expected": [
+        -1.72616148,
+        0.0852546394,
+        9.68575478e-06
+      ],
+      "kind": "position",
+      "limits": {
+        "distance_m": 0.0001
+      }
+    }
+  },
+  "schema_version": 2,
+  "variant": "default"
+}

@@ -188,13 +188,11 @@ class Extension(omni.ext.IExt):
 
         # ##### RGBA to RGB
         rv = omni.syntheticdata.SyntheticData.convert_sensor_type_to_rendervar(sd.SensorType.Rgb.name)
+        color_inputs = self._register_image_inputs(rv)
         annotator_name = rv + "IsaacConvertRGBAToRGB"
         register_annotator_from_node_with_telemetry(
             name=annotator_name,
-            input_rendervars=[
-                omni.syntheticdata.SyntheticData.NodeConnectionTemplate(rv + "Ptr"),
-                omni.syntheticdata.SyntheticData.NodeConnectionTemplate(rv + "IsaacSimulationGate"),
-            ],
+            input_rendervars=color_inputs,
             node_type_id="isaacsim.core.nodes.IsaacConvertRGBAToRGB",
             init_params={"encoding": "rgba8"},
             output_data_type=np.uint8,
@@ -202,16 +200,34 @@ class Extension(omni.ext.IExt):
         )
         self.registered_annotators.append(annotator_name)
 
+        for encoding in ("nv12", "nv21", "nv24"):
+            annotator_name = rv + "IsaacConvertRGBATo" + encoding.upper()
+            rows = "height * 3" if encoding == "nv24" else "height * 3 // 2"
+            register_annotator_from_node_with_telemetry(
+                name=annotator_name,
+                input_rendervars=color_inputs,
+                node_type_id="isaacsim.core.nodes.IsaacConvertRGBAToYUV",
+                init_params={"outputEncoding": encoding},
+                output_data_type=np.uint8,
+                documentation=f"Limited-range BT.601 {encoding.upper()} pixels with shape ({rows}, width).",
+            )
+            self.registered_annotators.append(annotator_name)
+
         # Depth ptr passthrough
+        # Hidden because it outputs a raw CUDA texture pointer that `Annotator.get_data()` cannot read back
         rv = omni.syntheticdata.SyntheticData.convert_sensor_type_to_rendervar(sd.SensorType.DistanceToImagePlane.name)
         annotator_name = rv + "IsaacPassthroughImagePtr"
         register_annotator_from_node_with_telemetry(
             name=annotator_name,
-            input_rendervars=[
-                omni.syntheticdata.SyntheticData.NodeConnectionTemplate(rv + "Ptr"),
-                omni.syntheticdata.SyntheticData.NodeConnectionTemplate(rv + "IsaacSimulationGate"),
-            ],
+            input_rendervars=self._register_image_inputs(rv, include_format=True),
             node_type_id="isaacsim.core.nodes.IsaacPassthroughImagePtr",
+            hidden=True,
+            documentation=(
+                "Internal pointer passthrough for depth (DistanceToImagePlane) publisher writers such as ROS 2 and "
+                "ZMQ. Outputs the raw render-var pointer with its width, height, bufferSize, format, and "
+                "cudaDeviceIndex. The pointer may reference a CUDA texture (bufferSize 0), which get_data() cannot "
+                "read back; use the distance_to_image_plane annotator for depth arrays."
+            ),
         )
         self.registered_annotators.append(annotator_name)
 
@@ -239,6 +255,43 @@ class Extension(omni.ext.IExt):
             output_channels=3,
         )
         self.registered_annotators.append(annotator_name)
+
+    def _register_image_inputs(
+        self, render_var: str, *, include_format: bool = False
+    ) -> list[omni.syntheticdata.SyntheticData.NodeConnectionTemplate]:
+        """Provide image pointer data with execution controlled by the render variable's simulation gate."""
+        synthetic_data = omni.syntheticdata.SyntheticData
+        connect = synthetic_data.NodeConnectionTemplate
+        # An explicit sync gate keeps Replicator from counting pointer availability as a second
+        # execution source while the simulation gate is paused or skipping a frame.
+        gate = sensors.get_synthetic_data().register_node_template(
+            synthetic_data.NodeTemplate(
+                omni.syntheticdata.SyntheticDataStage.ON_DEMAND,
+                "omni.replicator.core.OgnRationalTimeSyncGateOnce",
+                [
+                    connect(
+                        "PostProcessDispatcher",
+                        render_product_idxs=(),
+                        attributes_mapping={
+                            "outputs:referenceTimeNumerator": "inputs:rationalTimeNumerator",
+                            "outputs:referenceTimeDenominator": "inputs:rationalTimeDenominator",
+                        },
+                    ),
+                    connect(
+                        render_var + "IsaacSimulationGate", attributes_mapping={"outputs:execOut": "inputs:execIn"}
+                    ),
+                ],
+            ),
+            template_name=render_var + "IsaacImageSync",
+        )
+        self.registered_templates.append(gate)
+        fields = ["dataPtr", "bufferSize", "cudaDeviceIndex", "width", "height"]
+        if include_format:
+            fields.append("format")
+        return [
+            connect(render_var + "Ptr", attributes_mapping={f"outputs:{field}": f"inputs:{field}" for field in fields}),
+            connect(gate, attributes_mapping={"outputs:execOut": "inputs:execIn"}),
+        ]
 
     def unregister_nodes(self) -> None:
         """Unregisters all previously registered node templates and annotators from the synthetic data system."""

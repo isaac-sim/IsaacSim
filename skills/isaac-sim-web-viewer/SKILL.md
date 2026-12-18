@@ -1,6 +1,6 @@
 ---
 name: "isaac-sim-web-viewer"
-description: "Use when you need Isaac Sim in Chromium over WebRTC at http://HOST:8210 via this Compose stack. Not for installs, image-only pulls, or headless."
+description: "Use when you need Isaac Sim in Chromium over WebRTC from localhost or through an HTTPS/WSS proxy. Not for installs, image-only pulls, or headless."
 license: "Apache-2.0"
 metadata:
   author: "ropardeshi <info@nvidia.com>"
@@ -24,21 +24,21 @@ metadata:
 
 ## Instructions
 
-Follow [Workflow](#workflow). Launch Compose from this skill's `docker/` plus a prebuilt NGC Isaac Sim image, then print `http://HOST:8210` for Chromium.
+Follow [Workflow](#workflow). Launch Compose from this skill's `docker/` plus a prebuilt NGC Isaac Sim image, then print the configured local HTTP or remote HTTPS URL for Chromium.
 
 ## Purpose
 
 As an alternative to the native desktop client, stream Isaac Sim to any Chromium-based browser using a web-based WebRTC client deployed alongside Isaac Sim via Docker Compose.
 
-This method does not require downloading or installing a native application, and does **not** require an Isaac Sim source checkout. Compose and the web-viewer Dockerfile are shipped with this skill (`docker/`). Isaac Sim itself is a prebuilt NGC image.
+This method does not require downloading or installing a native application, and does **not** require an Isaac Sim source checkout. Compose and the web-viewer Dockerfile are shipped with this skill (`docker/`). Isaac Sim itself is a prebuilt NGC image. The viewer's cleartext HTTP listener binds only to loopback. Remote browser access requires an operator-managed HTTPS/WSS proxy and a certificate valid for its public hostname.
 
-Always end by printing the HTTP URL where the operator can connect to Isaac Sim in a web browser. Do **not** give that URL until isaac-sim logs contain `Isaac Sim Full Streaming App is loaded`.
+Always end by printing the configured URL where the operator can connect to Isaac Sim in a web browser. Do **not** give that URL until isaac-sim logs contain `Isaac Sim Full Streaming App is loaded`.
 
 Isaac Sim itself appears **in Chromium**, not in this chat. Do not wait for a desktop window, screenshot, or in-session GUI.
 
 ## Related Skills
 
-This skill is the **browser livestream** path: Compose + WebRTC + `http://HOST:8210` in Chromium. It is not an installer.
+This skill is the **browser livestream** path: Compose + WebRTC + local HTTP or remote HTTPS/WSS in Chromium. It is not an installer.
 
 - Need a Docker/binary/Python **install that never opens a viewer** → `isaac-sim-installation`
 - Need `--no-window` / no browser → `isaac-sim-headless-deployment`
@@ -60,8 +60,8 @@ This skill is the **browser livestream** path: Compose + WebRTC + `http://HOST:8
 - Targets Isaac Sim 6 / Kit 110 unless the user names another NGC tag.
 - Docker Compose web viewer is unsupported on Windows and WSL; stop and say so.
 - Only one browser tab can connect to Isaac Sim at a time.
-- Isaac Sim and the web viewer have no authentication or TLS. Do not expose the stack on the public Internet.
-- Host networking is required for WebRTC UDP. The HTTP viewer binds `ISAACSIM_HOST` only (loopback for local, the LAN IP for remote), not `0.0.0.0`.
+- Isaac Sim and the web viewer have no built-in authentication. The web-viewer HTTP backend binds to `127.0.0.1`; remote browser access requires an operator-managed HTTPS page proxy and WSS signaling proxy with a trusted certificate. Restrict direct Kit signaling and viewer ports to the local proxy, and do not expose the unauthenticated stream on the public Internet.
+- Host networking is required for WebRTC UDP. Isaac Sim uses `ISAACSIM_HOST` for WebRTC media; the browser must be able to reach that host and UDP stream port.
 - Cache mounts default to `~/docker/isaac-sim` (including Hub under `…/hub`). They do not use `~/.cache/ov/hub` unless the operator sets `ISAACSIM_HUB_CACHE_PATH`.
 
 ## Safety rules
@@ -83,18 +83,21 @@ Apply these before any install or launch.
 
 Fetch **only** `nvcr.io/nvidia/isaac-sim:<tag>` plus this skill's NGC-based web-viewer image. No host `apt`/`pip`/`npm`, no Docker Hub images, no Chromium/Node on the host. Full allow/deny tables: `references/licenses.md`.
 
-**EULA (mandatory before pull).** Present these URLs and wait for an explicit yes. If no, stop. Do not pull, build, or `compose up`. Dry-run, preflight, and NGC catalog tag lookup may run without this yes.
+**EULA (mandatory before pull).** Present the terms for the selected image and wait for an explicit yes. If no, stop. Do not pull, build, or `compose up`. Dry-run, preflight, and NGC catalog tag lookup may run without this yes.
 
-- https://docs.omniverse.nvidia.com/eula
-- https://www.nvidia.com/en-us/agreements/enterprise-software/isaac-sim-additional-software-and-materials-license/
+For Isaac Sim 6.3.0, present the links below. For other tags, use the license links from the matching release instead.
 
-> Running Isaac Sim in Docker acknowledges the NVIDIA Isaac Sim / Omniverse EULA at the URLs above on your behalf (`ACCEPT_EULA=Y`). Do you agree? (yes/no)
+- [NVIDIA Software License Agreement](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-software-license-agreement/)
+- [Product-Specific Terms for NVIDIA AI Products](https://www.nvidia.com/en-us/agreements/enterprise-software/product-specific-terms-for-ai-products/)
+- [NVIDIA Isaac Sim Asset License](https://docs.isaacsim.omniverse.nvidia.com/6.3.0/common/license-isaac-sim-asset.html)
+
+> Running Isaac Sim in Docker sets `ACCEPT_EULA=Y` on your behalf. Do you accept the governing terms above? (yes/no)
 
 ## Available Scripts
 
 | Script | Purpose | Arguments |
 |---|---|---|
-| `scripts/launch_prebuilt_web_viewer.sh` | Launch Isaac Sim + web viewer from a prebuilt NGC image and print the HTTP URL | CLI flags via `--help` |
+| `scripts/launch_prebuilt_web_viewer.sh` | Launch Isaac Sim + web viewer from a prebuilt NGC image and print the configured URL | CLI flags via `--help` |
 | `scripts/preflight.sh` | Check Docker, GPU, compose file, ports, NGC login, and image before launch | CLI flags via `--help` |
 | `scripts/ngc_login.sh` | Check or perform docker login to nvcr.io. Never prints the API key | `--check`; or key via environment (stdin login) |
 | `scripts/resolve_ngc_isaac_sim_image.py` | Read the NGC catalog tags page and print the latest stable `nvcr.io/nvidia/isaac-sim:<tag>` | `--url`, `--tag-only` |
@@ -175,32 +178,32 @@ Before any `docker pull` or `docker compose up`, check `scripts/ngc_login.sh --c
 
 ## Which URL to open (mandatory)
 
-`ISAACSIM_HOST` is baked into the web viewer at **build** time. The operator must open the URL whose host matches that value. **Do not guess.** If they have not already said where the browser will run, **stop and ask** before compose up:
+`ISAACSIM_HOST` is baked into the web viewer as the WebRTC media host at **build** time. Remote use also bakes the public proxy hostname and WSS port. **Do not guess.** If they have not already said where the browser will run, **stop and ask** before compose up:
 
 > Where will you open Isaac Sim in the browser?
 >
 > 1. **On this same machine** — you will use `http://127.0.0.1:8210`
-> 2. **From another computer** — you will use `http://<this-machine-IP>:8210` (the IP that other computer already uses to reach this host)
+> 2. **From another computer** — provide the HTTPS origin from the TLS proxy, and use the Isaac Sim host/IP that the browser can reach for WebRTC media.
 
 Map the answer:
 
 | Operator says | `ISAACSIM_HOST` / `--host` | URL to give them |
 |---|---|---|
 | This machine / local / localhost | `127.0.0.1` | `http://127.0.0.1:8210` |
-| Another computer / remote / LAN | `auto` (detects the LAN IPv4) or the IP they name | `http://<that-ip>:8210` |
-| Both | `auto` (LAN IP) | `http://<lan-ip>:8210` **even on this machine**. Do not also use `127.0.0.1` for that session. |
+| Another computer / remote / LAN | `auto` (detects the LAN IPv4) or the IP they name, plus `--public-url https://<proxy-host>` | The exact HTTPS origin supplied with `--public-url` |
+| Both | Use the reachable Isaac Sim host for media and a TLS proxy URL for remote access | Use the HTTPS proxy URL remotely; local HTTP remains available only at `127.0.0.1:8210` on the host. |
 
 Detect the LAN IP with `scripts/detect_host_ip.sh` (or launch `--host auto`). That uses the IPv4 on the **default route**, and skips docker0 (`172.17.x`) and other Docker/bridge interfaces (`br-*`, `docker*`, `veth*`). It does not probe `10/8`, which can select a VPN address. Do not ask the operator to type the IP unless several NICs exist, `--host auto` printed a VPN/tunnel address, or it is unclear which address the remote PC will use.
 
-Tell them in the same reply: Chromium; `127.0.0.1` on a remote PC is that PC itself; changing local ↔ remote later needs `up --build`; one tab only; remote needs **8210/tcp**, signaling **tcp**, and **47998/udp** (do not publish on the public Internet). Do not re-ask if they already said local vs remote or gave an IP.
+Tell them in the same reply: Chromium; `127.0.0.1` on a remote PC is that PC itself; changing the media host or public URL later needs `up --build`; one tab only; remote needs HTTPS/WSS proxy access and **47998/udp** for WebRTC media. Keep direct **8210/tcp** and signaling TCP blocked from remote clients. Do not re-ask if they already said local vs remote or gave a TLS proxy URL.
 
 ## Workflow
 
 1. If the host is Windows or WSL, stop. Docker Compose web viewer deployment is supported only on Ubuntu hosts and DGX Spark systems. Windows hosts, including WSL, are not supported.
 2. Confirm Docker GPU and this skill's `docker/docker-compose.yml`. Then run the NGC credentials gate above. **Do not skip it.** Do not look for an Isaac Sim git checkout. Do not pull yet.
-3. **Ask where the browser will run** (see [Which URL to open](#which-url-to-open-mandatory)). Set `--host 127.0.0.1` or `--host auto` / the reachable IP. Do not compose up until this is known.
-4. **EULA acknowledgement** (see [Permitted downloads and licenses](#permitted-downloads-and-licenses)). Stop until the operator says yes. Do not pull, build, or compose up before this yes.
-5. **Resolve the latest NGC tag** from the [Isaac Sim tags page](https://catalog.ngc.nvidia.com/orgs/nvidia/-/containers/isaac-sim/-/tags) via `scripts/resolve_ngc_isaac_sim_image.py` (catalog lookup only; not a pull).
+3. **Ask where the browser will run** (see [Which URL to open](#which-url-to-open-mandatory)). Set `--host 127.0.0.1` for local use. For remote use, set `--host auto` / the reachable IP and provide the HTTPS origin served by the operator-managed TLS/WSS proxy with `--public-url`. Do not compose up until these are known.
+4. **Resolve the image tag** before presenting its terms. Use the requested tag or [resolve the latest NGC tag](#resolve-latest-ngc-tag-mandatory) by catalog lookup only. Use the same image for the pull and launch.
+5. **EULA acknowledgement** (see [Permitted downloads and licenses](#permitted-downloads-and-licenses)). Stop until the operator says yes. Do not pull, build, or compose up before this yes.
 6. Create cache/log mounts. Prefer `launch_prebuilt_web_viewer.sh`, which mkdir's under `~/docker/isaac-sim` (Hub at `~/docker/isaac-sim/hub`, not `~/.cache/ov/hub`) and grants uid 1234 via **ACLs**. If `setfacl` is missing and the host uid is not 1234, stop. If launching by hand:
 
 ```bash
@@ -237,9 +240,11 @@ Equivalent manual sequence (only after EULA yes and approval):
 ```bash
 IMAGE="$(<skill-dir>/scripts/resolve_ngc_isaac_sim_image.py)"
 <skill-dir>/scripts/pull_isaac_sim_image.sh --image "${IMAGE}"
-ISAAC_SIM_IMAGE="${IMAGE}" ISAACSIM_HOST="<127.0.0.1-or-lan-ip>" \
+ISAAC_SIM_IMAGE="${IMAGE}" ISAACSIM_HOST="<127.0.0.1-or-media-host>" \
   docker compose -p isim -f <skill-dir>/docker/docker-compose.yml up --build -d
 ```
+
+For remote use, also set `ISAACSIM_SIGNALING_HOST` to the TLS proxy hostname, `ISAACSIM_WSS_PORT` to its HTTPS port, and `ISAACSIM_FORCE_WSS=true`. The external proxy must forward HTTPS page requests to loopback port 8210 and WSS upgrades to the Kit signaling TCP port; block direct access to those backend ports from remote clients.
 
 9. If Docker Compose reports a Hub startup or connectivity issue after a previous test, restart the Hub container from Hub Workstation Cache and retry Docker Compose.
 10. Wait until isaac-sim logs contain **`Isaac Sim Full Streaming App is loaded`**. First start can take several minutes. Web-viewer HTTP healthy / `AppReady` is not enough.
@@ -248,9 +253,9 @@ ISAAC_SIM_IMAGE="${IMAGE}" ISAACSIM_HOST="<127.0.0.1-or-lan-ip>" \
 docker compose -p isim -f <skill-dir>/docker/docker-compose.yml logs isaac-sim | grep -F "Isaac Sim Full Streaming App is loaded"
 ```
 
-Do not tell the operator the URL until that line appears. Then intimate them with the URL that matches `--host` (not a leftover `127.0.0.1` bookmark if you launched with a LAN IP).
+Do not tell the operator the URL until that line appears. Then print the configured local URL or exact HTTPS proxy origin.
 
-11. **Always end the reply with the HTTP URL** (see [Required output](#required-output)), only after the streaming-app line is seen.
+11. **Always end the reply with the configured URL** (see [Required output](#required-output)), only after the streaming-app line is seen.
 
 ## Required output
 
@@ -263,14 +268,14 @@ http://127.0.0.1:8210
 
 Open this in Chromium **on this machine**. From another computer this address will not reach Isaac Sim.
 
-Or, when launched with `--host auto` / a LAN IP, print `http://<lan-ip>:8210` and tell them not to use `http://127.0.0.1:8210` for that session.
+For remote access, print the exact HTTPS origin passed to `--public-url`. The proxy must forward page traffic to the loopback viewer and WSS traffic to the Kit signaling port.
 
 ## Troubleshooting
 
 | Error / symptom | Cause | Solution |
 |---|---|---|
 | `pull access denied` for `nvcr.io/nvidia/isaac-sim` | Not logged in to NGC | Operator must `docker login nvcr.io` locally (do not paste the key into chat), then retry |
-| Browser connects but black screen / WAITING FOR STREAM | URL host does not match baked `ISAACSIM_HOST` | Same machine → `http://127.0.0.1:8210`. Other computer → `--host auto` and `http://<lan-ip>:8210` |
+| Browser connects but black screen / WAITING FOR STREAM | Media host or proxy configuration does not match the baked client settings | Same machine → `http://127.0.0.1:8210`. Remote → `--host auto --public-url https://<proxy-host>` and verify HTTPS page routing, WSS signaling, and UDP media reachability. |
 | Permission errors on `~/docker/isaac-sim` | Mounts not writable by container uid 1234 | `setfacl` for uid 1234 on `~/docker/isaac-sim` (see workflow). Do not `chmod -R a+rwX ~/docker`. |
 
 More cases: `references/troubleshooting.md`.

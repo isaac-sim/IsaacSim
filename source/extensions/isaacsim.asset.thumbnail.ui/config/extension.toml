@@ -1,0 +1,44 @@
+[package]
+version = "0.1.2"
+category = "Simulation"
+title = "Isaac Sim Thumbnail Generator"
+description = "Window and Thumbnail Studio for creating asset thumbnails and editing their look in the viewport."
+keywords = ["isaac", "asset", "thumbnail", "ui", "studio"]
+changelog = "docs/CHANGELOG.md"
+readme = "docs/Overview.md"
+preview_image = "data/preview.png"
+icon = "data/icon.png"
+feature = true
+
+[dependencies]
+"isaacsim.asset.thumbnail" = {}
+"omni.kit.menu.utils" = {}
+"omni.kit.pip_archive" = {}
+"omni.kit.viewport.utility" = {}
+"omni.kit.window.file" = {}
+"omni.kit.window.filepicker" = {}
+"omni.ui" = {}
+"omni.usd" = {}
+
+[[python.module]]
+name = "isaacsim.asset.thumbnail.ui"
+
+[[python.module]]
+name = "isaacsim.asset.thumbnail.ui.tests"
+
+[[test]]
+dependencies = ["omni.kit.ui_test", "omni.kit.viewport.window"]
+args = [
+    "--/app/asyncRendering=0",
+    "--/app/file/ignoreUnsavedStage=1",
+    "--/app/gatherRenderResultsDelayedBatch=true",
+    "--/app/settings/persistent=0",
+    '--/persistent/app/stage/upAxis="Z"',
+    "--/rtx/materialDb/syncLoads=1",
+]
+stdoutFailPatterns.exclude = [
+    '*The NumPy module was reloaded*',
+]
+
+[documentation]
+pages = ["docs/Overview.md", "docs/CHANGELOG.md"]

@@ -1,0 +1,6 @@
+{"phase": "sine_sweep", "event": "start", "ros_time_sec": 0.0}
+{"phase": "sine_sweep", "event": "end", "ros_time_sec": 0.8}
+{"phase": "step_response", "event": "start", "ros_time_sec": 0.8}
+{"phase": "step_response", "event": "end", "ros_time_sec": 1.4}
+{"phase": "validation_holdout", "event": "start", "ros_time_sec": 1.5}
+{"phase": "validation_holdout", "event": "end", "ros_time_sec": 2.0}

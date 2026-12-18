@@ -142,7 +142,14 @@ void SurfaceGripperManager::executePhysxActions()
         auto& actions = component->m_physxActions;
         for (const PhysxAction& a : actions)
         {
-            if (!a.joint)
+            // A replacement at the same path must not inherit the old joint's queued action.
+            if (!SurfaceGripperComponent::_isCurrentJoint(a.jointPrim, a.jointType))
+            {
+                continue;
+            }
+            auto* joint = static_cast<physx::PxJoint*>(
+                m_physXInterface->getPhysXPtr(a.jointPrim.GetPath(), omni::physx::PhysXType::ePTJoint));
+            if (!joint)
             {
                 continue;
             }
@@ -150,7 +157,6 @@ void SurfaceGripperManager::executePhysxActions()
             {
             case PhysxActionType::Attach:
             {
-                physx::PxJoint* joint = a.joint;
                 physx::PxRigidActor* actor0 = a.actor0;
                 physx::PxRigidActor* actor1 = a.actor1;
                 joint->setActors(actor0, actor1);
@@ -162,7 +168,6 @@ void SurfaceGripperManager::executePhysxActions()
             }
             case PhysxActionType::Detach:
             {
-                physx::PxJoint* joint = a.joint;
                 joint->setConstraintFlag(physx::PxConstraintFlag::eDISABLE_CONSTRAINT, true);
                 joint->setConstraintFlag(physx::PxConstraintFlag::eCOLLISION_ENABLED, true);
                 break;

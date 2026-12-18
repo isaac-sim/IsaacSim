@@ -30,7 +30,7 @@ import io
 import re
 import sys
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import yaml
@@ -193,12 +193,14 @@ class SpawnProps:
         rigid_body_props: ``scene.robot.spawn.rigid_props`` block (gravity, damping, ...).
         joint_drive_props: ``scene.robot.spawn.joint_drive_props`` block (drive authoring
             directives such as ``ensure_drives_exist``).
+        variants: Exported USD variant selections to apply before importing physics.
     """
 
     usd_path: str | None
-    articulation_props: Mapping[str, Any]
+    articulation_props: Mapping[str, Any] | list[Mapping[str, Any]]
     rigid_body_props: Mapping[str, Any]
     joint_drive_props: Mapping[str, Any]
+    variants: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -238,13 +240,13 @@ class JointProperties:
     Args:
         joint_names: DOF names the vectors below are ordered by.
         effort_limits: Per-joint solver effort limits authored into the engine — the
-            ``effort_limit_sim`` family (plain ``effort_limit`` only for legacy implicit
+            ``joint_effort_limit`` or legacy ``effort_limit_sim`` (plain ``effort_limit`` only for implicit
             groups); None preserves the imported USD limit.
-        velocity_limits: Per-joint solver velocity limits — ``velocity_limit_sim`` ONLY
+        velocity_limits: Per-joint solver velocity limits — ``joint_velocity_limit`` or legacy ``velocity_limit_sim``
             (plain ``velocity_limit`` clamps the actuator model, never the engine); None
             preserves the imported USD limit.
-        stiffness: Per-joint drive stiffness gains.
-        damping: Per-joint drive damping gains.
+        stiffness: Per-joint drive stiffness gains; None preserves the imported value.
+        damping: Per-joint drive damping gains; None preserves the imported value.
         armature: Per-joint rotor armature (reflected inertia); None preserves the imported value.
         default_positions: Per-joint reset positions; also the action offset for policies
             trained with default-offset joint position actions.
@@ -254,8 +256,8 @@ class JointProperties:
     joint_names: tuple[str, ...]
     effort_limits: tuple[float | None, ...]
     velocity_limits: tuple[float | None, ...]
-    stiffness: tuple[float, ...]
-    damping: tuple[float, ...]
+    stiffness: tuple[float | None, ...]
+    damping: tuple[float | None, ...]
     armature: tuple[float | None, ...]
     default_positions: tuple[float, ...]
     default_velocities: tuple[float, ...]
@@ -294,8 +296,8 @@ def _resolve_robot_joint_properties(data: dict[str, Any], joint_names: list[str]
 
     Resolution is strict: every joint must match exactly one actuator group, every property must
     cover it, and the init state must supply its default position and velocity -- a miss raises
-    rather than silently zeroing a gain or pose. Explicitly null gains still resolve to zero, and
-    absent simulation limits resolve to None so the imported USD values stand.
+    rather than silently zeroing a gain or pose. Null gains and absent simulation limits resolve to
+    None so imported USD values stand.
 
     Returns:
         Joint properties in the requested order.
@@ -327,16 +329,23 @@ def _resolve_robot_joint_properties(data: dict[str, Any], joint_names: list[str]
 
         # For supported explicit actuator classes ``effort_limit`` clamps the actuator model,
         # never the solver; only legacy classless groups fall back to it for physics.
-        effort_limit = actuator_config.get("effort_limit_sim")
-        if effort_limit is None and _actuator_class_name(actuator_config) not in SUPPORTED_NEWTON_ACTUATOR_CLASSES:
+        effort_limit = actuator_config.get("joint_effort_limit", actuator_config.get("effort_limit_sim"))
+        if (
+            effort_limit is None
+            and "joint_effort_limit" not in actuator_config
+            and _actuator_class_name(actuator_config) not in SUPPORTED_NEWTON_ACTUATOR_CLASSES
+        ):
             effort_limit = actuator_config.get("effort_limit")
         _expand_property(effort_limits, _finite_limit(effort_limit), patterns, missing=None)
-        # ``velocity_limit`` constrains the actuator model; only ``velocity_limit_sim`` configures physics.
+        # ``velocity_limit`` constrains the actuator model; joint/legacy simulation limits configure physics.
         _expand_property(
-            velocity_limits, _finite_limit(actuator_config.get("velocity_limit_sim")), patterns, missing=None
+            velocity_limits,
+            _finite_limit(actuator_config.get("joint_velocity_limit", actuator_config.get("velocity_limit_sim"))),
+            patterns,
+            missing=None,
         )
-        _expand_property(stiffness, actuator_config.get("stiffness"), patterns, missing=0.0)
-        _expand_property(damping, actuator_config.get("damping"), patterns, missing=0.0)
+        _expand_property(stiffness, actuator_config.get("stiffness"), patterns, missing=None)
+        _expand_property(damping, actuator_config.get("damping"), patterns, missing=None)
         _expand_property(armature, actuator_config.get("armature"), patterns, missing=None)
 
     init_state = robot.get("init_state") or {}
@@ -518,12 +527,12 @@ def get_newton_actuator_specs(data: dict[str, Any], joint_names: list[str]) -> l
 
         # Actuator-model limits prefer the explicit model field and fall back to the sim field;
         # this is the reverse of the physics extraction in _resolve_robot_joint_properties.
-        effort_limit = actuator_config.get("effort_limit")
+        effort_limit = actuator_config.get("actuator_effort_limit", actuator_config.get("effort_limit"))
         if effort_limit is None:
-            effort_limit = actuator_config.get("effort_limit_sim")
-        velocity_limit = actuator_config.get("velocity_limit")
+            effort_limit = actuator_config.get("joint_effort_limit", actuator_config.get("effort_limit_sim"))
+        velocity_limit = actuator_config.get("actuator_velocity_limit", actuator_config.get("velocity_limit"))
         if velocity_limit is None:
-            velocity_limit = actuator_config.get("velocity_limit_sim")
+            velocity_limit = actuator_config.get("joint_velocity_limit", actuator_config.get("velocity_limit_sim"))
         saturation_effort = actuator_config.get("saturation_effort")
         if saturation_effort is None:
             saturation_effort = effort_limit
@@ -646,9 +655,78 @@ class PolicyEnvConfig:
         return copy.deepcopy(shape_defaults) if isinstance(shape_defaults, Mapping) else {}
 
     @property
+    def actions(self) -> Mapping[str, Any]:
+        """Return the exported action configuration."""
+        return copy.deepcopy(self._data.get("actions") or {})
+
+    @property
+    def soft_joint_pos_limit_factor(self) -> float:
+        """Return the fraction of the joint range used for policy position targets."""
+        return float(((self._data.get("scene") or {}).get("robot") or {}).get("soft_joint_pos_limit_factor", 1.0))
+
+    @property
+    def physx_external_forces_every_iteration(self) -> bool | None:
+        """Whether PhysX integrates external forces on every solver iteration; None preserves the scene default."""
+        sim = self._data.get("sim") or {}
+        physics = sim.get("physics") or sim.get("physx") or {}
+        return physics.get("enable_external_forces_every_iteration")
+
+    @property
+    def newton_solver_options(self) -> Mapping[str, Any]:
+        """Return supported exported MuJoCo runtime options."""
+        solver = ((self._data.get("sim") or {}).get("physics") or {}).get("solver_cfg") or {}
+        if solver.get("solver_type") not in ("mujoco", "mujoco_warp"):
+            return {}
+        names = (
+            "integrator",
+            "solver",
+            "cone",
+            "impratio",
+            "iterations",
+            "ls_iterations",
+            "tolerance",
+            "ccd_iterations",
+            "njmax",
+            "nconmax",
+            "use_mujoco_contacts",
+        )
+        return {name: copy.deepcopy(solver[name]) for name in names if solver.get(name) is not None}
+
+    @property
     def episode_length_s(self) -> float:
         """Episode duration declared by the exported task config."""
         return float(self._data["episode_length_s"])
+
+    def policy_observation_clip(self, term_name: str) -> tuple[float, float] | None:
+        """Read the clipping bounds for a named policy observation term.
+
+        Args:
+            term_name: Exported term name under ``observations.policy``.
+
+        Returns:
+            Lower and upper bounds, or None if clipping is not configured.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> from isaacsim.robot.policy.examples import PolicyEnvConfig
+                >>> config = PolicyEnvConfig({
+                ...     "sim": {"dt": 0.01, "render_interval": 2},
+                ...     "decimation": 2,
+                ...     "observations": {"policy": {"actions": {"clip": [-5.0, 5.0]}}},
+                ... })
+                >>> config.policy_observation_clip("actions")
+                (-5.0, 5.0)
+                >>> config.policy_observation_clip("joint_pos") is None
+                True
+        """
+        policy = (self._data.get("observations") or {}).get("policy") or {}
+        clip = (policy.get(term_name) or {}).get("clip")
+        if clip is None:
+            return None
+        lower, upper = clip
+        return float(lower), float(upper)
 
     def scene_entity_usd_path(self, entity_name: str) -> str | None:
         """Return a named scene entity's exported USD path, if present.
@@ -793,4 +871,5 @@ class PolicyEnvConfig:
             articulation_props=spawn.get("articulation_props") or {},
             rigid_body_props=spawn.get("rigid_props") or {},
             joint_drive_props=spawn.get("joint_drive_props") or {},
+            variants=spawn.get("variants") or {},
         )

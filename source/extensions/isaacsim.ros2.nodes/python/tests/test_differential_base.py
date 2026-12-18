@@ -15,7 +15,7 @@
 
 """Verify ROS 2 differential base command and odometry graphs.
 
-Covers Carter, Nova Carter, and scratch-built differential-drive setups.
+Covers Carter, Nova Carter, Clearpath Dingo-D, and scratch-built differential-drive setups.
 """
 
 import time
@@ -28,6 +28,7 @@ import omni.kit.commands
 import omni.kit.test
 import omni.kit.usd
 import usdrt.Sdf
+from isaacsim.core.experimental.prims import XformPrim
 from isaacsim.core.simulation_manager import SimulationManager
 from isaacsim.ros2.core.impl.ros2_test_case import ROS2TestCase
 from pxr import Gf
@@ -35,6 +36,7 @@ from pxr import Gf
 from .common import (
     add_carter,
     add_carter_ros,
+    add_dd100_ros,
     add_nova_carter_ros,
     get_qos_profile,
     set_rotate,
@@ -46,6 +48,8 @@ _NOVA_CARTER_ROS_ROOT = "/nova_carter_ros2_sensors"
 _NOVA_CARTER_BASE_LINK_PATH = _NOVA_CARTER_ROS_ROOT + "/chassis_link/base_link"
 _NOVA_CARTER_ODOMETRY_GRAPH_PATH = _NOVA_CARTER_ROS_ROOT + "/transform_tree_odometry"
 _NOVA_CARTER_DRIVE_GRAPH_PATH = _NOVA_CARTER_ROS_ROOT + "/differential_drive"
+_DD100_ROOT = "/dd100"
+_DD100_CHASSIS_PATH = _DD100_ROOT + "/Geometry/base_link/chassis_link"
 
 
 class TestRos2DifferentialBase(ROS2TestCase):
@@ -180,17 +184,19 @@ class TestRos2DifferentialBase(ROS2TestCase):
                 {
                     og.Controller.Keys.CREATE_NODES: [
                         ("ComputeOdometryTF", "isaacsim.core.nodes.IsaacComputeOdometry"),
-                        ("PublishWorldToOdom", "isaacsim.ros2.bridge.ROS2PublishRawTransformTree"),
-                        ("PublishOdomToBaseLink", "isaacsim.ros2.bridge.ROS2PublishRawTransformTree"),
+                        ("PublishWorldToOdom", "isaacsim.ros2.bridge.ROS2PublishTransformTree"),
+                        ("PublishOdomToBaseLink", "isaacsim.ros2.bridge.ROS2PublishTransformTree"),
                     ],
                     og.Controller.Keys.SET_VALUES: [
                         ("ComputeOdometryTF.inputs:chassisPrim", [usdrt.Sdf.Path("/Carter")]),
                         ("PublishWorldToOdom.inputs:topicName", "tf_test"),
-                        ("PublishWorldToOdom.inputs:parentFrameId", "world"),
-                        ("PublishWorldToOdom.inputs:childFrameId", "odom"),
+                        ("PublishWorldToOdom.inputs:mode", "Manual"),
+                        ("PublishWorldToOdom.inputs:manualParentFrameId", "world"),
+                        ("PublishWorldToOdom.inputs:manualChildFrameId", "odom"),
                         ("PublishOdomToBaseLink.inputs:topicName", "tf_test"),
-                        ("PublishOdomToBaseLink.inputs:parentFrameId", "odom"),
-                        ("PublishOdomToBaseLink.inputs:childFrameId", "base_link"),
+                        ("PublishOdomToBaseLink.inputs:mode", "Manual"),
+                        ("PublishOdomToBaseLink.inputs:manualParentFrameId", "odom"),
+                        ("PublishOdomToBaseLink.inputs:manualChildFrameId", "base_link"),
                     ],
                     og.Controller.Keys.CONNECT: [
                         (graph_path + "/on_playback_tick.outputs:tick", "ComputeOdometryTF.inputs:execIn"),
@@ -204,8 +210,8 @@ class TestRos2DifferentialBase(ROS2TestCase):
                             graph_path + "/isaac_read_simulation_time.outputs:simulationTime",
                             "PublishOdomToBaseLink.inputs:timeStamp",
                         ),
-                        ("ComputeOdometryTF.outputs:position", "PublishOdomToBaseLink.inputs:translation"),
-                        ("ComputeOdometryTF.outputs:orientation", "PublishOdomToBaseLink.inputs:rotation"),
+                        ("ComputeOdometryTF.outputs:position", "PublishOdomToBaseLink.inputs:manualTranslation"),
+                        ("ComputeOdometryTF.outputs:orientation", "PublishOdomToBaseLink.inputs:manualRotation"),
                     ],
                 },
             )
@@ -458,12 +464,13 @@ class TestRos2DifferentialBase(ROS2TestCase):
                 {
                     og.Controller.Keys.CREATE_NODES: [
                         ("ReadBaseLinkWorldPose", "isaacsim.core.nodes.IsaacReadWorldPose"),
-                        ("PublishTF", "isaacsim.ros2.bridge.ROS2PublishRawTransformTree"),
+                        ("PublishTF", "isaacsim.ros2.bridge.ROS2PublishTransformTree"),
                     ],
                     og.Controller.Keys.SET_VALUES: [
                         ("PublishTF.inputs:topicName", "tf_test"),
-                        ("PublishTF.inputs:parentFrameId", "world"),
-                        ("PublishTF.inputs:childFrameId", "base_link"),
+                        ("PublishTF.inputs:mode", "Manual"),
+                        ("PublishTF.inputs:manualParentFrameId", "world"),
+                        ("PublishTF.inputs:manualChildFrameId", "base_link"),
                         ("ReadBaseLinkWorldPose.inputs:prim", [usdrt.Sdf.Path(_NOVA_CARTER_BASE_LINK_PATH)]),
                     ],
                     og.Controller.Keys.CONNECT: [
@@ -472,8 +479,8 @@ class TestRos2DifferentialBase(ROS2TestCase):
                             graph_path + "/isaac_read_simulation_time.outputs:simulationTime",
                             "PublishTF.inputs:timeStamp",
                         ),
-                        ("ReadBaseLinkWorldPose.outputs:translation", "PublishTF.inputs:translation"),
-                        ("ReadBaseLinkWorldPose.outputs:orientation", "PublishTF.inputs:rotation"),
+                        ("ReadBaseLinkWorldPose.outputs:translation", "PublishTF.inputs:manualTranslation"),
+                        ("ReadBaseLinkWorldPose.outputs:orientation", "PublishTF.inputs:manualRotation"),
                     ],
                 },
             )
@@ -701,6 +708,80 @@ class TestRos2DifferentialBase(ROS2TestCase):
         self._timeline.stop()
         self.spin()
 
+    async def test_dd100_differential_base(self) -> None:
+        """Drive the Clearpath Dingo-D forward and compare ``platform/odom`` with the true chassis pose."""
+        from geometry_msgs.msg import Twist
+        from nav_msgs.msg import Odometry
+
+        await add_dd100_ros(self._assets_root_path, enable_sensors=False)
+        robot = omni.usd.get_context().get_stage().GetPrimAtPath(_DD100_ROOT)
+        set_translate(robot, Gf.Vec3d(1.0, -3.0, 0.0))
+        set_rotate(robot, Gf.Rotation(Gf.Vec3d(0, 0, 1), 45))
+        await omni.kit.app.get_app().next_update_async()
+
+        self.create_subscription(self.node, Odometry, "platform/odom", self.odom_callback, get_qos_profile())
+        cmd_vel_pub = self.create_publisher(self.node, Twist, "cmd_vel", 1)
+        self._timeline.play()
+        await self.simulate_until_condition(
+            lambda: self._odom_data is not None, max_frames=240, per_frame_callback=self.spin
+        )
+        await self.wait_for_cmd_vel_subscriber(cmd_vel_pub)
+        self.check_pose(None, [0, 0, 0, 0, 0, 0, 1], delta=0.05)
+        chassis = XformPrim(_DD100_CHASSIS_PATH)
+        start = chassis.get_world_poses()[0].numpy()[0]
+
+        # 0.2 m/s for 3 s. The 1.0 m/s^2 acceleration limit loses about 0.02 m.
+        cmd_vel_pub.publish(self.move_cmd_msg(0.2, 0.0, 0.0, 0.0, 0.0, 0.0))
+        await self.simulate_for_duration(3.0)
+        cmd_vel_pub.publish(self.move_cmd_msg(0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
+        await self.simulate_for_duration(1.0)
+
+        self.check_pose(None, [0.58, 0, 0, 0, 0, 0, 1], delta=0.05)
+        end = chassis.get_world_poses()[0].numpy()[0]
+        distance = float(((end[:2] - start[:2]) ** 2).sum() ** 0.5)
+        self.assertAlmostEqual(
+            distance, self._odom_data.position.x, delta=0.03, msg="odometry differs from true distance"
+        )
+        direction = (end[:2] - start[:2]) / max(distance, 1e-6)
+        self.assertAlmostEqual(float(direction[0]), 0.7071, delta=0.05, msg="robot did not drive along its heading")
+        self.assertAlmostEqual(float(direction[1]), 0.7071, delta=0.05, msg="robot did not drive along its heading")
+
+        self._timeline.stop()
+        self.spin()
+
+    async def test_dd100_angular_velocity(self) -> None:
+        """Check that the Clearpath Dingo-D reaches 90% of a commanded yaw rate quickly."""
+        from geometry_msgs.msg import Twist
+        from nav_msgs.msg import Odometry
+
+        def check_angular_velocity(data: Any) -> None:
+            if self._target_velocity_reach_time is None and data.twist.twist.angular.z >= 0.9 * self._target_velocity:
+                self._target_velocity_reach_time = SimulationManager.get_simulation_time() - self._command_start_time
+
+        self._velocity_check_func = check_angular_velocity
+        await add_dd100_ros(self._assets_root_path, enable_sensors=False)
+        self.create_subscription(self.node, Odometry, "platform/odom", self.odom_callback, get_qos_profile())
+        cmd_vel_pub = self.create_publisher(self.node, Twist, "cmd_vel", 1)
+        self._timeline.play()
+        await self.simulate_until_condition(
+            lambda: self._odom_data is not None, max_frames=240, per_frame_callback=self.spin
+        )
+        await self.wait_for_cmd_vel_subscriber(cmd_vel_pub)
+
+        self._target_velocity = 1.0
+        self._command_start_time = SimulationManager.get_simulation_time()
+        cmd_vel_pub.publish(self.move_cmd_msg(0.0, 0.0, 0.0, 0.0, 0.0, self._target_velocity))
+        await self.simulate_until_condition(
+            lambda: self._target_velocity_reach_time is not None, max_frames=600, per_frame_callback=self.spin
+        )
+        cmd_vel_pub.publish(self.move_cmd_msg(0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
+
+        # The 2.0 rad/s^2 angular acceleration limit needs 0.45 s to reach 0.9 rad/s.
+        self.assertIsNotNone(self._target_velocity_reach_time, "robot did not reach 90% of the commanded yaw rate")
+        self.assertLess(self._target_velocity_reach_time, 1.5)
+        self._timeline.stop()
+        self.spin()
+
     def check_pose(self, expected_trans: Any, expected_odom: Any, tolerance: Any = 1, delta: Any = None) -> None:
         """Verify robot pose against expected transform and odometry values.
 
@@ -763,7 +844,7 @@ class TestRos2DifferentialBase(ROS2TestCase):
                         # Added nodes used for Odometry publisher
                         ("computeOdom", "isaacsim.core.nodes.IsaacComputeOdometry"),
                         ("publishOdom", "isaacsim.ros2.bridge.ROS2PublishOdometry"),
-                        ("publishRawTF", "isaacsim.ros2.bridge.ROS2PublishRawTransformTree"),
+                        ("publishOdomTransformTree", "isaacsim.ros2.bridge.ROS2PublishTransformTree"),
                         # Added nodes used for Twist subscriber, differential drive
                         ("subscribeTwist", "isaacsim.ros2.bridge.ROS2SubscribeTwist"),
                         ("breakLinVel", "omni.graph.nodes.BreakVector3"),
@@ -774,15 +855,15 @@ class TestRos2DifferentialBase(ROS2TestCase):
                     keys.CONNECT: [
                         ("OnPlaybackTick.outputs:tick", "computeOdom.inputs:execIn"),
                         ("computeOdom.outputs:execOut", "publishOdom.inputs:execIn"),
-                        ("OnPlaybackTick.outputs:tick", "publishRawTF.inputs:execIn"),
+                        ("OnPlaybackTick.outputs:tick", "publishOdomTransformTree.inputs:execIn"),
                         ("ReadSimTime.outputs:simulationTime", "publishOdom.inputs:timeStamp"),
-                        ("ReadSimTime.outputs:simulationTime", "publishRawTF.inputs:timeStamp"),
+                        ("ReadSimTime.outputs:simulationTime", "publishOdomTransformTree.inputs:timeStamp"),
                         ("computeOdom.outputs:angularVelocity", "publishOdom.inputs:angularVelocity"),
                         ("computeOdom.outputs:linearVelocity", "publishOdom.inputs:linearVelocity"),
                         ("computeOdom.outputs:orientation", "publishOdom.inputs:orientation"),
                         ("computeOdom.outputs:position", "publishOdom.inputs:position"),
-                        ("computeOdom.outputs:orientation", "publishRawTF.inputs:rotation"),
-                        ("computeOdom.outputs:position", "publishRawTF.inputs:translation"),
+                        ("computeOdom.outputs:orientation", "publishOdomTransformTree.inputs:manualRotation"),
+                        ("computeOdom.outputs:position", "publishOdomTransformTree.inputs:manualTranslation"),
                         ("OnPlaybackTick.outputs:tick", "subscribeTwist.inputs:execIn"),
                         ("OnPlaybackTick.outputs:tick", "artController.inputs:execIn"),
                         ("subscribeTwist.outputs:execOut", "diffController.inputs:execIn"),
@@ -798,6 +879,9 @@ class TestRos2DifferentialBase(ROS2TestCase):
                         ("artController.inputs:jointNames", ["left_wheel", "right_wheel"]),
                         ("computeOdom.inputs:chassisPrim", [usdrt.Sdf.Path(robot_path)]),
                         ("artController.inputs:targetPrim", [usdrt.Sdf.Path(robot_path)]),
+                        ("publishOdomTransformTree.inputs:mode", "Manual"),
+                        ("publishOdomTransformTree.inputs:manualParentFrameId", "odom"),
+                        ("publishOdomTransformTree.inputs:manualChildFrameId", "base_link"),
                     ],
                 },
             )

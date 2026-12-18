@@ -16,7 +16,8 @@
 """Tests for synthetic recorder timeline control behavior."""
 
 import os
-import shutil
+import tempfile
+from pathlib import Path
 
 import isaacsim.core.experimental.utils.app as app_utils
 import isaacsim.core.experimental.utils.stage as stage_utils
@@ -31,7 +32,9 @@ class TestRecorderData(omni.kit.test.AsyncTestCase):
     """Test that the recorder writes the correct number of frames."""
 
     async def setUp(self) -> None:
-        """Create a clean stage before each test."""
+        """Create a clean stage and a temporary output directory before each test."""
+        self._tmp_dir = tempfile.TemporaryDirectory(prefix="sdrec_timeline_")
+        self.addCleanup(self._tmp_dir.cleanup)
         await app_utils.update_app_async()
         await stage_utils.create_new_stage_async()
         await app_utils.update_app_async()
@@ -93,13 +96,9 @@ class TestRecorderData(omni.kit.test.AsyncTestCase):
         recorder.control_timeline = control_timeline
 
         # Configure backend
-        out_dir_path = os.path.join(os.getcwd(), test_name)
+        out_dir_path = str(Path(self._tmp_dir.name) / test_name)
         recorder.backend_type = "DiskBackend"
         recorder.backend_params = {"output_dir": out_dir_path}
-
-        # Clear the files in the output directory, keep the directory
-        if os.path.exists(out_dir_path):
-            shutil.rmtree(out_dir_path)
 
         # Check id the recorder should capture with the timeline running
         timeline = omni.timeline.get_timeline_interface()

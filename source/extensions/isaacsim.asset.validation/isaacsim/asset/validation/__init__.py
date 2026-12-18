@@ -19,10 +19,10 @@ The concrete validation rules that used to live in this extension (physics,
 joints, drives, robot schema, and materials) have been migrated to the SimReady
 foundation validation tiers (``simready-foundation-tier-core`` and
 ``simready-foundation-tier-isaac``) and are executed via the ``simready-validate``
-framework. Those packages are declared as pip dependencies in this extension's
-``config/extension.toml`` so they are importable inside Isaac Sim, where the
-tier validators discover themselves through ``usd_validation_nvidia`` entry
-points.
+framework. Those packages are pinned in ``deps/pip_simready.toml`` and staged in this
+extension's prebundle so they are importable inside Isaac Sim.
+:mod:`~isaacsim.asset.validation.extension` registers the tier rules with the
+shared ``usd_validation_nvidia`` registry on startup.
 
 This extension also provides requirement-addressable authored sensor asset
 capabilities and validators.

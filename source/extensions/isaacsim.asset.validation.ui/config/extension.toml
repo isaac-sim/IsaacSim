@@ -1,5 +1,5 @@
 [package]
-version = "1.0.2"
+version = "1.2.1"
 category = "Simulation"
 title = "SimReady Profile Validation UI"
 description = "Profile-driven asset validation with actionable results for Isaac Sim."
@@ -14,6 +14,8 @@ feature = true
 [dependencies]
 "isaacsim.asset.validation" = {}
 "isaacsim.gui.components" = {}
+"omni.appwindow" = {}
+"omni.client" = {}
 "omni.kit.clipboard" = {}
 "omni.kit.menu.utils" = {}
 "omni.kit.notification_manager" = {}
@@ -34,18 +36,23 @@ public = false
 exts."isaacsim.asset.validation.ui".docsUrl = "https://nvidia.github.io/simready-foundation/2026.06.0"
 # Profile IDs excluded from the profile selector. Set to [] to show every bundled profile.
 exts."isaacsim.asset.validation.ui".profileFilter = [
+    "Assembly",
+    "Material",
+    "NuRec",
+    "Open-Taxonomy-ADE20K",
+    "Open-Taxonomy-COCO",
+    "Open-Taxonomy-Cityscapes",
+    "Open-Taxonomy-ImageNet1K",
+    "Open-Taxonomy-PascalVOC",
+    "Open-Taxonomy-SUNRGBD",
     "Package",
     "Package-Candidate",
     "Package-NoBOM",
-    "Prop-Robotics-Neutral",
-    "Prop-Robotics-Physx",
-    "Robot-Body-Neutral",
-    "Robot-Body-Runnable",
 ]
 # Optional display-name overrides keyed by profile ID. Unlisted IDs use the generated pretty name.
-exts."isaacsim.asset.validation.ui".profileNames."Robot-Body-Isaac" = "Robot Assets"
-# Display-name override for the Isaac robotics prop profile.
-exts."isaacsim.asset.validation.ui".profileNames."Prop-Robotics-Isaac" = "Props"
+exts."isaacsim.asset.validation.ui".profileNames."Robot-Body" = "Robot Assets"
+# Display-name override for the robotics prop profile.
+exts."isaacsim.asset.validation.ui".profileNames."Robotics-Prop" = "Props"
 
 [[test]]
 name = "startup"
@@ -74,6 +81,7 @@ args = [
     "--/app/asyncRenderingLowLatency=0",
     "--/app/fastShutdown=1",
     "--/app/file/ignoreUnsavedStage=1",
+    "--/app/gatherRenderResultsDelayedBatch=true",
     "--/app/hydraEngine/waitIdle=0",
     "--/app/player/useFixedTimeStepping=false",
     "--/app/renderer/skipWhileMinimized=0",
@@ -87,7 +95,7 @@ args = [
     "--/app/viewport/createCameraModelRep=0",
     "--/crashreporter/skipOldDumpUpload=1",
     "--/exts/omni.usd/locking/onClose=0",
-    "--/omni/kit/plugin/syncUsdLoads=1",
+    "--/omni.kit.plugin/syncUsdLoads=1",
     "--/omni/replicator/asyncRendering=0",
     "--/omnihydra/parallelHydraSprimSync=1",
     '--/persistent/app/stage/upAxis="Z"',
@@ -101,6 +109,7 @@ args = [
     "--/persistent/simulation/minFrameRate=15",
     "--/renderer/multiGpu/autoEnable=0",
     "--/renderer/multiGpu/enabled=0",
+    "--/rendergraph/asyncEndFrameSubmit=true",
     "--/rtx-transient/dlssg/enabled=0",
     "--/rtx-transient/resourcemanager/enableTextureStreaming=1",
     "--/rtx/descriptorSets=360000",

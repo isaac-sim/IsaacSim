@@ -82,5 +82,6 @@ fi
 docker buildx build \
   -t "$TAG" \
   --platform=$CONTAINER_PLATFORM \
+  --build-arg "TARGETARCH=${CONTAINER_PLATFORM#linux/}" \
   -f tools/docker/Dockerfile \
   $PUSH_TAG _container_temp

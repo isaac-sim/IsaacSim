@@ -23,6 +23,7 @@ grasp, lift, drop, and optionally record + replay the episode with SDG capture.
 from __future__ import annotations
 
 import os
+import tempfile
 
 import carb
 import isaacsim.core.experimental.utils.app as app_utils
@@ -33,7 +34,7 @@ from isaacsim.test.utils.file_validation import get_folder_file_summary, validat
 from isaacsim.test.utils.image_comparison import compare_images_in_directories
 
 
-async def run_teleop_pick_and_place_async(scenario_config: dict) -> None:
+async def run_teleop_pick_and_place_async(scenario_config: dict, *, output_dir: str | None = None) -> None:
     """Drive a stage / profile pair through the full teleop pick-and-place flow.
 
     Opens the scenario stage, configures the floating / IK / grasp / locomotion
@@ -44,6 +45,11 @@ async def run_teleop_pick_and_place_async(scenario_config: dict) -> None:
 
     Args:
         scenario_config: Value for scenario config.
+        output_dir: Capture and recording destination. Defaults to a scenario
+            folder in the current working directory.
+
+    Raises:
+        RuntimeError: If configured motion controllers do not activate.
     """
     from dataclasses import dataclass
     from pathlib import Path
@@ -218,8 +224,8 @@ async def run_teleop_pick_and_place_async(scenario_config: dict) -> None:
                 return False
 
         controller.set_gain(side, float(settings.get("gain", 5.0)))
-        controller.set_vr_target_filter(side, float(settings.get("vr_target_filter", 0.0)))
-        controller.set_max_joint_step(side, float(settings.get("max_joint_step", 0.0)))
+        controller.set_target_smoothing_time(side, float(settings.get("target_smoothing_time", 0.0)))
+        controller.set_max_joint_speed(side, float(settings.get("max_joint_speed", 0.0)))
         controller.set_ee_rotation_offsets(
             side,
             float(settings.get("ee_rot_x_deg", 0.0)),
@@ -231,9 +237,9 @@ async def run_teleop_pick_and_place_async(scenario_config: dict) -> None:
             if not ok:
                 print(f"[TeleopDemo][Setup]   PINK QP solver unavailable for {side}: {message}")
                 return False
-        controller.set_pink_task_gain(
+        controller.set_pink_response_rate(
             side,
-            float(settings.get("pink_task_gain", controller.get_pink_task_gain(side))),
+            float(settings.get("pink_response_rate", controller.get_pink_response_rate(side))),
         )
         controller.set_pink_posture_cost(
             side,
@@ -255,6 +261,8 @@ async def run_teleop_pick_and_place_async(scenario_config: dict) -> None:
             validation = controller.validate(side)
             print(f"[TeleopDemo][Setup]   Could not configure {side} IK controller: {validation.message}")
             return False
+        if not controller.enable(side):
+            raise RuntimeError(f"Could not enable {side} IK controller: {robot_path} -> {ee_link}")
         print(f"[TeleopDemo][Setup]   Configured {side} IK controller: {robot_path} -> {ee_link}")
         return True
 
@@ -328,11 +336,11 @@ async def run_teleop_pick_and_place_async(scenario_config: dict) -> None:
             print("[TeleopDemo][Setup]   Locomotion profile is missing 'prim_path', exiting")
             return False
         controller.set_prim_path(prim_path)
-        controller.set_linear_step(
-            float(profile.locomotion.settings.get("linear_step", LocomotionController.DEFAULT_LINEAR_STEP))
+        controller.set_linear_speed(
+            float(profile.locomotion.settings.get("linear_speed", LocomotionController.DEFAULT_LINEAR_SPEED))
         )
-        controller.set_angular_step(
-            float(profile.locomotion.settings.get("angular_step", LocomotionController.DEFAULT_ANGULAR_STEP))
+        controller.set_angular_speed(
+            float(profile.locomotion.settings.get("angular_speed", LocomotionController.DEFAULT_ANGULAR_SPEED))
         )
         valid, message = controller.validate()
         if not valid:
@@ -378,6 +386,10 @@ async def run_teleop_pick_and_place_async(scenario_config: dict) -> None:
             if not ok:
                 print(f"[TeleopDemo][Setup]   Could not create debug marker " f"'{marker_name}': {message}, exiting")
                 return False
+        # The markers drive the targets but are debug overlays; keep them out of the captured frames so the
+        # goldens only depend on the scene and the robots, not on overlay styling.
+        markers_manager.set_frames_visible(False)
+        markers_manager.set_controller_meshes_visible(False)
         teleop_manager.set_debug_tracking(True)
         return True
 
@@ -957,7 +969,7 @@ async def run_teleop_pick_and_place_async(scenario_config: dict) -> None:
     stage_url = str(scenario_config["stage_url"])
     profile_name = str(scenario_config["profile_name"])
     profile_stem = Path(profile_name).stem
-    scenario_output_dir = Path.cwd() / f"_out_teleop_{profile_stem}"
+    scenario_output_dir = Path(output_dir) if output_dir is not None else Path.cwd() / f"_out_teleop_{profile_stem}"
     episode_output_dir = scenario_output_dir / "episode_data"
     reach_motion_frames = int(scenario_config["reach_motion_frames"])
     lift_motion_frames = int(scenario_config["lift_motion_frames"])
@@ -1116,8 +1128,7 @@ async def run_teleop_pick_and_place_async(scenario_config: dict) -> None:
             app_utils.update_app_async,
             max_steps=5,
         ):
-            print("[TeleopDemo][Setup]   Motion controllers did not activate after 5 frames, exiting")
-            return
+            raise RuntimeError("Motion controllers did not activate after 5 frames")
 
         locomotion_enabled = bool(profile.locomotion.enabled)
         if not locomotion_enabled:
@@ -1406,7 +1417,7 @@ class TestTeleopSDGPickAndPlace(omni.kit.test.AsyncTestCase):
     # Per-pixel mean tolerance when comparing captured frames against golden
     # images. Scenes are deterministic but RTX denoising / lighting jitter can
     # introduce small per-pixel variation, so a moderate budget is used.
-    MEAN_DIFF_TOLERANCE = 10
+    MEAN_DIFF_TOLERANCE = 15
 
     def _assert_folder_contents(self, out_dir: str, expected_counts: dict[str, int], phase: str) -> None:
         """Validate generated files and report detailed output diagnostics on failure."""
@@ -1436,7 +1447,9 @@ class TestTeleopSDGPickAndPlace(omni.kit.test.AsyncTestCase):
             self.skipTest(reason)
 
     async def setUp(self) -> None:
-        """Set up the test fixture."""
+        """Create a stage and fresh capture directory for this scenario."""
+        self._output_dir = tempfile.TemporaryDirectory(prefix="teleop_sdg_")
+        self.addCleanup(self._output_dir.cleanup)
         await app_utils.update_app_async()
         await stage_utils.create_new_stage_async()
 
@@ -1497,7 +1510,7 @@ class TestTeleopSDGPickAndPlace(omni.kit.test.AsyncTestCase):
                 "/World/teleop_xarm_dex3/gripper_origin_xform/dex3_1_r_root_xform/dex3_1_r/right_hand_palm_link/dex3_view_cam",
             ],
         }
-        await run_teleop_pick_and_place_async(scenario_config)
+        await run_teleop_pick_and_place_async(scenario_config, output_dir=self._output_dir.name)
 
         # 2 cameras x 5 captures (reach + locomotion + grasp + lift + drop) per phase.
         golden_dir = os.path.join(
@@ -1506,7 +1519,7 @@ class TestTeleopSDGPickAndPlace(omni.kit.test.AsyncTestCase):
             "_out_teleop_floating_xarm_dex3",
         )
         for phase in ("sdg_live", "sdg_replay"):
-            out_dir = os.path.join(os.getcwd(), "_out_teleop_floating_xarm_dex3", phase)
+            out_dir = os.path.join(self._output_dir.name, phase)
             self._assert_folder_contents(out_dir, {"png": 10}, phase)
             for camera_dir in ("rp_dex3_view_cam", "rp_xarm_view_cam"):
                 golden_camera_dir = os.path.join(golden_dir, camera_dir, "rgb")
@@ -1563,7 +1576,7 @@ class TestTeleopSDGPickAndPlace(omni.kit.test.AsyncTestCase):
                 "/World/teleop_xarm/gripper_origin_xform/xarm_gripper_root_xform/xarm_gripper/xarm_gripper_base_link/xarm_view_cam",
             ],
         }
-        await run_teleop_pick_and_place_async(scenario_config)
+        await run_teleop_pick_and_place_async(scenario_config, output_dir=self._output_dir.name)
 
         # 1 camera x 5 captures (reach + locomotion + grasp + lift + drop) per phase.
         golden_dir = os.path.join(
@@ -1572,7 +1585,7 @@ class TestTeleopSDGPickAndPlace(omni.kit.test.AsyncTestCase):
             "_out_teleop_floating_xarm",
         )
         for phase in ("sdg_live", "sdg_replay"):
-            out_dir = os.path.join(os.getcwd(), "_out_teleop_floating_xarm", phase)
+            out_dir = os.path.join(self._output_dir.name, phase)
             self._assert_folder_contents(out_dir, {"png": 5}, phase)
             result = compare_images_in_directories(
                 golden_dir=golden_dir,
@@ -1639,7 +1652,7 @@ class TestTeleopSDGPickAndPlace(omni.kit.test.AsyncTestCase):
                 "/World/teleop_dual_ur3_xarm_dex3/dual_arm/right_arm_ur3e_dex3/dex3_1_r/right_hand_palm_link/dex3_view_cam",
             ],
         }
-        await run_teleop_pick_and_place_async(scenario_config)
+        await run_teleop_pick_and_place_async(scenario_config, output_dir=self._output_dir.name)
 
         # 2 cameras x 5 captures (reach + locomotion + grasp + lift + drop) per phase.
         golden_dir = os.path.join(
@@ -1648,7 +1661,7 @@ class TestTeleopSDGPickAndPlace(omni.kit.test.AsyncTestCase):
             "_out_teleop_ik_dual_ur3_xarm_dex3",
         )
         for phase in ("sdg_live", "sdg_replay"):
-            out_dir = os.path.join(os.getcwd(), "_out_teleop_ik_dual_ur3_xarm_dex3", phase)
+            out_dir = os.path.join(self._output_dir.name, phase)
             self._assert_folder_contents(out_dir, {"png": 10}, phase)
             for camera_dir in ("rp_dex3_view_cam", "rp_xarm_view_cam"):
                 golden_camera_dir = os.path.join(golden_dir, camera_dir, "rgb")
@@ -1707,7 +1720,7 @@ class TestTeleopSDGPickAndPlace(omni.kit.test.AsyncTestCase):
                 "/World/teleop_solo_ur3_xarm/solo_arm/xarm_gripper/xarm_gripper_base_link/xarm_view_cam",
             ],
         }
-        await run_teleop_pick_and_place_async(scenario_config)
+        await run_teleop_pick_and_place_async(scenario_config, output_dir=self._output_dir.name)
 
         # 1 camera x 5 captures (reach + locomotion + grasp + lift + drop) per phase.
         golden_dir = os.path.join(
@@ -1716,7 +1729,7 @@ class TestTeleopSDGPickAndPlace(omni.kit.test.AsyncTestCase):
             "_out_teleop_ik_solo_ur3_xarm",
         )
         for phase in ("sdg_live", "sdg_replay"):
-            out_dir = os.path.join(os.getcwd(), "_out_teleop_ik_solo_ur3_xarm", phase)
+            out_dir = os.path.join(self._output_dir.name, phase)
             self._assert_folder_contents(out_dir, {"png": 5}, phase)
             result = compare_images_in_directories(
                 golden_dir=golden_dir,

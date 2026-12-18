@@ -87,9 +87,13 @@ def main():
 
     print(f"Joint space: {robot.dof_names}")
 
+    # <start-robot-spec-snippet>
+    robot_spec = mg.RobotSpec(joint_space=robot.dof_names, site_space=["control_point"])
+    # <end-robot-spec-snippet>
+
     # <start-controller-snippet>
     controller = ctrl.DifferentialDriveController(
-        robot_joint_space=robot.dof_names,  # every joint, not just the wheels
+        robot_spec=robot_spec,
         left_wheel_joint=LEFT_WHEEL_JOINT,
         right_wheel_joint=RIGHT_WHEEL_JOINT,
         wheel_radius=WHEEL_RADIUS,  # metres
@@ -146,7 +150,7 @@ def main():
     )
 
     # <start-reset-snippet>
-    controller.reset(mg.RobotState(), mg.RobotState(), 0.0)
+    controller.reset(t=0.0)
     # <end-reset-snippet>
 
     frame_count = 0
@@ -162,17 +166,15 @@ def main():
 
         # <start-setpoint-snippet>
         # Both linear and angular velocities are required on the control point site.
-        setpoint = mg.RobotState(
-            sites=mg.SpatialState.from_name(
-                spatial_space=["control_point"],
-                linear_velocities=(["control_point"], wp.array([[v, 0.0, 0.0]], dtype=wp.float32)),
-                angular_velocities=(["control_point"], wp.array([[0.0, 0.0, omega]], dtype=wp.float32)),
-            )
+        setpoint = robot_spec.spatial_state(
+            linear_velocities=wp.array([[v, 0.0, 0.0]], dtype=wp.float32),
+            angular_velocities=wp.array([[0.0, 0.0, omega]], dtype=wp.float32),
+            as_robot_state=True,
         )
         # <end-setpoint-snippet>
 
         # <start-apply-snippet>
-        desired_state = controller.forward(mg.RobotState(), setpoint, 0.0)
+        desired_state = controller.forward(setpoint_state=setpoint, t=0.0)
 
         if desired_state is not None and desired_state.joints is not None:
             if desired_state.joints.velocities is not None:

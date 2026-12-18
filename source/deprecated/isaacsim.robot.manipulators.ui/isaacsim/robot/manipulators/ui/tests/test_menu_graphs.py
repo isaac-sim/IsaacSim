@@ -64,9 +64,7 @@ class TestArticulationGraphs(MenuUITestCase):
 
         # Create position controller graph
         window_name = "Articulation Position Controller"
-        param_window = await self.menu_click_with_retry(
-            "Tools/Robotics/OmniGraph Controllers/Joint Position", window_name=window_name
-        )
+        param_window = await self.menu_click_with_retry("Tools/Robotics/Joint Position", window_name=window_name)
         self.assertIsNotNone(param_window, "Parameter window not found")
 
         root_widget_path = f"{window_name}//Frame/VStack[0]"
@@ -118,9 +116,7 @@ class TestArticulationGraphs(MenuUITestCase):
 
         # Create position controller graph
         window_name = "Articulation Position Controller"
-        param_window = await self.menu_click_with_retry(
-            "Tools/Robotics/OmniGraph Controllers/Joint Position", window_name=window_name
-        )
+        param_window = await self.menu_click_with_retry("Tools/Robotics/Joint Position", window_name=window_name)
         self.assertIsNotNone(param_window, "Parameter window not found")
 
         # Enable "Add to existing graph"
@@ -218,9 +214,7 @@ class TestArticulationGraphs(MenuUITestCase):
 
         # Create position controller graph
         window_name = "Articulation Position Controller"
-        param_window = await self.menu_click_with_retry(
-            "Tools/Robotics/OmniGraph Controllers/Joint Position", window_name=window_name
-        )
+        param_window = await self.menu_click_with_retry("Tools/Robotics/Joint Position", window_name=window_name)
         self.assertIsNotNone(param_window, "Parameter window not found")
 
         # Enable "Add to existing graph"
@@ -332,9 +326,7 @@ class TestArticulationGraphs(MenuUITestCase):
 
         # Create velocity controller graph
         window_name = "Articulation Velocity Controller"
-        param_window = await self.menu_click_with_retry(
-            "Tools/Robotics/OmniGraph Controllers/Joint Velocity", window_name=window_name
-        )
+        param_window = await self.menu_click_with_retry("Tools/Robotics/Joint Velocity", window_name=window_name)
         self.assertIsNotNone(param_window, "Parameter window not found")
 
         root_widget_path = f"{window_name}//Frame/VStack[0]"
@@ -388,9 +380,7 @@ class TestArticulationGraphs(MenuUITestCase):
 
         # Create velocity controller graph
         window_name = "Articulation Velocity Controller"
-        param_window = await self.menu_click_with_retry(
-            "Tools/Robotics/OmniGraph Controllers/Joint Velocity", window_name=window_name
-        )
+        param_window = await self.menu_click_with_retry("Tools/Robotics/Joint Velocity", window_name=window_name)
         self.assertIsNotNone(param_window, "Parameter window not found")
 
         # Enable "Add to existing graph"
@@ -461,9 +451,7 @@ class TestArticulationGraphs(MenuUITestCase):
 
         # Create velocity controller graph
         window_name = "Articulation Velocity Controller"
-        param_window = await self.menu_click_with_retry(
-            "Tools/Robotics/OmniGraph Controllers/Joint Velocity", window_name=window_name
-        )
+        param_window = await self.menu_click_with_retry("Tools/Robotics/Joint Velocity", window_name=window_name)
         self.assertIsNotNone(param_window, "Parameter window not found")
 
         # Enable "Add to existing graph"
@@ -544,9 +532,7 @@ class TestArticulationGraphs(MenuUITestCase):
 
         # Create gripper controller graph
         window_name = "Gripper Controller"
-        param_window = await self.menu_click_with_retry(
-            "Tools/Robotics/OmniGraph Controllers/Open Loop Gripper", window_name=window_name
-        )
+        param_window = await self.menu_click_with_retry("Tools/Robotics/Open Loop Gripper", window_name=window_name)
         self.assertIsNotNone(param_window, "Parameter window not found")
 
         root_widget_path = f"{window_name}//Frame/VStack[0]"
@@ -619,9 +605,7 @@ class TestArticulationGraphs(MenuUITestCase):
 
         # Create gripper controller graph
         window_name = "Gripper Controller"
-        param_window = await self.menu_click_with_retry(
-            "Tools/Robotics/OmniGraph Controllers/Open Loop Gripper", window_name=window_name
-        )
+        param_window = await self.menu_click_with_retry("Tools/Robotics/Open Loop Gripper", window_name=window_name)
         self.assertIsNotNone(param_window, "Parameter window not found")
 
         # Enable "Add to existing graph"
@@ -723,9 +707,7 @@ class TestArticulationGraphs(MenuUITestCase):
 
         # Create gripper controller graph
         window_name = "Gripper Controller"
-        param_window = await self.menu_click_with_retry(
-            "Tools/Robotics/OmniGraph Controllers/Open Loop Gripper", window_name=window_name
-        )
+        param_window = await self.menu_click_with_retry("Tools/Robotics/Open Loop Gripper", window_name=window_name)
         self.assertIsNotNone(param_window, "Parameter window not found")
 
         # Enable "Add to existing graph"

@@ -18,6 +18,7 @@
 import asyncio
 from typing import Any
 
+import carb.logging
 import isaacsim.core.experimental.utils.prim as prim_utils
 import isaacsim.core.experimental.utils.stage as stage_utils
 import omni.graph.core as og
@@ -526,6 +527,177 @@ class TestIsaacComputeTransformTree(ogts.OmniGraphTestCase):
         self.assertGreater(len(out["childFrames"]), 0)
         self.assertEqual(out["parentFrames"][0], "base_frame", "parentFrame must honor nameOverride")
         self.assertEqual(out["childFrames"][0], "sensor_frame", "childFrame must honor nameOverride")
+
+    def _set_frame_name_overrides(self, parent_frame_name: str | None = None, child_frame_names: Any = None) -> None:
+        """Set the frame-name override inputs on the compute node.
+
+        Args:
+            parent_frame_name: Value for `parentFrameName`, or None to leave it unset.
+            child_frame_names: Value for `childFrameNames`, or None to leave it unset.
+        """
+        node_path = f"{self.GRAPH_PATH}/{self.NODE_NAME}"
+        if parent_frame_name is not None:
+            og.Controller.set(og.Controller.attribute(f"{node_path}.inputs:parentFrameName"), parent_frame_name)
+        if child_frame_names is not None:
+            og.Controller.set(og.Controller.attribute(f"{node_path}.inputs:childFrameNames"), child_frame_names)
+
+    async def _play_and_collect_frame_name_warnings(self) -> list[str]:
+        """Capture transform-tree naming diagnostics, including the first compute during warmup."""
+        warnings: list[str] = []
+
+        def capture_log(source: str, level: int, filename: str, line_number: int, message: str) -> None:
+            if "IsaacComputeTransformTree:" in message:
+                warnings.append(message)
+
+        logging = carb.logging.acquire_logging()
+        handle = logging.add_logger(capture_log)
+        try:
+            await self._play_and_evaluate()
+        finally:
+            logging.remove_logger(handle)
+        return warnings
+
+    async def test_parent_frame_name_override_replaces_world(self) -> None:
+        """`parentFrameName` replaces the `world` parent frame; the child keeps its derived name and pose."""
+        child_path = "/World/Leaf"
+        stage_utils.define_prim(child_path, "Xform")
+        XformPrim(child_path, translations=[7.0, 8.0, 0.0], reset_xform_op_properties=True)
+        await self._step(2)
+
+        self._create_graph([child_path])
+        self._set_frame_name_overrides(parent_frame_name="dad")
+        await self._play_and_evaluate()
+
+        out = self._get_outputs()
+        self.assertEqual(list(out["parentFrames"]), ["dad"])
+        self.assertEqual(list(out["childFrames"]), ["Leaf"])
+        self.assertAlmostEqual(out["translations"][0][0], 7.0, delta=0.1)
+        self.assertAlmostEqual(out["translations"][0][1], 8.0, delta=0.1)
+
+    async def test_parent_frame_name_override_replaces_parent_prim_name(self) -> None:
+        """`parentFrameName` replaces the frame name derived from `parentPrim`."""
+        parent_path = "/World/Frame"
+        child_path = "/World/Frame/Leaf"
+        stage_utils.define_prim(parent_path, "Xform")
+        XformPrim(parent_path, translations=[0.0, 0.0, 0.0], reset_xform_op_properties=True)
+        stage_utils.define_prim(child_path, "Xform")
+        XformPrim(child_path, translations=[0.0, 1.0, 0.0], reset_xform_op_properties=True)
+        await self._step(2)
+
+        self._create_graph([child_path], parent_prim_path=parent_path)
+        self._set_frame_name_overrides(parent_frame_name="dad")
+        await self._play_and_evaluate()
+
+        out = self._get_outputs()
+        self.assertEqual(list(out["parentFrames"]), ["dad"])
+        self.assertEqual(list(out["childFrames"]), ["Leaf"])
+
+    async def test_child_frame_names_override_by_target_order(self) -> None:
+        """A non-empty `childFrameNames` entry renames the target at the same index; an empty entry keeps its name."""
+        paths = ["/World/PrimA", "/World/PrimB"]
+        for i, path in enumerate(paths):
+            stage_utils.define_prim(path, "Xform")
+            XformPrim(path, translations=[float(i), 0.0, 0.0], reset_xform_op_properties=True)
+        await self._step(2)
+
+        self._create_graph(paths)
+        self._set_frame_name_overrides(child_frame_names=["", "renamed_b"])
+        await self._play_and_evaluate()
+
+        out = self._get_outputs()
+        self.assertEqual(list(out["childFrames"]), ["PrimA", "renamed_b"])
+        self.assertEqual(list(out["parentFrames"]), ["world", "world"])
+
+    async def test_child_frame_names_beyond_target_count_are_ignored(self) -> None:
+        """Entries of `childFrameNames` without a matching target prim have no effect."""
+        child_path = "/World/Leaf"
+        stage_utils.define_prim(child_path, "Xform")
+        XformPrim(child_path, translations=[1.0, 0.0, 0.0], reset_xform_op_properties=True)
+        await self._step(2)
+
+        self._create_graph([child_path])
+        self._set_frame_name_overrides(child_frame_names=["child", "unused"])
+        await self._play_and_evaluate()
+
+        self.assertEqual(list(self._get_outputs()["childFrames"]), ["child"])
+
+    async def test_child_frame_names_swap_without_collision_warning(self) -> None:
+        """Swapping two derived frame names produces unique final names without a collision warning."""
+        paths = ["/World/PrimA", "/World/PrimB"]
+        for path in paths:
+            stage_utils.define_prim(path, "Xform")
+        self._create_graph(paths)
+        self._set_frame_name_overrides(child_frame_names=["PrimB", "PrimA"])
+
+        warnings = await self._play_and_collect_frame_name_warnings()
+
+        self.assertEqual(list(self._get_outputs()["childFrames"]), ["PrimB", "PrimA"])
+        self.assertEqual(warnings, [], f"Unique frame names must not warn: {warnings}")
+
+    async def test_child_frame_names_collision_warns(self) -> None:
+        """An override that still matches another final frame name reports the collision."""
+        paths = ["/World/PrimA", "/World/PrimB"]
+        for path in paths:
+            stage_utils.define_prim(path, "Xform")
+        self._create_graph(paths)
+        self._set_frame_name_overrides(child_frame_names=["PrimB", ""])
+
+        warnings = await self._play_and_collect_frame_name_warnings()
+
+        self.assertEqual(list(self._get_outputs()["childFrames"]), ["PrimB", "PrimB"])
+        self.assertTrue(any("same child frame" in warning for warning in warnings), warnings)
+
+    async def test_child_frame_name_matching_world_warns(self) -> None:
+        """A child override matching the default parent warns even without a parent override."""
+        child_path = "/World/Leaf"
+        stage_utils.define_prim(child_path, "Xform")
+        self._create_graph([child_path])
+        self._set_frame_name_overrides(child_frame_names=["world"])
+
+        warnings = await self._play_and_collect_frame_name_warnings()
+
+        out = self._get_outputs()
+        self.assertEqual(list(out["parentFrames"]), ["world"])
+        self.assertEqual(list(out["childFrames"]), ["world"])
+        self.assertTrue(any("published as its own parent" in warning for warning in warnings), warnings)
+
+    async def test_child_frame_names_follow_targets_when_one_is_skipped(self) -> None:
+        """A skipped target prim keeps its `childFrameNames` slot, so later entries still rename their own target."""
+        leaf_path = "/World/Leaf"
+        stage_utils.define_prim(leaf_path, "Xform")
+        XformPrim(leaf_path, translations=[1.0, 0.0, 0.0], reset_xform_op_properties=True)
+        await self._step(2)
+
+        self._create_graph(["/World/Missing", leaf_path])
+        self._set_frame_name_overrides(child_frame_names=["missing_rename", "leaf_rename"])
+        await self._play_and_evaluate()
+
+        out = self._get_outputs()
+        self.assertEqual(list(out["childFrames"]), ["leaf_rename"])
+
+    async def test_frame_name_overrides_follow_input_changes(self) -> None:
+        """Changing the override inputs while playing renames the published frames on the next evaluation."""
+        child_path = "/World/Leaf"
+        stage_utils.define_prim(child_path, "Xform")
+        XformPrim(child_path, translations=[1.0, 0.0, 0.0], reset_xform_op_properties=True)
+        await self._step(2)
+
+        self._create_graph([child_path])
+        await self._play_and_evaluate()
+        out = self._get_outputs()
+        self.assertEqual((list(out["parentFrames"]), list(out["childFrames"])), (["world"], ["Leaf"]))
+
+        self._set_frame_name_overrides(parent_frame_name="dad", child_frame_names=["child"])
+        await self._step(2)
+        await og.Controller.evaluate(self.GRAPH_PATH)
+        out = self._get_outputs()
+        self.assertEqual((list(out["parentFrames"]), list(out["childFrames"])), (["dad"], ["child"]))
+
+        self._set_frame_name_overrides(parent_frame_name="", child_frame_names=[])
+        await self._step(2)
+        await og.Controller.evaluate(self.GRAPH_PATH)
+        out = self._get_outputs()
+        self.assertEqual((list(out["parentFrames"]), list(out["childFrames"])), (["world"], ["Leaf"]))
 
     async def test_all_non_physics_target_with_parent_prim_frame(self) -> None:
         """In an all-non-physics graph with a parentPrim input, parent frame must be the USD leaf name, not 'world'."""

@@ -29,6 +29,7 @@
 #include <cstring>
 #include <cuda_runtime.h>
 #include <limits>
+#include <utility>
 
 namespace isaacsim
 {
@@ -162,7 +163,7 @@ void Ros2ClockMessageImpl::writeData(double timeStamp)
         return;
     }
     rosgraph_msgs__msg__Clock* clockMsg = static_cast<rosgraph_msgs__msg__Clock*>(m_msg);
-    Ros2MessageInterfaceImpl::writeRosTime(static_cast<int64_t>(timeStamp * 1e9), clockMsg->clock);
+    Ros2MessageInterfaceImpl::writeRosTime(std::llround(timeStamp * 1e9), clockMsg->clock);
 }
 
 void Ros2ClockMessageImpl::readData(double& timeStamp)
@@ -194,7 +195,7 @@ void Ros2ImuMessageImpl::writeHeader(double timeStamp, std::string& frameId)
         return;
     }
     sensor_msgs__msg__Imu* imuMsg = static_cast<sensor_msgs__msg__Imu*>(m_msg);
-    Ros2MessageInterfaceImpl::writeRosHeader(frameId, static_cast<int64_t>(timeStamp * 1e9), imuMsg->header);
+    Ros2MessageInterfaceImpl::writeRosHeader(frameId, std::llround(timeStamp * 1e9), imuMsg->header);
 }
 
 void Ros2ImuMessageImpl::writeAcceleration(bool covariance, const std::vector<double>& acceleration)
@@ -296,7 +297,7 @@ void Ros2CameraInfoMessageImpl::writeHeader(const double timeStamp, const std::s
         return;
     }
     sensor_msgs__msg__CameraInfo* cameraInfoMsg = static_cast<sensor_msgs__msg__CameraInfo*>(m_msg);
-    Ros2MessageInterfaceImpl::writeRosHeader(frameId, static_cast<int64_t>(timeStamp * 1e9), cameraInfoMsg->header);
+    Ros2MessageInterfaceImpl::writeRosHeader(frameId, std::llround(timeStamp * 1e9), cameraInfoMsg->header);
 }
 
 void Ros2CameraInfoMessageImpl::writeResolution(const uint32_t height, const uint32_t width)
@@ -434,6 +435,77 @@ Ros2CameraInfoMessageImpl::~Ros2CameraInfoMessageImpl()
     sensor_msgs__msg__CameraInfo__destroy(cameraInfoMsg);
 }
 
+namespace
+{
+
+/**
+ * @brief Row stride and total data size of a tightly packed image.
+ */
+struct ImageLayout
+{
+    bool ok = false;
+    uint32_t step = 0;
+    size_t totalBytes = 0;
+};
+
+/**
+ * @brief Computes the row stride and total data size for an image encoding.
+ * @details
+ * `sensor_msgs::image_encodings` only models whole bytes per pixel, so semi-planar YUV encodings are sized here:
+ * a full-resolution Y plane followed by one interleaved chroma plane, with `step` being the Y-plane stride.
+ * NV12/NV21 subsample chroma 2x2 and therefore require even dimensions; NV24 keeps full-resolution chroma.
+ * Reports an error on stderr and returns a layout with `ok == false` when the encoding or dimensions are not
+ * supported. stderr is used because this backend library is loaded without Carb logging, so Carb log calls here
+ * would be silently dropped.
+ */
+ImageLayout computeImageLayout(const std::string& encoding, const uint32_t width, const uint32_t height)
+{
+    ImageLayout layout;
+    const size_t pixelCount = static_cast<size_t>(width) * height;
+
+    if (encoding == "nv12" || encoding == "nv21")
+    {
+        if ((width % 2) != 0 || (height % 2) != 0)
+        {
+            fprintf(stderr, "[Error] Cannot size ROS 2 image: encoding '%s' requires even width and height, got %ux%u\n",
+                    encoding.c_str(), width, height);
+            return layout;
+        }
+        layout.step = width;
+        layout.totalBytes = pixelCount * 3 / 2;
+        layout.ok = true;
+        return layout;
+    }
+    if (encoding == "nv24")
+    {
+        layout.step = width;
+        layout.totalBytes = pixelCount * 3;
+        layout.ok = true;
+        return layout;
+    }
+
+    int channels = 0;
+    int bitDepth = 0;
+    try
+    {
+        channels = sensor_msgs::image_encodings::numChannels(encoding);
+        bitDepth = sensor_msgs::image_encodings::bitDepth(encoding);
+    }
+    catch (const std::exception& e)
+    {
+        fprintf(stderr, "[Error] Cannot size ROS 2 image: %s\n", e.what());
+        return layout;
+    }
+    int byteDepth = bitDepth / 8;
+
+    layout.step = width * channels * byteDepth;
+    layout.totalBytes = static_cast<size_t>(layout.step) * height;
+    layout.ok = true;
+    return layout;
+}
+
+} // namespace
+
 // Image message
 Ros2ImageMessageImpl::Ros2ImageMessageImpl() : Ros2MessageInterfaceImpl("sensor_msgs", "msg", "Image")
 {
@@ -452,7 +524,7 @@ void Ros2ImageMessageImpl::writeHeader(const double timeStamp, const std::string
         return;
     }
     sensor_msgs__msg__Image* imageMsg = static_cast<sensor_msgs__msg__Image*>(m_msg);
-    Ros2MessageInterfaceImpl::writeRosHeader(frameId, static_cast<int64_t>(timeStamp * 1e9), imageMsg->header);
+    Ros2MessageInterfaceImpl::writeRosHeader(frameId, std::llround(timeStamp * 1e9), imageMsg->header);
 }
 
 void Ros2ImageMessageImpl::generateBuffer(const uint32_t height,
@@ -469,26 +541,32 @@ void Ros2ImageMessageImpl::generateBuffer(const uint32_t height,
     imageMsg->width = width;
     Ros2MessageInterfaceImpl::writeRosString(encoding, imageMsg->encoding);
 
-    int channels = 0;
-    int bitDepth = 0;
-    try
+    const ImageLayout layout = computeImageLayout(encoding, width, height);
+    if (!layout.ok)
     {
-        channels = sensor_msgs::image_encodings::numChannels(encoding);
-        bitDepth = sensor_msgs::image_encodings::bitDepth(encoding);
-    }
-    catch (std::exception& e)
-    {
-        fprintf(stderr, "[Error] %s\n", e.what());
+        // Drop any previous geometry and storage so callers see an empty message (getTotalBytes() == 0).
+        imageMsg->step = 0;
+        m_totalBytes = 0;
+        clearBorrowedBuffer(imageMsg->data);
+        m_nativeBuffer.reset();
         return;
     }
-    int byteDepth = bitDepth / 8;
 
-    uint32_t step = width * channels * byteDepth;
-    imageMsg->step = step;
+    imageMsg->step = layout.step;
 
     // Check if pinned memory buffer needs to be reallocated
-    bool needsReallocation = ((step * height) != m_totalBytes) || (usePinnedMemory != m_isPinnedMemory);
-    m_totalBytes = step * height;
+    bool needsReallocation =
+        (layout.totalBytes != m_totalBytes) || (usePinnedMemory != m_isPinnedMemory) || m_nativeBuffer != nullptr;
+    m_totalBytes = layout.totalBytes;
+    clearBorrowedBuffer(imageMsg->data);
+    // Allocate before releasing the previous owner so a pool cannot recycle it into the new frame.
+    auto nextBuffer = createCudaBuffer(m_totalBytes, m_bufferAllocationDevice);
+    m_nativeBuffer = std::move(nextBuffer);
+    if (m_nativeBuffer)
+    {
+        attachBuffer(imageMsg->data, m_nativeBuffer);
+        return;
+    }
 
     if (needsReallocation)
     {
@@ -545,9 +623,7 @@ Ros2ImageMessageImpl::~Ros2ImageMessageImpl()
     }
     sensor_msgs__msg__Image* imageMsg = static_cast<sensor_msgs__msg__Image*>(m_msg);
     // Lifetime of memory is not managed by the message as we use a std vector
-    imageMsg->data.size = 0;
-    imageMsg->data.capacity = 0;
-    imageMsg->data.data = nullptr;
+    clearBorrowedBuffer(imageMsg->data);
     sensor_msgs__msg__Image__destroy(imageMsg);
 }
 
@@ -570,7 +646,7 @@ void Ros2CompressedImageMessageImpl::writeHeader(const double timeStamp, const s
         return;
     }
     sensor_msgs__msg__CompressedImage* compressedMsg = static_cast<sensor_msgs__msg__CompressedImage*>(m_msg);
-    Ros2MessageInterfaceImpl::writeRosHeader(frameId, static_cast<int64_t>(timeStamp * 1e9), compressedMsg->header);
+    Ros2MessageInterfaceImpl::writeRosHeader(frameId, std::llround(timeStamp * 1e9), compressedMsg->header);
 }
 
 void Ros2CompressedImageMessageImpl::writeData(const uint8_t* data, size_t dataSize, const std::string& format)
@@ -623,18 +699,19 @@ Ros2CompressedImageMessageImpl::~Ros2CompressedImageMessageImpl()
     sensor_msgs__msg__CompressedImage__destroy(compressedMsg);
 }
 
+#if !defined(ROS2_BACKEND_LYRICAL)
 // NitrosBridgeImage message
 // For this specific message we disable logging when loading the message library to prevent spam
 Ros2NitrosBridgeImageMessageImpl::Ros2NitrosBridgeImageMessageImpl()
     : Ros2MessageInterfaceImpl(
           "isaac_ros_nitros_bridge_interfaces", "msg", "NitrosBridgeImage", BackendMessageType::eMessage, true)
 {
-#if !defined(_WIN32)
+#    if !defined(_WIN32)
     if (m_typesupportLibrary->isValid())
     {
         m_msg = create();
     }
-#endif
+#    endif
 }
 
 const void* Ros2NitrosBridgeImageMessageImpl::getTypeSupportHandle()
@@ -648,11 +725,11 @@ void Ros2NitrosBridgeImageMessageImpl::writeHeader(const double timeStamp, const
     {
         return;
     }
-#if !defined(_WIN32)
+#    if !defined(_WIN32)
     isaac_ros_nitros_bridge_interfaces__msg__NitrosBridgeImage* imageMsg =
         static_cast<isaac_ros_nitros_bridge_interfaces__msg__NitrosBridgeImage*>(m_msg);
-    Ros2MessageInterfaceImpl::writeRosHeader(frameId, static_cast<int64_t>(timeStamp * 1e9), imageMsg->header);
-#endif
+    Ros2MessageInterfaceImpl::writeRosHeader(frameId, std::llround(timeStamp * 1e9), imageMsg->header);
+#    endif
 }
 
 void Ros2NitrosBridgeImageMessageImpl::generateBuffer(const uint32_t height,
@@ -663,31 +740,17 @@ void Ros2NitrosBridgeImageMessageImpl::generateBuffer(const uint32_t height,
     {
         return;
     }
-#if !defined(_WIN32)
+#    if !defined(_WIN32)
     isaac_ros_nitros_bridge_interfaces__msg__NitrosBridgeImage* imageMsg =
         static_cast<isaac_ros_nitros_bridge_interfaces__msg__NitrosBridgeImage*>(m_msg);
     imageMsg->height = height;
     imageMsg->width = width;
     Ros2MessageInterfaceImpl::writeRosString(encoding, imageMsg->encoding);
 
-    int channels = 0;
-    int bitDepth = 0;
-    try
-    {
-        channels = sensor_msgs::image_encodings::numChannels(encoding);
-        bitDepth = sensor_msgs::image_encodings::bitDepth(encoding);
-    }
-    catch (std::exception& e)
-    {
-        fprintf(stderr, "Image encoding error: %s\n", e.what());
-        return;
-    }
-    int byteDepth = bitDepth / 8;
-
-    uint32_t step = width * channels * byteDepth;
-    imageMsg->step = step;
-    m_totalBytes = step * height;
-#endif
+    const ImageLayout layout = computeImageLayout(encoding, width, height);
+    imageMsg->step = layout.step;
+    m_totalBytes = layout.totalBytes;
+#    endif
 }
 
 void Ros2NitrosBridgeImageMessageImpl::writeData(const std::vector<int32_t>& imageData)
@@ -696,7 +759,7 @@ void Ros2NitrosBridgeImageMessageImpl::writeData(const std::vector<int32_t>& ima
     {
         return;
     }
-#if !defined(_WIN32)
+#    if !defined(_WIN32)
     isaac_ros_nitros_bridge_interfaces__msg__NitrosBridgeImage* imageMsg =
         static_cast<isaac_ros_nitros_bridge_interfaces__msg__NitrosBridgeImage*>(m_msg);
 
@@ -706,7 +769,7 @@ void Ros2NitrosBridgeImageMessageImpl::writeData(const std::vector<int32_t>& ima
     imageMsg->data.size = m_imageData.size();
     imageMsg->data.capacity = m_imageData.size();
     imageMsg->data.data = m_imageData.data();
-#endif
+#    endif
 }
 
 Ros2NitrosBridgeImageMessageImpl::~Ros2NitrosBridgeImageMessageImpl()
@@ -715,7 +778,7 @@ Ros2NitrosBridgeImageMessageImpl::~Ros2NitrosBridgeImageMessageImpl()
     {
         return;
     }
-#if !defined(_WIN32)
+#    if !defined(_WIN32)
     isaac_ros_nitros_bridge_interfaces__msg__NitrosBridgeImage* imageMsg =
         static_cast<isaac_ros_nitros_bridge_interfaces__msg__NitrosBridgeImage*>(m_msg);
 
@@ -724,8 +787,10 @@ Ros2NitrosBridgeImageMessageImpl::~Ros2NitrosBridgeImageMessageImpl()
     imageMsg->data.capacity = 0;
     imageMsg->data.data = nullptr;
     destroy(static_cast<isaac_ros_nitros_bridge_interfaces__msg__NitrosBridgeImage*>(m_msg));
-#endif
+#    endif
 }
+
+#endif
 
 // 2D bounding box detection message
 struct Bbox2DData
@@ -756,7 +821,7 @@ void Ros2BoundingBox2DMessageImpl::writeHeader(const double timeStamp, const std
         return;
     }
     vision_msgs__msg__Detection2DArray* detectionMsg = static_cast<vision_msgs__msg__Detection2DArray*>(m_msg);
-    Ros2MessageInterfaceImpl::writeRosHeader(frameId, static_cast<int64_t>(timeStamp * 1e9), detectionMsg->header);
+    Ros2MessageInterfaceImpl::writeRosHeader(frameId, std::llround(timeStamp * 1e9), detectionMsg->header);
 }
 
 void Ros2BoundingBox2DMessageImpl::writeBboxData(const void* bboxArray, const size_t numBoxes)
@@ -856,7 +921,7 @@ void Ros2BoundingBox3DMessageImpl::writeHeader(const double timeStamp, const std
         return;
     }
     vision_msgs__msg__Detection3DArray* detectionMsg = static_cast<vision_msgs__msg__Detection3DArray*>(m_msg);
-    Ros2MessageInterfaceImpl::writeRosHeader(frameId, static_cast<int64_t>(timeStamp * 1e9), detectionMsg->header);
+    Ros2MessageInterfaceImpl::writeRosHeader(frameId, std::llround(timeStamp * 1e9), detectionMsg->header);
 }
 
 void Ros2BoundingBox3DMessageImpl::writeBboxData(const void* bboxArray, size_t numBoxes)
@@ -957,7 +1022,7 @@ void Ros2OdometryMessageImpl::writeHeader(const double timeStamp, const std::str
         return;
     }
     nav_msgs__msg__Odometry* odometryMsg = static_cast<nav_msgs__msg__Odometry*>(m_msg);
-    Ros2MessageInterfaceImpl::writeRosHeader(frameId, static_cast<int64_t>(timeStamp * 1e9), odometryMsg->header);
+    Ros2MessageInterfaceImpl::writeRosHeader(frameId, std::llround(timeStamp * 1e9), odometryMsg->header);
 }
 
 void Ros2OdometryMessageImpl::writeData(std::string& childFrame,
@@ -1051,8 +1116,7 @@ void Ros2RawTfTreeMessageImpl::writeData(const double timeStamp,
         return;
     }
 
-    Ros2MessageInterfaceImpl::writeRosHeader(
-        frameId, static_cast<int64_t>(timeStamp * 1e9), tfMsg->transforms.data->header);
+    Ros2MessageInterfaceImpl::writeRosHeader(frameId, std::llround(timeStamp * 1e9), tfMsg->transforms.data->header);
     Ros2MessageInterfaceImpl::writeRosString(childFrame, tfMsg->transforms.data->child_frame_id);
 
     tfMsg->transforms.data->transform.translation.x = translation[0];
@@ -1145,7 +1209,7 @@ void Ros2JointStateMessageImpl::writeData(const double& timeStamp,
         return;
     }
     sensor_msgs__msg__JointState* jointStateMsg = static_cast<sensor_msgs__msg__JointState*>(m_msg);
-    Ros2MessageInterfaceImpl::writeRosHeader("", static_cast<int64_t>(timeStamp * 1e9), jointStateMsg->header);
+    Ros2MessageInterfaceImpl::writeRosHeader("", std::llround(timeStamp * 1e9), jointStateMsg->header);
 
     uint32_t numDofs = articulation->getMaxDofs();
     omni::physics::tensors::TensorDesc positionTensor;
@@ -1238,7 +1302,7 @@ void Ros2JointStateMessageImpl::writeData(const double& timeStamp,
     }
 
     sensor_msgs__msg__JointState* jointStateMsg = static_cast<sensor_msgs__msg__JointState*>(m_msg);
-    Ros2MessageInterfaceImpl::writeRosHeader("", static_cast<int64_t>(timeStamp * 1e9), jointStateMsg->header);
+    Ros2MessageInterfaceImpl::writeRosHeader("", std::llround(timeStamp * 1e9), jointStateMsg->header);
 
     const double stageUnits = 1.0 / stageMetersPerUnit;
 
@@ -1401,14 +1465,44 @@ void Ros2PointCloudMessageImpl::generateBuffer(const double& timeStamp,
                                                uint8_t* tickStatePtr,
                                                float* radialVelocityMSPtr)
 {
+    const uint32_t height = m_height;
+    const uint32_t width = m_width;
+    m_totalBytes = 0;
+    m_numPoints = 0;
+    m_pointStep = 0;
+    m_orderedFields.clear();
     if (!m_msg)
     {
         return;
     }
     sensor_msgs__msg__PointCloud2* pointCloudMsg = static_cast<sensor_msgs__msg__PointCloud2*>(m_msg);
 
-    pointCloudMsg->is_dense = true;
-    Ros2MessageInterfaceImpl::writeRosHeader(frameId, static_cast<int64_t>(timeStamp * 1e9), pointCloudMsg->header);
+    auto clearPayload = [&]
+    {
+        pointCloudMsg->height = 0;
+        pointCloudMsg->width = 0;
+        pointCloudMsg->point_step = 0;
+        pointCloudMsg->row_step = 0;
+        clearBorrowedBuffer(pointCloudMsg->data);
+        m_nativeBuffer.reset();
+    };
+    const size_t numPoints = bufferSize / sizeof(pxr::GfVec3f);
+    if (bufferSize % sizeof(pxr::GfVec3f) != 0 || height == 0 || numPoints % height != 0)
+    {
+        fprintf(stderr, "[Ros2PointCloudMessage] XYZ buffer size must match a positive height\n");
+        clearPayload();
+        return;
+    }
+    const size_t resolvedWidth = width ? width : numPoints / height;
+    if (static_cast<uint64_t>(height) * resolvedWidth != numPoints)
+    {
+        fprintf(stderr, "[Ros2PointCloudMessage] height * width must equal the XYZ point count\n");
+        clearPayload();
+        return;
+    }
+
+    pointCloudMsg->is_dense = m_isDense;
+    Ros2MessageInterfaceImpl::writeRosHeader(frameId, std::llround(timeStamp * 1e9), pointCloudMsg->header);
 
     size_t numFields = 3 + (intensityPtr ? 1 : 0) + (timestampPtr ? 1 : 0) + (emitterIdPtr ? 1 : 0) +
                        (channelIdPtr ? 1 : 0) + (materialIdPtr ? 1 : 0) + (tickIdPtr ? 1 : 0) + (hitNormalPtr ? 3 : 0) +
@@ -1418,6 +1512,7 @@ void Ros2PointCloudMessageImpl::generateBuffer(const double& timeStamp,
     if (!ensureSeqSize(pointCloudMsg->fields, numFields))
     {
         fprintf(stderr, "[Ros2PointCloudMessage] Failed to ensure fields sequence\n");
+        clearPayload();
         return;
     }
     // Assign mandatory fields (x, y, z)
@@ -1433,9 +1528,6 @@ void Ros2PointCloudMessageImpl::generateBuffer(const double& timeStamp,
     size_t backIdx = 3;
     size_t offset = sizeof(pxr::GfVec3f);
     auto& fields = pointCloudMsg->fields;
-
-    // Reset optionalFields
-    m_orderedFields.clear();
 
     // Lambda function to add a field to the point cloud message
     auto addField = [&](const char* name, uint8_t datatype, uint32_t count, void* ptr, size_t typeSize)
@@ -1489,16 +1581,35 @@ void Ros2PointCloudMessageImpl::generateBuffer(const double& timeStamp,
     addField("tick_state", sensor_msgs__msg__PointField__UINT8, 1, tickStatePtr, sizeof(uint8_t));
     addField("radial_velocity_ms", sensor_msgs__msg__PointField__FLOAT32, 1, radialVelocityMSPtr, sizeof(float));
 
+    // Both row_step and the serialized data sequence length must fit uint32, including metadata.
+    if (numPoints > std::numeric_limits<uint32_t>::max() / offset)
+    {
+        fprintf(stderr, "[Ros2PointCloudMessage] Point cloud dimensions exceed the message size limits\n");
+        m_orderedFields.clear();
+        clearPayload();
+        return;
+    }
+
     // Compute message size and shape
-    m_numPoints = bufferSize / sizeof(pxr::GfVec3f);
+    m_numPoints = numPoints;
     m_pointStep = offset;
     m_totalBytes = m_pointStep * m_numPoints;
 
     // Set message size and shape
-    pointCloudMsg->height = 1;
-    pointCloudMsg->width = static_cast<uint32_t>(m_numPoints);
+    pointCloudMsg->height = height;
+    pointCloudMsg->width = static_cast<uint32_t>(resolvedWidth);
     pointCloudMsg->point_step = static_cast<uint32_t>(m_pointStep);
-    pointCloudMsg->row_step = static_cast<uint32_t>(m_pointStep * m_numPoints);
+    pointCloudMsg->row_step = static_cast<uint32_t>(m_pointStep * resolvedWidth);
+
+    clearBorrowedBuffer(pointCloudMsg->data);
+    // Allocate before releasing the previous owner so a pool cannot recycle it into the new frame.
+    auto nextBuffer = createCudaBuffer(m_totalBytes, m_bufferAllocationDevice);
+    m_nativeBuffer = std::move(nextBuffer);
+    if (m_nativeBuffer)
+    {
+        attachBuffer(pointCloudMsg->data, m_nativeBuffer);
+        return;
+    }
 
     // Use buffer-backed sequence for safe memory management
     if (m_usePinnedBuffer)
@@ -1514,15 +1625,19 @@ void Ros2PointCloudMessageImpl::generateBuffer(const double& timeStamp,
     pointCloudMsg->data.data = reinterpret_cast<uint8_t*>(getBufferPtr());
 }
 
+void Ros2PointCloudMessageImpl::setDimensions(uint32_t height, uint32_t width)
+{
+    m_height = height;
+    m_width = width;
+}
+
 Ros2PointCloudMessageImpl::~Ros2PointCloudMessageImpl()
 {
     if (m_msg)
     {
         sensor_msgs__msg__PointCloud2* pointCloudMsg = static_cast<sensor_msgs__msg__PointCloud2*>(m_msg);
         // memory is managed by std::vector, clear this so destruction doesn't deallocate
-        pointCloudMsg->data.size = 0;
-        pointCloudMsg->data.capacity = 0;
-        pointCloudMsg->data.data = nullptr;
+        clearBorrowedBuffer(pointCloudMsg->data);
         sensor_msgs__msg__PointCloud2__destroy(pointCloudMsg);
     }
     m_bufferPinned.clear();
@@ -1547,7 +1662,7 @@ void Ros2LaserScanMessageImpl::writeHeader(const double timeStamp, const std::st
         return;
     }
     sensor_msgs__msg__LaserScan* laserScanMsg = static_cast<sensor_msgs__msg__LaserScan*>(m_msg);
-    Ros2MessageInterfaceImpl::writeRosHeader(frameId, static_cast<int64_t>(timeStamp * 1e9), laserScanMsg->header);
+    Ros2MessageInterfaceImpl::writeRosHeader(frameId, std::llround(timeStamp * 1e9), laserScanMsg->header);
 }
 
 void Ros2LaserScanMessageImpl::generateBuffers(const size_t buffSize)
@@ -1648,7 +1763,7 @@ void Ros2TfTreeMessageImpl::writeData(const double& timeStamp, std::vector<TfTra
     for (size_t i = 0; i < transforms.size(); i++)
     {
         Ros2MessageInterfaceImpl::writeRosHeader(
-            transforms[i].parentFrame, static_cast<int64_t>(timeStamp * 1e9), tfMsg->transforms.data[i].header);
+            transforms[i].parentFrame, std::llround(timeStamp * 1e9), tfMsg->transforms.data[i].header);
         Ros2MessageInterfaceImpl::writeRosString(transforms[i].childFrame, tfMsg->transforms.data[i].child_frame_id);
 
         tfMsg->transforms.data[i].transform.translation.x = transforms[i].translationX;
@@ -1787,7 +1902,7 @@ void Ros2AckermannDriveStampedMessageImpl::writeHeader(const double timeStamp, c
     }
     ackermann_msgs__msg__AckermannDriveStamped* ackermannDriveMsg =
         static_cast<ackermann_msgs__msg__AckermannDriveStamped*>(m_msg);
-    Ros2MessageInterfaceImpl::writeRosHeader(frameId, static_cast<int64_t>(timeStamp * 1e9), ackermannDriveMsg->header);
+    Ros2MessageInterfaceImpl::writeRosHeader(frameId, std::llround(timeStamp * 1e9), ackermannDriveMsg->header);
 }
 
 void Ros2AckermannDriveStampedMessageImpl::writeData(const double& steeringAngle,

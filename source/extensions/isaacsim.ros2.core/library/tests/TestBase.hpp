@@ -62,7 +62,7 @@ public:
     /**
      * @brief Constructor that loads the ROS2 factory for the specified distribution
      * @param distro ROS2 distribution name (default: value of ROS_DISTRO environment variable,
-     *               falling back to "humble" when unset).  Using the sourced distro avoids
+     *               falling back to "jazzy" when unset). Using the sourced distro avoids
      *               loading an ABI-incompatible backend on top of the ROS 2 runtime libraries
      *               already loaded by the core plugin.
      */
@@ -72,7 +72,7 @@ public:
         if (m_distro.empty())
         {
             const char* envDistro = std::getenv("ROS_DISTRO");
-            m_distro = (envDistro && *envDistro) ? std::string(envDistro) : std::string("humble");
+            m_distro = (envDistro && *envDistro) ? std::string(envDistro) : std::string("jazzy");
         }
         m_factory = loadRos2Factory(m_distro);
     }
@@ -80,7 +80,7 @@ public:
     /**
      * @brief Helper function to load a ROS2 bridge factory for a specific distro
      *
-     * @param distro The ROS2 distribution to load (e.g., "humble")
+     * @param distro The ROS2 distribution to load (e.g., "jazzy")
      * @return std::shared_ptr<isaacsim::ros2::core::Ros2Factory> Pointer to the factory or nullptr if loading failed
      */
     static std::shared_ptr<isaacsim::ros2::core::Ros2Factory> loadRos2Factory(const std::string& distro)

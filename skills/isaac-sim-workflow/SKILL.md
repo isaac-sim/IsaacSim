@@ -1,6 +1,6 @@
 ---
 name: isaac-sim-workflow
-description: "Scope Isaac Sim demos, libraries, POCs, and captures when deliverables or criteria are undefined, or only a plan is requested. Route approved builds to isaac-sim-orchestrator."
+description: "Define acceptance criteria, assumptions, and evidence for planning-only or underspecified Isaac Sim requests. Produce a contract and hand off implementation."
 license: Apache-2.0
 metadata:
   author: Aaron Young <info@nvidia.com>
@@ -67,11 +67,24 @@ contract:
 - What evidence counts as success?
 
 End by restating the agreed acceptance criteria, assumptions, and planned
-artifacts. Then build against that contract.
+artifacts. Hand implementation to `isaac-sim-orchestrator` when execution is requested;
+a planning-only request ends with the contract. Reuse authorization already supplied.
 
 If a question can be answered by exploring the codebase, explore the codebase instead.
 
 ## Define acceptance criteria
+
+For end-to-end authoring, synthetic data generation (SDG), or software-in-the-loop (SIL),
+carry these fields into the handoff to `isaac-sim-orchestrator`:
+
+| Workflow | Fixed inputs and observable gate |
+|---|---|
+| Authoring | Asset sources, units/up axis, prim paths, layer/dependency layout; saved USD reopens and required physics behavior is measured |
+| SDG | Static/mobile route, modalities, taxonomy/writer, camera, frame count, seeds; frame IDs pair across modalities and visible labels/boxes are correct |
+| SIL | Robot/task and matched software artifacts, observation/action schema, timing/reset; measured task behavior, failure response, and cleanup |
+
+Define expected tolerances and evidence before implementation. Reuse supplied values; do not replace
+the requested policy, annotations, contacts, or collisions with a visually similar shortcut.
 
 Convert the prompt into concrete checks:
 
@@ -105,27 +118,26 @@ that contact surface" must become validation, not only a visual preference.
 - Technical references must satisfy the validation gates of the routed
   technique skill.
 
-## Working practices
+## Produce the implementation handoff
 
-- Use `isaac-sim-remote` for live Python-server iteration when a running sim is
-  available. Create a standalone script only when needed for handoff. Avoid `python.sh`
-  unless testing the standalone script. (See `isaac-sim-orchestrator` "Execution mode").
-- Search existing Isaac Sim, Nucleus, SimReady, material, environment, and
-  example-scene assets before authoring substitutes.
-- Keep the scene no more complex than needed to satisfy the acceptance criteria.
-- Capture fresh screenshots or video from the actual run.
-- Inspect representative start, middle, and end frames before delivery. Check
-  for black frames, missing assets, bad framing, unreadable scale, occlusion, and
-  obvious behavior mismatch.
-- Hand off requested artifacts with assumptions and pass/fail evidence.
-- Version videos and saved assets as a means to save intermediate results for
-  use after.
+Deliver the contract as a planning artifact with:
+
+- Fixed inputs and constraints, separated from chosen assumptions.
+- Unresolved decisions that actually block implementation.
+- Observable success and rejection conditions, with numerical tolerances when supplied.
+- The owner of each implementation stage and its required input/output artifact.
+- Planned validation commands or measurements and required evidence paths.
+
+Keep unexecuted checks `not_run`. Do not launch the simulator, author the scene, or capture a video
+to satisfy a planning-only request. The execution owner chooses its launch mode and performs the
+measurements; this skill defines what that evidence must demonstrate.
 
 ## Route implementation work
 
 | Need | Skill |
 |---|---|
 | Overall Isaac Sim build phases | `isaac-sim-orchestrator` |
+| Annotated static-scene capture and pilot validation | `data-collection-sim` |
 | Scene composition and USD structure | `usd-pipeline`, `usd-composition-architecture` |
 | Mobile or wheeled navigation | `navigation-primitives`, `isaac-sim-robot-navigation` |
 | Arm manipulation and obstacle-aware motion | `motion-generation`, `manipulation-ik` |

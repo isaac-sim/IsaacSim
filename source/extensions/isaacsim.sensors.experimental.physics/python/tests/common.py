@@ -40,6 +40,47 @@ ORIENTATION_TOLERANCE = 1e-4
 SMALL_TOLERANCE = 0.01
 
 
+def run_on_physics_solvers(cls: type) -> type:
+    """Discover separate MuJoCo Warp and Kamino cases in the Newton suite.
+
+    PhysX keeps its existing cases. Each Newton variant sets the solver on the
+    test instance before setUp, so scene helpers can author the explicit selection.
+    """
+    import sys
+    from functools import wraps
+
+    if SimulationManager.get_active_physics_engine() != "newton":
+        return cls
+
+    def variant(solver: str) -> type:
+        @wraps(cls.setUp)
+        async def set_up(self):
+            self._newton_solver = solver
+            await cls.setUp(self)
+
+        return type(cls.__name__ + solver.title(), (cls,), {"__module__": cls.__module__, "setUp": set_up})
+
+    kamino = variant("kamino")
+    setattr(sys.modules[cls.__module__], kamino.__name__, kamino)
+    return variant("mujoco")
+
+
+def setup_test_simulation(test_case: Any = None, *, solver: str | None = None, **kwargs: Any) -> None:
+    """Configure simulation and explicitly select the current test's Newton solver."""
+    SimulationManager.setup_simulation(**kwargs)
+    if SimulationManager.get_active_physics_engine() != "newton":
+        return
+    from isaacsim.core.simulation_manager import PhysicsScene
+    from isaacsim.physics.newton import switch_newton_solver
+
+    solver = solver or getattr(test_case, "_newton_solver", "mujoco")
+    stage = stage_utils.get_current_stage()
+    for path in PhysicsScene.get_physics_scene_paths():
+        switch_newton_solver(solver, stage.GetPrimAtPath(path))
+    # MuJoCo and Kamino use different timestep schema attributes.
+    SimulationManager.setup_simulation(**kwargs)
+
+
 async def step_simulation(seconds: float) -> None:
     """Step the simulation forward by the given number of seconds.
 
@@ -179,7 +220,10 @@ def author_ant_standing_drives(robot_path: str, drive_stiffness: float = 10.0, d
 
 
 async def setup_ant_scene(
-    physics_rate: float = 60.0, drive_stiffness: float = 10.0, drive_damping: float = 1.0
+    physics_rate: float = 60.0,
+    drive_stiffness: float = 10.0,
+    drive_damping: float = 1.0,
+    solver: str | None = None,
 ) -> AntConfig:
     """Assemble the ant test scene and return its configuration data.
 
@@ -191,6 +235,7 @@ async def setup_ant_scene(
         physics_rate: Physics simulation rate in Hz.
         drive_stiffness: Angular drive stiffness for standing pose.
         drive_damping: Angular drive damping for standing pose.
+        solver: Explicit Newton solver when running a Newton test variant.
 
     Returns:
         AntConfig with paths and sensor configuration for the ant robot.
@@ -218,6 +263,6 @@ async def setup_ant_scene(
     stage.SetDefaultPrim(ant_prim)
 
     author_ant_standing_drives(ANT_ROBOT_PATH, drive_stiffness=drive_stiffness, drive_damping=drive_damping)
-    SimulationManager.setup_simulation(dt=1.0 / physics_rate)
+    setup_test_simulation(solver=solver, dt=1.0 / physics_rate)
 
     return AntConfig()

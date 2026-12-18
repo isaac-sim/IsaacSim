@@ -3,7 +3,10 @@
         "version": 1,
         "icon": "icons/isaac-sim.svg",
         "description": [
-            "This node publishes the pose of prims as a ROS2 Transform Tree"
+            "This node publishes transforms to a ROS2 Transform Tree topic. inputs:mode selects what is published.",
+            "Computed (default): the transforms of prims, from inputs:parentFrames/childFrames/translations/orientations (usually connected from OgnIsaacComputeTransformTree) or, deprecated, from inputs:targetPrims. Translations are in stage units and are scaled to meters.",
+            "Manual: a single transform between two named frames, from inputs:manualParentFrameId/manualChildFrameId/manualTranslation/manualRotation. The translation is in meters and is not scaled. The inputs are read every tick, so they can be connected to a moving source such as OgnIsaacComputeOdometry.",
+            "Only the inputs of the selected mode are used. To publish both kinds of transforms, use two nodes; with TF aggregation enabled they are sent in one message."
         ],
         "metadata": {
             "uiName": "ROS2 Publish Transform Tree"
@@ -19,6 +22,17 @@
                 "type": "uint64",
                 "description": "ROS2 context handle, Default of zero will use the default global context",
                 "default" : 0
+            },
+            "mode": {
+                "type": "token",
+                "description": "Computed publishes the transforms from parentFrames/childFrames/translations/orientations or targetPrims. Manual publishes the single transform from the manual* inputs.",
+                "metadata": {
+                    "allowedTokens": {
+                        "Computed": "Computed",
+                        "Manual": "Manual"
+                    }
+                },
+                "default": "Computed"
             },
             "parentPrim":{
                 "type": "target",
@@ -75,12 +89,41 @@
             },
             "translations": {
                 "type": "double[3][]",
-                "description": "Translations (x, y, z) in stage units from OgnIsaacComputeTransformTree.",
+                "description": "Computed mode: translations (x, y, z) in stage units from OgnIsaacComputeTransformTree. They are scaled to meters when published, unlike inputs:manualTranslation.",
+                "metadata": { "uiName": "Translations (stage units)" },
                 "optional": true
             },
             "orientations": {
                 "type": "double[4][]",
                 "description": "Quaternions (x, y, z, w) from OgnIsaacComputeTransformTree.",
+                "optional": true
+            },
+            "manualParentFrameId": {
+                "type": "string",
+                "description": "Manual mode: parent frame ID of the manual transform. Required in Manual mode, ignored in Computed mode.",
+                "metadata": { "uiName": "Manual Parent Frame ID" },
+                "default": "",
+                "optional": true
+            },
+            "manualChildFrameId": {
+                "type": "string",
+                "description": "Manual mode: child frame ID of the manual transform. Required in Manual mode, ignored in Computed mode.",
+                "metadata": { "uiName": "Manual Child Frame ID" },
+                "default": "",
+                "optional": true
+            },
+            "manualTranslation": {
+                "type": "vectord[3]",
+                "description": "Manual mode: translation of the manual transform in meters (not stage units). It is not scaled by the stage units, so a value taken from a stage-unit source must be converted first. Read every tick.",
+                "metadata": { "uiName": "Manual Translation (m, not scaled)" },
+                "default": [0.0, 0.0, 0.0],
+                "optional": true
+            },
+            "manualRotation": {
+                "type": "quatd[4]",
+                "description": "Manual mode: rotation of the manual transform as a quaternion (IJKR). Read every tick.",
+                "metadata": { "uiName": "Manual Rotation" },
+                "default": [0.0, 0.0, 0.0, 1.0],
                 "optional": true
             }
         }

@@ -146,64 +146,56 @@ world_binding.synchronize_transforms()
 
 # ------------------------------------------------------------------------ Controller ----
 
-# <start-controller-snippet>
+# <start-robot-spec-snippet>
 # Sites are the named frames you can command. The robot configuration lists the ones
 # cuMotion knows about; the first is the arm's tool frame (its end effector).
 robot_joint_space = robot.dof_names
 robot_site_space = robot_config.robot_description.tool_frame_names()
 tool_frame = robot_site_space[0]
 
+robot_spec = mg.RobotSpec(joint_space=robot_joint_space, site_space=robot_site_space)
+# <end-robot-spec-snippet>
+
+# <start-controller-snippet>
 controller = RmpFlowController(
     cumotion_robot=robot_config,
     cumotion_world_interface=world_binding.get_world_interface(),
-    robot_joint_space=robot_joint_space,
-    robot_site_space=robot_site_space,
+    robot_spec=robot_spec,
     tool_frame=tool_frame,
 )
 # <end-controller-snippet>
 
 
-# <start-setpoint-snippet>
-def read_target_setpoint() -> mg.RobotState:
-    """Wrap the target cube's current pose as a setpoint on the tool frame."""
-    positions, orientations = target.get_world_poses()
-    return mg.RobotState(
-        sites=mg.SpatialState.from_name(
-            spatial_space=robot_site_space,
-            positions=([tool_frame], positions),
-            orientations=([tool_frame], orientations),
-        )
-    )
-
-
-# <end-setpoint-snippet>
-
 # <start-reset-snippet>
 # reset() seeds the controller with where the robot actually is. It is the only place
 # the measured joint state is needed — forward() runs open-loop from there.
-measured_state = mg.RobotState(
-    joints=mg.JointState.from_name(
-        robot_joint_space=robot_joint_space,
-        positions=(robot_joint_space, robot.get_dof_positions()),
-        velocities=(robot_joint_space, robot.get_dof_velocities()),
-    )
+measured_state = robot_spec.joint_state(
+    positions=robot.get_dof_positions(),
+    as_robot_state=True,
 )
-if not controller.reset(measured_state, read_target_setpoint(), 0.0):
+if not controller.reset(estimated_state=measured_state, t=0.0):
     raise RuntimeError("RmpFlowController failed to reset.")
 # <end-reset-snippet>
 
 # ------------------------------------------------------------------------------ Loop ----
 
+frame_count = 0
+
 # <start-loop-snippet>
 sim_time = 0.0
-frame_count = 0
 
 while simulation_app.is_running():
     simulation_app.update()
 
     # Push any prim movement into the planning world, then solve for this step.
     world_binding.synchronize_transforms()
-    desired_state = controller.forward(None, read_target_setpoint(), sim_time)
+    # <start-setpoint-snippet>
+    positions, orientations = target.get_world_poses()
+    setpoint = robot_spec.spatial_state(
+        names=[tool_frame], positions=positions, orientations=orientations, as_robot_state=True
+    )
+    # <end-setpoint-snippet>
+    desired_state = controller.forward(setpoint_state=setpoint, t=sim_time)
 
     if desired_state is not None and desired_state.joints is not None and desired_state.joints.positions is not None:
         robot.set_dof_position_targets(
@@ -212,9 +204,10 @@ while simulation_app.is_running():
         )
 
     sim_time += PHYSICS_DT
+    # <end-loop-snippet>
+
     frame_count += 1
     if args.test and frame_count >= 10:
         break
-# <end-loop-snippet>
 
 simulation_app.close()

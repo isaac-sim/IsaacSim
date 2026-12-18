@@ -4,7 +4,7 @@
   <link name="base">
     <visual>
       <geometry><mesh filename="meshes/body.obj"/></geometry>
-      <!-- isaac:source_geometry {"type": "Capsule"} -->
+      <!-- isaac:source_geometry {"type": "Cone"} -->
     </visual>
   </link>
 </robot>

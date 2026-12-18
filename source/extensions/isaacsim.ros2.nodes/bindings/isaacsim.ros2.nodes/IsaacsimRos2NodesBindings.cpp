@@ -113,10 +113,11 @@ PYBIND11_MODULE(_ros2_nodes, m)
              const std::string& frameId,
              const std::string& nodeNamespace,
              uint64_t queueSize,
-             const std::string& qosProfile) -> py::capsule
+             const std::string& qosProfile,
+             const std::string& outputEncoding) -> py::capsule
           {
               auto* desc = createImagePublisherDescriptor(
-                  topicName, frameId, nodeNamespace, queueSize, qosProfile);
+                  topicName, frameId, nodeNamespace, queueSize, qosProfile, outputEncoding);
               if (!desc)
               {
                   throw std::runtime_error("Failed to initialize Ros2SrtxImagePublisher");
@@ -128,6 +129,7 @@ PYBIND11_MODULE(_ros2_nodes, m)
           py::arg("node_namespace"),
           py::arg("queue_size"),
           py::arg("qos_profile") = "",
+          py::arg("output_encoding") = "",
           R"pbdoc(
               Create a ROS 2 Image publisher and return a PyCapsule wrapping
               the C-ABI callback descriptor.
@@ -141,6 +143,7 @@ PYBIND11_MODULE(_ros2_nodes, m)
                   node_namespace: ROS 2 node namespace.
                   queue_size: Publisher queue depth.
                   qos_profile: JSON-encoded QoS profile (empty string for defaults).
+                  output_encoding: Convert color frames to rgb8, nv12, nv21, or nv24. An empty string preserves the input encoding.
 
               Returns:
                   PyCapsule containing the callback descriptor.

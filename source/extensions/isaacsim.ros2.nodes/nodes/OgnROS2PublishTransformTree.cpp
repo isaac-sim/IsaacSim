@@ -54,6 +54,15 @@ public:
         const GraphContextObj& context = db.abi_context();
         auto& state = db.perInstanceState<OgnROS2PublishTransformTree>();
 
+        // Changing the mode while playing discards the publisher and the pose tree so they are rebuilt for the new
+        // mode.
+        const bool manualMode = _isManualMode(db);
+        if (state.isInitialized() && state.m_manualMode != manualMode)
+        {
+            state.reset();
+        }
+        state._warnIfIgnoredInputs(db, manualMode);
+
         // Spin once calls reset automatically if it was not successful
         const auto& nodeObj = db.abi_node();
         if (!state.isInitialized())
@@ -72,6 +81,7 @@ public:
                 return false;
             }
         }
+        state.m_manualMode = manualMode;
 
         // Publisher was not valid, create a new direct publisher or aggregation contributor.
         if (!state.m_publisher && !state.m_tfAggregationHandle)
@@ -89,7 +99,18 @@ public:
 
             // Check if external transform data is provided (preferred path via OgnIsaacComputeTransformTree)
             const auto& externalParentFrames = db.inputs.parentFrames();
-            if (!externalParentFrames.empty())
+            if (manualMode)
+            {
+                // Manual mode needs neither the external arrays nor the pose tree
+                state.m_useExternalData = false;
+                if (!_hasManualFrameIds(db))
+                {
+                    db.logError(
+                        "Manual mode requires both inputs:manualParentFrameId and inputs:manualChildFrameId to be set");
+                    return false;
+                }
+            }
+            else if (!externalParentFrames.empty())
             {
                 state.m_useExternalData = true;
             }
@@ -130,7 +151,9 @@ public:
                 }
                 else
                 {
-                    db.logError("Please specify at least one valid target prim for the ROS pose tree component");
+                    db.logError(
+                        "Please specify at least one valid target prim for the ROS pose tree component, connect "
+                        "inputs:parentFrames, or set inputs:mode to Manual");
                     return false;
                 }
 
@@ -220,7 +243,6 @@ public:
             {
                 return false;
             }
-            state.m_firstIteration = false;
         }
         else if (!useAggregation)
         {
@@ -234,7 +256,35 @@ public:
         const double time = db.inputs.timeStamp();
         std::vector<TfTransformStamped> transforms;
 
-        if (m_useExternalData)
+        if (m_manualMode)
+        {
+            // Read every tick, so the inputs can be connected to a moving source such as OgnIsaacComputeOdometry.
+            if (!_hasManualFrameIds(db))
+            {
+                db.logError(
+                    "Manual mode requires both inputs:manualParentFrameId and inputs:manualChildFrameId to be set");
+                return false;
+            }
+
+            // The manual transform is given in meters, so unlike the computed transforms it is not scaled.
+            const pxr::GfVec3d& translation = db.inputs.manualTranslation();
+            const pxr::GfQuatd& rotation = db.inputs.manualRotation();
+            const pxr::GfVec3d& imaginary = rotation.GetImaginary();
+
+            TfTransformStamped manualTransform;
+            manualTransform.timeStamp = time;
+            manualTransform.parentFrame = db.inputs.manualParentFrameId();
+            manualTransform.childFrame = db.inputs.manualChildFrameId();
+            manualTransform.translationX = translation[0];
+            manualTransform.translationY = translation[1];
+            manualTransform.translationZ = translation[2];
+            manualTransform.rotationX = imaginary[0];
+            manualTransform.rotationY = imaginary[1];
+            manualTransform.rotationZ = imaginary[2];
+            manualTransform.rotationW = rotation.GetReal();
+            transforms.push_back(manualTransform);
+        }
+        else if (m_useExternalData)
         {
             // External data path: consume parallel arrays from OgnIsaacComputeTransformTree
             const auto& parentFrames = db.inputs.parentFrames();
@@ -328,6 +378,8 @@ public:
             return tfAggregationManager->submit(state.m_tfAggregationHandle, time, transforms);
         }
 
+        // A static publisher sends once, on the first tick that actually has data to publish.
+        state.m_firstIteration = false;
         state.m_message->writeData(time, transforms);
         state.m_publisher.get()->publish(state.m_message->getPtr());
 
@@ -356,15 +408,53 @@ public:
         m_poseTree.reset();
         m_firstIteration = true;
         m_useExternalData = false;
+        m_ignoredInputsWarned = false;
     }
 
 private:
+    static bool _isManualMode(OgnROS2PublishTransformTreeDatabase& db)
+    {
+        return std::string(db.tokenToString(db.inputs.mode())) == "Manual";
+    }
+
+    static bool _hasManualFrameIds(OgnROS2PublishTransformTreeDatabase& db)
+    {
+        return !db.inputs.manualParentFrameId().empty() && !db.inputs.manualChildFrameId().empty();
+    }
+
+    // Warns once per play, and again after the inputs were cleared and set again, when inputs that belong to the
+    // other mode are set. They have no effect on what is published.
+    void _warnIfIgnoredInputs(OgnROS2PublishTransformTreeDatabase& db, bool manualMode)
+    {
+        const bool hasIgnoredInputs =
+            manualMode ? (!db.inputs.parentFrames().empty() || !db.inputs.targetPrims().empty()) :
+                         (!db.inputs.manualParentFrameId().empty() || !db.inputs.manualChildFrameId().empty());
+        if (hasIgnoredInputs && !m_ignoredInputsWarned)
+        {
+            if (manualMode)
+            {
+                db.logWarning(
+                    "inputs:mode is Manual, so inputs:parentFrames and inputs:targetPrims are ignored; "
+                    "only the manual transform is published");
+            }
+            else
+            {
+                db.logWarning(
+                    "inputs:mode is Computed, so inputs:manualParentFrameId and inputs:manualChildFrameId are "
+                    "ignored; set inputs:mode to Manual to publish the manual transform");
+            }
+        }
+        m_ignoredInputsWarned = hasIgnoredInputs;
+    }
+
     std::shared_ptr<Ros2Publisher> m_publisher = nullptr;
     std::shared_ptr<Ros2TfTreeMessage> m_message = nullptr;
     isaacsim::ros2::nodes::TfAggregationManager::ContributorHandle m_tfAggregationHandle;
 
     bool m_firstIteration = true;
     bool m_useExternalData = false;
+    bool m_manualMode = false;
+    bool m_ignoredInputsWarned = false;
 
     TensorApi* m_tensorInterface = nullptr;
     ISimulationView* m_simView = nullptr;

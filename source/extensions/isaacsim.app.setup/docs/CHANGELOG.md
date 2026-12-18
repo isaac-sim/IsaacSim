@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.12.1] - 2026-11-13
+
+### Changed
+- Focus Content instead of the retired Isaac Sim Assets browser in the default docking layout.
+
 ## [1.12.0] - 2026-04-13
 ### Removed
 - Removed `isaacsim.core.telemetry` dependency and direct telemetry calls from app startup

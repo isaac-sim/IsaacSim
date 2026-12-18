@@ -13,88 +13,155 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-newton_solver_to_api_schema = {
-    "mujoco": "MjcSceneAPI",
-    "xpbd": "NewtonXpbdSceneAPI",
-    "vbd": "NewtonVbdSceneAPI",
-}
+"""Resolve Newton solvers, configuration types, scene wrappers, and stage adapters."""
+
+from isaacsim.core.simulation_manager.impl.newton_solver import (
+    newton_solver_to_api_schema,
+)
+from isaacsim.core.simulation_manager.impl.newton_solver import switch_newton_solver as switch_newton_solver
 
 
 # This is only called from simulation manager.
 # However, I still want to leave it here, so that all solver related dictionaries to be at the same place
 def get_newton_solver_to_physics_scene_object() -> dict:
+    """Resolve physics-scene wrapper classes without eagerly importing them.
+
+    Returns:
+        Mapping from Newton solver identifiers to their scene wrapper classes.
+    """
     # import inside to lazy import
-    from isaacsim.core.simulation_manager.impl.mjc_scene import NewtonMjcScene
-    from isaacsim.core.simulation_manager.impl.vbd_scene import NewtonVbdScene
-    from isaacsim.core.simulation_manager.impl.xpbd_scene import NewtonXpbdScene
+    from isaacsim.core.simulation_manager import (
+        NewtonKaminoScene,
+        NewtonMjcScene,
+        NewtonMPMScene,
+        NewtonVbdScene,
+        NewtonXpbdScene,
+    )
 
     newton_solver_to_physics_scene_object = {
         "mujoco": NewtonMjcScene,
         "xpbd": NewtonXpbdScene,
         "vbd": NewtonVbdScene,
+        "kamino": NewtonKaminoScene,
+        "mpm": NewtonMPMScene,
     }
     return newton_solver_to_physics_scene_object
 
 
-from .solver_config import MuJoCoSolverConfig, VBDSolverConfig, XPBDSolverConfig
+from .solver_config import (
+    KaminoSolverConfig,
+    MPMSolverConfig,
+    MuJoCoSolverConfig,
+)
+from .solver_config import NewtonSolverConfig as NewtonSolverConfig
+from .solver_config import (
+    VBDSolverConfig,
+    XPBDSolverConfig,
+)
 
 newton_solver_to_solver_config = {
     "mujoco": MuJoCoSolverConfig,
     "xpbd": XPBDSolverConfig,
     "vbd": VBDSolverConfig,
+    "kamino": KaminoSolverConfig,
+    "mpm": MPMSolverConfig,
 }
 
-from newton.solvers import SolverMuJoCo, SolverVBD, SolverXPBD
+from newton.solvers import SolverImplicitMPM, SolverKamino, SolverMuJoCo, SolverVBD, SolverXPBD
 
 newton_solver_to_solver_object = {
     "mujoco": SolverMuJoCo,
     "xpbd": SolverXPBD,
     "vbd": SolverVBD,
+    "kamino": SolverKamino,
+    "mpm": SolverImplicitMPM,
 }
 
-from pxr import Sdf, Usd
+from .solvers import (
+    KaminoSolverAdapter,
+    MPMSolverAdapter,
+    MuJoCoSolverAdapter,
+    SolverAdapter,
+    VBDSolverAdapter,
+    XPBDSolverAdapter,
+)
+
+newton_solver_to_solver_adapter: dict[str, type[SolverAdapter]] = {
+    "mujoco": MuJoCoSolverAdapter,
+    "xpbd": XPBDSolverAdapter,
+    "vbd": VBDSolverAdapter,
+    "kamino": KaminoSolverAdapter,
+    "mpm": MPMSolverAdapter,
+}
 
 
-# public API for switching solvers on a newton physics scene prim
-# We need this API because the UI switches "newton:solver" attribute,
-# and the swapping of the API schema is through a UI callback.
-# We need a UI free API that changes the API schema based on given solver
-def switch_newton_solver(newton_solver: str, prim: Usd.Prim) -> bool:
-    """API for switching newton solver on a physics scene prim
+def get_solver_adapter_type(solver_type: str) -> type[SolverAdapter]:
+    """Resolve a solver's stage adapter or reject an unknown solver identifier.
 
     Args:
-        newton_solver: solver to switch to
-        prim: the physics scene prim
+        solver_type: Newton solver identifier.
+
     Returns:
-        If the operation is successful
+        Adapter class registered for the solver identifier.
+
+    Raises:
+        ValueError: No adapter is registered for the solver identifier.
     """
-    if not newton_solver in newton_solver_to_api_schema:
-        return False
+    try:
+        return newton_solver_to_solver_adapter[solver_type]
+    except KeyError as error:
+        raise ValueError(f"Invalid solver type: {solver_type}") from error
 
-    if not prim.GetAttribute("newton:solver"):
-        # newton:solver is created by newton ui extension, so it may not exist
-        prim.CreateAttribute("newton:solver", Sdf.ValueTypeNames.Token).Set(newton_solver)
 
-    # If we already have the API do nothing.
-    # User should always call switch_newton_solver or use UI to switch the solver
-    # so API schema should always match the attribute
-    if prim.HasAPI(newton_solver_to_api_schema[newton_solver]):
-        return True
+from .newton_config import NewtonConfig
 
-    # Set the attribute
-    prim.CreateAttribute("newton:solver", Sdf.ValueTypeNames.Token).Set(newton_solver)
-    for solver in newton_solver_to_api_schema:
-        api = newton_solver_to_api_schema[solver]
-        if newton_solver == solver:
-            if not prim.HasAPI(api):
-                prim.ApplyAPI(api)
-        else:
-            if prim.HasAPI(api):
-                prim.RemoveAPI(api)
-    return True
+
+def create_solver_adapter(config: NewtonConfig) -> SolverAdapter:
+    """Create the stage integration adapter for a selected Newton solver configuration.
+
+    Args:
+        config: Simulation configuration selecting the solver and requested outputs.
+
+    Returns:
+        New adapter instance for the selected solver configuration.
+    """
+    return get_solver_adapter_type(config.solver_cfg.solver_type)(config)
+
+
+def get_newton_solver_from_api_schema(api: str) -> str | None:
+    """Return the Newton solver identifier associated with an API schema.
+
+    Args:
+        api: Applied API schema name to resolve.
+
+    Returns:
+        Matching Newton solver identifier, or None when the API is not a solver scene schema.
+    """
+    return next((name for name, schema in newton_solver_to_api_schema.items() if schema == api), None)
+
+
+from pxr import Usd
 
 
 def get_newton_solver(prim: Usd.Prim) -> str:
+    """Get the solver name based on the applied schema on a physics scene prim.
+
+    Args:
+        prim: USD prim to inspect.
+
+    Returns:
+        Unambiguous applied solver identifier, then an authored selector, or the MuJoCo fallback.
+
+    Raises:
+        ValueError: More than one Newton solver API is applied to the prim.
+    """
+    # Imported scenes need not carry the UI-only solver token. Applied schemas
+    # are authoritative, including when an old UI token is still authored.
+    solvers = [solver for solver, api in newton_solver_to_api_schema.items() if prim.HasAPI(api)]
+    if len(solvers) == 1:
+        return solvers[0]
+    if len(solvers) > 1:
+        raise ValueError(f"Multiple Newton solver APIs on {prim.GetPath()}: {solvers}")
     attr = prim.GetAttribute("newton:solver")
     # return the default solver, if attribute does not exist.
     # old name was mjcwarp. adding it for backward compatibility

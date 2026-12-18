@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.3] - 2026-10-13
+
+### Changed
+
+- Use shared `RobotSpec` layouts for controllers, trajectories, and states.
+
 ## [0.5.2] - 2026-09-22
 
 ### Fixed

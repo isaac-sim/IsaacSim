@@ -18,7 +18,6 @@
 #include <carb/profiler/Profile.h>
 #include <carb/settings/ISettings.h>
 
-#include <algorithm>
 #include <cstring>
 
 namespace isaacsim
@@ -32,11 +31,11 @@ namespace
 {
 
 /// Map an SRTX format string to a ROS image encoding.
-std::string srtxFormatToEncoding(const char* format)
+std::string srtxFormatToEncoding(const char* format, bool allowRgbaFallback)
 {
     if (!format)
     {
-        return "rgba8";
+        return allowRgbaFallback ? "rgba8" : "";
     }
 
     const std::string fmt(format);
@@ -47,6 +46,10 @@ std::string srtxFormatToEncoding(const char* format)
     if (fmt == "RGB8_UNORM" || fmt == "RGB8")
     {
         return "rgb8";
+    }
+    if (fmt == "BGR8_UNORM" || fmt == "BGR8")
+    {
+        return "bgr8";
     }
     if (fmt == "R32_SFLOAT")
     {
@@ -65,8 +68,12 @@ std::string srtxFormatToEncoding(const char* format)
         return "mono8";
     }
 
-    CARB_LOG_WARN("Ros2SrtxImagePublisher: unknown SRTX format '%s', defaulting to rgba8", format);
-    return "rgba8";
+    if (allowRgbaFallback)
+    {
+        CARB_LOG_WARN("Ros2SrtxImagePublisher: unknown SRTX format '%s', defaulting to rgba8", format);
+        return "rgba8";
+    }
+    return "";
 }
 
 } // namespace
@@ -78,6 +85,12 @@ bool Ros2SrtxImagePublisher::initialize(const std::string& topicName,
                                         const std::string& qosProfile)
 {
     m_frameId = frameId;
+    m_yuvFormat = isaacsim::core::nodes::parseSemiPlanarYuvFormat(m_outputEncoding);
+    if (!m_yuvFormat && !m_outputEncoding.empty() && m_outputEncoding != "rgb8")
+    {
+        CARB_LOG_ERROR("Ros2SrtxImagePublisher: unsupported output encoding '%s'", m_outputEncoding.c_str());
+        return false;
+    }
 
     m_ros2Bridge = carb::getCachedInterface<isaacsim::ros2::core::Ros2Bridge>();
     if (!m_ros2Bridge || !m_ros2Bridge->getStartupStatus())
@@ -210,13 +223,67 @@ void Ros2SrtxImagePublisher::publishImage(
         return;
     }
 
+    unsigned channels = 0;
+    size_t outputSize = bufferSize;
+    const bool blueFirst = encoding == "bgra8" || encoding == "bgr8";
+    if (!m_outputEncoding.empty())
+    {
+        if (encoding == "rgb8" || encoding == "bgr8")
+        {
+            channels = 3;
+        }
+        else if (encoding == "rgba8" || encoding == "bgra8")
+        {
+            channels = 4;
+        }
+        const size_t pixels = static_cast<size_t>(width) * height;
+        if (channels == 0 || pixels > bufferSize / channels || pixels * channels != bufferSize)
+        {
+            CARB_LOG_ERROR_ONCE(
+                "Ros2SrtxImagePublisher: cannot convert '%s' at %ux%u with %zu bytes to '%s'. Expected tightly packed RGB or BGR pixels with optional alpha",
+                encoding.c_str(), width, height, bufferSize, m_outputEncoding.c_str());
+            return;
+        }
+        outputSize = m_yuvFormat ? isaacsim::core::nodes::getSemiPlanarYuvSize(width, height, *m_yuvFormat) : pixels * 3;
+        if (!outputSize)
+        {
+            CARB_LOG_ERROR_ONCE(
+                "Ros2SrtxImagePublisher: invalid dimensions %ux%u for '%s'", width, height, m_outputEncoding.c_str());
+            return;
+        }
+    }
+
+    const std::string& outputEncoding = m_outputEncoding.empty() ? encoding : m_outputEncoding;
     m_message->writeHeader(timestamp, m_frameId);
-    m_message->generateBuffer(height, width, encoding, false);
+    m_message->generateBuffer(height, width, outputEncoding, false);
 
     size_t totalBytes = m_message->getTotalBytes();
-    size_t copyBytes = std::min(totalBytes, bufferSize);
-    void* bufPtr = m_message->getBufferPtr();
-    std::memcpy(bufPtr, data, copyBytes);
+    if (totalBytes == 0 || outputSize != totalBytes)
+    {
+        // Publishing a truncated or empty payload would produce a malformed Image message.
+        CARB_LOG_ERROR_ONCE(
+            "Ros2SrtxImagePublisher: skipping publish, encoding '%s' at %ux%u expects %zu bytes but buffer has %zu bytes",
+            outputEncoding.c_str(), width, height, totalBytes, outputSize);
+        return;
+    }
+    auto* bufPtr = static_cast<uint8_t*>(m_message->getBufferPtr());
+    if (m_yuvFormat)
+    {
+        isaacsim::core::nodes::convertRgbToSemiPlanarYuv(bufPtr, data, width, height, channels, blueFirst, *m_yuvFormat);
+    }
+    else if (m_outputEncoding == "rgb8" && encoding != "rgb8")
+    {
+        for (size_t offset = 0; offset < totalBytes; offset += 3, data += channels)
+        {
+            bufPtr[offset] = data[blueFirst ? 2 : 0];
+            bufPtr[offset + 1] = data[1];
+            bufPtr[offset + 2] = data[blueFirst ? 0 : 2];
+        }
+    }
+    else
+    {
+        std::memcpy(bufPtr, data, totalBytes);
+    }
 
     m_publisher->publish(m_message->getPtr());
 
@@ -226,17 +293,18 @@ void Ros2SrtxImagePublisher::publishImage(
         CARB_PROFILE_ZONE(0, "SRTX ROS2 Publish NITROS Bridge Image");
 
         m_nitrosBridgeMessage->writeHeader(timestamp, m_frameId);
-        m_nitrosBridgeMessage->generateBuffer(height, width, encoding);
+        m_nitrosBridgeMessage->generateBuffer(height, width, outputEncoding);
         size_t nitrosTotalBytes = m_nitrosBridgeMessage->getTotalBytes();
+        if (totalBytes != nitrosTotalBytes)
+        {
+            CARB_LOG_ERROR_ONCE(
+                "Ros2SrtxImagePublisher: NITROS Bridge: skipping publish, encoding '%s' at %ux%u expects %zu bytes but buffer has %zu bytes",
+                outputEncoding.c_str(), width, height, nitrosTotalBytes, totalBytes);
+            return;
+        }
 
         if (!m_ipcBufferManager)
         {
-            if (nitrosTotalBytes == 0)
-            {
-                CARB_LOG_WARN("Ros2SrtxImagePublisher: NITROS Bridge: zero totalBytes, disabling");
-                m_nitrosBridgePublisher.reset();
-                return;
-            }
             try
             {
                 m_ipcBufferManager = std::make_shared<IPCBufferManager>(40, nitrosTotalBytes);
@@ -250,8 +318,7 @@ void Ros2SrtxImagePublisher::publishImage(
         }
 
         void* ipcBufPtr = reinterpret_cast<void*>(m_ipcBufferManager->getCurBufferPtr());
-        size_t nitrosCopyBytes = std::min(nitrosTotalBytes, bufferSize);
-        cudaMemcpy(ipcBufPtr, data, nitrosCopyBytes, cudaMemcpyHostToDevice);
+        cudaMemcpy(ipcBufPtr, bufPtr, nitrosTotalBytes, cudaMemcpyHostToDevice);
 
         m_nitrosBridgeMessage->writeData(m_ipcBufferManager->getCurIpcMemHandle());
         m_ipcBufferManager->next();
@@ -271,14 +338,14 @@ void Ros2SrtxImagePublisher::trampoline(void* userData,
                                         double timestamp)
 {
     auto* pub = static_cast<Ros2SrtxImagePublisher*>(userData);
-    if (!pub || !data || shapeLen < 2)
+    if (!pub || !data || !shape || shapeLen < 2)
     {
         return;
     }
 
     uint32_t height = shape[0];
     uint32_t width = shape[1];
-    std::string encoding = srtxFormatToEncoding(format);
+    std::string encoding = srtxFormatToEncoding(format, pub->m_outputEncoding.empty());
 
     pub->publishImage(data, width, height, encoding, dataSize, timestamp);
 }

@@ -15,6 +15,8 @@
 
 #include "BaseSimulationView.hpp"
 
+#include "utils/SolverAdapter.hpp"
+
 #include <carb/logging/Log.h>
 
 #include <pxr/base/tf/stringUtils.h>
@@ -176,18 +178,10 @@ bool BaseSimulationView::setGravity(const carb::Float3& gravity)
     {
         if (!m_model.is_none())
         {
-            py::list gravity_shape = m_model.attr("gravity").attr("shape").cast<py::list>();
-            int n_worlds = gravity_shape[0].cast<int>();
-            py::list gravityList;
-            for (int i = 0; i < n_worlds; ++i)
-            {
-                gravityList.append(gravity.x);
-                gravityList.append(gravity.y);
-                gravityList.append(gravity.z);
-            }
             py::module_ wpMod = py::module_::import("warp");
-            m_model.attr("gravity") = wpMod.attr("from_numpy")(
-                gravityList, /*dtype*/ wpMod.attr("vec3"), /*shape*/ gravity_shape, /*device*/ m_model.attr("device"));
+            // Preserve the buffer address shared with solvers and captured CUDA graphs.
+            m_model.attr("gravity").attr("fill_")(wpMod.attr("vec3")(gravity.x, gravity.y, gravity.z));
+            applySolverUpdate(m_newtonStage, "notify_model_properties_changed");
         }
         return true;
     }
@@ -244,48 +238,36 @@ ObjectType BaseSimulationView::getObjectType(const char* path)
         int bodyCount = static_cast<int>(py::len(bodyLabel));
 
         py::array articulationStartArr = m_model.attr("articulation_start").attr("numpy")().cast<py::array>();
+        py::array articulationEndArr = m_model.attr("articulation_end").attr("numpy")().cast<py::array>();
         auto artStarts = articulationStartArr.unchecked<int, 1>();
+        auto artEnds = articulationEndArr.unchecked<int, 1>();
         int articulationCount = m_model.attr("articulation_count").cast<int>();
 
         py::array jointTypeArr = m_model.attr("joint_type").attr("numpy")().cast<py::array>();
         py::array jointChildArr = m_model.attr("joint_child").attr("numpy")().cast<py::array>();
         auto jointTypes = jointTypeArr.unchecked<int, 1>();
         auto jointChildren = jointChildArr.unchecked<int, 1>();
-        int numJoints = static_cast<int>(jointTypeArr.shape(0));
 
         for (int bi = 0; bi < bodyCount; ++bi)
         {
             if (py::str(bodyLabel[bi]).cast<std::string>() != pathStr)
                 continue;
 
-            int artIdx = -1;
             for (int ai = 0; ai < articulationCount; ++ai)
             {
                 int start = artStarts(ai);
-                int end = (ai + 1 < artStarts.shape(0)) ? artStarts(ai + 1) : bodyCount;
-                if (bi >= start && bi < end)
+                int end = artEnds(ai);
+                // Joint ranges can contain gaps for loop constraints; map through their child bodies.
+                for (int ji = start; ji < end; ++ji)
                 {
-                    artIdx = ai;
-                    break;
-                }
-            }
-            if (artIdx < 0)
-                return ObjectType::eInvalid;
-
-            int artStart = artStarts(artIdx);
-            int artEnd = (artIdx + 1 < artStarts.shape(0)) ? artStarts(artIdx + 1) : bodyCount;
-            int bodyCountInArt = artEnd - artStart;
-            bool isRootBody = (bi == artStart);
-
-            if (bodyCountInArt == 1)
-            {
-                for (int ji = 0; ji < numJoints; ++ji)
-                {
-                    if (jointChildren(ji) == bi && jointTypes(ji) == kNewtonJointFree)
+                    if (jointChildren(ji) != bi)
+                        continue;
+                    if (end - start == 1 && jointTypes(ji) == kNewtonJointFree)
                         return ObjectType::eRigidBody;
+                    return ji == start ? ObjectType::eArticulationRootLink : ObjectType::eArticulationLink;
                 }
             }
-            return isRootBody ? ObjectType::eArticulationRootLink : ObjectType::eArticulationLink;
+            return ObjectType::eInvalid;
         }
 
         if (py::hasattr(m_model, "joint_label"))

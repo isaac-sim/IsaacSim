@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.5.10] - 2026-12-09
+### Fixed
+- `YCBVideoWriter`: write frames when attached to multiple render products instead of skipping every frame as occluded.
+- `YCBVideoWriter`: skip poses without a mapped `class` label instead of raising `KeyError` during capture.
+- `YCBVideoWriter`: document that multiple render products are not fully supported.
+
+## [1.5.9] - 2026-12-01
+### Fixed
+- `DOPEWriter`, `YCBVideoWriter`: stop logging illegal cycle connection warnings from the pose annotator sync gate.
+
+## [1.5.8] - 2026-11-26
+### Fixed
+- `DOPEWriter`: write frames when attached to multiple render products instead of skipping every frame as occluded.
+- `DOPEWriter`: read object labels from the `bounding_box_3d` annotator instead of failing on empty `dope` labels.
+
 ## [1.5.7] - 2026-10-06
 ### Fixed
 - `Pose` annotator: emit an empty result for empty semantic types and accept extent records with trailing metadata.

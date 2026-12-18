@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.4.4] - 2026-12-07
+### Fixed
+- Crash after a structural USD edit during play, such as a deleted prim or a new sublayer, invalidated the reader's tensor views.
+- Views of an invalidated simulation view no longer call the tensor API on every read. They keep their last values, and the reader warns once to restart the simulation or create the views again.
+- A view created under an existing ID replaces that view instead of inheriting its fields.
+
+## [0.4.3] - 2026-12-04
+### Fixed
+- The C++ test suite no longer fails on the out-of-memory error that the unbacked-buffer test triggers on purpose.
+
+## [0.4.2] - 2026-12-01
+### Fixed
+- Skip rigid-body and articulation field callbacks when a field's buffer could not be allocated (for example on a machine without a usable CUDA device) instead of dereferencing a null pointer. Affected host reads now return null.
+
+## [0.4.1] - 2026-11-10
+### Fixed
+- Articulation views expose `dof_efforts` on Newton as the projected joint forces, as on PhysX.
+
+## [0.4.0] - 2026-10-22
+### Added
+- PhysX rigid body views expose the engine's centre of mass in the body frame, including one computed from collision geometry.
+
 ## [0.3.6] - 2026-07-20
 ### Changed
 - Renamed C++ headers from `.h` to `.hpp`; update downstream include directives.

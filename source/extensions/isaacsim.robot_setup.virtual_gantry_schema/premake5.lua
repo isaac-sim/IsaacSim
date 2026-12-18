@@ -14,13 +14,16 @@
 -- limitations under the License.
 
 local ext = get_current_extension_info()
-dofile(root .. "/tools/isaac_build/extension_wheel.lua")
 
 project_ext(ext)
-stage_isaacsim_extension_wheel(ext, "isaacsim.robot_setup.virtual_gantry_schema")
 
 repo_build.prebuild_link {
     { "config", ext.target_dir .. "/config" },
     { "docs", ext.target_dir .. "/docs" },
     { "data", ext.target_dir .. "/data" },
+}
+
+local schemas = "%{root}/_build/generated/usd-schemas/%{config}/isaacsim.robot_setup.virtual_gantry_schema"
+repo_build.prebuild_link {
+    { schemas .. "/isaacsim", ext.target_dir .. "/isaacsim" },
 }

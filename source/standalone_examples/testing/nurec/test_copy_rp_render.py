@@ -77,6 +77,7 @@ from isaacsim.replicator.nurec_utils.rendering_setup import (
     select_cases,
     setup_for_rendering,
 )
+from isaacsim.replicator.nurec_utils.usd_utils import save_image
 
 simulation_app.update()
 enable_omni_rtx_spg(simulation_app)
@@ -117,13 +118,9 @@ def _save_images(out_dir: str, stem: str, gt: np.ndarray, bind: np.ndarray, clon
         bind: Image from the authored render product.
         clone: Image from the cloned render product.
     """
-    from PIL import Image
-
-    os.makedirs(out_dir, exist_ok=True)
-    Image.fromarray(gt).save(os.path.join(out_dir, f"{stem}_gt.png"))
-    Image.fromarray(bind).save(os.path.join(out_dir, f"{stem}_bind.png"))
-    Image.fromarray(clone).save(os.path.join(out_dir, f"{stem}_clone.png"))
-    Image.fromarray(image_diff(bind, clone)).save(os.path.join(out_dir, f"{stem}_diff_clone_bind.png"))
+    images = {"gt": gt, "bind": bind, "clone": clone, "diff_clone_bind": image_diff(bind, clone)}
+    for suffix, image in images.items():
+        save_image(os.path.join(out_dir, f"{stem}_{suffix}.png"), image)
 
 
 def _render_target_keyframes(stage: Any, name: str, target: Any, ts_list: list[int]) -> dict[int, np.ndarray | None]:
@@ -226,6 +223,8 @@ def run_case(case: dict) -> CaseResult:
             gt_image = load_rgb(gt_path(gt_root, camera, ts_ns))
             clone_vs_gt = score(gt_image, match_shape(copy_image, gt_image))
             bind_vs_gt = score(gt_image, match_shape(bind_image, gt_image))
+            if bind_image.shape != copy_image.shape:
+                raise RuntimeError(f"{camera}@{ts_ns}: bind and clone captures have different shapes")
             abs_clone_bind_diff_px = mean_abs_diff(bind_image, copy_image)
             rows.append(
                 {
@@ -271,5 +270,5 @@ def run_case(case: dict) -> CaseResult:
 results = {(case.get("name") or "default"): run_case(case) for case in cases}
 carb.log_warn(f"=== copy-rp results: { {name: r.name for name, r in results.items()} } ===")
 exit_code = 0 if all(r is CaseResult.PASS for r in results.values()) else 1
-simulation_app.close()
+simulation_app.close(exit_code=exit_code)
 sys.exit(exit_code)

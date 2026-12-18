@@ -73,7 +73,7 @@ without it). Write outputs to `$WORKSPACE_DIR/bt` instead of a hardcoded path.
 
 1. Enable `omni.ai.behavior_tree_gen.bridge` (it pulls in `.core`).
 2. Open **Tools > Behavior Tree Gen**.
-3. Optional: **Window > Examples > Behavior Tree Gen Examples** → load the bundled **Basic
+3. Optional: **Window > Browsers > Behavior Tree Gen Examples** → load the bundled **Basic
    Scene** or **Warehouse Scene**. This loads a demo stage and pre-fills the workflow panels.
 4. In **Behavior Tree Gen**: confirm the **Context Cache Files** (context JSON, node catalogs,
    metadata schemas), the **Network Config** (NVIDIA API key + model JSON), and the **Output

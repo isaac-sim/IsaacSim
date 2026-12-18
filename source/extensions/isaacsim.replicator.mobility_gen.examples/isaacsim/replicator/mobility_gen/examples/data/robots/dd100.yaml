@@ -1,0 +1,73 @@
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+asset_path: /Isaac/Robots/Clearpath/DD100/dd100.usda
+articulation_path: Geometry/base_link/chassis_link
+physics_dt: 0.005
+z_offset: 0.1
+
+chase_camera:
+  base_path: Geometry/base_link/chassis_link
+  x_offset: -1.0
+  z_offset: 0.7
+  tilt_angle: 60.0
+
+occupancy_map:
+  radius: 0.4
+  collision_radius: 0.35
+  z_min: 0.05
+  z_max: 0.5
+  cell_size: 0.05
+
+control:
+  keyboard_linear_velocity_gain: 0.5
+  keyboard_angular_velocity_gain: 1.0
+  gamepad_linear_velocity_gain: 0.5
+  gamepad_angular_velocity_gain: 1.0
+
+random_action:
+  linear_velocity_range: [-0.3, 0.5]
+  angular_velocity_range: [-0.75, 0.75]
+  linear_acceleration_std: 1.0
+  angular_acceleration_std: 5.0
+  grid_pose_sampler_grid_size: 5.0
+
+path_following:
+  speed: 0.5
+  angular_gain: 1.0
+  stop_distance_threshold: 0.5
+  forward_angle_threshold: 0.7853981633974483
+  target_point_offset_m: 1.0
+
+wheel:
+  dof_names:
+    - front_left_wheel_joint
+    - front_right_wheel_joint
+  base_m: 0.4523
+  radius_m: 0.049
+  chassis_subpath: Geometry/base_link/chassis_link
+
+sensor_rig:
+  sensors:
+    - name: zed_x_left
+      type: camera
+      sensor_prim_path: Geometry/base_link/chassis_link/front_0_mount/post_0_link/post_0_mount/camera_0_camera_link/zed_x_mount/zed_x/base_link/ZED_X/CameraLeft
+      width_px: 960
+      height_px: 600
+    - name: zed_x_right
+      type: camera
+      sensor_prim_path: Geometry/base_link/chassis_link/front_0_mount/post_0_link/post_0_mount/camera_0_camera_link/zed_x_mount/zed_x/base_link/ZED_X/CameraRight
+      width_px: 960
+      height_px: 600

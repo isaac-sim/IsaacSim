@@ -59,6 +59,13 @@ from isaacsim.sensors.camera import SingleViewDepthSensor
 
 enable_extension("isaacsim.benchmark.services")
 from isaacsim.benchmark.services import DEFAULT_RECORDERS, BaseIsaacBenchmark
+from isaacsim.benchmark.services.validation_capture import (
+    CaptureSession,
+    capture_images,
+    check_products,
+    describe_product,
+)
+from isaacsim.benchmark.services.validation_report import ValidationReport, finish_validation
 
 # Create the benchmark
 # Define recorders to use, use default set, other combinations, or custom data recorders
@@ -88,26 +95,50 @@ while is_stage_loading():
 omni.kit.app.get_app().update()
 
 timeline = omni.timeline.get_timeline_interface()
+sensors = []
 for i in range(n_camera):
     sensor = SingleViewDepthSensor(
         name=f"depth_sensor_{i}",
         prim_path=f"/World/depth_sensor_{i}",
         position=[-8, 13, 2.0],
-        orientation=euler_angles_to_quat([90, 0, 90 + i * 360 / n_camera], degrees=True),
+        # Face the rack rows across the aisle: they are textured and within the stereo depth range (about
+        # 10 m at the 55 mm baseline). Looking along the aisle, every pixel but the nearest floor was out of
+        # range, so only about 100 of 921,600 pixels per camera had depth.
+        orientation=euler_angles_to_quat([90, 0, i * 360 / n_camera], degrees=True),
         resolution=(resolution[0], resolution[1]),
     )
     sensor.initialize()
     sensor.attach_annotator("DepthSensorDistance")
+    sensors.append(sensor)
 
 omni.kit.app.get_app().update()
-benchmark.store_measurements()
-# perform benchmark
-timeline.play()
-benchmark.set_phase("benchmark", warmup_frames=15)
-for _ in range(1, n_frames):
-    omni.kit.app.get_app().update()
-benchmark.store_measurements()
-benchmark.stop()
+stage = omni.usd.get_context().get_stage()
+products = [describe_product(stage, sensor.get_render_product_path()) for sensor in sensors]
 
-timeline.stop()
-simulation_app.close()
+
+def collect_validation(report: ValidationReport) -> None:
+    """Capture metric depth and instance coverage of every sensor after measurement.
+
+    Args:
+        report: Validation report.
+    """
+    check_products(report, stage, products)
+    with CaptureSession(report) as session:
+        capture_images(report, session, products, depth="DepthSensorDistance", segmentation=True)
+
+
+exit_code = 1
+try:
+    # Readiness runs paused; finish_loading plays the profile's fixed warmup, then starts measurement.
+    benchmark.finish_loading([product["path"] for product in products])
+    for _ in range(1, n_frames):
+        omni.kit.app.get_app().update()
+    finish_validation(
+        benchmark,
+        {"scene": scene_path, "num_cameras": n_camera, "num_frames": n_frames, "products": products},
+        collect_validation,
+    )
+    exit_code = 0
+finally:
+    timeline.stop()
+    simulation_app.close(exit_code=exit_code)

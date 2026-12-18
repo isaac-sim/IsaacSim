@@ -101,10 +101,10 @@ class NonVisualMaterial(Prim):
 
     Attributes are authored following the SimReady non-visual materials specification
     (see `Non-Visual Sensor Material Attributes
-    <https://nvidia.github.io/simready-foundation/latest/capabilities/nonvisual_sensors/nonvisual_materials/capability-nonvisual_materials.html>`_):
+    <https://nvidia.github.io/simready-foundation/latest/rules_and_reqs/nonvisual_sensors/nonvisual_materials/capability-nonvisual_materials.html>`_):
     ``base`` and ``coating`` are single ``token`` values, while ``attributes`` is a ``token[]`` array.
     The set of valid values is defined in the `attributes table
-    <https://nvidia.github.io/simready-foundation/latest/capabilities/nonvisual_sensors/nonvisual_materials/nonvisual_attributes_table.html>`_.
+    <https://nvidia.github.io/simready-foundation/latest/rules_and_reqs/nonvisual_sensors/nonvisual_materials/nonvisual_attributes_table.html>`_.
 
     .. note::
 

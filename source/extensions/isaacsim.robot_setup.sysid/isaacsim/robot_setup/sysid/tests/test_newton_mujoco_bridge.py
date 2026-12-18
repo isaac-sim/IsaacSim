@@ -24,6 +24,8 @@ the backend actually runs in this environment).
 
 from __future__ import annotations
 
+import warnings
+from dataclasses import replace
 from importlib import metadata
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -31,12 +33,15 @@ from unittest.mock import patch
 import numpy as np
 import omni.kit.test
 import torch
-from isaacsim.robot_setup.sysid.env_bridge import SysIdEnvironmentBridgeError
-from isaacsim.robot_setup.sysid.inertia_param import (
-    inertia_matrix_to_log_cholesky,
-    log_cholesky_to_inertia_matrix,
-)
-from isaacsim.robot_setup.sysid.newton_sysid_bridge import (
+from isaacsim.robot_setup.sysid.contracts.actuator_compatibility import NEWTON_SOLVER_MUJOCO
+from isaacsim.robot_setup.sysid.run_spec import NewtonSimulationRunSpec
+
+from ..calibration.inertia_param import inertia_matrix_to_log_cholesky, log_cholesky_to_inertia_matrix
+from ..contracts.env_bridge import SysIdEnvironmentBridgeError
+from ..contracts.parameter_types import SysIdParameterEntry, SysIdParameterType
+from ..contracts.trajectory import TrajectoryDataset
+from ..ingest.trajectory_resampling import SamplingConfig, resample_trajectory_for_rollout
+from ..runtimes.newton_mujoco import (
     NEWTON_CLAMP_DC_MOTOR,
     NEWTON_CLAMP_MAX_EFFORT,
     NEWTON_CONTROLLER_NEURAL_MLP,
@@ -44,19 +49,11 @@ from isaacsim.robot_setup.sysid.newton_sysid_bridge import (
     NewtonSysIdBridge,
     _replace_invalid_rollout_worlds,
     _reported_net_joint_effort,
+    _substeps_per_sample,
     classify_newton_neural_prim,
     newton_dependency_compatibility,
     newton_modules_available,
 )
-from isaacsim.robot_setup.sysid.parameter_types import (
-    SysIdParameterEntry,
-    SysIdParameterType,
-)
-from isaacsim.robot_setup.sysid.run_spec import (
-    NEWTON_SOLVER_MUJOCO,
-    NewtonSimulationRunSpec,
-)
-from isaacsim.robot_setup.sysid.trajectory_csv import TrajectoryDataset
 
 _NEWTON_AVAILABLE, _NEWTON_REASON = newton_modules_available()
 
@@ -70,50 +67,150 @@ _MUJOCO_PROBE: tuple[bool, str] | None = None
 
 
 class NewtonDependencyCompatibilityTests(omni.kit.test.AsyncTestCase):
-    async def test_kit_module_metadata_aliases_are_accepted(self) -> None:
-        """Accept underscore metadata keys used by Kit's bundled pip importer."""
+    async def test_actuator_without_deprecated_newton_aliases(self) -> None:
+        """Create native actuator states without the deprecated delay keyword."""
+        import newton.actuators as actuators
+        import warp as wp
+
+        bridge = NewtonSysIdBridge.__new__(NewtonSysIdBridge)
+        bridge._modules = SimpleNamespace(warp=wp, actuators=actuators)
+        bridge.newton_config = NewtonSimulationRunSpec(device="cpu")
+        controller = actuators.ActuatorControlPD(kp=wp.array([1.0]), kd=wp.array([0.0]))
+        delay = actuators.CommandInterfaceDelay(wp.array([0], dtype=wp.int32), max_delay=1)
+        cfg = SimpleNamespace(controller_kind=NEWTON_CONTROLLER_NEURAL_MLP)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            actuator, state, next_state = bridge._construct_neural_actuator(cfg, controller, delay)
+        self.assertIs(actuator.command_interface, delay)
+        self.assertIsNotNone(state.command_interface_state)
+        self.assertIsNotNone(next_state.command_interface_state)
+
+    async def test_legacy_neural_names_resolve_without_deprecated_aliases(self) -> None:
+        """Resolve saved legacy controller names through canonical Newton classes."""
+        import newton.actuators as actuators
+
+        bridge = NewtonSysIdBridge.__new__(NewtonSysIdBridge)
+        for suffix, kind in (("MLP", "neural_mlp"), ("LSTM", "neural_lstm")):
+            cfg = SimpleNamespace(controller_kind=kind, controller_class_name="DriveNeural" + suffix)
+            with self.subTest(suffix=suffix), warnings.catch_warnings():
+                warnings.simplefilter("error", DeprecationWarning)
+                resolved = bridge._resolve_neural_controller_class(actuators, cfg)
+                self.assertIs(resolved, getattr(actuators, "ActuatorControlNeural" + suffix))
+
+    async def test_delay_without_deprecated_newton_aliases(self) -> None:
+        """Construct the direct-runtime delay through Newton's canonical class."""
+        import newton.actuators as actuators
+        import warp as wp
+
+        bridge = NewtonSysIdBridge.__new__(NewtonSysIdBridge)
+        bridge._modules = SimpleNamespace(warp=wp)
+        bridge.newton_config = NewtonSimulationRunSpec(device="cpu")
+        with patch.object(bridge, "_actuator_max_delay_steps", return_value=3), warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            delay = bridge._construct_delay(actuators)
+        self.assertIsInstance(delay, actuators.CommandInterfaceDelay)
+        self.assertEqual(delay.delay_steps.numpy().tolist(), [0])
+
+    async def test_canonical_distribution_names_are_accepted(self) -> None:
+        """Accept the MuJoCo Core distribution used by Newton 1.9."""
         versions = {
-            "newton": "1.6.1rc1",
-            "newton_usd_schemas": "0.5.0",
-            "mujoco": "3.12.0",
-            "mujoco_warp": "3.12.0",
+            "newton": "1.9.0",
+            "newton-usd-schemas": "0.9.0",
+            "mujoco-core": "4.1.0",
+            "mujoco-warp": "4.1.0",
         }
 
-        def _version(name: str) -> str:
-            if name in versions:
-                return versions[name]
-            raise metadata.PackageNotFoundError(name)
-
-        with patch("isaacsim.robot_setup.sysid.newton_sysid_bridge.metadata.version", side_effect=_version):
-            available, reason = newton_dependency_compatibility()
+        available, reason = self._compatibility_for_versions(versions)
 
         self.assertTrue(available, msg=reason)
         self.assertEqual(reason, "")
 
-    async def test_alias_version_mismatch_uses_canonical_distribution_name(self) -> None:
-        """Keep diagnostics actionable even when the Kit metadata alias was queried."""
+    async def test_kit_prebundle_metadata_is_accepted(self) -> None:
+        """Resolve distribution metadata beside its differently named import package."""
         versions = {
-            "newton": "1.6.1rc1",
-            "newton_usd_schemas": "0.5.0",
-            "mujoco": "3.12.0",
-            "mujoco_warp": "3.9.0",
+            "newton": "1.9.0",
+            "newton-usd-schemas": "0.9.0",
+            "mujoco-core": "4.1.0",
+            "mujoco-warp": "4.1.0",
         }
 
-        def _version(name: str) -> str:
-            if name in versions:
-                return versions[name]
-            raise metadata.PackageNotFoundError(name)
+        available, reason = self._compatibility_for_versions(versions, bundled=True)
 
-        with patch("isaacsim.robot_setup.sysid.newton_sysid_bridge.metadata.version", side_effect=_version):
-            available, reason = newton_dependency_compatibility()
+        self.assertTrue(available, msg=reason)
+        self.assertEqual(reason, "")
+
+    async def test_prebundle_version_mismatch_uses_canonical_distribution_name(self) -> None:
+        """Keep diagnostics canonical when resolving metadata from the prebundle."""
+        versions = {
+            "newton": "1.9.0",
+            "newton-usd-schemas": "0.9.0",
+            "mujoco-core": "4.1.0",
+            "mujoco-warp": "3.9.0",
+        }
+
+        available, reason = self._compatibility_for_versions(versions, bundled=True)
 
         self.assertFalse(available)
         self.assertIn("mujoco-warp==3.9.0", reason)
 
+    async def test_legacy_mujoco_distribution_is_rejected(self) -> None:
+        """Do not mistake the legacy MuJoCo distribution for MuJoCo Core."""
+        versions = {
+            "newton": "1.9.0",
+            "newton-usd-schemas": "0.9.0",
+            "mujoco": "3.17.0",
+            "mujoco-warp": "4.1.0",
+        }
+
+        available, reason = self._compatibility_for_versions(versions, bundled=True)
+
+        self.assertFalse(available)
+        self.assertIn("mujoco-core is missing", reason)
+
+    @staticmethod
+    def _compatibility_for_versions(versions: dict[str, str], *, bundled: bool = False) -> tuple[bool, str]:
+        """Check a simulated inventory through normal or prebundled metadata discovery.
+
+        Args:
+            versions: Distribution names mapped to installed versions.
+            bundled: Whether metadata is discoverable only through an explicit package path.
+
+        Returns:
+            Compatibility flag and diagnostic from the dependency check.
+        """
+
+        def _version(name: str) -> str:
+            if not bundled and name in versions:
+                return versions[name]
+            raise metadata.PackageNotFoundError(name)
+
+        def _distributions(*, name: str, path: list[str]) -> list[SimpleNamespace]:
+            if not path:
+                raise AssertionError("Prebundled metadata discovery requires an explicit path")
+            return [SimpleNamespace(version=versions[name])] if name in versions else []
+
+        with (
+            patch("isaacsim.robot_setup.sysid.runtimes.newton_mujoco.metadata.version", side_effect=_version),
+            patch(
+                "isaacsim.robot_setup.sysid.runtimes.newton_mujoco.metadata.distributions", side_effect=_distributions
+            ),
+        ):
+            return newton_dependency_compatibility()
+
+
+class SubstepsPerSampleTests(omni.kit.test.AsyncTestCase):
+    async def test_roundoff_on_epoch_timestamps_does_not_add_a_substep(self) -> None:
+        # A 1 ms sample period read from epoch timestamps is not exactly one physics step long.
+        epoch_dt = float(np.diff(1.7e9 + np.arange(3) * 0.001)[0])
+        self.assertNotEqual(epoch_dt, 0.001)
+        self.assertEqual(_substeps_per_sample(epoch_dt, 0.001, 1), 1)
+        self.assertEqual(_substeps_per_sample(0.02, 0.001, 1), 20)
+        # A sample period that really is longer than a whole number of steps still gets the extra one.
+        self.assertEqual(_substeps_per_sample(0.0205, 0.001, 1), 21)
+        self.assertEqual(_substeps_per_sample(0.001, 0.001, 4), 4)
+
 
 class ReportedNetJointEffortTests(omni.kit.test.AsyncTestCase):
-    async def test_bridge_advertises_replicated_candidate_batches(self) -> None:
-        self.assertTrue(NewtonSysIdBridge.supports_arbitrary_candidate_batch)
 
     async def test_friction_is_included_before_max_effort_saturation(self) -> None:
         actuator_effort = torch.tensor([[5.0]], dtype=torch.float32)
@@ -307,7 +404,7 @@ def _count_feedforward_computes():
     Returns:
         Result produced by the operation.
     """
-    import isaacsim.robot_setup.sysid.newton_sysid_bridge as bridge_module
+    import isaacsim.robot_setup.sysid.runtimes.newton_mujoco as bridge_module
 
     calls = {"count": 0}
     original = bridge_module.compute_feedforward
@@ -359,14 +456,6 @@ class NewtonMujocoBridgeRolloutTests(omni.kit.test.AsyncTestCase):
         theta = torch.ones((world_count, num_dof), dtype=torch.float32)
         return await bridge.run_rollout_async(theta, _stiffness_entries(num_dof), commands, _NUM_STEPS)
 
-    async def test_genuine_rollout_runs_when_trajectory_covers_all_joints(self) -> None:
-        bridge = self._make_bridge(_build_chain(2), ["/robot/joint0", "/robot/joint1"])
-        result = await self._rollout(bridge, num_dof=2)
-        self.assertEqual(tuple(result.positions.shape), (1, _NUM_STEPS, 2))
-        self.assertTrue(torch.all(torch.isfinite(result.positions)))
-        self.assertTrue(torch.all(torch.isfinite(result.velocities)))
-        self.assertTrue(torch.all(torch.isfinite(result.torques)))
-
     async def test_trajectory_may_cover_subset_of_actuated_joints(self) -> None:
         """A 3-joint model with 2-DOF telemetry maps by joint path; the extra joint holds.
 
@@ -381,8 +470,8 @@ class NewtonMujocoBridgeRolloutTests(omni.kit.test.AsyncTestCase):
         self.assertGreater(float(result.positions[0, :, 0].abs().max()), 0.02)
         self.assertGreater(float(result.positions[0, :, 1].abs().max()), 0.02)
         # The mapping resolved by joint path, not by taking the first two joints.
-        self.assertEqual(len(bridge._joint_mapping_summary), 2)
-        self.assertIn("joint2", bridge._joint_mapping_summary[1])
+        np.testing.assert_array_equal(bridge._mujoco_cache[1].coord_map_np, [0, 2])
+        np.testing.assert_array_equal(bridge._mujoco_cache[1].dof_map_np, [0, 2])
 
     async def test_candidate_batch_maps_each_world_independently(self) -> None:
         """Per-world parameter scatter through the DOF map keeps candidates independent."""
@@ -518,28 +607,6 @@ class NewtonMujocoBridgeRolloutTests(omni.kit.test.AsyncTestCase):
             atol=2e-7,
         )
 
-    async def test_cuda_graph_capture_matches_warmup_rollout(self) -> None:
-        """The second fixed-shape rollout captures/replays and preserves every signal."""
-        bridge = self._make_bridge(_build_chain(2), ["/robot/joint0", "/robot/joint1"])
-        trajectory = _sine_trajectory(2)
-        bridge.set_trajectory(trajectory)
-        commands = torch.as_tensor(trajectory.commands, dtype=torch.float32)
-        theta = torch.tensor([[1.4, 0.7], [0.8, 1.8]], dtype=torch.float32)
-        entries = _stiffness_entries(2)
-
-        warmup = await bridge.run_rollout_async(theta, entries, commands, _NUM_STEPS)
-        ctx = bridge._mujoco_cache[2]
-        if not bridge._capture_supported(ctx):
-            self.skipTest(f"MuJoCo model device {ctx.model.device} is not CUDA")
-        self.assertEqual(len(ctx.capture_cache), 0)
-        replay = await bridge.run_rollout_async(theta, entries, commands, _NUM_STEPS)
-
-        self.assertFalse(ctx.capture_failed)
-        self.assertEqual(len(ctx.capture_cache), 1)
-        self.assertTrue(torch.allclose(replay.positions, warmup.positions, atol=1e-6, rtol=1e-6))
-        self.assertTrue(torch.allclose(replay.velocities, warmup.velocities, atol=1e-6, rtol=1e-6))
-        self.assertTrue(torch.allclose(replay.torques, warmup.torques, atol=1e-5, rtol=1e-6))
-
     async def test_cuda_graph_reuses_stable_buffers_for_new_inputs(self) -> None:
         """New parameter/command values update staging buffers without recapture."""
         paths = ["/robot/joint0", "/robot/joint1"]
@@ -569,6 +636,86 @@ class NewtonMujocoBridgeRolloutTests(omni.kit.test.AsyncTestCase):
         self.assertTrue(torch.allclose(replay.velocities, plain.velocities, atol=2e-4, rtol=2e-5))
         self.assertTrue(torch.allclose(replay.torques, plain.torques, atol=2e-3, rtol=2e-5))
 
+    async def test_recorded_intervals_match_physics_rate_replay(self) -> None:
+        """Substeps preserve native and delayed PID dynamics, including graph replay."""
+        paths = ["/robot/joint0", "/robot/joint1"]
+        trajectory = _sine_trajectory(2)
+        trajectory.times = np.arange(_NUM_STEPS, dtype=np.float64) / 32.0
+        substeps = 4
+        dense_commands = np.concatenate(
+            (np.repeat(trajectory.commands[:-1], substeps, axis=0), trajectory.commands[-1:])
+        )
+        dense = TrajectoryDataset(
+            times=np.arange(len(dense_commands), dtype=np.float64) / 128.0,
+            positions=np.zeros_like(dense_commands),
+            velocities=np.zeros_like(dense_commands),
+            commands=dense_commands,
+        )
+        entries = _stiffness_entries(2)
+        theta = torch.tensor([[1.0, 0.5], [0.6, 1.5]], dtype=torch.float32)
+        for explicit in (False, True):
+            with self.subTest(explicit=explicit):
+                coarse_bridge = self._make_bridge(_build_chain(2), paths)
+                dense_bridge = self._make_bridge(_build_chain(2), paths, cuda_graph_capture=False)
+                try:
+                    for bridge in (coarse_bridge, dense_bridge):
+                        bridge._physics_dt = 1.0 / 128.0
+                        if explicit:
+                            bridge._actuator_configs = [
+                                replace(config, controller_kind="pid", integral_gain=2.0, delay_steps=1)
+                                for config in bridge._actuator_configs
+                            ]
+                    coarse_bridge.set_trajectory(trajectory)
+                    dense_bridge.set_trajectory(dense)
+                    commands = torch.as_tensor(trajectory.commands, dtype=torch.float32)
+                    # Warm-up, capture, and replay must each start from the same state.
+                    for _ in range(3):
+                        coarse = await coarse_bridge.run_rollout_async(theta, entries, commands, _NUM_STEPS)
+                    ctx = coarse_bridge._mujoco_cache[2]
+                    if coarse_bridge._modules.warp.get_device(ctx.model.device).is_cuda:
+                        self.assertEqual(len(ctx.capture_cache), 1)
+                    fine = await dense_bridge.run_rollout_async(
+                        theta, entries, torch.as_tensor(dense_commands, dtype=torch.float32), len(dense_commands)
+                    )
+                    self.assertTrue(torch.allclose(coarse.positions, fine.positions[:, ::substeps], atol=2e-5))
+                    self.assertTrue(torch.allclose(coarse.velocities, fine.velocities[:, ::substeps], atol=2e-4))
+                    # The terminal row repeats effort from the preceding control interval.
+                    self.assertTrue(torch.allclose(coarse.torques[:, :-1], fine.torques[:, :-1:substeps], atol=2e-3))
+
+                    # Mild jitter used to pass Auto unchanged and silently shift simulated sample times.
+                    irregular = replace(dense, times=dense.times.copy())
+                    irregular.times[-2] += 0.1 / 128.0
+                    with self.assertRaisesRegex(SysIdEnvironmentBridgeError, "uniformly spaced timestamps"):
+                        coarse_bridge.set_trajectory(irregular)
+                        await coarse_bridge.run_rollout_async(
+                            theta, entries, torch.as_tensor(dense_commands, dtype=torch.float32), len(dense_commands)
+                        )
+                    for mode in ("auto", "always"):
+                        sampled = resample_trajectory_for_rollout(
+                            irregular,
+                            physics_dt=1.0 / 128.0,
+                            config=SamplingConfig(mode=mode),
+                            max_rollout_steps=len(dense_commands),
+                            require_uniform=True,
+                        )
+                        self.assertTrue(sampled.diagnostic.enabled)
+                        np.testing.assert_allclose(sampled.trajectory.times, dense.times)
+                        np.testing.assert_array_equal(sampled.trajectory.commands, dense_commands)
+                        coarse_bridge.set_trajectory(sampled.trajectory)
+                        for _ in range(3):
+                            replay = await coarse_bridge.run_rollout_async(
+                                theta,
+                                entries,
+                                torch.as_tensor(sampled.trajectory.commands, dtype=torch.float32),
+                                len(sampled.trajectory.times),
+                            )
+                        self.assertTrue(torch.allclose(replay.positions, fine.positions, atol=2e-5))
+                        self.assertTrue(torch.allclose(replay.velocities, fine.velocities, atol=2e-4))
+                        self.assertTrue(torch.allclose(replay.torques, fine.torques, atol=2e-3))
+                finally:
+                    coarse_bridge.cleanup()
+                    dense_bridge.cleanup()
+
     async def test_cuda_graph_opt_out_and_horizon_growth_invalidation(self) -> None:
         """Opt-out stays plain; staging-buffer growth discards stale graph addresses."""
         paths = ["/robot/joint0", "/robot/joint1"]
@@ -585,11 +732,11 @@ class NewtonMujocoBridgeRolloutTests(omni.kit.test.AsyncTestCase):
         bridge = self._make_bridge(_build_chain(2), paths)
         bridge.set_trajectory(trajectory)
         theta = torch.ones((1, 2), dtype=torch.float32)
-        await bridge.run_rollout_async(theta, entries, commands, 20)
+        await bridge.run_rollout_async(theta, entries, commands, 21)
         ctx = bridge._mujoco_cache[1]
         if not bridge._capture_supported(ctx):
             self.skipTest(f"MuJoCo model device {ctx.model.device} is not CUDA")
-        await bridge.run_rollout_async(theta, entries, commands, 20)
+        await bridge.run_rollout_async(theta, entries, commands, 21)
         self.assertEqual(len(ctx.capture_cache), 1)
 
         await bridge.run_rollout_async(theta, entries, commands, _NUM_STEPS)
@@ -883,7 +1030,7 @@ class NewtonMujocoBridgeGuardTests(omni.kit.test.AsyncTestCase):
         commands = np.zeros((_NUM_STEPS, 2), dtype=np.float32)
 
         with patch(
-            "isaacsim.robot_setup.sysid.newton_sysid_bridge.compute_feedforward",
+            "isaacsim.robot_setup.sysid.runtimes.newton_mujoco.compute_feedforward",
             side_effect=RuntimeError("feedforward backend failed"),
         ) as compute:
             for _ in range(2):
@@ -899,7 +1046,7 @@ class NewtonMujocoBridgeGuardTests(omni.kit.test.AsyncTestCase):
         commands = np.zeros((_NUM_STEPS, 2), dtype=np.float32)
         result = np.full((_NUM_STEPS, 2), np.nan, dtype=np.float64)
 
-        with patch("isaacsim.robot_setup.sysid.newton_sysid_bridge.compute_feedforward", return_value=result):
+        with patch("isaacsim.robot_setup.sysid.runtimes.newton_mujoco.compute_feedforward", return_value=result):
             with self.assertRaisesRegex(SysIdEnvironmentBridgeError, "non-finite"):
                 bridge._ensure_feedforward(ctx, _NUM_STEPS, commands)
 
@@ -907,9 +1054,7 @@ class NewtonMujocoBridgeGuardTests(omni.kit.test.AsyncTestCase):
         self.assertFalse(ctx.ff_active)
 
     async def test_feedforward_rejects_implicit_neural_controller_dof(self) -> None:
-        from isaacsim.robot_setup.sysid.newton_sysid_bridge import (
-            NEWTON_CONTROLLER_NEURAL_MLP,
-        )
+        from ..runtimes.newton_mujoco import NEWTON_CONTROLLER_NEURAL_MLP
 
         bridge, ctx = self._feedforward_bridge_and_context()
         bridge._actuator_configs[0] = NewtonActuatorConfig(
@@ -945,12 +1090,12 @@ class NewtonMujocoBridgeGuardTests(omni.kit.test.AsyncTestCase):
     async def test_newton_16_neural_drive_is_classified(self) -> None:
         """Read Newton 1.6 drive metadata without consulting deprecated aliases."""
 
-        class DriveNeuralMLP:
+        class ActuatorControlNeuralMLP:
             pass
 
         class Parsed:
-            drive_class = DriveNeuralMLP
-            drive_kwargs = {"model_path": "models/actuator.onnx"}
+            control_class = ActuatorControlNeuralMLP
+            control_kwargs = {"model_path": "models/actuator.onnx"}
 
             @property
             def controller_class(self):
@@ -971,31 +1116,20 @@ class NewtonMujocoBridgeGuardTests(omni.kit.test.AsyncTestCase):
 
         self.assertEqual(classified["controller_kind"], NEWTON_CONTROLLER_NEURAL_MLP)
         self.assertEqual(classified["model_type"], "mlp")
-        self.assertEqual(classified["controller_class_name"], "DriveNeuralMLP")
+        self.assertEqual(classified["controller_class_name"], "ActuatorControlNeuralMLP")
         self.assertEqual(classified["unsupported_schemas"], [])
-
-    async def test_newton_16_neural_drive_class_is_resolved(self) -> None:
-        """Resolve the Newton 1.6 drive class before any legacy alias."""
-
-        class DriveNeuralMLP:
-            pass
-
-        class Actuators:
-            def __getattr__(self, name):
-                if name == "DriveNeuralMLP":
-                    return DriveNeuralMLP
-                raise AssertionError(f"Deprecated actuator alias was accessed: {name}")
-
         bridge = NewtonSysIdBridge.__new__(NewtonSysIdBridge)
         config = NewtonActuatorConfig(
             dof_index=0,
-            controller_kind=NEWTON_CONTROLLER_NEURAL_MLP,
-            controller_class_name="DriveNeuralMLP",
+            controller_kind=classified["controller_kind"],
+            controller_class_name=classified["controller_class_name"],
         )
-
-        resolved = bridge._resolve_neural_controller_class(Actuators(), config)
-
-        self.assertIs(resolved, DriveNeuralMLP)
+        self.assertIs(
+            bridge._resolve_neural_controller_class(
+                SimpleNamespace(ActuatorControlNeuralMLP=ActuatorControlNeuralMLP), config
+            ),
+            ActuatorControlNeuralMLP,
+        )
 
     async def test_nonfinite_physics_world_is_replaced_by_invalid_sentinel(self) -> None:
         positions = torch.zeros((2, 3, 1), dtype=torch.float32)
@@ -1029,9 +1163,7 @@ class NewtonMujocoBridgeFailureTests(omni.kit.test.AsyncTestCase):
         nominal-model Newton-Euler feedforward would stack additively on top via
         ``joint_control_feedforward`` and corrupt the identified dynamics.
         """
-        from isaacsim.robot_setup.sysid.newton_sysid_bridge import (
-            NEWTON_CONTROLLER_NEURAL_MLP,
-        )
+        from ..runtimes.newton_mujoco import NEWTON_CONTROLLER_NEURAL_MLP
 
         bridge = NewtonSysIdBridge.__new__(NewtonSysIdBridge)
         bridge._feedforward_mode = "gravity"

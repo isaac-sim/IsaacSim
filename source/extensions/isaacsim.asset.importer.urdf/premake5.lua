@@ -14,16 +14,12 @@
 -- limitations under the License.
 
 local ext = get_current_extension_info()
-dofile(root .. "/tools/isaac_build/extension_wheel.lua")
 
 project_ext(ext)
-stage_isaacsim_extension_wheel_with_python_overlays(ext, "isaacsim.asset.importer.urdf", {
-    "isaacsim/asset/importer/urdf/impl/extension.py",
-})
 
 repo_build.prebuild_link {
     { "docs", ext.target_dir .. "/docs" },
     { "data", ext.target_dir .. "/data" },
-    { "isaacsim/asset/importer/urdf/tests", ext.target_dir .. "/isaacsim/asset/importer/urdf/tests" },
+    { "isaacsim", ext.target_dir .. "/isaacsim" },
     { "$root/_build/target-deps/isaac_urdf_usd_prebundle", ext.target_dir .. "/urdf_prebundle" },
 }

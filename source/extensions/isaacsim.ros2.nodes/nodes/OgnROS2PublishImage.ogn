@@ -68,20 +68,23 @@
             },
             "encoding": {
                 "type": "token",
-                "description": "ROS encoding format for the input data, taken from the list of strings in include/sensor_msgs/image_encodings.h. Input data is expected to already be in this format, no conversions are performed",
+                "description": "Select the ROS image encoding that matches the tightly packed input buffer. The publisher sends the pixels without conversion.",
                 "metadata": {
                     "allowedTokens": {
                         "Type_RGB8": "rgb8",
                         "Type_RGBA8": "rgba8",
                         "Type_32FC1": "32FC1",
-                        "Type_32SC1": "32SC1"
+                        "Type_32SC1": "32SC1",
+                        "Type_NV12": "nv12",
+                        "Type_NV21": "nv21",
+                        "Type_NV24": "nv24"
                     }
                 },
                 "default": "rgb8"
             },
             "dataPtr": {
                 "type": "uint64",
-                "description": "Pointer to the raw rgba array data",
+                "description": "Pointer to image data in the selected encoding",
                 "default": 0
             },
             "cudaDeviceIndex": {

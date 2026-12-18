@@ -174,13 +174,13 @@ protected:
         int64_t step = m_simulationManager ? static_cast<int64_t>(m_simulationManager->getNumPhysicsSteps()) : 0;
         if (field.lastStep < step)
         {
-            if (field.callback)
+            if (field.callback && hasStorage(field))
                 field.callback();
             field.lastStep = step;
         }
         if (outCount)
             *outCount = static_cast<int>(field.count);
-        return field.buffer ? field.buffer->data() : nullptr;
+        return hasStorage(field) ? field.buffer->data() : nullptr;
     }
 
     /**
@@ -197,6 +197,8 @@ protected:
         if (it == fields.end())
             return nullptr;
         auto& field = it->second;
+        if (!hasStorage(field))
+            return nullptr;
         if (!field.hostStaging)
             field.hostStaging = std::make_unique<includes::GenericBufferBase<T>>(field.count, -1);
         if (field.hostLastStep < field.lastStep)
@@ -284,7 +286,7 @@ protected:
         // Run the shared transform callback only once and mark both fields current.
         if (posField.lastStep < step || oriField.lastStep < step)
         {
-            if (posField.callback)
+            if (posField.callback && hasStorage(posField) && hasStorage(oriField))
                 posField.callback();
             posField.lastStep = step;
             oriField.lastStep = step;
@@ -317,7 +319,7 @@ protected:
     {
         for (auto& [name, field] : map)
         {
-            if (field.lastStep < step && field.callback)
+            if (field.lastStep < step && field.callback && hasStorage(field))
             {
                 field.callback();
                 field.lastStep = step;
@@ -562,6 +564,11 @@ public:
         return _fetchFieldHost("angular_velocities", outCount);
     }
 
+    const float* getCenterOfMassPositionsHost(int* outCount) override
+    {
+        return _fetchFieldHost("com_positions", outCount);
+    }
+
     IMPL_BUFFER_MANAGEMENT
 };
 
@@ -641,51 +648,13 @@ public:
         if (!m_data || !dofPrimPath || !_isAccessValid())
             return -1;
 
-        std::string target(dofPrimPath);
+        const std::string target(dofPrimPath);
         const size_t targetSlash = target.find_last_of('/');
         const std::string targetName = (targetSlash != std::string::npos) ? target.substr(targetSlash + 1) : target;
 
-        if (m_data->articulationView)
-        {
-            auto* articulationView = m_data->articulationView;
-            const uint32_t maxDofs = articulationView->getMaxDofs();
-
-            for (uint32_t i = 0; i < maxDofs; ++i)
-            {
-                const char* path = articulationView->getUsdDofPath(0, i);
-                if (path && target == path)
-                    return static_cast<int>(i);
-            }
-            for (uint32_t i = 0; i < maxDofs; ++i)
-            {
-                const char* path = articulationView->getUsdDofPath(0, i);
-                if (!path)
-                    continue;
-                const std::string pathStr(path);
-                const size_t slash = pathStr.find_last_of('/');
-                const std::string name = (slash != std::string::npos) ? pathStr.substr(slash + 1) : pathStr;
-                if (targetName == name)
-                    return static_cast<int>(i);
-            }
-        }
-
-        for (size_t i = 0; i < m_data->dofNames.size(); ++i)
-        {
-            const std::string& path = m_data->dofNames[i];
-            if (!path.empty() && target == path)
-                return static_cast<int>(i);
-        }
-        for (size_t i = 0; i < m_data->dofNames.size(); ++i)
-        {
-            const std::string& path = m_data->dofNames[i];
-            if (path.empty())
-                continue;
-            const size_t slash = path.find_last_of('/');
-            const std::string name = (slash != std::string::npos) ? path.substr(slash + 1) : path;
-            if (targetName == name)
-                return static_cast<int>(i);
-        }
-        return -1;
+        // The DOF prim paths were cached when the view was created, so the lookup does not call the tensor view.
+        const int index = _findDofIndex(m_data->dofPaths, target, targetName);
+        return index >= 0 ? index : _findDofIndex(m_data->dofNames, target, targetName);
     }
 
     const char* const* getDofNames(int* outCount) override
@@ -772,6 +741,33 @@ public:
     IMPL_BUFFER_MANAGEMENT
 
 private:
+    /**
+     * @brief Find a DOF by its prim path, or else by the last element of that path.
+     * @param[in] paths DOF prim paths or names in DOF index order. Empty entries are skipped.
+     * @param[in] target Path to look for.
+     * @param[in] targetName Last element of @p target.
+     * @return DOF index (>= 0), or -1 if no entry matches.
+     */
+    static int _findDofIndex(const std::vector<std::string>& paths, const std::string& target, const std::string& targetName)
+    {
+        for (size_t i = 0; i < paths.size(); ++i)
+        {
+            if (!paths[i].empty() && target == paths[i])
+                return static_cast<int>(i);
+        }
+        for (size_t i = 0; i < paths.size(); ++i)
+        {
+            const std::string& path = paths[i];
+            if (path.empty())
+                continue;
+            const size_t slash = path.find_last_of('/');
+            const std::string name = (slash != std::string::npos) ? path.substr(slash + 1) : path;
+            if (targetName == name)
+                return static_cast<int>(i);
+        }
+        return -1;
+    }
+
     std::vector<std::string> m_linkInfoStrings;
     std::vector<LinkInfo> m_linkInfoCache;
 };
@@ -887,12 +883,8 @@ public:
 
     void removeView(const char* viewId) override
     {
-        auto dataIt = m_viewData.find(viewId);
-        if (dataIt != m_viewData.end())
-        {
-            _releaseTensorHandles(dataIt->second);
-        }
         m_views.erase(viewId);
+        // The view data owns its tensor views and releases them here.
         m_viewData.erase(viewId);
     }
 
@@ -1069,11 +1061,14 @@ private:
 
     ViewData& _setupViewData(const char* viewId, const char** paths, size_t numPaths, const char* engineType, ViewType viewType)
     {
+        // A view created under an existing ID replaces it, so that nothing of the previous view (tensor views,
+        // fields, callbacks) can be reached through the new one.
+        removeView(viewId);
+
         auto& data = m_viewData[viewId];
         data.engine = _parseEngine(engineType);
         data.type = viewType;
         data.deviceOrdinal = m_deviceOrdinal;
-        data.primPaths.clear();
         for (size_t i = 0; i < numPaths; ++i)
             data.primPaths.emplace_back(paths[i]);
         return data;
@@ -1081,30 +1076,102 @@ private:
 
     static void _releaseTensorHandles(ViewData& data)
     {
-        if (data.articulationView)
+        data.articulationView.reset();
+        data.rigidBodyView.reset();
+        data.transformView.reset();
+    }
+
+    /**
+     * @brief Check whether a view data entry holds a tensor view.
+     * @param[in] data View data entry.
+     * @return True if releasing the simulation view takes a tensor view away from the entry.
+     */
+    static bool _hasTensorHandles(const ViewData& data)
+    {
+        return data.articulationView || data.rigidBodyView || data.transformView;
+    }
+
+    /**
+     * @brief Check whether the physics engine invalidated the simulation view and the reader has not released it.
+     * @details The engine does this on its own, for example when a prim that a tensor view uses is deleted
+     * during play. From then on no tensor view of the reader may be called.
+     * @return True if there is a simulation view and it is no longer valid.
+     */
+    bool _isSimulationViewInvalidated() const
+    {
+        return m_simulationView && !m_simulationView->getValid();
+    }
+
+    /**
+     * @brief Warn once per simulation view that the physics engine invalidated it and its views stopped updating.
+     * @details Called when a view is read. The reader does not create views again on its own, so the message
+     * says what is left to do.
+     */
+    void _reportSimulationViewInvalidated()
+    {
+        if (m_simulationViewInvalidationReported)
+            return;
+        m_simulationViewInvalidationReported = true;
+        CARB_LOG_WARN(
+            "PrimDataReader: the physics engine invalidated the simulation view, for example because a prim that a "
+            "view reads was removed or a sublayer was added while the simulation was running. Views that read "
+            "physics data keep their last values and no longer update. Stop and restart the simulation, or create "
+            "the views again.");
+    }
+
+    /**
+     * @brief Warn that releasing an invalidated simulation view leaves earlier views without physics data.
+     * @details Called when a view creation is about to release the invalidated simulation view. Says nothing if
+     * no view holds a tensor view of it, as after a restart of the simulation whose consumers removed their
+     * views first: the release then takes nothing away from anyone.
+     */
+    void _reportViewsLeftBehind() const
+    {
+        size_t leftBehind = 0;
+        for (const auto& [viewId, data] : m_viewData)
         {
-            data.articulationView->release();
-            data.articulationView = nullptr;
+            (void)viewId;
+            leftBehind += _hasTensorHandles(data) ? 1 : 0;
         }
-        if (data.rigidBodyView)
+        if (leftBehind == 0)
+            return;
+        CARB_LOG_WARN(
+            "PrimDataReader: the physics engine invalidated the simulation view, and a view creation started a new "
+            "generation. %zu earlier view(s) no longer read physics data: rigid body and articulation views "
+            "return no data and transform views keep their last poses. Create those views again, or stop and "
+            "restart the simulation.",
+            leftBehind);
+    }
+
+    /**
+     * @brief Release the simulation view, after the tensor views that were created from it.
+     * @details Releasing the simulation view destroys the tensor views it still has, so every owner gives its
+     * tensor views up first. The view data entries stay, for consumers that still hold their views.
+     */
+    void _releaseSimulationView()
+    {
+        for (auto& [viewId, data] : m_viewData)
         {
-            data.rigidBodyView->release();
-            data.rigidBodyView = nullptr;
+            (void)viewId;
+            _releaseTensorHandles(data);
         }
+        if (m_simulationView)
+        {
+            m_simulationView->release(true);
+            m_simulationView = nullptr;
+        }
+        m_simulationViewInvalidationReported = false;
+        m_deviceOrdinal = -1;
     }
 
     bool _ensureSimulationView()
     {
-        if (m_simulationView && !m_simulationView->getValid())
+        if (_isSimulationViewInvalidated())
         {
-            for (auto& [viewId, data] : m_viewData)
-            {
-                (void)viewId;
-                _releaseTensorHandles(data);
-            }
-            m_simulationView->release(true);
-            m_simulationView = nullptr;
-            m_deviceOrdinal = -1;
+            // Rebuilding here is how a creation recovers from any invalidation, also from a restart of the
+            // simulation. It ends the generation of every view, which matters only to views left behind.
+            _reportViewsLeftBehind();
+            _releaseSimulationView();
             ++m_generation;
         }
 
@@ -1129,26 +1196,36 @@ private:
         return data && viewGeneration == m_generation;
     }
 
+    /**
+     * @brief Get the tensor view behind a handle if it may be called.
+     * @details Warns the first time the simulation view turns out to be invalidated.
+     * @tparam View Tensor view interface.
+     * @param[in] handle Handle owned by a view data entry.
+     * @return The tensor view, or nullptr if it was released or its simulation view is no longer valid.
+     */
+    template <typename View>
+    View* _getUsableTensorView(const TensorViewHandle<View>& handle)
+    {
+        if (_isSimulationViewInvalidated())
+        {
+            _reportSimulationViewInvalidated();
+            return nullptr;
+        }
+        return handle.get();
+    }
+
     void _releaseStageResources()
     {
-        for (auto& [id, data] : m_viewData)
-            _releaseTensorHandles(data);
-
         m_views.clear();
+        // The view data entries own their tensor views and release them here, before the simulation view.
         m_viewData.clear();
-
-        if (m_simulationView)
-        {
-            m_simulationView->release(true);
-            m_simulationView = nullptr;
-        }
+        _releaseSimulationView();
 
         m_usdrtStage = nullptr;
         m_usdStage = nullptr;
         m_contactEvents.clear();
         m_contactPoints.clear();
         m_stageId = 0;
-        m_deviceOrdinal = -1;
     }
 
     // ---- Transform callbacks: bulk PhysX tensor read for physics prims, Fabric fallback for the rest ----
@@ -1189,10 +1266,11 @@ private:
 
             if (!physicsPaths.empty())
             {
-                IRigidBodyView* rawView = m_simulationView->createRigidBodyView(physicsPaths);
-                if (rawView && rawView->getCount() == static_cast<uint32_t>(physicsPaths.size()))
+                // A tensor view that matched only part of the paths is released when this handle goes out of scope.
+                TensorViewHandle<IRigidBodyView> transformView(m_simulationView->createRigidBodyView(physicsPaths));
+                if (transformView && transformView->getCount() == static_cast<uint32_t>(physicsPaths.size()))
                 {
-                    auto rbView = std::shared_ptr<IRigidBodyView>(rawView, [](IRigidBodyView* v) { v->release(); });
+                    data.transformView = std::move(transformView);
                     int device = m_simulationView->getDeviceOrdinal();
                     size_t numPhysics = physicsPaths.size();
 
@@ -1203,13 +1281,16 @@ private:
                     {
                         // All prims are physics — tight loop without index indirection or
                         // Fabric fallback.  Avoids capturing usdStage/usdrtStage/primPaths.
-                        auto fillTransforms = [rbView, device, numPhysics, tensorBuffer, hostStaging,
+                        auto fillTransforms = [this, &data, device, numPhysics, tensorBuffer, hostStaging,
                                                &worldPositionsField, &worldOrientationsField]()
                         {
+                            const IRigidBodyView* tensorView = _getUsableTensorView(data.transformView);
+                            if (!tensorView)
+                                return;
                             TensorDesc desc;
                             fillTensorDesc(desc, tensorBuffer->data(), static_cast<int>(numPhysics * 7),
                                            TensorDataType::eFloat32, device);
-                            rbView->getTransforms(&desc);
+                            tensorView->getTransforms(&desc);
                             tensorBuffer->copyTo(hostStaging->data(), numPhysics * 7);
 
                             const float* tensorData = hostStaging->data();
@@ -1235,31 +1316,36 @@ private:
                     else
                     {
                         // Mixed: some physics prims (tensor) + some non-physics (Fabric).
-                        auto fillTransforms = [rbView, device, numPhysics, physicsIndices, fabricIndices, tensorBuffer,
-                                               hostStaging, usdStage, usdrtStage, primPaths, &worldPositionsField,
-                                               &worldOrientationsField]()
+                        auto fillTransforms = [this, &data, device, numPhysics, physicsIndices, fabricIndices,
+                                               tensorBuffer, hostStaging, usdStage, usdrtStage, primPaths,
+                                               &worldPositionsField, &worldOrientationsField]()
                         {
-                            TensorDesc desc;
-                            fillTensorDesc(desc, tensorBuffer->data(), static_cast<int>(numPhysics * 7),
-                                           TensorDataType::eFloat32, device);
-                            rbView->getTransforms(&desc);
-                            tensorBuffer->copyTo(hostStaging->data(), numPhysics * 7);
-
-                            const float* tensorData = hostStaging->data();
                             float* positions = worldPositionsField.buffer->data();
                             float* orientations = worldOrientationsField.buffer->data();
 
-                            for (size_t j = 0; j < physicsIndices.size(); ++j)
+                            // Without a usable tensor view the physics prims keep their last values, while the
+                            // prims read from Fabric still update.
+                            if (const IRigidBodyView* tensorView = _getUsableTensorView(data.transformView))
                             {
-                                size_t i = physicsIndices[j];
-                                const float* src = tensorData + j * 7;
-                                positions[i * 3 + 0] = src[0];
-                                positions[i * 3 + 1] = src[1];
-                                positions[i * 3 + 2] = src[2];
-                                orientations[i * 4 + 0] = src[6]; // qw
-                                orientations[i * 4 + 1] = src[3]; // qx
-                                orientations[i * 4 + 2] = src[4]; // qy
-                                orientations[i * 4 + 3] = src[5]; // qz
+                                TensorDesc desc;
+                                fillTensorDesc(desc, tensorBuffer->data(), static_cast<int>(numPhysics * 7),
+                                               TensorDataType::eFloat32, device);
+                                tensorView->getTransforms(&desc);
+                                tensorBuffer->copyTo(hostStaging->data(), numPhysics * 7);
+
+                                const float* tensorData = hostStaging->data();
+                                for (size_t j = 0; j < physicsIndices.size(); ++j)
+                                {
+                                    size_t i = physicsIndices[j];
+                                    const float* src = tensorData + j * 7;
+                                    positions[i * 3 + 0] = src[0];
+                                    positions[i * 3 + 1] = src[1];
+                                    positions[i * 3 + 2] = src[2];
+                                    orientations[i * 4 + 0] = src[6]; // qw
+                                    orientations[i * 4 + 1] = src[3]; // qx
+                                    orientations[i * 4 + 2] = src[4]; // qy
+                                    orientations[i * 4 + 3] = src[5]; // qz
+                                }
                             }
 
                             for (size_t idx : fabricIndices)
@@ -1274,10 +1360,6 @@ private:
                         worldOrientationsField.callback = fillTransforms;
                     }
                     return;
-                }
-                else if (rawView)
-                {
-                    rawView->release();
                 }
             }
         }
@@ -1320,6 +1402,26 @@ private:
         };
     }
 
+    /**
+     * @brief Make a tensor getter that reads through a tensor view handle.
+     * @details The getter looks the tensor view up each time it runs and does nothing once the view is no longer
+     * usable. It keeps no pointer to the tensor view itself, so it cannot call into a released one.
+     * @tparam View Tensor view interface.
+     * @param[in] handle Handle owned by the view data entry that also owns the resulting getter.
+     * @param[in] getter Tensor view member function that fills a tensor.
+     * @return Getter to pass to _makeTensorFieldCallback().
+     */
+    template <typename View>
+    std::function<void(TensorDesc*)> _makeTensorGetter(const TensorViewHandle<View>& handle,
+                                                       bool (View::*getter)(const TensorDesc*) const)
+    {
+        return [this, &handle, getter](TensorDesc* desc)
+        {
+            if (const View* tensorView = _getUsableTensorView(handle))
+                (tensorView->*getter)(desc);
+        };
+    }
+
     void _setupArticulationCallbacks(ViewData& data)
     {
         if (!_ensureSimulationView() || data.primPaths.empty())
@@ -1327,11 +1429,12 @@ private:
 
         data.deviceOrdinal = m_deviceOrdinal;
 
-        data.articulationView = m_simulationView->createArticulationView(data.primPaths);
+        data.articulationView.reset(m_simulationView->createArticulationView(data.primPaths));
         if (!data.articulationView)
             return;
 
-        IArticulationView* articulationView = data.articulationView;
+        // For the queries below only. Fill callbacks read through the handle, see _makeTensorGetter().
+        const IArticulationView* articulationView = data.articulationView.get();
         int device = data.deviceOrdinal;
         uint32_t count = articulationView->getCount();
         uint32_t maxDofs = articulationView->getMaxDofs();
@@ -1339,15 +1442,15 @@ private:
 
         auto& rootTransforms = data.getOrCreateField<float>("root_transforms", count * 7, device);
         rootTransforms.callback = _makeTensorFieldCallback<float>(
-            rootTransforms, device, [articulationView](TensorDesc* d) { articulationView->getRootTransforms(d); });
+            rootTransforms, device, _makeTensorGetter(data.articulationView, &IArticulationView::getRootTransforms));
 
         auto& rootVelocities = data.getOrCreateField<float>("root_velocities", count * 6, device);
         rootVelocities.callback = _makeTensorFieldCallback<float>(
-            rootVelocities, device, [articulationView](TensorDesc* d) { articulationView->getRootVelocities(d); });
+            rootVelocities, device, _makeTensorGetter(data.articulationView, &IArticulationView::getRootVelocities));
 
         auto& linkMasses = data.getOrCreateField<float>("link_masses", count * maxLinks, -1);
         linkMasses.callback = _makeTensorFieldCallback<float>(
-            linkMasses, -1, [articulationView](TensorDesc* d) { articulationView->getMasses(d); });
+            linkMasses, -1, _makeTensorGetter(data.articulationView, &IArticulationView::getMasses));
 
         if (maxDofs > 0)
         {
@@ -1358,7 +1461,7 @@ private:
                 auto& jacobians =
                     data.getOrCreateField<float>("jacobians", count * jacobianRows * jacobianColumns, device);
                 jacobians.callback = _makeTensorFieldCallback<float>(
-                    jacobians, device, [articulationView](TensorDesc* d) { articulationView->getJacobians(d); });
+                    jacobians, device, _makeTensorGetter(data.articulationView, &IArticulationView::getJacobians));
             }
 
             uint32_t massMatrixRows = 0;
@@ -1369,49 +1472,38 @@ private:
                     data.getOrCreateField<float>("mass_matrices", count * massMatrixRows * massMatrixColumns, device);
                 massMatrices.callback = _makeTensorFieldCallback<float>(
                     massMatrices, device,
-                    [articulationView](TensorDesc* d) { articulationView->getGeneralizedMassMatrices(d); });
+                    _makeTensorGetter(data.articulationView, &IArticulationView::getGeneralizedMassMatrices));
             }
 
             auto& dofPositions = data.getOrCreateField<float>("dof_positions", count * maxDofs, device);
             dofPositions.callback = _makeTensorFieldCallback<float>(
-                dofPositions, device, [articulationView](TensorDesc* d) { articulationView->getDofPositions(d); });
+                dofPositions, device, _makeTensorGetter(data.articulationView, &IArticulationView::getDofPositions));
 
             auto& dofVelocities = data.getOrCreateField<float>("dof_velocities", count * maxDofs, device);
             dofVelocities.callback = _makeTensorFieldCallback<float>(
-                dofVelocities, device, [articulationView](TensorDesc* d) { articulationView->getDofVelocities(d); });
+                dofVelocities, device, _makeTensorGetter(data.articulationView, &IArticulationView::getDofVelocities));
 
-            if (data.engine == EngineType::eNewton)
-            {
-                CARB_LOG_WARN_ONCE(
-                    "PrimDataReader: DOF effort readings are not available on the Newton backend. "
-                    "The dof_efforts field will be unavailable.");
-            }
-            else
-            {
-                auto& dofEfforts = data.getOrCreateField<float>("dof_efforts", count * maxDofs, device);
-                dofEfforts.callback = _makeTensorFieldCallback<float>(
-                    dofEfforts, device,
-                    [articulationView](TensorDesc* d) { articulationView->getDofProjectedJointForces(d); });
-            }
+            auto& dofEfforts = data.getOrCreateField<float>("dof_efforts", count * maxDofs, device);
+            dofEfforts.callback = _makeTensorFieldCallback<float>(
+                dofEfforts, device,
+                _makeTensorGetter(data.articulationView, &IArticulationView::getDofProjectedJointForces));
+        }
+
+        // Cached so that later lookups by path do not need the tensor view.
+        for (uint32_t j = 0; j < maxDofs; ++j)
+        {
+            const char* path = articulationView->getUsdDofPath(0, j);
+            data.dofPaths.emplace_back(path ? path : "");
         }
 
         data.dofNames.clear();
         data.dofNamePtrs.clear();
         if (m_usdStage)
         {
-            for (uint32_t j = 0; j < maxDofs; ++j)
+            for (const std::string& path : data.dofPaths)
             {
-                const char* path = articulationView->getUsdDofPath(0, j);
-                if (path)
-                {
-                    const std::string pathStr(path);
-                    const size_t slash = pathStr.find_last_of('/');
-                    data.dofNames.push_back(slash != std::string::npos ? pathStr.substr(slash + 1) : pathStr);
-                }
-                else
-                {
-                    data.dofNames.push_back(std::string());
-                }
+                const size_t slash = path.find_last_of('/');
+                data.dofNames.push_back(slash != std::string::npos ? path.substr(slash + 1) : path);
             }
             data.dofNamePtrs.resize(data.dofNames.size());
             for (size_t i = 0; i < data.dofNames.size(); ++i)
@@ -1421,7 +1513,7 @@ private:
         {
             auto& dofTypesField = data.getOrCreateField<uint8_t>("dof_types", maxDofs, -1);
             dofTypesField.callback = _makeTensorFieldCallback<uint8_t>(
-                dofTypesField, -1, [articulationView](TensorDesc* d) { articulationView->getDofTypes(d); });
+                dofTypesField, -1, _makeTensorGetter(data.articulationView, &IArticulationView::getDofTypes));
         }
     }
 
@@ -1432,29 +1524,30 @@ private:
 
         data.deviceOrdinal = m_deviceOrdinal;
 
-        data.rigidBodyView = m_simulationView->createRigidBodyView(data.primPaths);
+        data.rigidBodyView.reset(m_simulationView->createRigidBodyView(data.primPaths));
         if (!data.rigidBodyView)
             return;
 
-        IRigidBodyView* rigidBody = data.rigidBodyView;
         int device = data.deviceOrdinal;
-        uint32_t count = rigidBody->getCount();
+        uint32_t count = data.rigidBodyView->getCount();
 
         // Transforms: float[N][7] -- split into separate velocity fields after fetch
         auto& transforms = data.getOrCreateField<float>("rigid_transforms_raw", count * 7, device);
         transforms.callback = _makeTensorFieldCallback<float>(
-            transforms, device, [rigidBody](TensorDesc* d) { rigidBody->getTransforms(d); });
+            transforms, device, _makeTensorGetter(data.rigidBodyView, &IRigidBodyView::getTransforms));
 
         // Velocities: float[N][6]
         auto& velocities = data.getOrCreateField<float>("rigid_velocities_raw", count * 6, device);
         velocities.callback = _makeTensorFieldCallback<float>(
-            velocities, device, [rigidBody](TensorDesc* d) { rigidBody->getVelocities(d); });
+            velocities, device, _makeTensorGetter(data.rigidBodyView, &IRigidBodyView::getVelocities));
 
         // Expose split linear/angular velocity fields by referencing the raw buffer
         auto& linearVelocity = data.getOrCreateField<float>("linear_velocities", count * 3, device);
         auto& angularVelocity = data.getOrCreateField<float>("angular_velocities", count * 3, device);
         linearVelocity.callback = [&velocities, &linearVelocity, &angularVelocity, count, device]()
         {
+            if (!hasStorage(velocities) || !hasStorage(linearVelocity) || !hasStorage(angularVelocity))
+                return;
             if (velocities.callback)
                 velocities.callback();
             float* source = velocities.buffer->data();
@@ -1482,6 +1575,40 @@ private:
             }
         };
         angularVelocity.callback = linearVelocity.callback;
+        // The split outputs are filled from the raw buffer, so they are only readable when all three are backed.
+        if (!hasStorage(velocities) || !hasStorage(linearVelocity) || !hasStorage(angularVelocity))
+        {
+            linearVelocity.buffer->clear();
+            angularVelocity.buffer->clear();
+        }
+
+        // Centre of mass: float[N][7] (position + quaternion, body-local). The tensor API only fills this on the
+        // host, so both fields stay host-resident whatever the pipeline device is.
+        auto& centerOfMassPoses = data.getOrCreateField<float>("rigid_coms_raw", count * 7, -1);
+        centerOfMassPoses.callback = _makeTensorFieldCallback<float>(
+            centerOfMassPoses, -1, _makeTensorGetter(data.rigidBodyView, &IRigidBodyView::getCOMs));
+
+        // Expose the position as float[N][3].
+        auto& centerOfMassPositions = data.getOrCreateField<float>("com_positions", count * 3, -1);
+        centerOfMassPositions.callback = [&centerOfMassPoses, &centerOfMassPositions, count]()
+        {
+            if (!hasStorage(centerOfMassPoses) || !hasStorage(centerOfMassPositions))
+                return;
+            if (centerOfMassPoses.callback)
+                centerOfMassPoses.callback();
+            const float* source = centerOfMassPoses.buffer->data();
+            float* destination = centerOfMassPositions.buffer->data();
+            for (size_t i = 0; i < count; ++i)
+            {
+                destination[i * 3 + 0] = source[i * 7 + 0];
+                destination[i * 3 + 1] = source[i * 7 + 1];
+                destination[i * 3 + 2] = source[i * 7 + 2];
+            }
+        };
+        if (!hasStorage(centerOfMassPoses) || !hasStorage(centerOfMassPositions))
+        {
+            centerOfMassPositions.buffer->clear();
+        }
     }
 
     void _subscribeStageClosingEvent(long stageId)
@@ -1516,6 +1643,7 @@ private:
     ISimulationManager* m_simulationManager = nullptr;
     TensorApi* m_tensorApi = nullptr;
     ISimulationView* m_simulationView = nullptr;
+    bool m_simulationViewInvalidationReported = false;
     pxr::UsdStageRefPtr m_usdStage;
     usdrt::UsdStageRefPtr m_usdrtStage;
     carb::eventdispatcher::ObserverGuard m_stageClosingObserver;

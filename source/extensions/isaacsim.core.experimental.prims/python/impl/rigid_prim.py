@@ -24,6 +24,7 @@ import carb
 import carb.eventdispatcher
 import isaacsim.core.experimental.utils.backend as backend_utils
 import isaacsim.core.experimental.utils.ops as ops_utils
+import isaacsim.core.experimental.utils.prim as prim_utils
 import numpy as np
 import omni.physics.tensors
 import omni.timeline
@@ -585,7 +586,12 @@ class RigidPrim(XformPrim):
             linear_velocities = np.zeros((indices.shape[0], 3), dtype=np.float32)
             angular_velocities = np.zeros((indices.shape[0], 3), dtype=np.float32)
             for i, index in enumerate(indices.numpy()):
-                rigid_body_api = RigidPrim.ensure_api([self.prims[index]], UsdPhysics.RigidBodyAPI)[0]
+                rigid_body_api = prim_utils.get_api(self.prims[index], UsdPhysics.RigidBodyAPI)
+                if rigid_body_api is None:
+                    # USD defaults unauthored linear and angular velocity to zero.
+                    linear_velocities[i] = 0.0
+                    angular_velocities[i] = 0.0
+                    continue
                 linear_velocities[i] = np.array(rigid_body_api.GetVelocityAttr().Get(), dtype=np.float32)
                 angular_velocities[i] = np.array(rigid_body_api.GetAngularVelocityAttr().Get(), dtype=np.float32)
             return (
@@ -1051,8 +1057,9 @@ class RigidPrim(XformPrim):
         indices = ops_utils.resolve_indices(indices, count=len(self), device="cpu")
         densities = np.zeros(shape=(indices.shape[0], 1), dtype=np.float32)
         for i, index in enumerate(indices.numpy()):
-            mass_api = RigidPrim.ensure_api([self.prims[index]], UsdPhysics.MassAPI)[0]
-            densities[i] = mass_api.GetDensityAttr().Get()
+            mass_api = prim_utils.get_api(self.prims[index], UsdPhysics.MassAPI)
+            # USD defaults an unauthored density to 0.0.
+            densities[i] = 0.0 if mass_api is None else mass_api.GetDensityAttr().Get()
         return ops_utils.place(densities, device=self._device)
 
     def set_sleep_thresholds(
@@ -1129,8 +1136,9 @@ class RigidPrim(XformPrim):
         indices = ops_utils.resolve_indices(indices, count=len(self), device="cpu")
         thresholds = np.zeros(shape=(indices.shape[0], 1), dtype=np.float32)
         for i, index in enumerate(indices.numpy()):
-            rigid_body_api = RigidPrim.ensure_api([self.prims[index]], PhysxSchema.PhysxRigidBodyAPI)[0]
-            thresholds[i] = rigid_body_api.GetSleepThresholdAttr().Get()
+            rigid_body_api = prim_utils.get_api(self.prims[index], PhysxSchema.PhysxRigidBodyAPI)
+            # USD defaults an unauthored sleepThreshold to 5e-05.
+            thresholds[i] = 5e-05 if rigid_body_api is None else rigid_body_api.GetSleepThresholdAttr().Get()
         return ops_utils.place(thresholds, device=self._device)
 
     def set_enabled_rigid_bodies(
@@ -1220,8 +1228,9 @@ class RigidPrim(XformPrim):
             indices = ops_utils.resolve_indices(indices, count=len(self), device="cpu")
             enabled = np.zeros((indices.shape[0], 1), dtype=np.bool_)
             for i, index in enumerate(indices.numpy()):
-                rigid_body_api = RigidPrim.ensure_api([self.prims[index]], UsdPhysics.RigidBodyAPI)[0]
-                enabled[i] = rigid_body_api.GetRigidBodyEnabledAttr().Get()
+                rigid_body_api = prim_utils.get_api(self.prims[index], UsdPhysics.RigidBodyAPI)
+                # USD defaults an unauthored rigidBodyEnabled to True.
+                enabled[i] = True if rigid_body_api is None else rigid_body_api.GetRigidBodyEnabledAttr().Get()
             return ops_utils.place(enabled, device=self._device)
 
     def set_enabled_gravities(
@@ -1315,8 +1324,9 @@ class RigidPrim(XformPrim):
             indices = ops_utils.resolve_indices(indices, count=len(self), device="cpu")
             enabled = np.zeros((indices.shape[0], 1), dtype=np.bool_)
             for i, index in enumerate(indices.numpy()):
-                rigid_body_api = RigidPrim.ensure_api([self.prims[index]], PhysxSchema.PhysxRigidBodyAPI)[0]
-                enabled[i] = not rigid_body_api.GetDisableGravityAttr().Get()
+                rigid_body_api = prim_utils.get_api(self.prims[index], PhysxSchema.PhysxRigidBodyAPI)
+                # USD defaults disableGravity to False, so gravity is enabled.
+                enabled[i] = True if rigid_body_api is None else not rigid_body_api.GetDisableGravityAttr().Get()
             return ops_utils.place(enabled, device=self._device)
 
     def remove_physics_apis(self, *, indices: int | list | np.ndarray | wp.array | None = None) -> None:

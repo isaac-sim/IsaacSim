@@ -21,7 +21,8 @@ import math
 
 import omni.kit.test
 import torch
-from isaacsim.robot_setup.sysid.residual_engine import (
+
+from ..calibration.residual_engine import (
     ResidualSignalType,
     ResidualSpec,
     RolloutResidualInputs,

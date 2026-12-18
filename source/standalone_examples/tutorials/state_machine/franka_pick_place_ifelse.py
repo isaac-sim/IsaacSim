@@ -75,10 +75,13 @@ class FrankaStackingIfElseController(mg.BaseController):
     """
 
     def __init__(self, config: TaskConfig, resources: ControllerResources) -> None:
+        self._robot_spec: mg.RobotSpec = resources.arm_controller.robot_spec
+        if not isinstance(self._robot_spec, mg.RobotSpec):
+            raise ValueError("robot_spec must be a RobotSpec.")
         self._config = config
         self._arm_controller = resources.arm_controller
-        self._joint_space = resources.joint_space
-        self._site_space = resources.site_space
+        self._joint_space = self.robot_spec.joint_space
+        self._site_space = self.robot_spec.site_space
         self._tool_frame = resources.tool_frame
         self._finger_names = [name for name in _FINGER_JOINTS if name in self._joint_space]
         # Scattered task context, no single owner:
@@ -95,27 +98,52 @@ class FrankaStackingIfElseController(mg.BaseController):
         self._gripper_open: bool | None = None
         self.done = False
 
+    @property
+    def robot_spec(self) -> mg.RobotSpec:
+        """Return the shared robot interface.
+
+        Returns:
+            The spec supplied when constructing this controller.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> controller.robot_spec is spec
+                True
+        """
+        return self._robot_spec
+
     def reset(
-        self, estimated_state: mg.RobotState, setpoint_state: mg.RobotState | None, t: float, **kwargs: object
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: object,
     ) -> bool:
         """Clear task context and reset the arm controller."""
+        if not mg.check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return False
         self._color = None
         self._target = None
         self._gripper_open = None
         self.done = False
-        return self._arm_controller.reset(estimated_state, setpoint_state, t, **kwargs)
+        return self._arm_controller.reset(estimated_state=estimated_state, setpoint_state=setpoint_state, t=t, **kwargs)
 
     # DOCS: BEGIN forward_ifelse
     def forward(
         self,
-        estimated_state: mg.RobotState,
-        setpoint_state: mg.RobotState | None,
-        t: float,
         *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
         observation: Observation,
         **kwargs: object,
     ) -> mg.RobotState | None:
         """Decide, react, and drive the arm and hand -- all in one method."""
+        if not mg.check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return None
         target_reached = self._target_reached(observation)
         gripper_reached = self._gripper_reached(observation)
 
@@ -135,10 +163,29 @@ class FrankaStackingIfElseController(mg.BaseController):
         phase = _PHASES[self._phase] if self._is_active() else "release"
         self._target = self._compute_target(observation) if self._is_active() else None
         self._gripper_open = phase not in _CLOSED_PHASES
-        setpoint = None if self._target is None else self._arm_setpoint(self._target)
-        arm_state = self._arm_controller.forward(estimated_state, setpoint, t, **kwargs)
-        gripper_state = self._gripper_command(self._gripper_open)
-        out_state = mg.RobotState()
+        setpoint = (
+            None
+            if self._target is None
+            else self.robot_spec.spatial_state(
+                names=[self._tool_frame],
+                positions=wp.array([self._target.tolist()], dtype=wp.float32),
+                orientations=wp.array([_DOWN_ORIENTATION.tolist()], dtype=wp.float32),
+                as_robot_state=True,
+            )
+        )
+        arm_state = self._arm_controller.forward(
+            estimated_state=estimated_state, setpoint_state=setpoint, t=t, **kwargs
+        )
+        gripper_state = self.robot_spec.joint_state(
+            names=self._finger_names,
+            positions=wp.array(
+                [self._config.open_position if self._gripper_open else self._config.closed_position]
+                * len(self._finger_names),
+                dtype=wp.float32,
+            ),
+            as_robot_state=True,
+        )
+        out_state = self.robot_spec.state()
         for state in (arm_state, gripper_state):
             out_state = mg.combine_robot_states(out_state, state)
             if out_state is None:
@@ -253,24 +300,6 @@ class FrankaStackingIfElseController(mg.BaseController):
         target[1] += self._config.tool_y_offset
         return target
 
-    def _arm_setpoint(self, position: np.ndarray) -> mg.RobotState:
-        return mg.RobotState(
-            sites=mg.SpatialState.from_name(
-                spatial_space=self._site_space,
-                positions=([self._tool_frame], wp.array([position.tolist()], dtype=wp.float32)),
-                orientations=([self._tool_frame], wp.array([_DOWN_ORIENTATION.tolist()], dtype=wp.float32)),
-            )
-        )
-
-    def _gripper_command(self, gripper_open: bool) -> mg.RobotState:
-        position = self._config.open_position if gripper_open else self._config.closed_position
-        return mg.RobotState(
-            joints=mg.JointState.from_name(
-                robot_joint_space=self._joint_space,
-                positions=(self._finger_names, wp.array([position] * len(self._finger_names), dtype=wp.float32)),
-            )
-        )
-
     def _target_reached(self, observation: Observation) -> bool:
         return self._target is not None and bool(
             np.linalg.norm(observation.end_effector_position - self._target) < self._config.end_effector_tolerance
@@ -319,9 +348,9 @@ def main(args: argparse.Namespace, app: SimulationApp) -> None:
                 scene.reset()
                 time = SimulationManager.get_simulation_time()
                 estimated, observation = scene.read(time)
-                if not controller.reset(estimated, None, time):
+                if not controller.reset(estimated_state=estimated, t=time):
                     raise RuntimeError("Controller reset failed")
-                desired = controller.forward(estimated, None, time, observation=observation)
+                desired = controller.forward(estimated_state=estimated, t=time, observation=observation)
                 scene.apply(desired)
                 needs_reset = False
                 frame_count = 0
@@ -329,7 +358,7 @@ def main(args: argparse.Namespace, app: SimulationApp) -> None:
 
             time = SimulationManager.get_simulation_time()
             estimated, observation = scene.read(time)
-            desired = controller.forward(estimated, None, time, observation=observation)
+            desired = controller.forward(estimated_state=estimated, t=time, observation=observation)
             scene.apply(desired)
             frame_count += 1
             if controller.done:

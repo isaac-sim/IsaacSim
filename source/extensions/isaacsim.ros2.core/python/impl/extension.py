@@ -63,27 +63,37 @@ class ROS2CoreExtension(omni.ext.IExt):
                             f"Ubuntu distro detected. Using system default ROS distribution: {backup_ros_distro}"
                         )
                     else:
-                        backup_ros_distro = "humble"
-                        carb.log_error(f"Unsupported Ubuntu distro. Setting ROS distribution to: {backup_ros_distro}")
+                        carb.log_error(
+                            "This Ubuntu version has no bundled ROS 2 default. Set ROS_DISTRO and source a "
+                            "compatible ROS 2 installation before starting Isaac Sim."
+                        )
+                        ext_manager.set_extension_enabled("isaacsim.ros2.core", False)
+                        return
                 else:
-                    # For Windows system, default to humble
-                    backup_ros_distro = "humble"
-                    carb.log_warn("Using 'humble' as default")
+                    backup_ros_distro = "jazzy"
+                    carb.log_warn("Using 'jazzy' as default")
 
             omni.kit.app.get_app().print_and_log(f"Using backup internal ROS2 {backup_ros_distro} distro")
             ros_distro = backup_ros_distro
             os.environ["ROS_DISTRO"] = ros_distro
-            # Signal to C++ plugin that internal lib fallback is allowed (no user-sourced ROS)
-            carb.settings.get_settings().set_bool("/exts/isaacsim.ros2.bridge/internal_lib_fallback", True)
 
-        if ros_distro not in SUPPORTED_ROS_DISTROS.values():
-            omni.kit.app.get_app().print_and_log(
-                f"[Experimental] ROS_DISTRO '{ros_distro}' is not an officially supported distribution. "
-                "Support for non-default ROS 2 distributions is experimental. "
-                "Attempting to load system ROS 2 libraries."
-            )
+        if ros_distro not in SUPPORTED_ROS_DISTROS:
+            carb.log_error(f"Unsupported ROS_DISTRO '{ros_distro}'; choose one of {SUPPORTED_ROS_DISTROS}")
+            ext_manager.set_extension_enabled("isaacsim.ros2.core", False)
+            return
+
+        internal_ros_prefix = os.path.abspath(os.path.join(self._extension_path, ros_distro))
+        ament_prefixes = os.environ.get("AMENT_PREFIX_PATH", "").split(os.pathsep)
+        using_internal_libs = internal_ros_prefix in map(os.path.abspath, filter(None, ament_prefixes))
+        if not os.environ.get("AMENT_PREFIX_PATH") and not os.environ.get("COLCON_PREFIX_PATH"):
+            using_internal_libs = os.path.isdir(os.path.join(internal_ros_prefix, "lib"))
+            if using_internal_libs:
+                os.environ["AMENT_PREFIX_PATH"] = internal_ros_prefix
+        carb.settings.get_settings().set_bool("/exts/isaacsim.ros2.bridge/internal_lib_fallback", using_internal_libs)
 
         if sys.platform == "win32":
+            if using_internal_libs:
+                os.environ["PATH"] = os.path.join(internal_ros_prefix, "lib") + os.pathsep + os.environ.get("PATH", "")
             if os.environ.get("PATH"):
                 os.environ["PATH"] = os.environ.get("PATH") + ";" + self._extension_path + "/bin"
                 # WAR: sys.path on windows is missing PYTHONPATH variables, causing rclpy to not be found
@@ -136,7 +146,7 @@ class ROS2CoreExtension(omni.ext.IExt):
                     carb.log_warn(f"Could not import system rclpy for '{ros_distro}': {e}")
 
             if self._rclpy_instance is not None:
-                self._rclpy_instance.on_startup("isaacsim.ros2.core")
+                self._rclpy_instance.on_startup(ext_id)
 
             carb.log_info("ROS2 Core: Foundation extension loaded successfully")
 

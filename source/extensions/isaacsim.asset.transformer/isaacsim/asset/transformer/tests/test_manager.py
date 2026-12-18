@@ -15,13 +15,16 @@
 
 """Tests for the asset transformer manager and registry."""
 
+import contextlib
 import os
 import struct
 import tempfile
 import types
 import zlib
+from collections.abc import Iterator
 from unittest.mock import patch
 
+import carb
 import omni.kit.test
 from isaacsim.asset.transformer.manager import (
     _MAX_VARIANT_SELECTIONS_PROBED,
@@ -32,6 +35,43 @@ from isaacsim.asset.transformer.manager import (
 from isaacsim.asset.transformer.models import RuleConfigurationParam, RuleProfile, RuleSpec
 from isaacsim.asset.transformer.rule_interface import RuleInterface
 from pxr import Sdf, Usd, UsdGeom
+
+
+@contextlib.contextmanager
+def _carb_records(source: str) -> Iterator[list[tuple[int, str]]]:
+    """Collect the level and message of each Carbonite log record that ``source`` emits.
+
+    Args:
+        source: Log source to observe; Python ``carb.log_*`` calls use the calling module's name.
+
+    Yields:
+        The ``(level, message)`` records observed while the context is open.
+    """
+    records: list[tuple[int, str]] = []
+
+    def _capture(record_source: str, level: int, filename: str, line_number: int, message: str) -> None:
+        if record_source == source:
+            records.append((level, message))
+
+    kit_logging = carb.logging.acquire_logging()
+    handle = kit_logging.add_logger(_capture)
+    try:
+        yield records
+    finally:
+        kit_logging.remove_logger(handle)
+
+
+def _warned(records: list[tuple[int, str]], text: str) -> bool:
+    """Return whether a warning-level record contains ``text``.
+
+    Args:
+        records: Records collected by :func:`_carb_records`.
+        text: Substring to look for.
+
+    Returns:
+        True if a record at warning level contains ``text``.
+    """
+    return any(level == carb.logging.LEVEL_WARN and text in message for level, message in records)
 
 
 def _write_1x1_png(path: str) -> None:
@@ -252,6 +292,7 @@ class TestManager(omni.kit.test.AsyncTestCase):
         fake_usd = _fake_usd(open_returns=fake_stage)
         fake_sdf = _fake_sdf()
         with (
+            tempfile.TemporaryDirectory() as package_root,
             patch("isaacsim.asset.transformer.manager.Usd", fake_usd, create=True),
             patch("isaacsim.asset.transformer.manager.Sdf", fake_sdf, create=True),
             patch("isaacsim.asset.transformer.manager.os.makedirs"),
@@ -261,7 +302,7 @@ class TestManager(omni.kit.test.AsyncTestCase):
             unknown_type = "non.existent.Rule"
             profile = RuleProfile(profile_name="p", rules=[RuleSpec(name="r", type=unknown_type)])
             mgr = AssetTransformerManager()
-            report = mgr.run(input_stage="in.usda", profile=profile)
+            report = mgr.run(input_stage="in.usda", profile=profile, package_root=package_root)
             self.assertEqual(len(report.results), 1)
             res = report.results[0]
             self.assertFalse(res.success)
@@ -272,11 +313,14 @@ class TestManager(omni.kit.test.AsyncTestCase):
     async def test_manager_run_source_open_failure_raises(self) -> None:
         """Verify source stage open failures raise errors."""
         fake_usd = _fake_usd(open_returns=None)
-        with patch("isaacsim.asset.transformer.manager.Usd", fake_usd, create=True):
+        with (
+            tempfile.TemporaryDirectory() as package_root,
+            patch("isaacsim.asset.transformer.manager.Usd", fake_usd, create=True),
+        ):
             mgr = AssetTransformerManager()
             profile = RuleProfile(profile_name="p", rules=[])
             with self.assertRaises(RuntimeError) as excinfo:
-                mgr.run(input_stage="missing.usda", profile=profile)
+                mgr.run(input_stage="missing.usda", profile=profile, package_root=package_root)
             self.assertIn("Failed to open source stage", str(excinfo.exception))
 
     async def test_manager_runs_rule_deferred_deletion_after_release(self) -> None:
@@ -1065,7 +1109,7 @@ class TestManager(omni.kit.test.AsyncTestCase):
             collected_first = os.path.join(assets_dir, "tex.png")
             self.assertTrue(os.path.isfile(collected_first), "first collection must produce source_assets/tex.png")
 
-            with self.assertLogs("isaacsim.asset.transformer.manager", level="WARNING") as captured:
+            with _carb_records("isaacsim.asset.transformer.manager") as captured:
                 _collect_assets(Sdf.Layer.FindOrOpen(second_stage), package_root, source_layer_path=second_stage)
 
             with open(collected_first, "rb") as handle:
@@ -1080,8 +1124,8 @@ class TestManager(omni.kit.test.AsyncTestCase):
             with open(collected_second, "rb") as handle:
                 self.assertEqual(handle.read(), second_bytes)
             self.assertTrue(
-                any("already holds different content" in message for message in captured.output),
-                f"collision must be reported at WARNING level, got: {captured.output}",
+                _warned(captured, "already holds different content"),
+                f"collision must be reported at WARNING level, got: {captured}",
             )
 
             # The second stage must now point at the suffixed copy, not at tex.png.
@@ -1099,7 +1143,7 @@ class TestManager(omni.kit.test.AsyncTestCase):
 
             # Identical content reuses the existing copy: no extra file, no copy, still reported.
             with patch("isaacsim.asset.transformer.manager.shutil.copy2") as copy_spy:
-                with self.assertLogs("isaacsim.asset.transformer.manager", level="WARNING") as reuse_logs:
+                with _carb_records("isaacsim.asset.transformer.manager") as reuse_logs:
                     _collect_assets(Sdf.Layer.FindOrOpen(third_stage), package_root, source_layer_path=third_stage)
             copy_spy.assert_not_called()
             self.assertEqual(
@@ -1108,8 +1152,8 @@ class TestManager(omni.kit.test.AsyncTestCase):
                 "byte-identical content must reuse the existing collected asset",
             )
             self.assertTrue(
-                any("reusing" in message for message in reuse_logs.output),
-                f"reuse must be reported at WARNING level, got: {reuse_logs.output}",
+                _warned(reuse_logs, "reusing"),
+                f"reuse must be reported at WARNING level, got: {reuse_logs}",
             )
             third_reopened = Usd.Stage.Open(third_stage)
             third_remapped = [
@@ -1125,13 +1169,13 @@ class TestManager(omni.kit.test.AsyncTestCase):
 
             # Identical content at the UNSUFFIXED destination is also a reuse, and also reported.
             with patch("isaacsim.asset.transformer.manager.shutil.copy2") as base_copy_spy:
-                with self.assertLogs("isaacsim.asset.transformer.manager", level="WARNING") as base_logs:
+                with _carb_records("isaacsim.asset.transformer.manager") as base_logs:
                     _collect_assets(Sdf.Layer.FindOrOpen(fourth_stage), package_root, source_layer_path=fourth_stage)
             base_copy_spy.assert_not_called()
             self.assertEqual(sorted(os.listdir(assets_dir)), ["tex.png", "tex_1.png"])
             self.assertTrue(
-                any("identical content" in message for message in base_logs.output),
-                f"reuse at the unsuffixed destination must warn, got: {base_logs.output}",
+                _warned(base_logs, "identical content"),
+                f"reuse at the unsuffixed destination must warn, got: {base_logs}",
             )
 
             fourth_reopened = Usd.Stage.Open(fourth_stage)

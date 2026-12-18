@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.2.6] - 2026-12-13
+
+### Fixed
+
+- Include third-party license notices in the Linux ARM64 extension archive.
+
+## [0.2.5] - 2026-12-03
+### Fixed
+- Preserve fixed mounts between controlled joints so arm and gripper links share one root in the synthesized URDF.
+
+## [0.2.4] - 2026-12-02
+### Fixed
+- Let idle PhysX articulations sleep and clear controller effort when the manager is removed during playback.
+
+## [0.2.3] - 2026-11-13
+### Fixed
+- Keep per-prim URDF exports in private temporary directories with stable paths between exports.
+
+## [0.2.2] - 2026-11-10
+### Fixed
+- Preserve the active physics scene while exporting the controller's robot description.
+
+## [0.2.1] - 2026-10-28
+### Fixed
+- Export Jazzy ROS 2 Control robot descriptions as URDF 1.0 while retaining URDF 1.2 for Lyrical.
+
+## [0.2.0] - 2026-10-09
+### Added
+- Add a ROS 2 Lyrical backend using the bundled Lyrical ros2_control packages.
+
+### Removed
+- Remove ROS 2 Humble backend support.
+
+### Fixed
+- Build the ROS 2 Lyrical control backend on Windows.
+
 ## [0.1.6] - 2026-09-01
 ### Fixed
 - Use the Jazzy controller-manager trigger clock to prevent negative time deltas during controller switching.

@@ -50,6 +50,7 @@ from isaacsim.replicator.teleop.controllers._utils import (
     FloatingBaseArticulationError,
     slice_ee_jacobian,
 )
+from isaacsim.replicator.teleop.controllers.timing import IKTiming
 from isaacsim.storage.native import get_assets_root_path_async
 from pxr import Gf, UsdGeom, UsdPhysics
 
@@ -332,6 +333,39 @@ class TestIKArmDofPartitionSoloUR3Xarm(omni.kit.test.AsyncTestCase):
             "The chain block and a same-width prefix block must differ for an interleaved chain",
         )
 
+    async def test_nonlinear_lm_tracks_the_shipped_ur3e_chain(self) -> None:
+        """The authored-chain LM model must agree with the shipped robot's PhysX state."""
+        from isaacsim.replicator.teleop.controllers.lm_ik import LMIKController
+
+        _controller, result = _validate_arm(SOLO_ARM_PATH, "wrist_3_link")
+        self.assertTrue(result.valid, result.message)
+        robot = Articulation(result.articulation_path)
+        ee_index = int(robot.get_link_indices("wrist_3_link").numpy().item())
+        ee = RigidPrim(str(robot.link_paths[0][ee_index]), reset_xform_op_properties=False)
+        omni.timeline.get_timeline_interface().play()
+        await app_utils.update_app_async(steps=5)
+        current = ee.get_world_poses()[0].numpy().reshape(3)
+        target = current + np.array([0.01, 0.0, 0.0])
+        solver = LMIKController(
+            robot,
+            ee,
+            ee_index,
+            len(result.arm_dof_indices),
+            arm_dof_indices=result.arm_dof_indices,
+            timing=IKTiming(max_joint_speed=3.0),
+        )
+        solver.set_target(tuple(target), None)
+        untouched = sorted(set(range(robot.num_dofs)) - set(result.arm_dof_indices))
+        before = robot.get_dof_position_targets().numpy()[0, untouched].copy()
+        for _ in range(100):
+            command = solver.compute()
+            self.assertIsNotNone(command, solver._last_error)
+            robot.set_dof_position_targets(command, dof_indices=result.arm_dof_indices)
+            await app_utils.update_app_async(steps=1)
+        actual = ee.get_world_poses()[0].numpy().reshape(3)
+        self.assertLess(float(np.linalg.norm(actual - target)), 0.005)
+        np.testing.assert_allclose(robot.get_dof_position_targets().numpy()[0, untouched], before)
+
     async def test_wrong_explicit_arm_dof_count_is_refused(self) -> None:
         """A pinned count that disagrees with the chain fails and names both."""
         _, result = _validate_arm(SOLO_ARM_PATH, "wrist_3_link", explicit_arm_dofs=7)
@@ -494,6 +528,24 @@ class TestIKFixedBaseRequirement(omni.kit.test.AsyncTestCase):
         self.assertTrue(result.valid, result.message)
         self.assertFalse(result.is_fixed_base)
         self.assertEqual(result.arm_dof_indices, [0, 1, 2])
+
+    async def test_pink_accepts_a_floating_base_without_relaxing_other_solvers(self) -> None:
+        """PINK uses its model Jacobian; PhysX Jacobian-slicing solvers still refuse."""
+        root_path = _build_procedural_arm(anchor_to_world=False, articulation_root_on_anchor=False)
+        await app_utils.update_app_async(steps=3)
+        await self._play()
+        controller, _ = _validate_arm(root_path, PROCEDURAL_EE_LINK)
+        available, reason = controller.get_solver_availability(IKSolverType.PINK)
+        if not available:
+            self.skipTest(reason)
+        for solver in IKSolverType:
+            ok, message = controller.set_solver_type("right", solver)
+            self.assertTrue(ok, message)
+            result = controller.validate("right")
+            self.assertFalse(result.is_fixed_base)
+            self.assertEqual(result.valid, solver == IKSolverType.PINK, result.message)
+            if solver == IKSolverType.PINK:
+                self.assertEqual(result.arm_dof_indices, [0, 1, 2])
 
     async def test_world_anchoring_joint_alone_leaves_the_base_floating(self) -> None:
         """A world joint without the articulation root on it is still floating."""

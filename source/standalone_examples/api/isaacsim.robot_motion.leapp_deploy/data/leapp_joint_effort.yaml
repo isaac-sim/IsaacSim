@@ -1,0 +1,59 @@
+models:
+  policy:
+    inputs:
+    - name: measured_position
+      dtype: float32
+      shape: [1, 1]
+      type: tensor
+      kind: joint/position
+      axes:
+      - kind: system
+      - kind: element
+        names:
+        - slider
+    - name: target_position
+      dtype: float32
+      shape: [1, 1]
+      type: tensor
+      kind: joint/position
+      axes:
+      - kind: system
+      - kind: element
+        names:
+        - slider
+      is_setpoint: true
+    outputs:
+    - name: effort
+      dtype: float32
+      shape: [1, 1]
+      type: tensor
+      kind: joint/effort
+      axes:
+      - kind: system
+      - kind: element
+        names:
+        - slider
+    parameters:
+      model_path: policy.pt
+      md5sum: 23850883e51016070c1eb8f817810cdd
+      sha256sum: 6e5b78e9ec00984be6fcc00226990b850c4f9f99357fe5743f083c8dd129c2a1
+      backend: jit
+      warp_segments: 0
+
+pipeline:
+  data_flow: {}
+  feedback_flow: {}
+  inputs:
+    policy: [measured_position, target_position]
+  outputs:
+    policy: [effort]
+
+system information:
+  cuda version: '12.8'
+  leapp config version: '1.4'
+  leapp version: 0.8.0
+  os: Ubuntu 24.04
+  python version: 3.12.14
+  torch version: 2.11.0+cu128
+  warp version: 1.18.0
+

@@ -42,7 +42,7 @@ class JointGripperController(mg.BaseController):
     allowing an object to prevent full closure.
 
     Args:
-        robot_joint_space: Ordered names of all robot joints.
+        robot_spec: Shared joint and site interface.
         joint_names: Names of the joints that actuate the gripper.
         open_positions: Joint positions for an open gripper.
         closed_positions: Joint positions for a closed gripper.
@@ -58,21 +58,20 @@ class JointGripperController(mg.BaseController):
 
     .. code-block:: python
 
+        >>> from isaacsim.robot_motion.experimental.motion_generation import RobotSpec
         >>> from isaacsim.robot_motion.examples.manipulation import GripperCommand, JointGripperController
 
+        >>> spec = RobotSpec(joint_space=["finger_joint"])
         >>> controller = JointGripperController(
-        ...     robot_joint_space=["finger_joint"],
-        ...     joint_names=["finger_joint"],
-        ...     open_positions=[0.04],
-        ...     closed_positions=[0.0],
-        ...     command=GripperCommand.CLOSE,
+        ...     robot_spec=spec, joint_names=["finger_joint"], open_positions=[0.04],
+        ...     closed_positions=[0.0], command=GripperCommand.CLOSE,
         ... )
     """
 
     def __init__(
         self,
         *,
-        robot_joint_space: list[str],
+        robot_spec: mg.RobotSpec,
         joint_names: list[str] | tuple[str, ...],
         open_positions: list[float] | tuple[float, ...],
         closed_positions: list[float] | tuple[float, ...],
@@ -81,7 +80,10 @@ class JointGripperController(mg.BaseController):
         velocity_tolerance: float = 0.01,
         minimum_close_fraction: float = 0.1,
     ) -> None:
-        self._robot_joint_space = list(robot_joint_space)
+        self._robot_spec: mg.RobotSpec = robot_spec
+        if not isinstance(self._robot_spec, mg.RobotSpec):
+            raise ValueError("robot_spec must be a RobotSpec.")
+        self._robot_joint_space = robot_spec.joint_space
         self._joint_names = list(joint_names)
         if not self._joint_names or not set(self._joint_names).issubset(self._robot_joint_space):
             raise ValueError("Gripper joints must be a non-empty subset of robot_joint_space.")
@@ -99,15 +101,43 @@ class JointGripperController(mg.BaseController):
         self._velocity_tolerance = float(velocity_tolerance)
         self._minimum_close_fraction = float(minimum_close_fraction)
         self._start_positions: np.ndarray | None = None
-        self._output = mg.RobotState(
-            joints=mg.JointState.from_name(
-                robot_joint_space=self._robot_joint_space,
-                positions=(self._joint_names, wp.array(self._target, dtype=wp.float32, device="cpu")),
-            )
+        self._output = self.robot_spec.joint_state(
+            names=self._joint_names,
+            positions=wp.array(self._target, dtype=wp.float32, device="cpu"),
+            as_robot_state=True,
         )
 
+    @property
+    def robot_spec(self) -> mg.RobotSpec:
+        """Return the shared robot interface.
+
+        Returns:
+            The spec supplied when constructing this controller.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> from isaacsim.robot_motion.experimental.motion_generation import RobotSpec
+                >>> from isaacsim.robot_motion.examples.manipulation import GripperCommand, JointGripperController
+
+                >>> spec = RobotSpec(joint_space=["finger_joint"])
+                >>> controller = JointGripperController(
+                ...     robot_spec=spec, joint_names=["finger_joint"], open_positions=[0.04],
+                ...     closed_positions=[0.0], command=GripperCommand.CLOSE,
+                ... )
+                >>> controller.robot_spec is spec
+                True
+        """
+        return self._robot_spec
+
     def reset(
-        self, estimated_state: mg.RobotState, setpoint_state: mg.RobotState | None, t: float, **kwargs: object
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: object,
     ) -> bool:
         """Capture the initial gripper positions for completion tracking.
 
@@ -124,16 +154,23 @@ class JointGripperController(mg.BaseController):
 
         .. code-block:: python
 
-            >>> controller.reset(estimated_state, None, 0.0)  # doctest: +SKIP
+            >>> controller.reset(estimated_state=estimated_state, t=0.0)  # doctest: +SKIP
             True
         """
+        if not mg.check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return False
         positions, _ = self._read_state(estimated_state)
         self._start_positions = positions
         return positions is not None
 
     def forward(
-        self, estimated_state: mg.RobotState, setpoint_state: mg.RobotState | None, t: float, **kwargs: object
-    ) -> mg.RobotState:
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: object,
+    ) -> mg.RobotState | None:
         """Return the sparse joint-position command for the gripper.
 
         Args:
@@ -149,8 +186,10 @@ class JointGripperController(mg.BaseController):
 
         .. code-block:: python
 
-            >>> controller.forward(estimated_state, None, 0.0)  # doctest: +SKIP
+            >>> controller.forward(t=0.0)  # doctest: +SKIP
         """
+        if not mg.check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return None
         return self._output
 
     def is_complete(self, estimated_state: mg.RobotState) -> bool:
@@ -198,8 +237,8 @@ class JointGripperController(mg.BaseController):
 
         return bool(direction_valid and minimum_progress_reached)
 
-    def _read_state(self, state: mg.RobotState) -> tuple[np.ndarray | None, np.ndarray | None]:
-        joints = state.joints
+    def _read_state(self, state: mg.RobotState | None) -> tuple[np.ndarray | None, np.ndarray | None]:
+        joints = None if state is None else state.joints
         if joints is None or joints.positions is None:
             return None, None
         if not set(self._joint_names).issubset(joints.position_names):
@@ -232,34 +271,41 @@ class SurfaceGripperController(mg.BaseController):
     the gripper command directly and returns an empty ``RobotState``.
 
     Args:
+        robot_spec: Shared robot interface used by controller inputs and outputs.
         gripper_path: Absolute USD path to the surface gripper prim.
         command: Gripper command applied by the controller.
         interface: Surface-gripper interface override.
         status_type: Surface-gripper status enumeration override.
 
     Raises:
+        ValueError: If robot_spec is not a RobotSpec.
         ValueError: If ``gripper_path`` is not absolute.
 
     Example:
 
     .. code-block:: python
 
+        >>> from isaacsim.robot_motion.experimental.motion_generation import RobotSpec
         >>> from isaacsim.robot_motion.examples.manipulation import GripperCommand, SurfaceGripperController
 
+        >>> spec = RobotSpec()
         >>> controller = SurfaceGripperController(
-        ...     gripper_path="/World/Robot/SurfaceGripper",
-        ...     command=GripperCommand.CLOSE,
+        ...     robot_spec=spec, gripper_path="/World/Robot/SurfaceGripper", command=GripperCommand.CLOSE
         ... )
     """
 
     def __init__(
         self,
         *,
+        robot_spec: mg.RobotSpec,
         gripper_path: str,
         command: GripperCommand,
         interface: Any | None = None,
         status_type: Any | None = None,
     ) -> None:
+        self._robot_spec: mg.RobotSpec = robot_spec
+        if not isinstance(self._robot_spec, mg.RobotSpec):
+            raise ValueError("robot_spec must be a RobotSpec.")
         if not gripper_path.startswith("/"):
             raise ValueError("gripper_path must be an absolute USD prim path.")
         if interface is None:
@@ -275,8 +321,36 @@ class SurfaceGripperController(mg.BaseController):
         self._gripper_path = gripper_path
         self._command = command
 
+    @property
+    def robot_spec(self) -> mg.RobotSpec:
+        """Return the shared robot interface.
+
+        Returns:
+            The spec supplied when constructing this controller.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> from isaacsim.robot_motion.experimental.motion_generation import RobotSpec
+                >>> from isaacsim.robot_motion.examples.manipulation import GripperCommand, SurfaceGripperController
+
+                >>> spec = RobotSpec()
+                >>> controller = SurfaceGripperController(
+                ...     robot_spec=spec, gripper_path="/World/Robot/SurfaceGripper", command=GripperCommand.CLOSE
+                ... )
+                >>> controller.robot_spec is spec
+                True
+        """
+        return self._robot_spec
+
     def reset(
-        self, estimated_state: mg.RobotState, setpoint_state: mg.RobotState | None, t: float, **kwargs: object
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: object,
     ) -> bool:
         """Reset the stateless surface-gripper command.
 
@@ -293,14 +367,21 @@ class SurfaceGripperController(mg.BaseController):
 
         .. code-block:: python
 
-            >>> controller.reset(estimated_state, None, 0.0)  # doctest: +SKIP
+            >>> controller.reset(t=0.0)  # doctest: +SKIP
             True
         """
+        if not mg.check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return False
         return True
 
     def forward(
-        self, estimated_state: mg.RobotState, setpoint_state: mg.RobotState | None, t: float, **kwargs: object
-    ) -> mg.RobotState:
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: object,
+    ) -> mg.RobotState | None:
         """Apply the surface-gripper command when its status differs.
 
         Args:
@@ -316,15 +397,17 @@ class SurfaceGripperController(mg.BaseController):
 
         .. code-block:: python
 
-            >>> controller.forward(estimated_state, None, 0.0)  # doctest: +SKIP
+            >>> controller.forward(t=0.0)  # doctest: +SKIP
         """
+        if not mg.check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return None
         status = self._interface.get_gripper_status(self._gripper_path)
         if self._command is GripperCommand.OPEN:
             if status != self._status_type.Open:
                 self._interface.open_gripper(self._gripper_path)
         elif status not in {self._status_type.Closed, self._status_type.Closing}:
             self._interface.close_gripper(self._gripper_path)
-        return mg.RobotState()
+        return self.robot_spec.state()
 
     def is_complete(self, estimated_state: mg.RobotState) -> bool:
         """Check whether the surface gripper reached the commanded status.

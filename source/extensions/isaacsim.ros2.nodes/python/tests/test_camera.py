@@ -15,7 +15,7 @@
 
 """Verify ROS 2 camera publishing.
 
-Covers RGB, compressed H.264/HEVC, moving-camera sequences, transform frames,
+Covers RGB, NV12, NV21, NV24, compressed H.264/HEVC, moving-camera sequences, transform frames,
 semantic labels, enable gating, tick-rate throttling, and depth point clouds.
 """
 
@@ -23,13 +23,17 @@ import asyncio
 import math
 import os
 import shutil
+import subprocess
 import time
+from pathlib import Path
 from typing import Any
 
 # NOTE:
 #   omni.kit.test - std python's unittest module with additional wrapping to add support for async/await tests
 #   For most things refer to unittest docs: https://docs.python.org/3/library/unittest.html
 import carb
+import carb.tokens
+import omni.ext
 import omni.graph.core as og
 
 # Import extension python module we are testing with absolute import path, as if we are external user (other extension)
@@ -48,19 +52,26 @@ from isaacsim.core.experimental.utils import transform as transform_utils
 from isaacsim.core.simulation_manager import SimulationManager
 from isaacsim.ros2.core.impl.ros2_image_test_utils import ros2_image_to_buffer
 from isaacsim.ros2.core.impl.ros2_test_case import ROS2TestCase
+from isaacsim.ros2.nodes import Ros2CameraGraphConfig, create_ros2_camera_graph
 from isaacsim.storage.native import get_assets_root_path
 from isaacsim.test.utils.image_comparison import compare_arrays_within_tolerances
 from isaacsim.test.utils.image_io import read_image_as_array, save_rgb_image
 from pxr import PhysxSchema, Sdf
 from sensor_msgs.msg import Image
 
-from .common import add_carter_ros, add_cube, get_qos_profile
+from .common import add_carter_ros, add_cube, assert_writers_detached_on_graph_removal, get_qos_profile
 
-_NOVA_CARTER_ROS_ROOT = "/World/Nova_Carter_ROS"
-_FRONT_HAWK_LEFT_PATH = f"{_NOVA_CARTER_ROS_ROOT}/chassis_link/sensors/front_hawk/left"
-_FRONT_HAWK_LEFT_RGB_PUBLISHER_PATH = f"{_FRONT_HAWK_LEFT_PATH}/ROS_Camera_Left/left_camera_publish_image"
-_FRONT_STEREO_LEFT_IMAGE_TOPIC = "/front_stereo_camera/left/image_raw"
-_FRONT_STEREO_LEFT_COMPRESSED_IMAGE_TOPIC = f"{_FRONT_STEREO_LEFT_IMAGE_TOPIC}/compressed"
+_DD100_ROOT = "/World/dd100"
+_ZED_X_GRAPH_PATH = (
+    f"{_DD100_ROOT}/Geometry/base_link/chassis_link/front_0_mount/post_0_link/post_0_mount"
+    "/camera_0_camera_link/ROS_Camera"
+)
+_ZED_X_LEFT_RGB_PUBLISHER_PATH = f"{_ZED_X_GRAPH_PATH}/PublishLeft"
+_ZED_X_LEFT_IMAGE_TOPIC = "/sensors/camera_0/left/image_rect_color"
+_ZED_X_LEFT_COMPRESSED_IMAGE_TOPIC = f"{_ZED_X_LEFT_IMAGE_TOPIC}/compressed"
+_DD100_GOLDEN_IMAGE = os.path.join(
+    os.path.dirname(os.path.realpath(__file__)), "data", "golden", "dd100_warehouse_zed_x_left_rgb.png"
+)
 
 
 def _camera_orientation_at_angle_deg(angle_deg: float) -> Any:
@@ -104,7 +115,7 @@ def _create_rgb_camera_graph(
     queue_size: int = 100,
     image_type: str = "rgb",
 ) -> None:
-    """Create an OmniGraph that publishes RGB images from a camera via ROS2.
+    """Create an OmniGraph that publishes camera color images over ROS 2.
 
     Args:
         graph_path: OmniGraph path to create.
@@ -223,6 +234,85 @@ class TestRos2Camera(ROS2TestCase):
         # Set viewport resolution, changes will occur on next frame
         viewport_api.set_texture_resolution((1280, 720))
         await omni.kit.app.get_app().next_update_async()
+
+    async def _receive_cpu_and_cuda_messages(self, message_type: type, topic_name: str) -> tuple[Any, Any]:
+        """Receive matching CPU and CUDA messages from one topic.
+
+        Args:
+            message_type: ROS 2 message type to subscribe to.
+            topic_name: ROS 2 topic carrying the messages.
+
+        Returns:
+            Matching CPU-backed and CUDA-backed messages.
+        """
+        from rclpy.qos import QoSDurabilityPolicy, QoSHistoryPolicy, QoSProfile, QoSReliabilityPolicy
+        from rosidl_buffer import Buffer
+
+        qos = QoSProfile(
+            history=QoSHistoryPolicy.KEEP_LAST,
+            depth=1,
+            reliability=QoSReliabilityPolicy.BEST_EFFORT,
+            durability=QoSDurabilityPolicy.VOLATILE,
+        )
+        cpu_messages = {}
+        cuda_messages = {}
+
+        def message_key(message: Any) -> tuple[int, int, str]:
+            return (message.header.stamp.sec, message.header.stamp.nanosec, message.header.frame_id)
+
+        def store_message(messages: dict, message: Any) -> None:
+            messages[message_key(message)] = message
+            if len(messages) > 8:
+                messages.pop(next(iter(messages)))
+
+        def cpu_callback(message: Any) -> None:
+            store_message(cpu_messages, message)
+
+        def cuda_callback(message: Any) -> None:
+            if isinstance(message.data, Buffer) and message.data.backend_type == "cuda":
+                store_message(cuda_messages, message)
+
+        def matching_messages() -> tuple[Any, Any] | None:
+            for key, cuda_message in cuda_messages.items():
+                cpu_message = cpu_messages.get(key)
+                if cpu_message is not None and len(cpu_message.data) > 0 and len(cuda_message.data) > 0:
+                    return cpu_message, cuda_message
+            return None
+
+        node_name = topic_name.strip("/").replace("/", "_") + "_buffer_tester"
+        node = self.create_node(node_name)
+        self.create_subscription(
+            node,
+            message_type,
+            topic_name,
+            cpu_callback,
+            qos,
+            acceptable_buffer_backends="cpu",
+        )
+        self.create_subscription(
+            node,
+            message_type,
+            topic_name,
+            cuda_callback,
+            qos,
+            acceptable_buffer_backends="cuda",
+        )
+
+        def spin() -> None:
+            rclpy.spin_once(node, timeout_sec=0.01)
+            rclpy.spin_once(node, timeout_sec=0.01)
+
+        self._timeline.play()
+        await self.simulate_until_condition(
+            lambda: matching_messages() is not None,
+            max_frames=300,
+            per_frame_callback=spin,
+            failure_message=f"Did not receive matching nonempty CPU and CUDA messages on {topic_name}",
+        )
+        messages = matching_messages()
+        if messages is None:
+            raise RuntimeError(f"Matching messages on {topic_name} disappeared")
+        return messages
 
     async def test_camera(self) -> None:
         """Test camera."""
@@ -368,6 +458,287 @@ class TestRos2Camera(ROS2TestCase):
         self.assertGreaterEqual(self._instance_segmentation.header.stamp.sec, system_time)
         self.assertGreaterEqual(self._semantic_segmentation.header.stamp.sec, system_time)
 
+    async def _check_semi_planar_camera(self, encoding: str, width: int, height: int) -> None:
+        """Check both clock modes, the plane sizes, and the chroma order on a rendered red cube.
+
+        Args:
+            encoding: Semi-planar YUV encoding to publish.
+            width: Render product width in pixels.
+            height: Render product height in pixels.
+        """
+        from pxr import UsdLux
+
+        camera_path = "/World/Camera"
+        stage_utils.define_prim(camera_path, type_name="Camera")
+        Cube("/World/RedCube", sizes=1.0, positions=[0, 0, -2], colors=[1, 0, 0])
+        light = UsdLux.DomeLight.Define(stage_utils.get_current_stage(), "/World/Light")
+        light.CreateIntensityAttr(1000)
+
+        node = self.create_node(f"camera_{encoding}_tester")
+        received = {"simulation": [], "system": []}
+        for clock, images in received.items():
+            topic = f"camera_{encoding}_{clock}"
+            graph = f"/{encoding.upper()}Graph_{clock}"
+            _create_rgb_camera_graph(graph, camera_path, topic, width, height, queue_size=1, image_type=encoding)
+            og.Controller.attribute(f"{graph}/RGBPublish.inputs:useSystemTime").set(clock == "system")
+            self.create_subscription(node, Image, topic, images.append, get_qos_profile())
+
+        start_time = int(time.time())
+        self._timeline.play()
+        try:
+            await self.simulate_until_condition(
+                lambda: all(received.values()),
+                per_frame_callback=lambda: rclpy.spin_once(node, timeout_sec=0.01),
+                failure_message=f"Expected {encoding} camera images with both simulation and system timestamps",
+            )
+        finally:
+            self._timeline.stop()
+
+        self.assertLess(received["simulation"][-1].header.stamp.sec, start_time)
+        self.assertGreaterEqual(received["system"][-1].header.stamp.sec, start_time)
+        for clock, images in received.items():
+            with self.subTest(clock=clock):
+                image = images[-1]
+                self.assertEqual(image.encoding, encoding)
+                self.assertEqual((image.width, image.height, image.step), (width, height, width))
+                pixel_count = width * height
+                self.assertEqual(len(image.data), pixel_count * 3 if encoding == "nv24" else pixel_count * 3 // 2)
+                self.assertEqual(image.header.frame_id, "sim_camera")
+
+                # The red cube at the center has positive luma, U below neutral, and V above neutral.
+                x, y = width // 2, height // 2
+                self.assertGreater(image.data[y * width + x], 16)
+                if encoding == "nv24":
+                    uv = pixel_count + 2 * (y * width + x)
+                else:
+                    uv = pixel_count + (y // 2) * width + 2 * (x // 2)
+                u, v = image.data[uv : uv + 2]
+                if encoding == "nv21":
+                    u, v = v, u
+                self.assertLess(u, 128)
+                self.assertGreater(v, 128)
+
+    async def test_camera_nv12(self) -> None:
+        """Publish subsampled UV chroma from a render product."""
+        await self._check_semi_planar_camera("nv12", 130, 96)
+
+    async def test_camera_nv21(self) -> None:
+        """Publish subsampled VU chroma from a render product."""
+        await self._check_semi_planar_camera("nv21", 130, 96)
+
+    async def test_camera_nv24(self) -> None:
+        """Publish full-resolution UV chroma from an odd-sized render product."""
+        await self._check_semi_planar_camera("nv24", 131, 95)
+
+    async def test_srtx_color_frame_callback(self) -> None:
+        """Exercise the SRTX callback ABI and check the ROS image payload without a remote renderer."""
+        import ctypes
+
+        from isaacsim.ros2.nodes.bindings._ros2_nodes import create_image_publisher_capsule
+        from isaacsim.ros2.nodes.nodes.OgnROS2CameraHelper import SENSOR_CONFIGS
+
+        frame_callback = ctypes.CFUNCTYPE(
+            None,
+            ctypes.c_void_p,
+            ctypes.c_char_p,
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.c_size_t,
+            ctypes.c_char_p,
+            ctypes.c_char_p,
+            ctypes.c_double,
+        )
+
+        class Descriptor(ctypes.Structure):
+            _fields_ = [
+                ("publish", frame_callback),
+                ("user_data", ctypes.c_void_p),
+                ("destroy", ctypes.CFUNCTYPE(None, ctypes.c_void_p)),
+            ]
+
+        get_descriptor = ctypes.pythonapi["PyCapsule_GetPointer"]
+        get_descriptor.argtypes = [ctypes.py_object, ctypes.c_char_p]
+        get_descriptor.restype = ctypes.POINTER(Descriptor)
+        shape = (ctypes.c_uint32 * 3)(2, 2, 4)
+        rgba = bytes([255, 0, 0, 7]) * 4
+        bgra = bytes([0, 0, 255, 7]) * 4
+        rgb = bytes([255, 0, 0]) * 4
+        node = self.create_node("srtx_color_tester")
+        for index, (helper_type, source_format, source, encoding, expected, step) in enumerate(
+            (
+                (None, b"RGBA8_UNORM", rgba, "rgba8", rgba, 8),
+                (None, b"R32_SFLOAT", bytes(16), "32FC1", bytes(16), 8),
+                ("rgb", b"RGBA8_UNORM", rgba, "rgb8", rgb, 6),
+                ("rgb", b"BGRA8_UNORM", bgra, "rgb8", rgb, 6),
+                ("nv12", b"RGBA8_UNORM", rgba, "nv12", bytes([82, 82, 82, 82, 90, 240]), 2),
+                ("nv21", b"BGRA8_UNORM", bgra, "nv21", bytes([82, 82, 82, 82, 240, 90]), 2),
+                ("nv24", b"RGBA8_UNORM", rgba, "nv24", bytes([82] * 4 + [90, 240] * 4), 2),
+            )
+        ):
+            with self.subTest(helper_type=helper_type, source_format=source_format):
+                topic = f"/srtx_color_{index}"
+                messages = []
+                self.create_subscription(node, Image, topic, messages.append, get_qos_profile())
+                options = {"output_encoding": SENSOR_CONFIGS[helper_type]["output_encoding"]} if helper_type else {}
+                capsule = create_image_publisher_capsule(topic, "camera", "", 1, "", **options)
+                descriptor = get_descriptor(capsule, b"SrtxFrameCallbackDescriptor").contents
+                try:
+
+                    def publish() -> None:
+                        descriptor.publish(
+                            descriptor.user_data, source, len(source), shape, 3, source_format, b"", 12.25
+                        )
+                        rclpy.spin_once(node, timeout_sec=0.01)
+
+                    await self.simulate_until_condition(
+                        lambda: bool(messages), per_frame_callback=publish, failure_message=f"Expected image on {topic}"
+                    )
+                    image = messages[-1]
+                    self.assertEqual((image.encoding, image.step, image.width, image.height), (encoding, step, 2, 2))
+                    self.assertEqual(bytes(image.data), expected)
+                    self.assertEqual((image.header.stamp.sec, image.header.stamp.nanosec), (12, 250_000_000))
+                finally:
+                    # The receiver of the capsule owns the callback's user data.
+                    descriptor.destroy(descriptor.user_data)
+
+    async def test_camera_viewport_writers_pause_and_resume(self) -> None:
+        """Keep the NV12 and depth writers idle while the paused viewport continues rendering."""
+        viewport = omni.kit.viewport.utility.get_active_viewport()
+        viewport.set_texture_resolution((128, 96))
+        await omni.kit.app.get_app().next_update_async()
+        config = Ros2CameraGraphConfig(
+            camera_prim=str(viewport.camera_path),
+            render_product_prim=str(viewport.render_product_path),
+            rgb_type="nv12",
+            rgb_topic="/paused_nv12",
+            depth_topic="/paused_depth",
+        )
+        graph = create_ros2_camera_graph(config)
+        og.Controller.attribute(f"{graph}/DepthPublish.inputs:useSystemTime").set(True)
+        node = self.create_node("viewport_pause")
+        color, depth = [], []
+        for topic, messages in ((config.rgb_topic, color), (config.depth_topic, depth)):
+            self.create_subscription(node, Image, topic, messages.append, get_qos_profile())
+
+        def spin() -> None:
+            for _ in range(2):
+                rclpy.spin_once(node, timeout_sec=0.001)
+
+        async def update_frames(count: int) -> None:
+            for _ in range(count):
+                await omni.kit.app.get_app().next_update_async()
+                spin()
+
+        cycles = []
+
+        def capture_log(source: str, level: int, filename: str, line_number: int, message: str) -> None:
+            if "Illegal cycle connection" in message and "WriterSyncGate" in message:
+                cycles.append(message)
+
+        logging = carb.logging.acquire_logging()
+        handle = logging.add_logger(capture_log)
+        start_time = int(time.time())
+        try:
+            for _ in range(3):
+                color.clear()
+                depth.clear()
+                self._timeline.play()
+                await self.simulate_until_condition(
+                    lambda: len(color) >= 2 and len(depth) >= 2,
+                    per_frame_callback=spin,
+                    failure_message="Expected both NV12 and depth frames while playing",
+                )
+                for messages in (color, depth):
+                    first, last = messages[0].header.stamp, messages[-1].header.stamp
+                    self.assertGreater((last.sec, last.nanosec), (first.sec, first.nanosec))
+                self.assertLess(color[-1].header.stamp.sec, start_time)
+                self.assertGreaterEqual(depth[-1].header.stamp.sec, start_time)
+                self._timeline.pause()
+                await update_frames(8)  # Drain frames already in flight when the pause took effect.
+                counts = (len(color), len(depth))
+                await update_frames(16)
+                self.assertEqual((len(color), len(depth)), counts)
+        finally:
+            logging.remove_logger(handle)
+            self._timeline.stop()
+        self.assertFalse(cycles, cycles[:1])
+
+    async def test_camera_native_buffer_cross_process(self) -> None:
+        """Require CUDA-backed RGB frames from the camera helper in a separate subscriber process."""
+        if os.name == "nt" or os.environ.get("ROS_DISTRO") != "lyrical":
+            self.skipTest("CUDA-native ROSIDL buffers require ROS 2 Lyrical on Linux")
+
+        topic = "/native_image_ipc"
+        _create_rgb_camera_graph("/NativeImageGraph", "/OmniverseKit_Persp", topic, 1920, 1080, queue_size=1)
+        self._timeline.play()
+        try:
+            # Use the same Python and ROS packages as Kit, with a separate process and CUDA context.
+            python = Path(carb.tokens.get_tokens_interface().resolve("${kit}")) / "python/bin/python3"
+            subscriber = Path(__file__).with_name("native_image_subscriber.py")
+            with subprocess.Popen(
+                [python, subscriber, topic],
+                env={**os.environ, "PYTHONPATH": os.pathsep.join(omni.ext.get_all_sys_paths())},
+            ) as process:
+                try:
+                    deadline = time.monotonic() + 60
+                    while process.poll() is None and time.monotonic() < deadline:
+                        await omni.kit.app.get_app().next_update_async()
+                    self.assertEqual(process.poll(), 0, "External CUDA subscriber failed or timed out")
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+        finally:
+            self._timeline.stop()
+
+    async def test_camera_native_buffer_matches_cpu(self) -> None:
+        """Verify CUDA-backed Image data matches CPU fallback data."""
+        if os.name == "nt" or os.environ.get("ROS_DISTRO") != "lyrical":
+            self.skipTest("CUDA-native ROSIDL buffers require ROS 2 Lyrical on Linux")
+
+        from rosidl_buffer import Buffer
+
+        scene_path = "/Isaac/Environments/Grid/default_environment.usd"
+        await stage_utils.open_stage_async(self._assets_root_path + scene_path)
+        Cube("/native_image_cube", sizes=1.0, positions=[0, 0, 0], scales=[1.5, 1, 1])
+
+        topic_name = "native_image"
+        _create_rgb_camera_graph(
+            "/NativeImageGraph",
+            "/OmniverseKit_Persp",
+            topic_name,
+            width=128,
+            height=96,
+            queue_size=1,
+        )
+        await omni.kit.app.get_app().next_update_async()
+
+        try:
+            cpu_message, cuda_message = await self._receive_cpu_and_cuda_messages(Image, topic_name)
+        finally:
+            self._timeline.stop()
+
+        self.assertNotIsInstance(cpu_message.data, Buffer)
+        self.assertIsInstance(cuda_message.data, Buffer)
+        self.assertEqual(cuda_message.data.backend_type, "cuda")
+        self.assertEqual(cpu_message.header, cuda_message.header)
+        self.assertEqual(cpu_message.height, 96)
+        self.assertEqual(cpu_message.width, 128)
+        self.assertEqual(cpu_message.height, cuda_message.height)
+        self.assertEqual(cpu_message.width, cuda_message.width)
+        self.assertTrue(cpu_message.encoding)
+        self.assertEqual(cpu_message.encoding, cuda_message.encoding)
+        self.assertEqual(cpu_message.is_bigendian, cuda_message.is_bigendian)
+        self.assertGreater(cpu_message.step, 0)
+        self.assertEqual(cpu_message.step, cuda_message.step)
+
+        cpu_data = bytes(cpu_message.data)
+        cuda_data = cuda_message.data.to_bytes()
+        self.assertGreater(len(cpu_data), 0)
+        self.assertGreater(len(cuda_data), 0)
+        self.assertEqual(len(cpu_data), cpu_message.step * cpu_message.height)
+        self.assertEqual(len(cuda_data), len(cpu_data))
+        self.assertEqual(cuda_data, cpu_data)
+
     async def test_camera_queue_publisher_shutdown(self) -> None:
         """Verify queued image publishers release their ROS nodes safely when playback stops."""
         settings = carb.settings.get_settings()
@@ -416,23 +787,24 @@ class TestRos2Camera(ROS2TestCase):
             for path, value in previous_settings.items():
                 settings.set(path, value)
 
-    async def test_rgb_golden_image_comparison(self) -> None:
-        """Subscribe to an RGB image topic and compare received buffer against a golden image."""
-        # Retrieve golden image from data/tests/golden_img folder
-        golden_dir = os.path.join(os.path.dirname(os.path.realpath(__file__)), "data", "golden")
-        golden_img_path = os.path.join(golden_dir, "nova_carter_warehouse_front_stereo_left_rgb.png")
-
-        # Open the nova carter warehouse scene (following simulation_control pattern)
+    async def _open_dd100_golden_scene(self) -> None:
+        """Use the real ZED X at its DD100 mounting height, with a native 1920×1200 render product."""
         self._timeline.stop()
         await omni.kit.app.get_app().next_update_async()
-
-        assets_root_path = get_assets_root_path()
-        warehouse_scene = assets_root_path + "/Isaac/Samples/ROS2/Scenario/carter_warehouse_navigation.usd"
-        success, error = await stage_utils.open_stage_async(warehouse_scene)
+        scene = get_assets_root_path() + "/Isaac/Samples/ROS2/Scenario/dd100_warehouse_navigation.usda"
+        success, error = await stage_utils.open_stage_async(scene)
         self.assertTrue(success, f"Failed to open stage: {error}")
+        await omni.kit.app.get_app().next_update_async()
+        for render_product in ("LeftRP", "RightRP"):
+            og.Controller.attribute(f"{_ZED_X_GRAPH_PATH}/{render_product}.inputs:width").set(1920)
+            og.Controller.attribute(f"{_ZED_X_GRAPH_PATH}/{render_product}.inputs:height").set(1200)
+        dd100 = XformPrim(_DD100_ROOT, reset_xform_op_properties=True)
+        dd100.set_world_poses(positions=[-6, -1, 0], orientations=[0, 0, 0, 1])
+        await omni.kit.app.get_app().next_update_async()
 
-        await omni.kit.app.get_app().next_update_async()
-        await omni.kit.app.get_app().next_update_async()
+    async def test_rgb_golden_image_comparison(self) -> None:
+        """Subscribe to an RGB image topic and compare received buffer against a golden image."""
+        await self._open_dd100_golden_scene()
 
         # Setup ROS2 subscriber for the RGB image topic
         self._received_rgb_image = None
@@ -441,22 +813,19 @@ class TestRos2Camera(ROS2TestCase):
             self._received_rgb_image = data
 
         node = self.create_node("rgb_image_test_node")
-        rgb_sub = self.create_subscription(node, Image, _FRONT_STEREO_LEFT_IMAGE_TOPIC, rgb_callback, get_qos_profile())
+        rgb_sub = self.create_subscription(node, Image, _ZED_X_LEFT_IMAGE_TOPIC, rgb_callback, get_qos_profile())
 
         def spin() -> None:
             rclpy.spin_once(node, timeout_sec=0.1)
 
         await omni.kit.app.get_app().next_update_async()
 
-        # Move the Nova Carter root to -6, -1, 0 and 180 degree rotation around z axis.
-        # Quaternion for 180 deg rotation around z: (w=0, x=0, y=0, z=1)
-        nova_carter = XformPrim(_NOVA_CARTER_ROS_ROOT, reset_xform_op_properties=True)
-        nova_carter.set_world_poses(positions=[-6, -1, 0], orientations=[0, 0, 0, 1])
-
-        await omni.kit.app.get_app().next_update_async()
-
         # Hit Play on scene and wait for image
         self._timeline.play()
+        for _ in range(120):
+            await omni.kit.app.get_app().next_update_async()
+            spin()
+        self._received_rgb_image = None
         await self.simulate_until_condition(
             lambda: self._received_rgb_image is not None,
             max_frames=300,
@@ -474,12 +843,14 @@ class TestRos2Camera(ROS2TestCase):
             copy=True,
         )
 
+        self.assertEqual(received_array.shape, (1200, 1920, 3))
+
         # Hit Stop on scene
         self._timeline.stop()
         await omni.kit.app.get_app().next_update_async()
 
         # Compare image with golden image
-        golden_img_data = read_image_as_array(str(golden_img_path))
+        golden_img_data = read_image_as_array(_DD100_GOLDEN_IMAGE)
 
         # Handle channel mismatch between RGBA golden and RGB received
         if golden_img_data.ndim == 3 and golden_img_data.shape[2] == 4:
@@ -516,28 +887,14 @@ class TestRos2Camera(ROS2TestCase):
         ext_manager.set_extension_enabled_immediate("omni.replicator.nv", True)
         await omni.kit.app.get_app().next_update_async()
 
-        # Retrieve golden image from data/tests/golden_img folder
-        golden_dir = os.path.join(os.path.dirname(os.path.realpath(__file__)), "data", "golden")
-        golden_img_path = os.path.join(golden_dir, "nova_carter_warehouse_front_stereo_left_rgb.png")
+        await self._open_dd100_golden_scene()
 
-        # Open the nova carter warehouse scene
-        self._timeline.stop()
-        await omni.kit.app.get_app().next_update_async()
-
-        assets_root_path = get_assets_root_path()
-        warehouse_scene = assets_root_path + "/Isaac/Samples/ROS2/Scenario/carter_warehouse_navigation.usd"
-        success, error = await stage_utils.open_stage_async(warehouse_scene)
-        self.assertTrue(success, f"Failed to open stage: {error}")
-
-        await omni.kit.app.get_app().next_update_async()
-        await omni.kit.app.get_app().next_update_async()
-
-        og.Controller.attribute(f"{_FRONT_HAWK_LEFT_RGB_PUBLISHER_PATH}.inputs:type").set(camera_helper_type)
-        og.Controller.attribute(f"{_FRONT_HAWK_LEFT_RGB_PUBLISHER_PATH}.inputs:nodeNamespace").set("/")
-        og.Controller.attribute(f"{_FRONT_HAWK_LEFT_RGB_PUBLISHER_PATH}.inputs:topicName").set(
-            _FRONT_STEREO_LEFT_COMPRESSED_IMAGE_TOPIC
+        og.Controller.attribute(f"{_ZED_X_LEFT_RGB_PUBLISHER_PATH}.inputs:type").set(camera_helper_type)
+        og.Controller.attribute(f"{_ZED_X_LEFT_RGB_PUBLISHER_PATH}.inputs:nodeNamespace").set("/")
+        og.Controller.attribute(f"{_ZED_X_LEFT_RGB_PUBLISHER_PATH}.inputs:topicName").set(
+            _ZED_X_LEFT_COMPRESSED_IMAGE_TOPIC
         )
-        og.Controller.attribute(f"{_FRONT_HAWK_LEFT_RGB_PUBLISHER_PATH}.inputs:enabled").set(True)
+        og.Controller.attribute(f"{_ZED_X_LEFT_RGB_PUBLISHER_PATH}.inputs:enabled").set(True)
 
         await omni.kit.app.get_app().next_update_async()
 
@@ -551,7 +908,7 @@ class TestRos2Camera(ROS2TestCase):
         compressed_sub = self.create_subscription(
             node,
             CompressedImage,
-            _FRONT_STEREO_LEFT_COMPRESSED_IMAGE_TOPIC,
+            _ZED_X_LEFT_COMPRESSED_IMAGE_TOPIC,
             compressed_callback,
             get_qos_profile(),
         )
@@ -561,14 +918,12 @@ class TestRos2Camera(ROS2TestCase):
 
         await omni.kit.app.get_app().next_update_async()
 
-        # Move the Nova Carter root to -6, -1, 0.
-        nova_carter = XformPrim(_NOVA_CARTER_ROS_ROOT, reset_xform_op_properties=True)
-        nova_carter.set_world_poses(positions=[-6, -1, 0], orientations=[0, 0, 0, 1])
-
-        await omni.kit.app.get_app().next_update_async()
-
         # Play scene and wait for compressed image
         self._timeline.play()
+        for _ in range(120):
+            await omni.kit.app.get_app().next_update_async()
+            spin()
+        self._received_compressed_image = None
         await self.simulate_until_condition(
             lambda: self._received_compressed_image is not None,
             max_frames=300,
@@ -627,9 +982,10 @@ class TestRos2Camera(ROS2TestCase):
         import cv2
 
         received_array = cv2.cvtColor(decoded_np, cv2.COLOR_YUV2RGB_NV12)
+        self.assertEqual(received_array.shape, (1200, 1920, 3))
 
         # Compare image with golden image
-        golden_img_data = read_image_as_array(str(golden_img_path))
+        golden_img_data = read_image_as_array(_DD100_GOLDEN_IMAGE)
 
         # Handle channel mismatch between RGBA golden and RGB received
         if golden_img_data.ndim == 3 and golden_img_data.shape[2] == 4:
@@ -645,6 +1001,55 @@ class TestRos2Camera(ROS2TestCase):
             print_all_stats=True,
         )
         self.assertTrue(results["passed"], f"{codec_label} compressed image comparison failed: {results}")
+
+    async def test_h264_annotator_cache_is_scoped_to_stage(self) -> None:
+        """Verify H.264 annotators survive reattachment but not stage replacement."""
+        from unittest.mock import patch
+
+        import omni.replicator.core as rep
+        from isaacsim.ros2.nodes.impl.ros2_common import CompressedImageManager
+        from pxr import UsdGeom
+
+        app = omni.kit.app.get_app()
+        self.assertTrue(app.get_extension_manager().set_extension_enabled_immediate("omni.replicator.nv", True))
+        context = omni.usd.get_context()
+        previous_paths = set()
+        baseline_writers = None
+        for stage_index in range(3):
+            await context.new_stage_async()
+            await app.next_update_async()
+            self.assertFalse(CompressedImageManager._annotators)
+            if baseline_writers is None:
+                baseline_writers = set(rep.WriterRegistry.get_writers())
+            else:
+                self.assertEqual(set(rep.WriterRegistry.get_writers()), baseline_writers)
+
+            products = []
+            for name in ("Left", "Right"):
+                camera_path = f"/World/{name}"
+                UsdGeom.Camera.Define(context.get_stage(), camera_path)
+                products.append(
+                    rep.create.render_product(camera_path, resolution=(256, 256), name=f"{name}{stage_index}")
+                )
+            await app.next_update_async()
+
+            paths = tuple(product.path for product in products)
+            self.assertTrue(previous_paths.isdisjoint(paths))
+            previous_paths.update(paths)
+            for path in paths:
+                CompressedImageManager.attach(path)
+                CompressedImageManager.get_writer(path)
+            self.assertEqual(len(set(rep.WriterRegistry.get_writers()) - baseline_writers), 2)
+            annotators = tuple(CompressedImageManager._annotators[path, "h264"] for path in paths)
+            self.assertIsNot(annotators[0], annotators[1])
+            with patch.object(omni.usd, "get_context") as get_context:
+                get_context.return_value.get_stage.return_value = None
+                CompressedImageManager.detach(paths[0])
+            CompressedImageManager.detach(paths[0])
+            CompressedImageManager.attach(paths[0])
+            for path, annotator in zip(paths, annotators):
+                self.assertIs(CompressedImageManager._annotators[path, "h264"], annotator)
+                CompressedImageManager.detach(path)
 
     async def test_rgb_h264_compressed_golden_image_comparison(self) -> Any:
         """Subscribe to compressed RGB H.264, decode it, and compare against the golden image.
@@ -1491,23 +1896,59 @@ class TestRos2Camera(ROS2TestCase):
 
         label_data = None
         node = self.create_node("test_semantic_labels")
-        self.start_async_spinning(node)
 
         def on_label(msg: Any) -> None:
             nonlocal label_data
             label_data = msg.data
 
-        self.create_subscription(node, String, "semantic_labels", on_label, get_qos_profile(depth=10))
+        subscription = self.create_subscription(node, String, "semantic_labels", on_label, get_qos_profile(depth=10))
 
         self._timeline.play()
-        # Wait for a label message that contains our TestCube label
-        # Note: the pipeline lowercases semantic labels
-        condition_met = await self.simulate_until_condition(
-            lambda: label_data is not None and "testcube" in label_data.lower(), max_frames=180
-        )
-        self._timeline.stop()
+        try:
+            # DDS discovery and callback delivery need wall-clock time, regardless of the unthrottled frame rate.
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                await omni.kit.app.get_app().next_update_async()
+                rclpy.spin_once(node, timeout_sec=0.01)
+                # The pipeline lowercases semantic labels.
+                if label_data is not None and "testcube" in label_data.lower():
+                    break
+            else:
+                self.fail(
+                    f"testcube not found in semantic labels. Last received: {label_data}. "
+                    f"Discovered publishers: {node.count_publishers('/semantic_labels')}; "
+                    f"matched publishers: {subscription.get_publisher_count()}"
+                )
+        finally:
+            self._timeline.stop()
 
-        self.assertTrue(condition_met, f"testcube not found in semantic labels. Last received: {label_data}")
+    async def test_release_instance_detaches_writers(self) -> None:
+        """Verify removing the camera helper graph while playing detaches its Replicator writers."""
+        import omni.replicator.core as rep
+        from pxr import UsdGeom
+
+        UsdGeom.Camera.Define(omni.usd.get_context().get_stage(), "/World/camera")
+        render_product = rep.create.render_product("/World/camera", resolution=(64, 64))
+
+        og.Controller.edit(
+            {"graph_path": "/ActionGraph", "evaluator_name": "execution"},
+            {
+                og.Controller.Keys.CREATE_NODES: [
+                    ("OnPlaybackTick", "omni.graph.action.OnPlaybackTick"),
+                    ("RGBPublish", "isaacsim.ros2.bridge.ROS2CameraHelper"),
+                ],
+                og.Controller.Keys.SET_VALUES: [
+                    ("RGBPublish.inputs:renderProductPath", render_product.path),
+                    ("RGBPublish.inputs:topicName", "rgb_release_test"),
+                    ("RGBPublish.inputs:type", "rgb"),
+                ],
+                og.Controller.Keys.CONNECT: [
+                    ("OnPlaybackTick.outputs:tick", "RGBPublish.inputs:execIn"),
+                ],
+            },
+        )
+
+        await assert_writers_detached_on_graph_removal(self, "/ActionGraph")
 
     async def test_enabled_input_disables_publishing(self) -> None:
         """Verify setting enabled=False stops message publishing."""
@@ -1773,3 +2214,68 @@ class TestRos2Camera(ROS2TestCase):
 
         self._timeline.stop()
         spin()
+
+    async def test_camera_depth_to_pcl_native_buffer_matches_cpu(self) -> None:
+        """Verify CUDA-backed PointCloud2 data matches CPU fallback data."""
+        if os.name == "nt" or os.environ.get("ROS_DISTRO") != "lyrical":
+            self.skipTest("CUDA-native ROSIDL buffers require ROS 2 Lyrical on Linux")
+
+        from rosidl_buffer import Buffer
+        from sensor_msgs.msg import PointCloud2
+
+        robot_path = await add_carter_ros(self._assets_root_path)
+        await add_cube("/native_point_cloud_cube", 0.80, (1.60, 0.10, 0.50))
+        graph_path = robot_path + "/ROS_Cameras"
+        render_product = graph_path + "/isaac_create_render_product_left"
+        og.Controller.attribute(render_product + ".inputs:enabled").set(False)
+
+        keys = og.Controller.Keys
+        og.Controller.edit(
+            graph_path,
+            {
+                keys.CREATE_NODES: [("nativeDepthToPCL", "isaacsim.ros2.bridge.ROS2CameraHelper")],
+                keys.CONNECT: [
+                    (render_product + ".outputs:execOut", "nativeDepthToPCL.inputs:execIn"),
+                    (graph_path + "/camera_frameId_left.inputs:value", "nativeDepthToPCL.inputs:frameId"),
+                    (render_product + ".outputs:renderProductPath", "nativeDepthToPCL.inputs:renderProductPath"),
+                ],
+                keys.SET_VALUES: [
+                    ("nativeDepthToPCL.inputs:topicName", "/native_point_cloud_left"),
+                    ("nativeDepthToPCL.inputs:type", "depth_pcl"),
+                    ("nativeDepthToPCL.inputs:queueSize", 1),
+                ],
+            },
+        )
+        og.Controller.attribute(render_product + ".inputs:enabled").set(True)
+
+        try:
+            cpu_message, cuda_message = await self._receive_cpu_and_cuda_messages(
+                PointCloud2, "native_point_cloud_left"
+            )
+        finally:
+            self._timeline.stop()
+
+        self.assertNotIsInstance(cpu_message.data, Buffer)
+        self.assertIsInstance(cuda_message.data, Buffer)
+        self.assertEqual(cuda_message.data.backend_type, "cuda")
+        self.assertEqual(cpu_message.header, cuda_message.header)
+        self.assertGreater(cpu_message.height, 0)
+        self.assertEqual(cpu_message.height, cuda_message.height)
+        self.assertGreater(cpu_message.width, 1)
+        self.assertEqual(cpu_message.width, cuda_message.width)
+        self.assertGreater(len(cpu_message.fields), 0)
+        self.assertEqual(cpu_message.fields, cuda_message.fields)
+        self.assertEqual(cpu_message.is_bigendian, cuda_message.is_bigendian)
+        self.assertGreater(cpu_message.point_step, 0)
+        self.assertEqual(cpu_message.point_step, cuda_message.point_step)
+        self.assertGreater(cpu_message.row_step, 0)
+        self.assertEqual(cpu_message.row_step, cuda_message.row_step)
+        self.assertEqual(cpu_message.is_dense, cuda_message.is_dense)
+
+        cpu_data = bytes(cpu_message.data)
+        cuda_data = cuda_message.data.to_bytes()
+        self.assertGreater(len(cpu_data), 0)
+        self.assertGreater(len(cuda_data), 0)
+        self.assertEqual(len(cpu_data), cpu_message.row_step * cpu_message.height)
+        self.assertEqual(len(cuda_data), len(cpu_data))
+        self.assertEqual(cuda_data, cpu_data)

@@ -1,6 +1,6 @@
 ---
 name: isaac-sim-orchestrator
-description: "Integrate approved multi-skill Isaac Sim demos and validate delivery. Route focused obstacle-aware arm demos to motion-generation, including video requests; scope gaps with isaac-sim-workflow."
+description: "Use for Isaac Sim authoring/SDG/SIL implementation and handoffs. Static capture: data-collection-sim; arm demos: motion-generation; missing scope: isaac-sim-workflow."
 license: Apache-2.0
 metadata:
   author: Renato Gasoto <info@nvidia.com>
@@ -13,6 +13,18 @@ metadata:
 Turn an established goal or contract into a validated library, Kit integration, or runnable simulation by mapping capabilities and executing specialist skills in order. A request such as "the forklift demo is scoped and approved; build it and give me the video" enters the four phases below directly. Use `isaac-sim-workflow` first only when the deliverable or acceptance criteria still need scoping.
 
 ## Specialist ownership
+
+A labeled static scene with a working camera needs `data-collection-sim` for annotated capture
+and pilot validation, including routing-only requests. Use orchestration when stages must be
+integrated; a focused capture does not need another planning or orchestration pass.
+
+For authoring handoffs, assign scene composition to `usd-composition-architecture` and
+physics/settle to `physics-simulation`. Record the specialist owner for each stage in the handoff.
+
+For SIL policy integration, invoke `isaac-sim-robot-navigation` before writing policy code.
+Record it as policy implementation owner and `isaac-sim-orchestrator` as integration and
+dependent-capture gate owner in the handoff. This routing also applies to source-only handoffs;
+runtime gates remain `not_run` until executed.
 
 A focused obstacle-aware arm demo belongs to `motion-generation`, including
 pick-and-place around a pole with physics and video. If this orchestrator is
@@ -28,8 +40,7 @@ state the trace limitation accurately.
 
 - For Kit integration: built Isaac Sim, a supported NVIDIA GPU, and the shell
   environment below.
-- For a standalone library foundation: a configured `source/libraries` build or
-  installed wheel/SDK; Kit and a GPU are not universal requirements.
+- For a standalone library foundation: an installed published wheel/SDK; Kit and a GPU are not universal requirements.
 
 ## Limitations
 
@@ -65,7 +76,7 @@ Choose the owning surface before running code:
 
 | Surface | Execution |
 |---|---|
-| Standalone library | Use the configured module build, installed wheel/SDK, or `source/examples/examples.sh`; do not create `SimulationApp` |
+| Standalone library | Use the published wheel/SDK and its upstream documentation; do not create `SimulationApp` |
 | Kit demo/controller | Iterate and validate through `isaac-sim-remote` before standalone handoff/capture, unless the user explicitly requests standalone validation |
 | Other Kit extension or adapter | Prefer live Python-server iteration through `isaac-sim-remote`; use `python.sh` for a standalone Kit handoff test |
 | Library staged in Kit | Prove the library in a normal process first, then test its wheel staging and lifecycle adapter in Kit |
@@ -75,7 +86,7 @@ Choose the owning surface before running code:
 When an established contract moves reusable behavior out of an extension:
 
 1. Inventory and classify the old API, implementation, adapters, packaging, dependencies, tests, imports, and version surfaces.
-2. Keep one implementation in `source/libraries`; preserve supported imports and prove its public facade without Kit.
+2. Keep reusable implementations in their owning published package; preserve supported imports and prove its public facade without Kit.
 3. Stage the built wheel and SDK in a thin Kit extension that retains only Kit lifecycle or translation behavior.
 4. Validate library and Kit routes independently with `isaac-sim-validator`, including their separate version decisions.
 
@@ -90,6 +101,10 @@ For graceful shutdown after live iteration, invoke the [remote skill's shutdown 
 ## Task decomposition
 
 For any request, run all four phases. The specific steps inside each phase depend on the goal; identify capabilities first, then verify each in isolation before combining.
+
+For authoring, SDG, or SIL, load [end-to-end workflows](references/end-to-end-workflows.md).
+Use its stage gates and source examples with the specialist procedures below. A failed gate stops
+dependent work; preserve diagnostics and repair that stage before increasing scene or capture scale.
 
 ### Phase 1 — Verify foundations
 
@@ -114,6 +129,9 @@ Combine verified foundations one at a time. Re-run stability/correctness checks 
 
 - Validate output visually or programmatically. Task success, not just script completion.
 - Add output-specific requirements (writers, annotations, video capture, DR).
+- Capture fresh evidence from the actual run. Inspect representative start, middle, and end frames
+  for missing assets, black images, framing, occlusion, and behavior mismatch.
+- Version saved scenes and captures so intermediate evidence remains available for comparison.
 - Package and hand off with a short summary.
 
 ### Phase 4 — Distill (mandatory)
@@ -146,143 +164,20 @@ See `skill-distillation` for the full procedure. Phase 4 is not optional, even w
 | `physics-simulation` | PhysicsScene config, per-prim setup, contact materials, Newton vs PhysX |
 | `isaac-sim-sensor` | RTX/physics sensors (camera, LiDAR, IMU, contact), render products, annotators |
 | `isaac-sim-rendering` | Headless Kit 110 capture, RT2/PathTracing, ACES |
+| `data-collection-sim` | Static-scene SDG: labeled scene, pilot capture, writer flush, and annotation checks |
+| `mobility-gen` | Mobile-robot trajectory recording followed by sensor replay and rendering |
+| `isaac-sim-robot-navigation` | Runtime policy deployment and SIL: matching exported artifacts, measured behavior, reset, and teardown |
+| `isaac-sim-ros2-bridge` | External ROS 2 software interfaces and message/timing checks |
+| `profile-isaac-sim` | Baseline measurements, bottleneck diagnosis, and bounded performance experiments |
 | `isaac-sim-validator` | Final QA gate before delivery |
 For Kit bootstrap and the distinction from standalone library imports, see
 [`references/api-cheatsheet.md`](references/api-cheatsheet.md).
 
 ## Multi-robot fleet reference
 
-### Sample robots
-
-| Robot | Start Z | Drive | Notes |
-|---|---|---|---|
-| Nova Carter | 0.0 | differential | wheel radius 0.14 m, track 0.499 m; damping 100K |
-| VSVXL | 0.0 | differential | most reliable; wheel radius 0.15 m, track 1.52 m |
-| Spot | 0.75 | omni-wheel | bbox min Z = -0.69; needs ground clearance |
-| FR3 | 0.0 | fixed-base | end-effector only, not mobile |
-
-### Scene setup
-
-- `sim_warehouse_v4.usda` pattern: `shell` + `lights` + `racks` + `PhysicsScene` + ground collision.
-- Shell (`sm_warehouse_mega.usd`) is in cm; robots and equipment in meters.
-- Strip physics from environment assets offline. Runtime stripping core-dumps on large stages.
-
-### PhysicsScene
-
-```python
-from pxr import UsdPhysics, PhysxSchema
-
-physics_scene = UsdPhysics.Scene.Define(stage, "/World/PhysicsScene")
-physics_scene.CreateGravityDirectionAttr().Set((0, 0, -1))
-physics_scene.CreateGravityMagnitudeAttr().Set(9.81)
-
-physx_scene = PhysxSchema.PhysxSceneAPI.Apply(physics_scene.GetPrim())
-physx_scene.CreateEnableCCDAttr().Set(True)
-physx_scene.CreateEnableStabilizationAttr().Set(True)
-physx_scene.CreateSolverTypeAttr().Set("TGS")
-physx_scene.CreateTimeStepsPerSecondAttr().Set(60)
-physx_scene.CreateGpuMaxNumPartitionsAttr().Set(8)   # 10+ robots
-```
-
-### Grid placement
-
-```python
-import math
-
-def place_robots_grid(stage, robot_usd_path, prefix, count, spacing=3.0, start_z=0.0):
-    cols = math.ceil(math.sqrt(count))
-    robots = []
-    for i in range(count):
-        row, col = divmod(i, cols)
-        x, y = col * spacing, row * spacing
-        prim_path = f"/World/Robots/{prefix}_{i}"
-        ref = stage.OverridePrim(prim_path)
-        ref.GetReferences().AddReference(robot_usd_path)
-        from pxr import UsdGeom, Gf
-        xform = UsdGeom.Xformable(ref)
-        xform.ClearXformOpOrder()
-        xform.AddTranslateOp().Set(Gf.Vec3d(x, y, start_z))
-        robots.append(prim_path)
-    return robots
-```
-
-### Separation
-
-- Mobile robots: minimum 2 m between centers.
-- Articulated arms: 1.5x reach radius minimum.
-- Aerial: stagger altitudes by >= 2 m.
-
-### Collision groups
-
-```python
-from pxr import PhysxSchema
-
-def create_collision_group(stage, group_path, robot_paths):
-    group = PhysxSchema.PhysxCollisionAPI.Apply(stage.DefinePrim(group_path))
-    for path in robot_paths:
-        prim = stage.GetPrimAtPath(path)
-        collision_api = PhysxSchema.PhysxCollisionAPI.Apply(prim)
-        collision_api.GetCollisionGroupsRel().AddTarget(group_path)
-```
-
-### Scaling limits (by VRAM)
-
-Limits scale approximately linearly with available VRAM. Beyond these thresholds risks CUDA OOM.
-
-| Metric | 12 GB | 24 GB | 48 GB | 96 GB | Notes |
-|---|---|---|---|---|---|
-| Total prims | ~12K | ~25K | ~50K | ~100K | scales linearly |
-| Robots | <= 2 | <= 5 | <= 10 | <= 20 | depends on complexity |
-| Active rigid bodies per robot | ~200 | ~200 | ~200 | ~200 | per-robot constant |
-| Articulations (multi-DOF) | <= 2 | <= 5 | <= 10 | <= 20 | |
-| Render resolution | 1280x720 | 1600x900 | 1920x1080 | 2560x1440 | single viewport |
-
-Optimization:
-
-- `make_instanceable: true` in URDF config.yaml (shared mesh data).
-- LOD switching for distant robots.
-- Disable physics on robots outside the active zone.
-
-### Navigation
-
-Differential drive kinematics:
-
-```
-vL = (vx - omega * tw/2) / wheel_r
-vR = (vx + omega * tw/2) / wheel_r
-```
-
-PD steering defaults: `KP=2.5`, `KD=1.2`, `MAX_W=1.5`, waypoint tolerance 4.0 m. Out-of-bounds: `|Z| > 50` or `|X|/|Y| > 500` -> mark dead.
-
-### Camera
-
-Chase camera: 12 m behind, min height 2.5 m, clamped inside warehouse bounds, smooth interpolation `alpha = min(1.0, DT*2.0)`. Dynamically raise camera to avoid rack intrusion.
-
-View modes (cycle every 4 s): chase, overhead (z=50 m), aisle (eye-level), wide (z=20 m, yaw=0).
-
-### Lighting (warehouse default)
-
-| Parameter | Value |
-|---|---|
-| filmISO | 100-120 (200 overexposes, 80 too dark in aisles) |
-| DomeLight | intensity 150, color (0.85, 0.88, 0.95) |
-| Fill SphereLights | intensity 1200, color (1.0, 0.95, 0.85), height 8-9 m |
-| RectLights | ceiling-mounted, aisle-aligned |
-
-### Rendering
-
-- `RayTracedLighting` (RT2), 1920x1080.
-- 320x240 window with `hideUi=1` to save GPU.
-- Always set `DISPLAY=:0`; headless viewport init fails for complex regions.
-- `maxBounces=7`, `aovs=none`.
-
-### Timing
-
-```
-DT = 1/60
-Settle: 200-500 frames after timeline.play()
-Capture: every 4th step (15 fps)
-```
+For robot dimensions, scene setup, grid placement, collision groups, lighting and capture defaults,
+load [fleet setup](references/fleet-setup.md). For stock Nova Carter, start at Z=0 with at least
+2 m between robot centers; verify actual bounds, collisions and capacity in the selected workload.
 
 ## Workflow: multi-robot sim
 

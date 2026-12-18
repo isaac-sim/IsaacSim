@@ -14,21 +14,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+echo ''
+echo 'Review the governing terms before starting Isaac Sim:'
+echo ''
+echo 'Omniverse Kit SDK:'
+echo 'NVIDIA Software License Agreement'
+echo 'https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-software-license-agreement/'
+echo 'Product-Specific Terms for NVIDIA AI Products'
+echo 'https://www.nvidia.com/en-us/agreements/enterprise-software/product-specific-terms-for-ai-products/'
+echo ''
+echo 'NVIDIA Isaac Sim Asset License'
+echo 'https://docs.isaacsim.omniverse.nvidia.com/6.3.0/common/license-isaac-sim-asset.html'
+echo ''
 if [ -z "$ACCEPT_EULA" ]
 then
-    echo
-    echo 'The NVIDIA Isaac Sim Additional Software and Materials License must be accepted before'
-    echo 'Isaac Sim can start. The license terms for this product can be viewed at'
-    echo 'https://www.nvidia.com/en-us/agreements/enterprise-software/isaac-sim-additional-software-and-materials-license/'
-    echo
-    echo 'Please accept the EULA above by setting the ACCEPT_EULA environment variable.'
+    echo 'Accept the governing terms by setting the ACCEPT_EULA environment variable.'
     echo 'e.g.: -e "ACCEPT_EULA=Y"'
     echo
     exit 1
-else
-    echo
-    echo 'The NVIDIA Isaac Sim Additional Software and Materials License must be accepted before'
-    echo 'Isaac Sim can start. The license terms for this product can be viewed at'
-    echo 'https://www.nvidia.com/en-us/agreements/enterprise-software/isaac-sim-additional-software-and-materials-license/'
-    echo
 fi

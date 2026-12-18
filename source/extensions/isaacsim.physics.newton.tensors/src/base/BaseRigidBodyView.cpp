@@ -15,6 +15,7 @@
 
 #include "BaseRigidBodyView.hpp"
 
+#include "utils/SolverAdapter.hpp"
 #include "utils/TensorOps.hpp"
 #include "utils/WarpInterop.hpp"
 
@@ -118,7 +119,7 @@ void BaseRigidBodyView::_cacheWarpPointers()
     m_cachedBodyQd = ptr(state0.attr("body_qd"));
     m_cachedBodyF = ptr(state0.attr("body_f"));
 
-    py::object bodyQdd = state0.attr("body_qdd");
+    py::object bodyQdd = m_newtonStage.attr("solver_adapter").attr("body_qdd");
     m_cachedBodyQdd = bodyQdd.is_none() ? nullptr : ptr(bodyQdd);
 
     py::object bodyMassArr = m_model.attr("body_mass");
@@ -174,17 +175,21 @@ void BaseRigidBodyView::_buildScatterMappings(const std::vector<uint32_t>& viewI
 void BaseRigidBodyView::_evalForwardKinematics()
 {
     py::gil_scoped_acquire gil;
-    py::object state = m_newtonStage.attr("state_0");
-    py::module_ newton_mod = py::module_::import("newton");
-    newton_mod.attr("eval_fk")(m_model, state.attr("joint_q"), state.attr("joint_qd"), state);
+    applySolverUpdate(m_newtonStage, "eval_forward_kinematics", m_newtonStage.attr("state_0"),
+                      m_newtonStage.attr("state_1"), py::arg("articulation_indices") = py::list());
 }
 
 void BaseRigidBodyView::_evalInverseKinematics()
 {
     py::gil_scoped_acquire gil;
-    py::object state = m_newtonStage.attr("state_0");
-    py::module_ newton_mod = py::module_::import("newton");
-    newton_mod.attr("eval_ik")(m_model, state, state.attr("joint_q"), state.attr("joint_qd"));
+    applySolverUpdate(
+        m_newtonStage, "eval_inverse_kinematics", m_newtonStage.attr("state_0"), m_newtonStage.attr("state_1"));
+}
+
+void BaseRigidBodyView::_notifyBodyInertialPropertiesChanged()
+{
+    py::gil_scoped_acquire gil;
+    applySolverUpdate(m_newtonStage, "notify_body_inertial_properties_changed");
 }
 
 void BaseRigidBodyView::_updateInverseMasses()

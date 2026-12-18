@@ -75,8 +75,7 @@ public:
         static constexpr char s_kSetting[] = "/exts/isaacsim.ros2.bridge/publish_without_verification";
         m_publishWithoutVerification = m_settings->getAsBool(s_kSetting);
 
-        // Here m_factory should be set according to the env var for ROS Distro..?
-        m_factory = m_ros2Bridge->getFactory();
+        m_factory = m_ros2Bridge ? m_ros2Bridge->getFactory() : nullptr;
     }
 
     /**
@@ -131,7 +130,7 @@ public:
         // Handle is not valid, try to initialize handle.
         // Make sure the ROS node name is valid
         std::string sanitizedNodeName = sanitizeName(nodeName);
-        if (!m_factory->validateNodeName(sanitizedNodeName))
+        if (!m_factory || !m_factory->validateNodeName(sanitizedNodeName))
         {
             return false;
         }

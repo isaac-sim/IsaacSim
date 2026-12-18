@@ -14,6 +14,8 @@
 # limitations under the License.
 
 # Open teleop_scenario_floating_robotiq_2f85.usd and show frame markers before loading this profile.
+schema_version: 2
+
 session:
   coordinate_system: isaac_sim
   tracking_space_enabled: false
@@ -46,5 +48,15 @@ locomotion:
   enabled: true
   settings:
     prim_path: /Teleop/Markers/TrackingOrigin
-    linear_step: 0.003333333333333333
-    angular_step: 0.003333333333333333
+    linear_speed: 0.2
+    angular_speed: 0.2
+visual_cues:
+  reference_z: 0.0
+  opacity: 0.5
+  size: 0.025
+  left:
+    enabled: false
+    prim_path: ''
+  right:
+    enabled: true
+    prim_path: /World/teleop_robotiq_2f85/gripper_origin_xform/robotiq_2f85_root_xform/robotiq_2f85/Robotiq_2F_85/base_link/Tcp

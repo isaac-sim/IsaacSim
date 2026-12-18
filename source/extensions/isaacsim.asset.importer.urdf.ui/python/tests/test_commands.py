@@ -87,6 +87,7 @@ class TestURDFCommands(omni.kit.test.AsyncTestCase):
             await asyncio.sleep(1.0)
         await omni.kit.app.get_app().next_update_async()
         self._stage = None
+        await omni.usd.get_context().close_stage_async()
         gc.collect()
         tempfile.tempdir = self._prev_tempdir
         shutil.rmtree(self._tmpdir, ignore_errors=True)
@@ -112,6 +113,8 @@ class TestURDFCommands(omni.kit.test.AsyncTestCase):
         self.assertIsNone(config.urdf_path)
         self.assertIsNone(config.usd_path)
         self.assertFalse(config.merge_mesh)
+        self.assertFalse(config.decimate_meshes)
+        self.assertEqual(config.mesh_decimation_max_mean_error_mm, 1.0)
         self.assertFalse(config.debug_mode)
         self.assertFalse(config.collision_from_visuals)
         self.assertEqual(config.collision_type, "Convex Hull")
@@ -138,12 +141,11 @@ class TestURDFCommands(omni.kit.test.AsyncTestCase):
             True
         """
         config = URDFImporterConfig(urdf_path=self._urdf_path)
-        config.usd_path = self._tmpdir
         status, output_path = omni.kit.commands.execute(
             "URDFImportRobot",
             urdf_path=self._urdf_path,
             import_config=config,
-            dest_path="",
+            dest_path=self._tmpdir,
         )
         print(f"status: {status}")
         print(f"output_path: {output_path}")

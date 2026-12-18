@@ -34,6 +34,28 @@ from isaacsim.storage.native import get_assets_root_path
 from pxr import Gf, PhysxSchema, Usd, UsdGeom, UsdPhysics
 
 
+def _resolve_rng(rng: np.random.Generator | None, seed: int | None) -> np.random.Generator:
+    """Use an injected generator or create one from a non-negative optional seed.
+
+    Args:
+        rng: Generator to reuse, or None to create a generator from ``seed``.
+        seed: Non-negative seed for reproducible samples, or None for a non-deterministic generator.
+
+    Returns:
+        The supplied generator or a newly created generator.
+
+    Raises:
+        ValueError: If both ``rng`` and ``seed`` are supplied, or ``seed`` is negative.
+    """
+    if rng is not None:
+        if seed is not None:
+            raise ValueError("Pass either rng or seed, not both.")
+        return rng
+    if seed is not None and seed < 0:
+        raise ValueError("seed must be non-negative.")
+    return np.random.default_rng(seed)
+
+
 def add_colliders(root_prim: Usd.Prim, approximation_type: str = "convexHull") -> None:
     """Add collision attributes to mesh and geometry primitives under the root prim.
 
@@ -82,6 +104,7 @@ def get_random_pose_on_sphere(
     polar_angle_range: tuple[float, float],
     camera_forward_axis: tuple[float, float, float] = (0, 0, -1),
     rng: np.random.Generator = None,
+    seed: int | None = None,
 ) -> tuple[Gf.Vec3d, Gf.Quatf]:
     """Generate a random pose on a sphere looking at the origin, with specified radius and polar angle ranges.
 
@@ -90,13 +113,13 @@ def get_random_pose_on_sphere(
         radius_range: Lower and upper camera distances from the target in stage units.
         polar_angle_range: Lower and upper polar angles from the positive z-axis in degrees.
         camera_forward_axis: Local camera axis to orient toward the target.
-        rng: Generator used for pose sampling. When ``None``, create a fresh generator.
+        rng: Generator used for pose sampling.
+        seed: Non-negative seed used when ``rng`` is not supplied. ``None`` preserves non-deterministic sampling.
 
     Returns:
         Sampled camera position and orientation pointing at the target.
     """
-    if rng is None:
-        rng = np.random.default_rng()
+    rng = _resolve_rng(rng, seed)
 
     # https://docs.isaacsim.omniverse.nvidia.com/latest/reference_material/reference_conventions.html
     # Convert degrees to radians for polar angles (theta)
@@ -381,6 +404,7 @@ def create_shape_distractors(
     root_path: str,
     gravity_disabled_chance: float,
     rng: np.random.Generator = None,
+    seed: int | None = None,
 ) -> tuple[list[Usd.Prim], list[Usd.Prim]]:
     """Create shape distractors with optional gravity settings, returning lists of floating and falling shapes.
 
@@ -390,13 +414,13 @@ def create_shape_distractors(
             ``num_distractors`` is positive.
         root_path: Parent prim path for the new distractors.
         gravity_disabled_chance: Probability in ``[0, 1]`` that each distractor floats instead of falling.
-        rng: Generator used to sample shape types and gravity state. When ``None``, create a fresh generator.
+        rng: Generator used to sample shape types and gravity state.
+        seed: Non-negative seed used when ``rng`` is not supplied. ``None`` preserves non-deterministic sampling.
 
     Returns:
         Created distractors partitioned into gravity-disabled and gravity-enabled lists.
     """
-    if rng is None:
-        rng = np.random.default_rng()
+    rng = _resolve_rng(rng, seed)
     stage = omni.usd.get_context().get_stage()
     floating_shapes = []
     falling_shapes = []
@@ -436,6 +460,7 @@ def create_mesh_distractors(
     root_path: str,
     gravity_disabled_chance: float,
     rng: np.random.Generator = None,
+    seed: int | None = None,
 ) -> tuple[list[Usd.Prim], list[Usd.Prim]]:
     """Create mesh distractors from specified URLs with optional gravity settings.
 
@@ -445,7 +470,8 @@ def create_mesh_distractors(
             result lists, including when a resolved folder yields no matching USD files.
         root_path: Parent prim path for the new distractors.
         gravity_disabled_chance: Probability in ``[0, 1]`` that each distractor floats instead of falling.
-        rng: Generator used to sample mesh assets and gravity state. When ``None``, create a fresh generator.
+        rng: Generator used to sample mesh assets and gravity state.
+        seed: Non-negative seed used when ``rng`` is not supplied. ``None`` preserves non-deterministic sampling.
 
     Returns:
         Successfully loaded distractors partitioned into gravity-disabled and gravity-enabled lists, or empty
@@ -455,8 +481,7 @@ def create_mesh_distractors(
         if num_distractors > 0:
             print("[SDG] Warning: No mesh URLs available; skipping mesh distractor creation")
         return [], []
-    if rng is None:
-        rng = np.random.default_rng()
+    rng = _resolve_rng(rng, seed)
     stage = omni.usd.get_context().get_stage()
     floating_meshes = []
     falling_meshes = []
@@ -512,6 +537,7 @@ def create_auto_labeled_assets(
     regex_replace_repl: str,
     gravity_disabled_chance: float,
     rng: np.random.Generator = None,
+    seed: int | None = None,
 ) -> tuple[list[Usd.Prim], list[Usd.Prim]]:
     """Create assets with automatic labels, applying optional gravity settings.
 
@@ -523,7 +549,8 @@ def create_auto_labeled_assets(
         regex_replace_pattern: Regular expression matched against each asset basename.
         regex_replace_repl: Replacement text used to derive the semantic class label.
         gravity_disabled_chance: Probability in ``[0, 1]`` that each asset floats instead of falling.
-        rng: Generator used to sample asset URLs and gravity state. When ``None``, create a fresh generator.
+        rng: Generator used to sample asset URLs and gravity state.
+        seed: Non-negative seed used when ``rng`` is not supplied. ``None`` preserves non-deterministic sampling.
 
     Returns:
         Successfully loaded assets partitioned into gravity-disabled and gravity-enabled lists, or empty
@@ -533,8 +560,7 @@ def create_auto_labeled_assets(
         if num_assets > 0:
             print("[SDG] Warning: No asset URLs available; skipping auto-labeled asset creation")
         return [], []
-    if rng is None:
-        rng = np.random.default_rng()
+    rng = _resolve_rng(rng, seed)
     stage = omni.usd.get_context().get_stage()
     floating_assets = []
     falling_assets = []
@@ -598,6 +624,7 @@ def create_labeled_assets(
     root_path: str,
     gravity_disabled_chance: float,
     rng: np.random.Generator = None,
+    seed: int | None = None,
 ) -> tuple[list[Usd.Prim], list[Usd.Prim]]:
     """Create labeled assets with optional gravity settings, returning lists of floating and falling assets.
 
@@ -608,13 +635,13 @@ def create_labeled_assets(
         label: Semantic class label to assign to every instance.
         root_path: Parent prim path for the new assets.
         gravity_disabled_chance: Probability in ``[0, 1]`` that each asset floats instead of falling.
-        rng: Generator used to sample gravity state. When ``None``, create a fresh generator.
+        rng: Generator used to sample gravity state.
+        seed: Non-negative seed used when ``rng`` is not supplied. ``None`` preserves non-deterministic sampling.
 
     Returns:
         Created assets partitioned into gravity-disabled and gravity-enabled lists.
     """
-    if rng is None:
-        rng = np.random.default_rng()
+    rng = _resolve_rng(rng, seed)
     stage = omni.usd.get_context().get_stage()
     assets_root_path = get_assets_root_path()
     asset_url = (
@@ -736,6 +763,7 @@ def randomize_poses(
     rotation_range: tuple[float, float],
     scale_range: tuple[float, float],
     rng: np.random.Generator = None,
+    seed: int | None = None,
 ) -> None:
     """Randomize the location, rotation, and scale of a list of prims within specified ranges.
 
@@ -744,10 +772,10 @@ def randomize_poses(
         location_range: Axis-aligned bounds ordered as minimum xyz followed by maximum xyz.
         rotation_range: Lower and upper bounds for every Euler angle in degrees.
         scale_range: Lower and upper bounds for the uniform scale factor.
-        rng: Generator used for transform sampling. When ``None``, create a fresh generator.
+        rng: Generator used for transform sampling.
+        seed: Non-negative seed used when ``rng`` is not supplied. ``None`` preserves non-deterministic sampling.
     """
-    if rng is None:
-        rng = np.random.default_rng()
+    rng = _resolve_rng(rng, seed)
     for prim in prims:
         rand_loc = (
             rng.uniform(location_range[0], location_range[3]),
@@ -871,15 +899,15 @@ def register_dome_light_randomizer() -> None:
     """Register a replicator graph randomizer for dome lights using various sky textures."""
     assets_root_path = get_assets_root_path()
     dome_textures = [
-        assets_root_path + "/NVIDIA/Assets/Skies/Cloudy/champagne_castle_1_4k.hdr",
-        assets_root_path + "/NVIDIA/Assets/Skies/Cloudy/kloofendal_48d_partly_cloudy_4k.hdr",
-        assets_root_path + "/NVIDIA/Assets/Skies/Clear/evening_road_01_4k.hdr",
-        assets_root_path + "/NVIDIA/Assets/Skies/Clear/mealie_road_4k.hdr",
-        assets_root_path + "/NVIDIA/Assets/Skies/Clear/qwantani_4k.hdr",
-        assets_root_path + "/NVIDIA/Assets/Skies/Clear/noon_grass_4k.hdr",
-        assets_root_path + "/NVIDIA/Assets/Skies/Evening/evening_road_01_4k.hdr",
-        assets_root_path + "/NVIDIA/Assets/Skies/Night/kloppenheim_02_4k.hdr",
-        assets_root_path + "/NVIDIA/Assets/Skies/Night/moonlit_golf_4k.hdr",
+        assets_root_path + "/Isaac/Environments/Skies/Cloudy/champagne_castle_1_4k.hdr",
+        assets_root_path + "/Isaac/Environments/Skies/Cloudy/kloofendal_48d_partly_cloudy_4k.hdr",
+        assets_root_path + "/Isaac/Environments/Skies/Clear/evening_road_01_4k.hdr",
+        assets_root_path + "/Isaac/Environments/Skies/Clear/mealie_road_4k.hdr",
+        assets_root_path + "/Isaac/Environments/Skies/Clear/qwantani_4k.hdr",
+        assets_root_path + "/Isaac/Environments/Skies/Clear/noon_grass_4k.hdr",
+        assets_root_path + "/Isaac/Environments/Skies/Evening/evening_road_01_4k.hdr",
+        assets_root_path + "/Isaac/Environments/Skies/Night/kloppenheim_02_4k.hdr",
+        assets_root_path + "/Isaac/Environments/Skies/Night/moonlit_golf_4k.hdr",
     ]
     with rep.trigger.on_custom_event(event_name="randomize_dome_lights"):
         rep.create.light(light_type="Dome", texture=rep.distribution.choice(dome_textures))
@@ -904,6 +932,7 @@ def randomize_lights(
     color_range: tuple[float, float, float, float, float, float] | None = None,
     intensity_range: tuple[float, float] | None = None,
     rng: np.random.Generator = None,
+    seed: int | None = None,
 ) -> None:
     """Randomize location, color, and intensity of specified lights within given ranges.
 
@@ -912,10 +941,10 @@ def randomize_lights(
         location_range: Optional bounds ordered as minimum xyz followed by maximum xyz.
         color_range: Optional RGB bounds ordered as minimum RGB followed by maximum RGB.
         intensity_range: Optional lower and upper light-intensity bounds.
-        rng: Generator used for property sampling. When ``None``, create a fresh generator.
+        rng: Generator used for property sampling.
+        seed: Non-negative seed used when ``rng`` is not supplied. ``None`` preserves non-deterministic sampling.
     """
-    if rng is None:
-        rng = np.random.default_rng()
+    rng = _resolve_rng(rng, seed)
     for light in lights:
         # Randomize the location of the light
         if location_range is not None:

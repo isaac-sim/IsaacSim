@@ -1,0 +1,38 @@
+{
+    "CreateRobotSpec": {
+        "version": 1,
+        "language": "Python",
+        "description": "Create the shared ordered interface. Recreate when names change. For typed custom signals, publish a RobotSpec through ObjectSlot.",
+        "categories": {
+            "isaacSim": "Robot motion controller graph adapters"
+        },
+        "metadata": {
+            "uiName": "Create Robot Spec"
+        },
+        "inputs": {
+            "execIn": {
+                "type": "execution",
+                "description": "Execute this node after all upstream state producers for this tick."
+            },
+            "jointNames": {
+                "type": "token[]",
+                "description": "Complete ordered joint space."
+            },
+            "siteNames": {
+                "type": "token[]",
+                "description": "Complete ordered named-site space."
+            }
+        },
+        "outputs": {
+            "execOut": {
+                "type": "execution",
+                "description": "Enabled only when the current invocation succeeds."
+            },
+            "robotSpec": {
+                "type": "uint64",
+                "description": "Shared RobotSpec. Process-local managed handle; never persist a nonzero value.",
+                "default": 0
+            }
+        }
+    }
+}

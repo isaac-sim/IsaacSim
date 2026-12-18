@@ -63,10 +63,14 @@ class Cloner:
 
     .. code-block:: python
 
+        >>> import omni.usd
         >>> from isaacsim.core.cloner import Cloner
+        >>> from pxr import UsdGeom
         >>>
-        >>> cloner = Cloner()
+        >>> stage = omni.usd.get_context().get_stage()
+        >>> cloner = Cloner(stage=stage)
         >>> cloner.define_base_env("/World/envs")
+        >>> source = UsdGeom.Xform.Define(stage, "/World/envs/env_0")
         >>> prim_paths = cloner.generate_paths("/World/envs/env", 4)
         >>> cloner.clone(
         ...     source_prim_path="/World/envs/env_0",
@@ -355,10 +359,14 @@ class Cloner:
         .. code-block:: python
 
             >>> import numpy as np
+            >>> import omni.usd
             >>> from isaacsim.core.cloner import Cloner
+            >>> from pxr import UsdGeom
             >>>
-            >>> cloner = Cloner()
+            >>> stage = omni.usd.get_context().get_stage()
+            >>> cloner = Cloner(stage=stage)
             >>> cloner.define_base_env("/World/envs")
+            >>> source = UsdGeom.Xform.Define(stage, "/World/envs/env_0")
             >>> prim_paths = cloner.generate_paths("/World/envs/env", 4)
             >>>
             >>> # Clone with positions
@@ -631,12 +639,19 @@ class Cloner:
 
         Example:
 
+        The current stage must contain a physics scene with ``PhysxSceneAPI`` applied
+        at ``/World/PhysicsScene`` and a ground collider at ``/World/ground_plane``.
+
         .. code-block:: python
 
+            >>> import omni.usd
             >>> from isaacsim.core.cloner import Cloner
+            >>> from pxr import UsdGeom
             >>>
-            >>> cloner = Cloner()
+            >>> stage = omni.usd.get_context().get_stage()
+            >>> cloner = Cloner(stage=stage)
             >>> cloner.define_base_env("/World/envs")
+            >>> source = UsdGeom.Xform.Define(stage, "/World/envs/env_0")
             >>> prim_paths = cloner.generate_paths("/World/envs/env", 4)
             >>> cloner.clone(
             ...     source_prim_path="/World/envs/env_0",

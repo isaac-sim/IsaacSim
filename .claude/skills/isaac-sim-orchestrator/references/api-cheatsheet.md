@@ -5,7 +5,7 @@ referenced at the end for full context.
 
 ## Standalone library process
 
-Installed `source/libraries` APIs import in a normal Python or native process;
+Published standalone APIs import in a normal Python or native process;
 the `isaacsim` package prefix alone does not require Kit or `SimulationApp`.
 
 ## Kit bootstrap

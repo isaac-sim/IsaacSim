@@ -26,8 +26,8 @@ from typing import Any
 
 import numpy as np
 
-from ..training_logs import find_companion_mcap_path
-from ..trajectory_csv import TrajectoryDataset
+from ..contracts.trajectory import TrajectoryDataset
+from .companion_files import find_companion_mcap_path
 from .config_types import (
     TopicSignalMapping,
     TrajectoryIngestError,
@@ -83,15 +83,23 @@ def resolve_topic_alignment_tolerance(times: np.ndarray, override_seconds: float
 
 
 def _resolve_topic_mapping(config: TrajectoryLoadConfig) -> TopicSignalMapping:
+    """Return the topic mapping from the load config, loading the mapping file when no mapping is set inline.
+
+    Raises:
+        TrajectoryIngestError: If neither an inline mapping nor a mapping file is available.
+    """
     if config.topic_mapping is not None:
         return config.topic_mapping
     mapping = load_topic_mapping_file(config.topic_mapping_path)
     if mapping is None:
-        raise TrajectoryIngestError("MCAP ingestion requires a topic mapping file; see read_config_resource().")
+        raise TrajectoryIngestError(
+            "MCAP ingestion requires a topic mapping file; see resources/config/topic_map_schema.yaml in the SysID extension."
+        )
     return mapping
 
 
 def _read_field(payload: Any, field: str) -> Any:
+    """Follow a dotted field path through dictionaries and objects; return None when a part is missing."""
     value = payload
     for part in field.split("."):
         if isinstance(value, dict):
@@ -106,6 +114,14 @@ def _read_field(payload: Any, field: str) -> Any:
 
 
 def _coerce_numeric_vector(value: Any) -> list[float] | None:
+    """Convert a number, array, sequence, mapping or message object to a list of floats.
+
+    Mappings and objects are read as a pose, wrench or force, as position plus orientation, or as x, y, z and an
+    optional w component.
+
+    Returns:
+        The values, or None when the input cannot be interpreted as numbers.
+    """
     if value is None:
         return None
     if isinstance(value, (int, float)):
@@ -169,6 +185,15 @@ def _coerce_numeric_vector(value: Any) -> list[float] | None:
 
 
 def _apply_joint_order(payload: Any, vector: list[float], joint_names: list[str] | None) -> list[float]:
+    """Reorder a per-joint vector to ``joint_names`` using the name field of the message.
+
+    Returns:
+        The reordered values, or the input vector when no joint names are requested.
+
+    Raises:
+        TrajectoryIngestError: If the message has no name field, its name count differs from the vector width, it
+            has duplicate names or a requested joint is missing.
+    """
     if not joint_names:
         return vector
     names = _read_field(payload, "name") or _read_field(payload, "names") or _read_field(payload, "joint_names")
@@ -194,6 +219,21 @@ def _payload_to_vectors(
     *,
     first_match: bool = False,
 ) -> list[float]:
+    """Extract a numeric vector from the listed message fields.
+
+    Args:
+        payload: Decoded message.
+        fields: Candidate field paths, in priority order. Values of several fields are concatenated unless one of
+            them alone satisfies the request.
+        joint_names: Optional joint order applied to the result.
+        first_match: Whether to return the first field that yields a vector instead of concatenating.
+
+    Returns:
+        The extracted values.
+
+    Raises:
+        TrajectoryIngestError: If no listed field or known alias yields a numeric vector.
+    """
     found: list[list[float]] = []
     for field in fields:
         value = _read_field(payload, field)
@@ -228,6 +268,11 @@ def _payload_to_vectors(
 
 
 def _payload_time(payload: Any, field: str, fallback: float) -> float:
+    """Read a timestamp in seconds from a message field given as a number or as a sec/nanosec stamp.
+
+    Returns:
+        The timestamp, or ``fallback`` when the field is absent or has no seconds component.
+    """
     value = _read_field(payload, field)
     if value is None:
         return fallback
@@ -245,6 +290,7 @@ def _payload_time(payload: Any, field: str, fallback: float) -> float:
 
 
 def _safe_payload_time(payload: Any, field: str, fallback: float) -> float:
+    """Read a timestamp like ``_payload_time`` but return ``fallback`` when the field value is malformed."""
     try:
         return _payload_time(payload, field, fallback)
     except (TypeError, ValueError):
@@ -258,6 +304,7 @@ def _try_payload_to_vectors(
     *,
     first_match: bool = False,
 ) -> list[float] | None:
+    """Extract a numeric vector like ``_payload_to_vectors`` but return None when extraction fails."""
     try:
         return _payload_to_vectors(payload, fields, joint_names, first_match=first_match)
     except (TrajectoryIngestError, TypeError, ValueError):
@@ -564,6 +611,17 @@ def _resolved_optional_samples(
     time_topic: str | None,
     tolerance_seconds: float = DEFAULT_TOPIC_ALIGNMENT_TOLERANCE_SECONDS,
 ) -> tuple[list[tuple[float, list[float]]], dict[str, Any] | None]:
+    """Assign final timestamps to the samples of an optional channel.
+
+    Args:
+        samples: Rows of (log time, fallback time, values).
+        time_samples: Samples of the time topic used to remap log times.
+        time_topic: Name of the time topic. The fallback times are used when it is empty or has no samples.
+        tolerance_seconds: Maximum time difference accepted when matching against the time topic.
+
+    Returns:
+        Tuple of (rows of (time, values), time remap diagnostic or None when no remapping was done).
+    """
     if not samples:
         return [], None
     log_times = np.asarray([row[0] for row in samples], dtype=np.float64)
@@ -588,12 +646,14 @@ def _attach_time_remap_diagnostic(
     channel_diagnostic: dict[str, Any],
     time_remap_diagnostic: dict[str, Any] | None,
 ) -> dict[str, Any]:
+    """Store the time remap diagnostic under "time_topic" in the channel diagnostic when one exists, and return it."""
     if time_remap_diagnostic is not None:
         channel_diagnostic["time_topic"] = time_remap_diagnostic
     return channel_diagnostic
 
 
 def _mapped_topics(mapping: TopicSignalMapping) -> set[str]:
+    """Return the set of non-empty topic names referenced by the mapping."""
     topics = {
         mapping.position_topic,
         mapping.time_topic,
@@ -607,10 +667,12 @@ def _mapped_topics(mapping: TopicSignalMapping) -> set[str]:
 
 
 def _topic_filter_args(topics: set[str]) -> list[str]:
+    """Return the topics as a sorted list for a reader's topic filter."""
     return sorted(topics)
 
 
 def _iter_reader_messages(reader: Any, topics: set[str]) -> Iterator[tuple[Any, Any, Any]]:
+    """Yield (schema, channel, message) for the given topics, filtering locally when the reader cannot filter."""
     topic_args = _topic_filter_args(topics)
     try:
         yield from reader.iter_messages(topics=topic_args)
@@ -624,6 +686,7 @@ def _iter_reader_messages(reader: Any, topics: set[str]) -> Iterator[tuple[Any, 
 
 
 def _validate_position_times(times: np.ndarray, source: str) -> None:
+    """Raise TrajectoryIngestError unless the position timestamps are strictly increasing."""
     if np.any(np.diff(times) <= 0.0):
         raise TrajectoryIngestError(f"{source} position timestamps must be strictly increasing.")
 
@@ -635,6 +698,7 @@ def _topic_alignment_extra(
     *,
     tolerance_seconds: float = DEFAULT_TOPIC_ALIGNMENT_TOLERANCE_SECONDS,
 ) -> dict[str, Any]:
+    """Build the trajectory metadata that records the topic mapping and the per-channel alignment diagnostics."""
     extra = {
         "topic_mapping": mapping.__dict__,
         "torque_semantics": mapping.torque_semantics,
@@ -654,6 +718,7 @@ def _topic_alignment_extra(
 
 
 def _iter_decoded_ros2_messages(path: Path, topics: set[str]) -> Iterator[tuple[str, float, Any]]:
+    """Yield (topic, log time in seconds, decoded message) for the given topics of a ROS 2 recording."""
     with create_any_reader([path]) as reader:
         connections = [connection for connection in reader.connections if connection.topic in topics]
         for connection, timestamp, rawdata in reader.messages(connections=connections):

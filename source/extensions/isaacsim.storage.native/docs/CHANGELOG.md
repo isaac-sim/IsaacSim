@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.14.1] - 2026-11-30
+### Fixed
+- Fix recursive asset reference audits for a single asset directory.
+
+## [1.14.0] - 2026-11-17
+### Changed
+- Update the default, US, and China asset roots to Isaac Sim 6.3.
+
+## [1.13.0] - 2026-11-17
+### Added
+- Authenticate Storage reads from an explicitly configured private token file and deliver refreshed tokens to the running client.
+
+### Fixed
+- Classify Storage URLs as remote paths for source resolution and offline asset discovery.
+- Accept Storage URLs in server-root discovery helpers.
+- Retain Storage registrations when token-delivery shutdown exceeds its deadline.
+
+## [1.12.3] - 2026-10-19
+### Fixed
+- Use canonical `/Isaac/Materials` paths in native storage tests.
+
 ## [1.12.2] - 2026-10-02
 ### Changed
 - `persistent.isaac.asset_root.timeout`: increase the default asset-root check timeout from 5 to 10 seconds.

@@ -29,6 +29,8 @@ import numpy as np
 import omni.kit.test
 import warp as wp
 
+SPEC = mg.RobotSpec(joint_space=["default", "other"], site_space=["base", "link_a", "site_a"])
+
 
 # creating two dummy controller classes.
 # we can control whether or not they throw errors.
@@ -53,11 +55,35 @@ class DefaultController(mg.BaseController):
     """
 
     def __init__(self) -> None:
+        self._robot_spec: mg.RobotSpec = SPEC
+        if not isinstance(self._robot_spec, mg.RobotSpec):
+            raise ValueError("robot_spec must be a RobotSpec.")
         self.was_reset = False
         self.should_error = False
 
+    @property
+    def robot_spec(self) -> mg.RobotSpec:
+        """Return the shared robot interface.
+
+        Returns:
+            The spec supplied when constructing this controller.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> controller.robot_spec is spec
+                True
+        """
+        return self._robot_spec
+
     def reset(
-        self, estimated_state: mg.RobotState, setpoint_state: Optional[mg.RobotState], t: float, **kwargs: Any
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: Any,
     ) -> bool:
         """Resets the controller state and marks it as having been reset.
 
@@ -74,7 +100,12 @@ class DefaultController(mg.BaseController):
         return not self.should_error
 
     def forward(
-        self, estimated_state: mg.RobotState, setpoint_state: Optional[mg.RobotState], t: float, **kwargs: Any
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: Any,
     ) -> Optional[mg.RobotState]:
         """Computes the next robot state with default joint configurations.
 
@@ -91,12 +122,13 @@ class DefaultController(mg.BaseController):
         if self.should_error:
             return None
         return mg.RobotState(
+            robot_spec=SPEC,
             joints=mg.JointState.from_name(
                 robot_joint_space=["default", "other"],
                 positions=(["default"], wp.array([0.0])),
                 velocities=(["default"], wp.array([0.0])),
                 efforts=(["default"], wp.array([0.0])),
-            )
+            ),
         )
 
 
@@ -113,11 +145,35 @@ class OtherController(mg.BaseController):
     """
 
     def __init__(self) -> None:
+        self._robot_spec: mg.RobotSpec = SPEC
+        if not isinstance(self._robot_spec, mg.RobotSpec):
+            raise ValueError("robot_spec must be a RobotSpec.")
         self.was_reset = False
         self.should_error = False
 
+    @property
+    def robot_spec(self) -> mg.RobotSpec:
+        """Return the shared robot interface.
+
+        Returns:
+            The spec supplied when constructing this controller.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> controller.robot_spec is spec
+                True
+        """
+        return self._robot_spec
+
     def reset(
-        self, estimated_state: mg.RobotState, setpoint_state: Optional[mg.RobotState], t: float, **kwargs: Any
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: Any,
     ) -> bool:
         """Resets the controller to its initial state.
 
@@ -134,7 +190,12 @@ class OtherController(mg.BaseController):
         return not self.should_error
 
     def forward(
-        self, estimated_state: mg.RobotState, setpoint_state: Optional[mg.RobotState], t: float, **kwargs: Any
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: Any,
     ) -> Optional[mg.RobotState]:
         """Computes the next control action for the robot.
 
@@ -151,12 +212,13 @@ class OtherController(mg.BaseController):
         if self.should_error:
             return None
         return mg.RobotState(
+            robot_spec=SPEC,
             joints=mg.JointState.from_name(
                 robot_joint_space=["default", "other"],
                 positions=(["other"], wp.array([1.0])),
                 velocities=(["other"], wp.array([1.0])),
                 efforts=(["other"], wp.array([1.0])),
-            )
+            ),
         )
 
 
@@ -166,10 +228,42 @@ class AddOneController(mg.BaseController):
     This controller is designed for testing purposes and takes the setpoint robot state,
     adds 1.0 to all joint positions, velocities, and efforts, and returns the modified state.
     If no setpoint state is provided, it returns None.
+
+    Args:
+        robot_spec: Shared robot interface.
+
+    Raises:
+        ValueError: If robot_spec is not a RobotSpec.
     """
 
+    def __init__(self, robot_spec: mg.RobotSpec) -> None:
+        self._robot_spec: mg.RobotSpec = robot_spec
+        if not isinstance(robot_spec, mg.RobotSpec):
+            raise ValueError("robot_spec must be a RobotSpec.")
+
+    @property
+    def robot_spec(self) -> mg.RobotSpec:
+        """Return the shared robot interface.
+
+        Returns:
+            The spec supplied when constructing this controller.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> controller.robot_spec is spec
+                True
+        """
+        return self._robot_spec
+
     def reset(
-        self, estimated_state: mg.RobotState, setpoint_state: Optional[mg.RobotState], t: float, **kwargs: Any
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: Any,
     ) -> bool:
         """Reset the controller.
 
@@ -185,7 +279,12 @@ class AddOneController(mg.BaseController):
         return True
 
     def forward(
-        self, estimated_state: mg.RobotState, setpoint_state: Optional[mg.RobotState], t: float, **kwargs: Any
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: Any,
     ) -> Optional[mg.RobotState]:
         """Generate control commands by adding one to all setpoint values.
 
@@ -202,6 +301,7 @@ class AddOneController(mg.BaseController):
         if setpoint_state is None:
             return None
         return mg.RobotState(
+            robot_spec=SPEC,
             joints=mg.JointState.from_name(
                 robot_joint_space=setpoint_state.joints.robot_joint_space,
                 positions=(
@@ -213,7 +313,7 @@ class AddOneController(mg.BaseController):
                     wp.array(setpoint_state.joints.velocities.numpy() + 1.0),
                 ),
                 efforts=(setpoint_state.joints.effort_names, wp.array(setpoint_state.joints.efforts.numpy() + 1.0)),
-            )
+            ),
         )
 
 
@@ -223,10 +323,42 @@ class AlwaysFailsController(mg.BaseController):
     This controller is designed for testing error handling and failure scenarios in motion generation
     systems. It consistently returns failure states to verify that parent controllers and control
     structures handle failures correctly.
+
+    Args:
+        robot_spec: Shared robot interface.
+
+    Raises:
+        ValueError: If robot_spec is not a RobotSpec.
     """
 
+    def __init__(self, robot_spec: mg.RobotSpec) -> None:
+        self._robot_spec: mg.RobotSpec = robot_spec
+        if not isinstance(robot_spec, mg.RobotSpec):
+            raise ValueError("robot_spec must be a RobotSpec.")
+
+    @property
+    def robot_spec(self) -> mg.RobotSpec:
+        """Return the shared robot interface.
+
+        Returns:
+            The spec supplied when constructing this controller.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> controller.robot_spec is spec
+                True
+        """
+        return self._robot_spec
+
     def reset(
-        self, estimated_state: mg.RobotState, setpoint_state: Optional[mg.RobotState], t: float, **kwargs: Any
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: Any,
     ) -> bool:
         """Resets the controller and always returns failure status.
 
@@ -242,7 +374,12 @@ class AlwaysFailsController(mg.BaseController):
         return False
 
     def forward(
-        self, estimated_state: mg.RobotState, setpoint_state: Optional[mg.RobotState], t: float, **kwargs: Any
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: Any,
     ) -> Optional[mg.RobotState]:
         """Computes the control output and always returns None to indicate failure.
 
@@ -258,163 +395,61 @@ class AlwaysFailsController(mg.BaseController):
         return None
 
 
-class RootController(mg.BaseController):
-    """A test controller that outputs fixed root state values.
-
-    This controller generates a ``RobotState`` containing hardcoded root state information including position,
-    orientation, linear velocity, and angular velocity. It is primarily used for testing purposes to validate
-    root state handling in the motion generation system.
-
-    The controller always succeeds during reset operations and returns a consistent root state with:
-    - Position: [1.0, 2.0, 3.0]
-    - Orientation: [0.0, 0.0, 0.0, 1.0] (quaternion)
-    - Linear velocity: [0.1, 0.2, 0.3]
-    - Angular velocity: [0.4, 0.5, 0.6]
-    """
-
-    def reset(
-        self, estimated_state: mg.RobotState, setpoint_state: Optional[mg.RobotState], t: float, **kwargs: Any
-    ) -> bool:
-        """Initialize the root controller with the current robot state.
-
-        Args:
-            estimated_state: Current estimated robot state.
-            setpoint_state: Target robot state to achieve.
-            t: Current time in seconds.
-            **kwargs: Additional keyword arguments passed to the controller.
-
-        Returns:
-            True if initialization was successful.
-        """
-        return True
-
-    def forward(
-        self, estimated_state: mg.RobotState, setpoint_state: Optional[mg.RobotState], t: float, **kwargs: Any
-    ) -> Optional[mg.RobotState]:
-        """Generate a robot state with root position, orientation, and velocity commands.
-
-        Args:
-            estimated_state: Current estimated robot state.
-            setpoint_state: Target robot state to achieve.
-            t: Current time in seconds.
-            **kwargs: Additional keyword arguments passed to the controller.
-
-        Returns:
-            Robot state containing root position at [1.0, 2.0, 3.0], orientation as identity quaternion,
-            linear velocity at [0.1, 0.2, 0.3], and angular velocity at [0.4, 0.5, 0.6].
-        """
-        return mg.RobotState(
-            root=mg.RootState(
-                position=wp.array([1.0, 2.0, 3.0]),
-                orientation=wp.array([0.0, 0.0, 0.0, 1.0]),
-                linear_velocity=wp.array([0.1, 0.2, 0.3]),
-                angular_velocity=wp.array([0.4, 0.5, 0.6]),
-            )
-        )
-
-
-class LinkController(mg.BaseController):
-    """A test controller that generates link spatial states for robot motion testing.
-
-    This controller is designed for testing purposes and returns a predefined ``RobotState`` containing
-    link spatial information. It always succeeds during reset operations and generates consistent output
-    with a single link named "link_a" positioned at the origin with a specific orientation.
-
-    The controller outputs spatial state data including positions, orientations, linear velocities,
-    and angular velocities for the specified link. This makes it useful for validating link-based
-    control systems and testing spatial state handling in robot motion generation pipelines.
-    """
-
-    def reset(
-        self, estimated_state: mg.RobotState, setpoint_state: Optional[mg.RobotState], t: float, **kwargs: Any
-    ) -> bool:
-        """Resets the link controller.
-
-        Args:
-            estimated_state: Current estimated state of the robot.
-            setpoint_state: Desired state to be achieved.
-            t: Current time in seconds.
-            **kwargs: Additional keyword arguments passed to the controller.
-
-        Returns:
-            True if reset was successful.
-        """
-        return True
-
-    def forward(
-        self, estimated_state: mg.RobotState, setpoint_state: Optional[mg.RobotState], t: float, **kwargs: Any
-    ) -> Optional[mg.RobotState]:
-        """Computes the desired robot state for link control.
-
-        Args:
-            estimated_state: Current estimated state of the robot.
-            setpoint_state: Desired state to be achieved.
-            t: Current time in seconds.
-            **kwargs: Additional keyword arguments passed to the controller.
-
-        Returns:
-            Robot state containing spatial state for link "link_a" with position and orientation data.
-        """
-        return mg.RobotState(
-            links=mg.SpatialState.from_name(
-                spatial_space=["link_a"],
-                positions=(["link_a"], wp.array([[0.0, 0.0, 0.0]])),
-                orientations=(["link_a"], wp.array([[0.0, 1.0, 0.0, 0.0]])),
-                linear_velocities=(["link_a"], wp.array([[0.0, 0.0, 0.0]])),
-                angular_velocities=(["link_a"], wp.array([[0.0, 0.0, 0.0]])),
-            )
-        )
-
-
 class SiteController(mg.BaseController):
-    """A test controller that generates spatial states for robot sites.
+    """Provide a fixed site position for controller composition tests.
 
-    This controller is designed for testing purposes and generates a fixed spatial state for a single site
-    named "site_a". It sets the site position to [1.0, 0.0, 0.0] and orientation to [0.0, 0.0, 1.0, 0.0]
-    with zero velocities.
-
-    The controller always succeeds during reset operations and returns a valid RobotState containing
-    site spatial information during forward passes.
+    Args:
+        site_name: Site receiving the position command.
     """
 
-    def reset(
-        self, estimated_state: mg.RobotState, setpoint_state: Optional[mg.RobotState], t: float, **kwargs: Any
-    ) -> bool:
-        """Resets the site controller.
+    def __init__(self, site_name: str) -> None:
+        self._robot_spec: mg.RobotSpec = SPEC
+        if not isinstance(self._robot_spec, mg.RobotSpec):
+            raise ValueError("robot_spec must be a RobotSpec.")
+        self.site_name: str = site_name
 
-        Args:
-            estimated_state: Current estimated robot state.
-            setpoint_state: Desired setpoint robot state.
-            t: Current time in seconds.
-            **kwargs: Additional keyword arguments.
+    @property
+    def robot_spec(self) -> mg.RobotSpec:
+        """Return the shared robot interface.
 
         Returns:
-            True if reset was successful.
+            The spec supplied when constructing this controller.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> controller.robot_spec is spec
+                True
         """
+        return self._robot_spec
+
+    def reset(
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: object,
+    ) -> bool:
+        """Accept reset without changing the fixed command."""
         return True
 
     def forward(
-        self, estimated_state: mg.RobotState, setpoint_state: Optional[mg.RobotState], t: float, **kwargs: Any
-    ) -> Optional[mg.RobotState]:
-        """Computes the robot state with site spatial information.
-
-        Args:
-            estimated_state: Current estimated robot state.
-            setpoint_state: Desired setpoint robot state.
-            t: Current time in seconds.
-            **kwargs: Additional keyword arguments.
-
-        Returns:
-            Robot state containing site spatial data with position, orientation, and velocity information for site_a.
-        """
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: object,
+    ) -> mg.RobotState:
+        """Return the fixed position for the configured site."""
         return mg.RobotState(
+            robot_spec=self.robot_spec,
             sites=mg.SpatialState.from_name(
-                spatial_space=["site_a"],
-                positions=(["site_a"], wp.array([[1.0, 0.0, 0.0]])),
-                orientations=(["site_a"], wp.array([[0.0, 0.0, 1.0, 0.0]])),
-                linear_velocities=(["site_a"], wp.array([[0.0, 0.0, 0.0]])),
-                angular_velocities=(["site_a"], wp.array([[0.0, 0.0, 0.0]])),
-            )
+                spatial_space=SPEC.site_space,
+                positions=([self.site_name], wp.array([[1.0, 2.0, 3.0]], dtype=wp.float32)),
+            ),
         )
 
 
@@ -433,7 +468,7 @@ class TestControlStructures(omni.kit.test.AsyncTestCase):
     - Chained controller with output propagation
     - Error propagation and failure handling across control structures
     - Reset behavior and state management
-    - Proper handling of robot state components (joints, root, links, sites)
+    - Proper handling of robot state components (joints, sites)
     """
 
     # Before running each test
@@ -476,13 +511,13 @@ class TestControlStructures(omni.kit.test.AsyncTestCase):
         self.assertFalse(selectable_controller.get_controller(ControllerSelection.OTHER).was_reset)
 
         # create a robot state:
-        robot_state = mg.RobotState()
+        robot_state = mg.RobotState(robot_spec=SPEC)
 
         # create a time:
         t = 0.0
 
         # reset the selectable controller:
-        success = selectable_controller.reset(robot_state, None, t)
+        success = selectable_controller.reset(estimated_state=robot_state, setpoint_state=None, t=t)
         self.assertTrue(success)
 
         # now, the default controller (DEFAULT) should have been reset,
@@ -492,7 +527,7 @@ class TestControlStructures(omni.kit.test.AsyncTestCase):
         self.assertEqual(selectable_controller.get_active_controller_enum(), ControllerSelection.DEFAULT)
 
         # forward the selectable controller, confirming that the default is running.
-        action = selectable_controller.forward(robot_state, None, t)
+        action = selectable_controller.forward(estimated_state=robot_state, setpoint_state=None, t=t)
         self.assertIsNotNone(action)
         self.assertEqual(action.joints.position_names, ["default"])
         self.assertEqual(action.joints.velocity_names, ["default"])
@@ -506,7 +541,7 @@ class TestControlStructures(omni.kit.test.AsyncTestCase):
 
         # if the active controller fails without switching, forward returns None.
         selectable_controller.get_controller(ControllerSelection.DEFAULT).should_error = True
-        action = selectable_controller.forward(robot_state, None, t)
+        action = selectable_controller.forward(estimated_state=robot_state, setpoint_state=None, t=t)
         self.assertIsNone(action)
         selectable_controller.get_controller(ControllerSelection.DEFAULT).should_error = False
 
@@ -526,7 +561,7 @@ class TestControlStructures(omni.kit.test.AsyncTestCase):
         self.assertEqual(selectable_controller.get_active_controller_enum(), ControllerSelection.DEFAULT)
 
         # forward the selectable controller:
-        action = selectable_controller.forward(robot_state, None, t)
+        action = selectable_controller.forward(estimated_state=robot_state, setpoint_state=None, t=t)
 
         # the active controller enum should have changed to the OTHER controller:
         self.assertEqual(selectable_controller.get_active_controller_enum(), ControllerSelection.OTHER)
@@ -548,10 +583,14 @@ class TestControlStructures(omni.kit.test.AsyncTestCase):
         self.assertTrue(np.allclose(action.joints.efforts.numpy(), np.array([1.0])))
 
         # arbitrary kwargs can be passed to the forward and reset calls:
-        success = selectable_controller.reset(robot_state, None, t, first_kwarg="string", second_kwarg=None)
+        success = selectable_controller.reset(
+            estimated_state=robot_state, setpoint_state=None, t=t, first_kwarg="string", second_kwarg=None
+        )
         self.assertTrue(success)
         selectable_controller.set_next_controller(ControllerSelection.OTHER)
-        action = selectable_controller.forward(robot_state, None, t, first_kwarg="string", second_kwarg=None)
+        action = selectable_controller.forward(
+            estimated_state=robot_state, setpoint_state=None, t=t, first_kwarg="string", second_kwarg=None
+        )
         self.assertIsNotNone(action)
         self.assertEqual(action.joints.position_names, ["other"])
         self.assertEqual(action.joints.velocity_names, ["other"])
@@ -571,7 +610,9 @@ class TestControlStructures(omni.kit.test.AsyncTestCase):
 
         # attempting to call forward, but having an error while resetting the controller
         # causes an exception to be raised.
-        self.assertRaises(RuntimeError, selectable_controller.forward, robot_state, None, t)
+        self.assertRaises(
+            RuntimeError, selectable_controller.forward, estimated_state=robot_state, setpoint_state=None, t=t
+        )
 
         # attempts to set the next enum, where the enum has not associated controller:
         self.assertRaises(LookupError, selectable_controller.set_next_controller, ControllerSelection.DOES_NOT_EXIST)
@@ -594,14 +635,14 @@ class TestControlStructures(omni.kit.test.AsyncTestCase):
             controllers=[DefaultController(), OtherController()],
         )
 
-        empty_robot_state = mg.RobotState()
+        empty_robot_state = mg.RobotState(robot_spec=SPEC)
 
         # reset the combined controller:
-        success = combined_controller.reset(empty_robot_state, None, 0.0)
+        success = combined_controller.reset(estimated_state=empty_robot_state, setpoint_state=None, t=0.0)
         self.assertTrue(success)
 
         # forward the combined controller:
-        desired_state = combined_controller.forward(empty_robot_state, None, 0.0)
+        desired_state = combined_controller.forward(estimated_state=empty_robot_state, setpoint_state=None, t=0.0)
         self.assertIsNotNone(desired_state)
         self.assertEqual(desired_state.joints.position_names, ["default", "other"])
         self.assertEqual(desired_state.joints.velocity_names, ["default", "other"])
@@ -617,36 +658,69 @@ class TestControlStructures(omni.kit.test.AsyncTestCase):
         combined_controller = mg.CombinedController(
             controllers=[DefaultController(), DefaultController()],
         )
-        desired_state = combined_controller.forward(empty_robot_state, None, 0.0)
+        desired_state = combined_controller.forward(estimated_state=empty_robot_state, setpoint_state=None, t=0.0)
         self.assertIsNone(desired_state)
 
         # if any controller fails, the whole combined controller will fail:
         combined_controller = mg.CombinedController(
-            controllers=[DefaultController(), AlwaysFailsController()],
+            controllers=[DefaultController(), AlwaysFailsController(SPEC)],
         )
-        desired_state = combined_controller.forward(empty_robot_state, None, 0.0)
+        desired_state = combined_controller.forward(estimated_state=empty_robot_state, setpoint_state=None, t=0.0)
         self.assertIsNone(desired_state)
 
-        success = combined_controller.reset(empty_robot_state, None, 0.0)
+        success = combined_controller.reset(estimated_state=empty_robot_state, setpoint_state=None, t=0.0)
         self.assertFalse(success)
 
-        # combining root, link, and site outputs in combined is valid:
         combined_controller = mg.CombinedController(
-            controllers=[RootController(), LinkController(), SiteController()],
+            controllers=[SiteController("base"), SiteController("link_a"), SiteController("site_a")],
         )
-        desired_state = combined_controller.forward(empty_robot_state, None, 0.0)
-        self.assertIsNotNone(desired_state)
-        self.assertTrue(np.allclose(desired_state.root.position.numpy(), np.array([1.0, 2.0, 3.0])))
-        self.assertEqual(desired_state.links.spatial_space, ["link_a"])
-        self.assertEqual(desired_state.sites.spatial_space, ["site_a"])
-        self.assertTrue(np.allclose(desired_state.links.positions.numpy(), np.array([[0.0, 0.0, 0.0]])))
-        self.assertTrue(np.allclose(desired_state.links.orientations.numpy(), np.array([[0.0, 1.0, 0.0, 0.0]])))
-        self.assertTrue(np.allclose(desired_state.links.linear_velocities.numpy(), np.array([[0.0, 0.0, 0.0]])))
-        self.assertTrue(np.allclose(desired_state.links.angular_velocities.numpy(), np.array([[0.0, 0.0, 0.0]])))
-        self.assertTrue(np.allclose(desired_state.sites.positions.numpy(), np.array([[1.0, 0.0, 0.0]])))
-        self.assertTrue(np.allclose(desired_state.sites.orientations.numpy(), np.array([[0.0, 0.0, 1.0, 0.0]])))
-        self.assertTrue(np.allclose(desired_state.sites.linear_velocities.numpy(), np.array([[0.0, 0.0, 0.0]])))
-        self.assertTrue(np.allclose(desired_state.sites.angular_velocities.numpy(), np.array([[0.0, 0.0, 0.0]])))
+        desired_state = combined_controller.forward(estimated_state=empty_robot_state, setpoint_state=None, t=0.0)
+        self.assertIs(desired_state.robot_spec, SPEC)
+        self.assertEqual(desired_state.sites.position_names, SPEC.site_space)
+        np.testing.assert_allclose(desired_state.sites.positions.numpy(), [[1.0, 2.0, 3.0]] * 3)
+
+    async def test_robot_spec_property_is_required(self) -> None:
+        """Require a spec property without adding storage or initialization to the base."""
+
+        class MissingSpecController(mg.BaseController):
+            """Incomplete implementation of the abstract controller interface."""
+
+            reset = AlwaysFailsController.reset
+            forward = AlwaysFailsController.forward
+
+        self.assertEqual(mg.BaseController.__abstractmethods__, {"reset", "forward", "robot_spec"})
+        self.assertNotIn("__init__", mg.BaseController.__dict__)
+        self.assertNotIn("_check_states", mg.BaseController.__dict__)
+        self.assertRaisesRegex(TypeError, "robot_spec", MissingSpecController)
+        self.assertIs(AlwaysFailsController(SPEC).robot_spec, SPEC)
+
+    async def test_equivalent_specs_can_compose(self) -> None:
+        """Accept independently constructed interfaces with identical layouts."""
+        other_spec = mg.RobotSpec(joint_space=SPEC.joint_space, site_space=SPEC.site_space)
+        first, second = AddOneController(SPEC), AddOneController(other_spec)
+        for controller in (
+            mg.CombinedController([first, second]),
+            mg.ChainedController([first, second]),
+            mg.SelectableController({0: first, 1: second}, 0),
+        ):
+            self.assertTrue(controller.reset(estimated_state=mg.RobotState(other_spec), setpoint_state=None, t=0.0))
+        self.assertTrue(mg.check_robot_state_specs(SPEC, mg.RobotState(other_spec), mg.RobotState(other_spec)))
+
+    async def test_spec_compatibility(self) -> None:
+        """Reject controller composition and states with different spec layouts."""
+        other_spec = mg.RobotSpec(joint_space=SPEC.joint_space, site_space=SPEC.site_space + ["extra"])
+        a, b = AlwaysFailsController(SPEC), AlwaysFailsController(other_spec)
+        for factory in (mg.CombinedController, mg.ChainedController):
+            self.assertRaises(ValueError, factory, [a, b])
+        self.assertRaises(ValueError, mg.SelectableController, {0: a, 1: b}, 0)
+        state = mg.RobotState(other_spec)
+        for controller in (
+            mg.CombinedController([a, a]),
+            mg.ChainedController([a, a]),
+            mg.SelectableController({0: a}, 0),
+        ):
+            self.assertFalse(controller.reset(estimated_state=state, setpoint_state=None, t=0.0))
+            self.assertIsNone(controller.forward(estimated_state=state, setpoint_state=None, t=0.0))
 
     async def test_chained_controller(self) -> None:
         """Test ChainedController functionality including chaining controllers and error propagation."""
@@ -656,17 +730,17 @@ class TestControlStructures(omni.kit.test.AsyncTestCase):
 
         # create our chained controller with the add one controller being the final controller.
         chained_controller = mg.ChainedController(
-            controllers=[DefaultController(), AddOneController()],
+            controllers=[DefaultController(), AddOneController(SPEC)],
         )
 
-        empty_robot_state = mg.RobotState()
+        empty_robot_state = mg.RobotState(robot_spec=SPEC)
 
         # reset the chained controller:
-        success = chained_controller.reset(empty_robot_state, None, 0.0)
+        success = chained_controller.reset(estimated_state=empty_robot_state, setpoint_state=None, t=0.0)
         self.assertTrue(success)
 
         # forward the chained controller, all outputs have one added to them.
-        desired_state = chained_controller.forward(empty_robot_state, None, 0.0)
+        desired_state = chained_controller.forward(estimated_state=empty_robot_state, setpoint_state=None, t=0.0)
         self.assertIsNotNone(desired_state)
         self.assertEqual(desired_state.joints.position_names, ["default"])
         self.assertEqual(desired_state.joints.velocity_names, ["default"])
@@ -682,20 +756,20 @@ class TestControlStructures(omni.kit.test.AsyncTestCase):
         chained_controller = mg.ChainedController(
             controllers=[
                 DefaultController(),
-                AddOneController(),
-                AddOneController(),
-                AddOneController(),
+                AddOneController(SPEC),
+                AddOneController(SPEC),
+                AddOneController(SPEC),
             ],
         )
 
-        empty_robot_state = mg.RobotState()
+        empty_robot_state = mg.RobotState(robot_spec=SPEC)
 
         # reset the chained controller:
-        success = chained_controller.reset(empty_robot_state, None, 0.0)
+        success = chained_controller.reset(estimated_state=empty_robot_state, setpoint_state=None, t=0.0)
         self.assertTrue(success)
 
         # forward the chained controller, all outputs have 3 added to them (from 3 AddOneControllers).
-        desired_state = chained_controller.forward(empty_robot_state, None, 0.0)
+        desired_state = chained_controller.forward(estimated_state=empty_robot_state, setpoint_state=None, t=0.0)
         self.assertIsNotNone(desired_state)
         self.assertEqual(desired_state.joints.position_names, ["default"])
         self.assertEqual(desired_state.joints.velocity_names, ["default"])
@@ -709,10 +783,10 @@ class TestControlStructures(omni.kit.test.AsyncTestCase):
 
         # if any controller fails, the whole chained controller will fail:
         chained_controller = mg.ChainedController(
-            controllers=[DefaultController(), AlwaysFailsController(), AddOneController()],
+            controllers=[DefaultController(), AlwaysFailsController(SPEC), AddOneController(SPEC)],
         )
-        desired_state = chained_controller.forward(empty_robot_state, None, 0.0)
+        desired_state = chained_controller.forward(estimated_state=empty_robot_state, setpoint_state=None, t=0.0)
         self.assertIsNone(desired_state)
 
-        success = chained_controller.reset(empty_robot_state, None, 0.0)
+        success = chained_controller.reset(estimated_state=empty_robot_state, setpoint_state=None, t=0.0)
         self.assertFalse(success)

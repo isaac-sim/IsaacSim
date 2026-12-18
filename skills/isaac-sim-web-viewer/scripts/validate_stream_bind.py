@@ -23,6 +23,7 @@ import ipaddress
 import json
 import re
 import sys
+from urllib.parse import urlsplit
 
 _HOSTNAME_RE = re.compile(
     r"^(?=.{1,253}$)"
@@ -52,15 +53,91 @@ def is_valid_host_port(value: str) -> bool:
     return 1 <= int(value) <= 65535
 
 
-def signaling_replacement(host: str, signal_port: int, stream_port: int) -> str:
-    """Return the TS object fields to replace `signalingServer: '127.0.0.1',`."""
+def parse_public_https_url(value: str) -> tuple[str, int]:
+    """Parse an origin-only HTTPS URL used by the remote TLS proxy.
+
+    Args:
+        value: HTTPS origin without a non-root path, query, fragment, or user info.
+
+    Returns:
+        Hostname and TLS port parsed from the URL.
+
+    Raises:
+        ValueError: If the URL is not a valid HTTPS origin.
+
+    Example:
+
+        .. code-block:: python
+
+            host, port = parse_public_https_url("https://viewer.example.com")
+    """
+    try:
+        parsed = urlsplit(value)
+        host = parsed.hostname or ""
+        parsed_port = parsed.port
+        port = 443 if parsed_port is None else parsed_port
+    except ValueError as error:
+        raise ValueError("URL must be an HTTPS origin with a valid host and port") from error
+    try:
+        is_loopback = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        is_loopback = False
+    if (
+        parsed.scheme != "https"
+        or not host
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in ("", "/")
+        or parsed.query
+        or parsed.fragment
+        or not is_valid_bind_host(host)
+        or is_loopback
+        or not 1 <= port <= 65535
+    ):
+        raise ValueError("URL must be an HTTPS origin with a valid host and port")
+    return host, port
+
+
+def signaling_replacement(
+    host: str,
+    signal_port: int,
+    stream_port: int,
+    signaling_host: str | None = None,
+    wss_port: int | None = None,
+    force_wss: bool = False,
+) -> str:
+    """Return the viewer signaling and media endpoint fields.
+
+    Args:
+        host: Hostname or IPv4 address for media traffic.
+        signal_port: Signaling port to use when ``wss_port`` is omitted.
+        stream_port: Media port for WebRTC traffic.
+        signaling_host: Signaling hostname, or None to use ``host``.
+        wss_port: TLS proxy signaling port, or None to use ``signal_port``.
+        force_wss: Whether the viewer must use secure WebSocket signaling.
+
+    Returns:
+        TypeScript object fields containing the endpoint hosts, ports, and secure signaling flag.
+
+    Example:
+
+        .. code-block:: python
+
+            >>> print(signaling_replacement("127.0.0.1", 49100, 47998))
+            signalingServer: "127.0.0.1",
+                signalingPort: 49100,
+                mediaServer: "127.0.0.1",
+                mediaPort: 47998,
+                forceWSS: false,
+    """
     host_lit = json.dumps(host)
+    signaling_host_lit = json.dumps(signaling_host or host)
     return (
-        f"signalingServer: {host_lit},\n"
-        f"    signalingPort: {signal_port},\n"
+        f"signalingServer: {signaling_host_lit},\n"
+        f"    signalingPort: {wss_port or signal_port},\n"
         f"    mediaServer: {host_lit},\n"
         f"    mediaPort: {stream_port},\n"
-        f"    forceWSS: false,"
+        f"    forceWSS: {str(force_wss).lower()},"
     )
 
 
@@ -70,6 +147,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="", help="ISAACSIM_HOST after normalize")
     parser.add_argument("--signal-port", default="", help="ISAACSIM_SIGNAL_PORT")
     parser.add_argument("--stream-port", default="", help="ISAACSIM_STREAM_PORT")
+    parser.add_argument("--public-url", default="", help="Remote HTTPS URL exposed by the TLS proxy")
+    parser.add_argument("--print-public-endpoint", action="store_true", help="Print the hostname and TLS port")
     args = parser.parse_args(argv)
     if args.host and not is_valid_bind_host(args.host):
         print("ASK_USER_HOST: ISAACSIM_HOST must be a single IPv4 or DNS name (not 0.0.0.0).", file=sys.stderr)
@@ -80,8 +159,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.stream_port and not is_valid_host_port(args.stream_port):
         print("ASK_USER_PORT: ISAACSIM_STREAM_PORT is not a UDP port in 1..65535.", file=sys.stderr)
         return 2
-    if not (args.host or args.signal_port or args.stream_port):
-        print("FAIL: pass --host and/or --signal-port / --stream-port", file=sys.stderr)
+    if args.public_url:
+        try:
+            public_host, public_port = parse_public_https_url(args.public_url)
+        except ValueError as error:
+            print(f"ASK_USER_TLS_URL: {error}.", file=sys.stderr)
+            return 2
+        if args.print_public_endpoint:
+            print(f"{public_host}\n{public_port}")
+            return 0
+    if not (args.host or args.signal_port or args.stream_port or args.public_url):
+        print("FAIL: pass --host, --public-url, and/or a stream port", file=sys.stderr)
         return 2
     return 0
 

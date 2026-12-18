@@ -14,7 +14,6 @@
 // limitations under the License.
 
 #include <isaacsim/core/includes/LibraryLoader.hpp>
-#include <isaacsim/ros2/core/Ros2Distro.hpp>
 #include <rcl/error_handling.h>
 #include <rcl/rcl.h>
 
@@ -47,17 +46,6 @@ int main(int argc, const char* argv[])
     {
         CARB_LOG_ERROR("ROS_DISTRO env var not specified");
         return EXIT_FAILURE;
-    }
-
-    // Humble-specific extra libraries (safe check for unknown distros)
-    auto knownDistro = isaacsim::ros2::core::stringToRos2Distro(rosDistro);
-    if (knownDistro.has_value() && *knownDistro == isaacsim::ros2::core::Ros2Distro::eHumble)
-    {
-        libList.insert(libList.begin() + 5, std::string("ament_index_cpp"));
-        libList.insert(libList.begin() + 8, std::string("rcl_logging_interface"));
-        libList.insert(libList.end(), std::string("lifecycle_msgs__rosidl_generator_c"));
-        libList.insert(libList.end(), std::string("lifecycle_msgs__rosidl_typesupport_c"));
-        libList.insert(libList.end(), std::string("rcl_lifecycle"));
     }
 
     isaacsim::core::includes::MultiLibraryLoader backupLibLoader;

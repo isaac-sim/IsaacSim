@@ -354,6 +354,46 @@ if test_args.test:
         )
         sys.exit(1)
 
+    if config.get("writer") == "KittiWriter":
+        kitti_cameras = {
+            "TopView": "TopCam",
+            "DriverView": "DriverCam",
+            "PalletView": "PalletCam",
+        }
+        use_kitti_dir_names = config.get("writer_config", {}).get("use_kitti_dir_names", False)
+        image_directories = (
+            "image_02" if use_kitti_dir_names else "rgb",
+            "semantic",
+            "semantic_rgb" if use_kitti_dir_names else "semantic_segmentation",
+            "instance" if use_kitti_dir_names else "instance_segmentation",
+            "depth",
+        )
+        if config.get("writer_config", {}).get("colorize_instance_segmentation", False):
+            image_directories += ("instance_rgb",)
+        object_detection_directory = "label_02" if use_kitti_dir_names else "object_detection"
+        expected_image_paths = [
+            os.path.join(out_dir, view, camera, image_directory, f"{frame}.png")
+            for view, camera in kitti_cameras.items()
+            for image_directory in image_directories
+            for frame in range(config.get("num_frames", 4))
+        ]
+        expected_label_paths = [
+            os.path.join(out_dir, view, camera, object_detection_directory, f"{frame}.txt")
+            for view, camera in kitti_cameras.items()
+            for frame in range(config.get("num_frames", 4))
+        ]
+        missing_paths = [
+            path for path in expected_image_paths if not os.path.isfile(path) or os.path.getsize(path) == 0
+        ]
+        missing_paths.extend(path for path in expected_label_paths if not os.path.isfile(path))
+        if missing_paths:
+            missing_files = "\n".join(f"\t {os.path.relpath(path, out_dir)}" for path in missing_paths)
+            print(
+                f"[SDG][Test][FAIL] Kitti output is incomplete for {out_dir}. "
+                f"Missing or empty files:\n{missing_files}"
+            )
+            sys.exit(1)
+
     replicator_examples_ext_path = (
         omni.kit.app.get_app().get_extension_manager().get_extension_path_by_module("isaacsim.replicator.examples")
     )

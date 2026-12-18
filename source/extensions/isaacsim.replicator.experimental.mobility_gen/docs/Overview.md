@@ -42,22 +42,22 @@ my_recording/
     │   ├── 00000001.npz                 # step 1 …
     │   └── …                            # written during recording
     ├── rgb/
-    │   └── sensor_rig.front_hawk_left.rgb_image/
+    │   └── robot.sensor_rig.zed_x_left.rgb_image/
     │       ├── 00000000.jpg             # rendered during replay
     │       └── …
     ├── depth/
-    │   └── sensor_rig.front_hawk_left.depth_image_m/
+    │   └── robot.sensor_rig.zed_x_left.depth_image/
     │       ├── 00000000.png             # 16-bit inverse-depth PNG, converted to metres on read
     │       └── …
     ├── segmentation/
-    │   └── sensor_rig.front_hawk_left.segmentation_image/
+    │   └── robot.sensor_rig.zed_x_left.segmentation_image/
     │       └── …
     ├── instance_id_segmentation/
-    │   └── sensor_rig.front_hawk_left.instance_id_segmentation_image/
+    │   └── robot.sensor_rig.zed_x_left.instance_id_segmentation_image/
     │       ├── 00000000.npy             # lossless uint32 instance IDs
     │       └── …
     └── normals/
-        └── sensor_rig.front_hawk_left.normals_image/
+        └── robot.sensor_rig.zed_x_left.normals_image/
             └── …
 ```
 
@@ -66,7 +66,7 @@ during **replay** — one subfolder per camera per modality, named by the camera
 
 ## Main building blocks
 
-- **`MobilityGenRobot`** — Abstract articulation-backed robot: sensor rig, chase camera, velocity/command buffers, 2D pose helpers, keyboard/gamepad hooks, and hooks for writing actions vs. replaying recorded state. Robot parameters (USD asset, wheel geometry, control gains, sensor rig) are declared in a YAML file referenced via `robot_config_path`; they are loaded once at class-definition time. Concrete robots are registered on `ROBOTS`.
+- **`MobilityGenRobot`** — Abstract articulation-backed robot: sensor rig, chase camera, velocity/command buffers, 2D pose helpers, keyboard/gamepad hooks, and hooks for writing actions vs. replaying recorded state. The multisensor subclass loads robot parameters from a YAML file referenced via `robot_config_path` at class-definition time. Concrete robots are registered on `ROBOTS`.
 - **`MobilityGenScenario`** — Abstract scenario tying a robot to a buffered region of the occupancy map (`from_robot_occupancy_map`). Concrete scenarios are registered on `SCENARIOS`.
 - **`MobilityGenCamera`** — Replicator-based rendering module. Attaches a render product and annotators (RGB, semantic and instance ID segmentation, depth, and normals) to an existing `UsdGeom.Camera` prim in the stage. Exposes captured data via `Buffer` instances for dataset export.
 - **`MobilityGenSensorRig`** — Python `Module` container that groups all sensors on a robot. Cascade methods (`update_state`, `enable_rgb_rendering`, `state_dict_rgb`) propagate to all sensors automatically. Sensors are declared in the robot YAML under `sensor_rig.sensors`. Currently only `type: camera` is supported; `lidar`, `imu`, and `radar` entries are logged and skipped. See `sensor_rig.md` for details.
@@ -82,8 +82,8 @@ graph TD
     SC["MGScenario<br/>path planning · reset logic"]
     RB["MGRobot<br/>pose · joints · velocities · action"]
     SR["MGSensorRig<br/>groups cameras"]
-    CL["MGCamera<br/>front_hawk_left"]
-    CR["MGCamera<br/>front_hawk_right"]
+    CL["MGCamera<br/>zed_x_left"]
+    CR["MGCamera<br/>zed_x_right"]
     AR["Articulation<br/>Isaac Sim physics"]
     UP["UsdGeom.Camera<br/>in robot USD"]
 
@@ -125,9 +125,9 @@ graph LR
 
 Recording is driven through the MobilityGen panel in Isaac Sim:
 
-1. Open Isaac Sim and enable the `isaacsim.replicator.experimental.mobility_gen` extension.
-2. Open the panel: **Window → MobilityGen**.
-3. Fill in the fields: scene USD path, robot type, scenario type, occupancy map path.
+1. Open Isaac Sim and enable the `isaacsim.replicator.mobility_gen.ui` extension.
+2. Open the panel: **Tools → Robotics → MobilityGen**.
+3. Fill in the fields: scene USD path, `DD100MultiSensorRobot`, scenario type, occupancy map path.
 4. Click **Build** — this loads the scene, spawns the robot, and starts the simulation.
 5. Click **Start Recording**, drive the robot (keyboard / gamepad / autonomous), then click
    **Stop Recording**.
@@ -141,18 +141,18 @@ Use the provided replay script to process all recordings in a directory:
 
 ```bash
 ./_build/linux-x86_64/release/python.sh \
-    source/standalone_examples/replicator/mobility_gen/replay.py \
+    source/standalone_examples/replicator/mobility_gen/replay_directory.py \
     --input               ~/MobilityGenData/recordings \
     --output              ~/MobilityGenData/replays \
     --render_interval     1 \
     --write_interval      1 \
-    --rgb_enabled         True \
-    --depth_enabled       True \
-    --segmentation_enabled True \
-    --normals_enabled     False
+    --rgb_enabled \
+    --depth_enabled \
+    --segmentation_enabled \
+    --no-normals_enabled
 ```
 
-`--input` and `--output` are required; all other flags are optional and shown with their defaults.
+The script enables the core and example extensions. These flags select RGB, depth and segmentation without normals.
 `--render_interval` is the most useful tuning knob — increase it to skip frames and run faster.
 `--write_interval` writes only every N rendered frames while preserving the render cadence.
 
@@ -160,7 +160,7 @@ Each output directory has the same layout as a recording plus the rendered senso
 (`state/rgb/`, `state/depth/`, etc.).
 
 > **Note:** the `--enable isaacsim.replicator.mobility_gen.examples` flag is required if your
-> robot classes are defined in that extension (e.g. `CarterRobot`, `JetbotRobot`).
+> robot classes are defined in that extension (e.g. `DD100Robot`, `DD100MultiSensorRobot`).
 
 ### Migrating older recordings
 
@@ -195,7 +195,7 @@ geometry, sensor rig) come from a YAML file; `__init_subclass__` applies them at
 
 | Robot | Base class | Asset |
 |-------|-----------|-------|
-| `CarterMultiSensorRobot` | `WheeledMultiSensorRobot` | NVIDIA Nova Carter |
+| `DD100MultiSensorRobot` | `WheeledMultiSensorRobot` | Clearpath Dingo-D (DD100), `data/robots/dd100.yaml` |
 | `JetbotMultiSensorRobot` | `WheeledMultiSensorRobot` | NVIDIA Jetbot |
 | `H1MultiSensorRobot` | `PolicyMultiSensorRobot` | Unitree H1 |
 | `SpotMultiSensorRobot` | `PolicyMultiSensorRobot` | Boston Dynamics Spot |
@@ -207,9 +207,11 @@ camera; parameters are set as class attributes.
 | Robot | Base class | Asset |
 |-------|-----------|-------|
 | `JetbotRobot` | `WheeledMobilityGenRobot` | NVIDIA Jetbot |
-| `CarterRobot` | `WheeledMobilityGenRobot` | NVIDIA Nova Carter |
+| `DD100Robot` | `WheeledMobilityGenRobot` | Clearpath Dingo-D (DD100), ZED X left |
 | `H1Robot` | `PolicyMobilityGenRobot` | Unitree H1 |
 | `SpotRobot` | `PolicyMobilityGenRobot` | Boston Dynamics Spot |
+
+`CarterRobot` and `CarterMultiSensorRobot` remain available for retained benchmarks. New tutorial recordings use DD100.
 
 ### Sensors
 

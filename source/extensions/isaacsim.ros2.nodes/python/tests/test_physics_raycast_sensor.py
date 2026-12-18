@@ -19,8 +19,10 @@ Covers point cloud and laser scan output for 2D, 3D, full-scan, intensity, and
 depth-accuracy cases.
 """
 
+import numpy as np
 import omni.graph.core as og
 import omni.kit
+import omni.usd
 import usdrt.Sdf
 from isaacsim.core.experimental.utils import stage as stage_utils
 from isaacsim.ros2.core.impl.ros2_test_case import ROS2TestCase
@@ -37,6 +39,104 @@ class TestRos2PhysicsRaycastSensor(ROS2TestCase):
     """Verify raycast sensor point cloud and LaserScan ROS 2 publishers."""
 
     # -- Point Cloud tests --------------------------------------------------
+
+    async def test_organized_raycast_point_cloud_adapter(self) -> None:
+        """Publish native ray hits in meters, preserving holes and the sensor frame across restart."""
+        import rclpy
+        from isaacsim.sensors.experimental.physics import Raycast
+        from pxr import Gf, Sdf, UsdGeom, UsdPhysics
+        from sensor_msgs.msg import PointCloud2
+
+        stage = omni.usd.get_context().get_stage()
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
+        UsdGeom.SetStageMetersPerUnit(stage, 0.01)
+        UsdPhysics.Scene.Define(stage, Sdf.Path("/World/PhysicsScene"))
+        ground = UsdGeom.Cube.Define(stage, "/World/Ground")
+        ground.GetSizeAttr().Set(100.0)
+        ground_translation = ground.AddTranslateOp()
+        ground_translation.Set(Gf.Vec3d(0, 0, -50))
+        ground.AddScaleOp().Set(Gf.Vec3f(10, 10, 1))
+        UsdPhysics.CollisionAPI.Apply(ground.GetPrim())
+
+        sensor_path = "/World/RaycastSensor"
+        Raycast.create(
+            sensor_path,
+            min_range=1.0,
+            max_range=1000.0,
+            ray_origins=[[0, 0, 0], [0, 0, 0], [50, 0, 0], [50, 0, 0]],
+            ray_directions=[[0, 0, -1], [0, 0, 1], [0, 0, -1], [0, 0, 1]],
+            translations=[[100, 0, 200]],
+            output_frame="SENSOR",
+        )
+        keys = og.Controller.Keys
+        og.Controller.edit(
+            {"graph_path": "/RaycastPointCloud", "evaluator_name": "execution"},
+            {
+                keys.CREATE_NODES: [
+                    ("Tick", "omni.graph.action.OnPlaybackTick"),
+                    ("Extract", "isaacsim.sensors.physics.IsaacExtractRaycastSensorPointCloud"),
+                    ("Publish", "isaacsim.ros2.bridge.ROS2PublishPointCloud"),
+                ],
+                keys.SET_VALUES: [
+                    ("Extract.inputs:raycastSensorPrim", [usdrt.Sdf.Path(sensor_path)]),
+                    ("Extract.inputs:height", 2),
+                    ("Extract.inputs:width", 2),
+                    ("Publish.inputs:topicName", "organized_raycast_points"),
+                    ("Publish.inputs:frameId", "raycast_sensor"),
+                ],
+                keys.CONNECT: [
+                    ("Tick.outputs:tick", "Extract.inputs:execIn"),
+                    ("Extract.outputs:execOut", "Publish.inputs:execIn"),
+                    ("Extract.outputs:sensorTime", "Publish.inputs:timeStamp"),
+                    *[
+                        (f"Extract.outputs:{name}", f"Publish.inputs:{name}")
+                        for name in ("dataPtr", "bufferSize", "cudaDeviceIndex", "height", "width", "isDense")
+                    ],
+                ],
+            },
+        )
+        messages: list[PointCloud2] = []
+        node = self.create_node("test_organized_raycast_adapter")
+        self.create_subscription(node, PointCloud2, "organized_raycast_points", messages.append)
+
+        def spin() -> None:
+            rclpy.spin_once(node, timeout_sec=0.01)
+
+        try:
+            for height, width, expected_depth in ((2, 2, -2.0), (1, 0, -3.0)):
+                with self.subTest(height=height, width=width):
+                    og.Controller.attribute("/RaycastPointCloud/Extract.inputs:height").set(height)
+                    og.Controller.attribute("/RaycastPointCloud/Extract.inputs:width").set(width)
+                    messages.clear()
+                    self._timeline.play()
+                    await self.wait_for_publishers_on_topic(node, "organized_raycast_points", per_frame_callback=spin)
+                    await self.simulate_until_condition(
+                        lambda: bool(messages) and messages[-1].height == height,
+                        max_frames=180,
+                        per_frame_callback=spin,
+                        failure_message="No point cloud received from the raycast adapter",
+                    )
+                    message = messages[-1]
+                    self.assertEqual((message.height, message.width, message.is_dense), (height, 4 // height, False))
+                    self.assertEqual(message.header.frame_id, "raycast_sensor")
+                    self.assertEqual(message.point_step, 12)
+                    self.assertEqual(message.row_step, message.width * 12)
+                    self.assertEqual(len(message.data), 48)
+                    self.assertGreater(message.header.stamp.sec + message.header.stamp.nanosec / 1e9, 0)
+                    self.assertEqual(
+                        og.Controller.attribute("/RaycastPointCloud/Extract.outputs:cudaDeviceIndex").get(), -1
+                    )
+                    np.testing.assert_allclose(
+                        np.frombuffer(message.data, dtype=np.float32).reshape(-1, 3),
+                        [[0, 0, expected_depth], [0, 0, 0], [0.5, 0, expected_depth], [0, 0, 0]],
+                        atol=1e-4,
+                    )
+                    self._timeline.stop()
+                    await omni.kit.app.get_app().next_update_async()
+                    ground_translation.Set(Gf.Vec3d(0, 0, -150))
+        finally:
+            self._timeline.stop()
+            await omni.kit.app.get_app().next_update_async()
 
     async def test_point_cloud_3d(self) -> None:
         """Test 3D point cloud from a multi-elevation raycast sensor."""

@@ -1,0 +1,52 @@
+[package]
+version = "1.1.2"
+category = "Simulation"
+title = "Stage Variables"
+description = "Curated boolean stage-variable controls in the viewport menubar."
+keywords = ["isaac", "viewport", "stage", "variables"]
+changelog = "docs/CHANGELOG.md"
+readme = "docs/Overview.md"
+preview_image = "data/preview.png"
+icon = "data/icon.png"
+writeTarget.kit = true
+writeTarget.platform = true
+writeTarget.python = true
+
+[dependencies]
+"isaacsim.core.experimental.utils" = {}
+"omni.client" = {}
+"omni.kit.commands" = {}
+"omni.kit.menu.utils" = {}
+"omni.kit.notification_manager" = {}
+"omni.kit.viewport.menubar.core" = {}
+"omni.kit.window.filepicker" = {}
+"omni.physics.ui" = { optional = true }
+"omni.ui" = {}
+"omni.usd" = {}
+
+[[python.module]]
+path = "_isaacsim_stage_variables/bindings"
+
+[[python.module]]
+name = "isaacsim.gui.stage_variables"
+
+[settings]
+# Follow the physics selector at the same order, before the menubar spacer.
+# The optional physics UI dependency registers its menu first when enabled.
+exts."isaacsim.gui.stage_variables".order = -1
+
+[[test]]
+timeout = 120
+dependencies = [
+    "omni.graph",
+    "omni.graph.action_nodes_core",
+    "omni.kit.ui_test",
+    "omni.kit.viewport.window",
+]
+
+stdoutFailPatterns.exclude = [
+    '*The NumPy module was reloaded*',
+]
+
+[documentation]
+pages = ["docs/Overview.md", "docs/CHANGELOG.md", "docs/SETTINGS.md"]

@@ -54,6 +54,7 @@ files_exclude = [
     ["tests/tests-omni.importer.onshape*"],
     ["kit/exts/omni.kit.extpath.git/**"],
     ["**/.git/**"],
+    ["**/EXTERNALLY-MANAGED"], # Kit 110.4.2-398366+ ships a PEP 668 marker; Isaac Sim supports ./python.sh -m pip install
 ]
 
 [isaac-sim-standalone]
@@ -67,12 +68,22 @@ files_exclude = [
     ["**/isaacsim.ros2.**/*.a"],
     ["**/extscache/**/*.a"],
     ["**/pip_prebundle/**/*.a"],
+    # Drop the old compute prebundle if it remains in an incremental build's cache.
+    ["extscache/omni.pip.compute-1.9.8"],
+    ["extscache/omni.pip.compute-1.9.8+*"],
+    # Drop the previous compatibility-check version from incremental builds.
+    ["extscache/isaacsim.app.compatibility_check-1.1.7"],
+    ["extscache/isaacsim.app.compatibility_check-1.1.7+*"],
     ["apps/exts.deps.generated.kit"],
     ["apps/isaacsim.exp.extscache.*"],
     ["kit/data/**"], # This can contain portable files we don't want to package
     ["kit/logs/**"],
     ["logs/**"],
     ["extsbuild/**"],
+    ["skills/**/evals"],
+    ["docs/py/**/source/internal_extensions/isaacsim.core.telemetry"],
+    ["exts*/isaacsim.core.telemetry/docs/api.rst"],
+    ["exts*/isaacsim.core.telemetry/docs/index.rst"],
     ["tests/tests-internal*"],
     ["tests/tests-docker*"],
     ["tests/tests-external*"], # internal tests only
@@ -91,6 +102,7 @@ files_exclude = [
     # Exclude windows pip installed binaries, they aren't valid to use currently (embedded interpreter path) and fail codesigning
     ["exts/*/pip_*/**/*.exe"],
     ["extscache/*/pip_*/**/*.exe"],
+    ["**/EXTERNALLY-MANAGED"], # Kit 110.4.2-398366+ ships a PEP 668 marker; Isaac Sim supports ./python.sh -m pip install
 ]
 
 [isaac-sim-standalone.linux-x86_64]
@@ -109,7 +121,8 @@ files_strip_exclude = [
     ["exts/isaacsim.ucx.core/bin/librmm.so*"],
     ["exts/isaacsim.ucx.core/bin/librapids_logger.so*"],
     ["exts/isaacsim.ucx.core/bin/ucx/**"],
-    ["exts/isaacsim.replicator.teleop/pip_prebundle/isaacteleop/cloudxr/native/**"],
+    ["exts/isaacsim.replicator.teleop/pip_prebundle/isaaccapture/cloudxr/native/**"],
+    ["exts/isaacsim.replicator.teleop/pip_prebundle/isaaccapture/cloudxr_exp/native/**"],
     ["exts/omni.isaac.core_archive/pip_prebundle/**"],
     ["exts/omni.pip.cloud/pip_prebundle/**"],
     ["exts/omni.pip.compute/pip_prebundle/**"],
@@ -138,7 +151,8 @@ files_strip_exclude = [
     ["exts/isaacsim.ucx.core/bin/librmm.so*"],
     ["exts/isaacsim.ucx.core/bin/librapids_logger.so*"],
     ["exts/isaacsim.ucx.core/bin/ucx/**"],
-    ["exts/isaacsim.replicator.teleop/pip_prebundle/isaacteleop/cloudxr/native/**"],
+    ["exts/isaacsim.replicator.teleop/pip_prebundle/isaaccapture/cloudxr/native/**"],
+    ["exts/isaacsim.replicator.teleop/pip_prebundle/isaaccapture/cloudxr_exp/native/**"],
     ["exts/omni.isaac.core_archive/pip_prebundle/**"],
     ["exts/omni.pip.cloud/pip_prebundle/**"],
     ["exts/omni.pip.compute/pip_prebundle/**"],
@@ -150,9 +164,6 @@ files_strip_exclude = [
 files = [
     ["exts/omni.pip.compute/pip_prebundle/scipy/_lib"],
     # ["../../docs/isaac-sim/latest/py/**", "docs/py/"] # windows ext api docs
-]
-files_exclude = [
-    ["exts/isaacsim.asset.exporter.urdf/pip_prebundle/bin/**"], # ISIM-2584 remove because of malware
 ]
 
 ########################################################################################################################
@@ -193,5 +204,6 @@ files_exclude = [
     # Exclude windows pip installed binaries, they aren't valid to use currently (embedded interpreter path) and fail codesigning
     ["exts/*/pip_*/**/*.exe"],
     ["extscache/*/pip_*/**/*.exe"],
+    ["**/EXTERNALLY-MANAGED"], # Kit 110.4.2-398366+ ships a PEP 668 marker; Isaac Sim supports ./python.sh -m pip install
 ]
 

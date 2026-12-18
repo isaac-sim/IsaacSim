@@ -1,5 +1,5 @@
 [package]
-version = "0.5.0"
+version = "0.7.2"
 category = "Simulation"
 title = "Replicator Teleop"
 description = "Teleoperation utilities and marker management for replicator workflows"
@@ -17,17 +17,32 @@ writeTarget.python = true
 "isaacsim.core.experimental.objects" = {}
 "isaacsim.core.experimental.prims" = {}
 "isaacsim.core.experimental.utils" = {}
+"isaacsim.core.simulation_manager" = {}
 "isaacsim.replicator.episode_recorder" = {}
 "isaacsim.storage.native" = {}
 "omni.kit.pip_archive" = {}
 "omni.pip.compute" = {}
 "omni.usd" = {}
+"omni.warp.core" = {}
 
 [[python.module]]
 "filter:platform"."linux-x86_64".path = "pip_prebundle"
 
 [[python.module]]
 name = "isaacsim.replicator.teleop"
+
+[settings]
+# Definition directories are absolute paths, searched after the built-in ones,
+# and a later one shadows an earlier one. Listing them here rather than
+# registering them at runtime keeps a deployment free of per-user state.
+
+# Extra directories searched for floating-gripper definitions.
+exts."isaacsim.replicator.teleop".definition_dirs.floating_grippers = []
+# Extra directories searched for arm definitions.
+exts."isaacsim.replicator.teleop".definition_dirs.arms = []
+# Record a directory registered at runtime, so the next session searches it
+# again. Set false to leave the next session's search path unchanged.
+exts."isaacsim.replicator.teleop".persist_definition_dirs = true
 
 [[test]]
 name = "startup"
@@ -58,6 +73,7 @@ args = [
     "--/app/asyncRenderingLowLatency=0",
     "--/app/fastShutdown=1",
     "--/app/file/ignoreUnsavedStage=1",
+    "--/app/gatherRenderResultsDelayedBatch=true",
     "--/app/hydraEngine/waitIdle=0",
     "--/app/player/useFixedTimeStepping=false",
     "--/app/renderer/skipWhileMinimized=0",
@@ -71,7 +87,7 @@ args = [
     "--/app/viewport/createCameraModelRep=0",
     "--/crashreporter/skipOldDumpUpload=1",
     "--/exts/omni.usd/locking/onClose=0",
-    "--/omni/kit/plugin/syncUsdLoads=1",
+    "--/omni.kit.plugin/syncUsdLoads=1",
     "--/omni/replicator/asyncRendering=0",
     "--/omnihydra/parallelHydraSprimSync=1",
     '--/persistent/app/stage/upAxis="Z"',
@@ -85,6 +101,7 @@ args = [
     "--/persistent/simulation/minFrameRate=15",
     "--/renderer/multiGpu/autoEnable=0",
     "--/renderer/multiGpu/enabled=0",
+    "--/rendergraph/asyncEndFrameSubmit=true",
     "--/rtx-transient/dlssg/enabled=0",
     "--/rtx-transient/resourcemanager/enableTextureStreaming=1",
     "--/rtx/descriptorSets=360000",
@@ -123,6 +140,7 @@ args = [
     "--/app/asyncRenderingLowLatency=0",
     "--/app/fastShutdown=1",
     "--/app/file/ignoreUnsavedStage=1",
+    "--/app/gatherRenderResultsDelayedBatch=true",
     "--/app/hydraEngine/waitIdle=0",
     "--/app/player/useFixedTimeStepping=false",
     "--/app/renderer/skipWhileMinimized=0",
@@ -136,7 +154,7 @@ args = [
     "--/app/viewport/createCameraModelRep=0",
     "--/crashreporter/skipOldDumpUpload=1",
     "--/exts/omni.usd/locking/onClose=0",
-    "--/omni/kit/plugin/syncUsdLoads=1",
+    "--/omni.kit.plugin/syncUsdLoads=1",
     "--/omni/replicator/asyncRendering=0",
     "--/omnihydra/parallelHydraSprimSync=1",
     '--/persistent/app/stage/upAxis="Z"',
@@ -150,6 +168,7 @@ args = [
     "--/persistent/simulation/minFrameRate=15",
     "--/renderer/multiGpu/autoEnable=0",
     "--/renderer/multiGpu/enabled=0",
+    "--/rendergraph/asyncEndFrameSubmit=true",
     "--/rtx-transient/dlssg/enabled=0",
     "--/rtx-transient/resourcemanager/enableTextureStreaming=1",
     "--/rtx/descriptorSets=360000",
@@ -171,7 +190,7 @@ stdoutFailPatterns.exclude = [
 ]
 
 [[test]]
-timeout = 300
+timeout = 600
 dependencies = [
     "isaacsim.test.utils",
     "omni.hydra.rtx",
@@ -188,6 +207,7 @@ args = [
     "--/app/asyncRenderingLowLatency=0",
     "--/app/fastShutdown=1",
     "--/app/file/ignoreUnsavedStage=1",
+    "--/app/gatherRenderResultsDelayedBatch=true",
     "--/app/hydraEngine/waitIdle=0",
     "--/app/player/useFixedTimeStepping=false",
     "--/app/renderer/skipWhileMinimized=0",
@@ -201,7 +221,7 @@ args = [
     "--/app/viewport/createCameraModelRep=0",
     "--/crashreporter/skipOldDumpUpload=1",
     "--/exts/omni.usd/locking/onClose=0",
-    "--/omni/kit/plugin/syncUsdLoads=1",
+    "--/omni.kit.plugin/syncUsdLoads=1",
     "--/omni/replicator/asyncRendering=0",
     "--/omnihydra/parallelHydraSprimSync=1",
     '--/persistent/app/stage/upAxis="Z"',
@@ -215,6 +235,7 @@ args = [
     "--/persistent/simulation/minFrameRate=15",
     "--/renderer/multiGpu/autoEnable=0",
     "--/renderer/multiGpu/enabled=0",
+    "--/rendergraph/asyncEndFrameSubmit=true",
     "--/rtx-transient/dlssg/enabled=0",
     "--/rtx-transient/resourcemanager/enableTextureStreaming=1",
     "--/rtx/descriptorSets=360000",

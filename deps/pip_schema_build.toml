@@ -1,0 +1,9 @@
+[[dependency]]
+python = "../_build/target-deps/python"
+target = "../_build/target-deps/pip_schema_build"
+platforms = ["*-x86_64", "linux-aarch64"]
+packages = ["Jinja2==3.1.5", "MarkupSafe==3.0.4"]
+# Repo Build runs from the checkout root. Keep this path relative for pip licensing.
+extra_args = ["--index-url", "https://pypi.org/simple", "--only-binary=:all:", "--require-hashes", "-c", "deps/requirements-schema-build.txt"]
+# SHA-256 of the constraints file, checked by the dependency boundary test.
+cache_bust = "480bcd0afc9bf5bccda95cc305b737717c617cfcd5fda09f488f63ae99b56b73"

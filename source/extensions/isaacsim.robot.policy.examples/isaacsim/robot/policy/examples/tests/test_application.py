@@ -155,7 +155,12 @@ class TestRobotStateBridge(omni.kit.test.AsyncTestCase):
             list(articulation.dof_names),
             **{field: (["joint_1", "joint_3"], values)},
         )
-        application.apply_robot_state(articulation, motion_generation.RobotState(joints=joints))
+        application.apply_robot_state(
+            articulation,
+            motion_generation.RobotState(
+                robot_spec=motion_generation.RobotSpec(joint_space=list(articulation.dof_names)), joints=joints
+            ),
+        )
 
         if field == "positions":
             actual = articulation.get_dof_position_targets().numpy()[0]
@@ -175,7 +180,11 @@ class TestRobotStateBridge(omni.kit.test.AsyncTestCase):
         """Root orientation crosses the bridge in motion-generation WXYZ order."""
         yaw_degrees = 60.0
         articulation = await self._initialize(_author_robot("/World/Robot", fixed_base=False, yaw_degrees=yaw_degrees))
-        quaternion = application.read_robot_state(articulation).root.orientation.numpy()
+        spec = motion_generation.RobotSpec(joint_space=list(articulation.dof_names), site_space=["base"])
+        state = application.read_robot_state(articulation, spec)
+        self.assertIs(state.robot_spec, spec)
+        self.assertEqual(state.sites.orientation_names, ["base"])
+        quaternion = state.sites.orientations.numpy()[0]
         half_yaw = math.radians(yaw_degrees) / 2.0
         expected = np.array([math.cos(half_yaw), 0.0, 0.0, math.sin(half_yaw)])
         np.testing.assert_allclose(quaternion, expected, atol=1e-4)

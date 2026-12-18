@@ -57,6 +57,16 @@ class OgnIsaacArticulationControllerInternalState(BaseResetNode):
         joint_positions: np.ndarray | list | tuple,
         joint_velocities: np.ndarray | list | tuple,
         joint_efforts: np.ndarray | list | tuple,
+        *,
+        position_scale: np.ndarray | list | tuple = (),
+        position_offset: np.ndarray | list | tuple = (),
+        position_limit: np.ndarray | list | tuple = (),
+        velocity_scale: np.ndarray | list | tuple = (),
+        velocity_offset: np.ndarray | list | tuple = (),
+        velocity_limit: np.ndarray | list | tuple = (),
+        effort_scale: np.ndarray | list | tuple = (),
+        effort_offset: np.ndarray | list | tuple = (),
+        effort_limit: np.ndarray | list | tuple = (),
     ) -> bool:
         """Apply position, velocity, and effort commands to the articulation.
 
@@ -67,6 +77,15 @@ class OgnIsaacArticulationControllerInternalState(BaseResetNode):
             joint_positions: Position targets for the selected joints.
             joint_velocities: Velocity targets for the selected joints.
             joint_efforts: Effort targets for the selected joints.
+            position_scale: Empty, shared, or per-selected-joint position multipliers.
+            position_offset: Empty, shared, or per-selected-joint position offsets.
+            position_limit: Empty, symmetric, or interleaved lower/upper position bounds.
+            velocity_scale: Empty, shared, or per-selected-joint velocity multipliers.
+            velocity_offset: Empty, shared, or per-selected-joint velocity offsets.
+            velocity_limit: Empty, symmetric, or interleaved lower/upper velocity bounds.
+            effort_scale: Empty, shared, or per-selected-joint effort multipliers.
+            effort_offset: Empty, shared, or per-selected-joint effort offsets.
+            effort_limit: Empty, symmetric, or interleaved lower/upper effort bounds.
 
         Returns:
             True when all provided commands were valid and applied; False when the controller is not initialized or any
@@ -77,9 +96,15 @@ class OgnIsaacArticulationControllerInternalState(BaseResetNode):
             self.command_error_message = "Articulation controller is not initialized; ignoring command."
             return False
 
-        position_command = self._prepare_command(joint_positions, "positionCommand")
-        velocity_command = self._prepare_command(joint_velocities, "velocityCommand")
-        effort_command = self._prepare_command(joint_efforts, "effortCommand")
+        position_command = self._prepare_command(
+            joint_positions, "positionCommand", position_scale, position_offset, position_limit
+        )
+        velocity_command = self._prepare_command(
+            joint_velocities, "velocityCommand", velocity_scale, velocity_offset, velocity_limit
+        )
+        effort_command = self._prepare_command(
+            joint_efforts, "effortCommand", effort_scale, effort_offset, effort_limit
+        )
         if position_command is None or velocity_command is None or effort_command is None:
             return False
 
@@ -95,17 +120,25 @@ class OgnIsaacArticulationControllerInternalState(BaseResetNode):
         return True
 
     def _prepare_command(
-        self, command: np.ndarray | list | tuple, command_name: str
+        self,
+        command: np.ndarray | list | tuple,
+        command_name: str,
+        scale: np.ndarray | list | tuple,
+        offset: np.ndarray | list | tuple,
+        limit: np.ndarray | list | tuple,
     ) -> tuple[np.ndarray | list | tuple, np.ndarray | list | None] | None:
         """Validate and filter a command before any articulation targets are written.
 
         Args:
             command: Joint command values for the currently selected joints.
             command_name: Name of the OGN command input being validated.
+            scale: Optional shared or per-selected-joint multipliers.
+            offset: Optional shared or per-selected-joint offsets.
+            limit: Optional symmetric bounds or interleaved lower/upper pairs.
 
         Returns:
             A tuple of filtered command values and matching DOF indices. Returns None if the command width does not
-            match the explicit joint selection or if the command shape cannot be resolved.
+            match the explicit joint selection, settings are invalid, or conditioning produces invalid values.
         """
         if np.size(command) == 0:
             return command, self.joint_indices
@@ -113,11 +146,105 @@ class OgnIsaacArticulationControllerInternalState(BaseResetNode):
         if not command_valid:
             self.command_error_message = self._format_command_mismatch(command_name, command)
             return None
+        if any(np.size(setting) > 0 for setting in (scale, offset, limit)):
+            try:
+                return self._condition_command(command, command_name, scale, offset, limit)
+            except ValueError as error:
+                self.command_error_message = (
+                    f"Articulation controller conditioning failed for prim '{self.prim_path}': "
+                    f"{error}. Ignoring all commands."
+                )
+                return None
         filtered_command, dof_indices = self._filter_finite_command(command, dof_indices)
         if filtered_command is None:
             self.command_error_message = self._format_command_mismatch(command_name, command)
             return None
         return filtered_command, dof_indices
+
+    def _condition_command(
+        self,
+        command: np.ndarray | list | tuple,
+        command_name: str,
+        scale: np.ndarray | list | tuple,
+        offset: np.ndarray | list | tuple,
+        limit: np.ndarray | list | tuple,
+    ) -> tuple[np.ndarray, np.ndarray | None]:
+        """Condition non-NaN commands in selection order before any targets are written.
+
+        Args:
+            command: Joint command values, with NaN entries denoting unchanged targets.
+            command_name: Name of the OGN command input.
+            scale: Empty, shared, or per-selected-joint multipliers.
+            offset: Empty, shared, or per-selected-joint offsets.
+            limit: Empty, shared symmetric, per-joint symmetric, or interleaved lower/upper bounds.
+
+        Returns:
+            Conditioned command values and their matching DOF indices.
+
+        Raises:
+            ValueError: A command or setting width is invalid, bounds are invalid, or a result cannot be written
+                as a finite backend target.
+        """
+        indices = None if self.joint_indices is None else np.asarray(self.joint_indices).reshape(-1)
+        count = self.articulation.num_dofs if indices is None else indices.size
+        values = np.asarray(command, dtype=np.float64).reshape(-1)
+        if values.size != count and not (indices is None and values.size == 1):
+            raise ValueError(f"{command_name} must contain {count} values")
+        values = np.broadcast_to(values, (count,))
+        prefix = command_name.removesuffix("Command")
+        multipliers = self._resolve_affine_setting(scale, count, prefix + "Scale", 1.0)
+        offsets = self._resolve_affine_setting(offset, count, prefix + "Offset", 0.0)
+        bounds = np.asarray(limit, dtype=np.float64).reshape(-1)
+        if bounds.size == 0:
+            lower, upper = np.full(count, -np.inf), np.full(count, np.inf)
+        elif bounds.size in (1, count):
+            if np.isnan(bounds).any() or (bounds < 0).any():
+                raise ValueError(f"{prefix}Limit symmetric bounds must be nonnegative and not NaN")
+            upper = np.broadcast_to(bounds, (count,))
+            lower = -upper
+        elif bounds.size == 2 * count:
+            lower, upper = bounds[::2], bounds[1::2]
+            if np.isnan(bounds).any() or (lower > upper).any():
+                raise ValueError(f"{prefix}Limit pairs must have non-NaN lower <= upper")
+        else:
+            raise ValueError(f"{prefix}Limit must contain 1, {count}, or {2 * count} values")
+
+        # Filter settings with the original command mask so skipped joints cannot shift per-joint limits.
+        mask = ~np.isnan(values)
+        with np.errstate(over="ignore", invalid="ignore"):
+            processed = values[mask] * multipliers[mask] + offsets[mask]
+            processed = np.clip(processed, lower[mask], upper[mask])
+        if not np.isfinite(processed).all() or (np.abs(processed) > np.finfo(np.float32).max).any():
+            raise ValueError(f"{command_name} conditioning must produce finite float32 targets")
+        if not mask.all():
+            indices = np.arange(count, dtype=np.int64) if indices is None else indices
+            indices = indices[mask]
+        return processed, indices
+
+    @staticmethod
+    def _resolve_affine_setting(
+        setting: np.ndarray | list | tuple, count: int, name: str, default: float
+    ) -> np.ndarray:
+        """Resolve an empty, shared, or per-joint affine setting.
+
+        Args:
+            setting: Input setting values in selection order.
+            count: Selected joint count.
+            name: OGN input name for diagnostics.
+            default: Value used for an empty input.
+
+        Returns:
+            One finite value per selected joint.
+
+        Raises:
+            ValueError: The setting has an invalid width or contains nonfinite values.
+        """
+        values = np.asarray(setting, dtype=np.float64).reshape(-1)
+        if values.size == 0:
+            return np.full(count, default)
+        if values.size not in (1, count) or not np.isfinite(values).all():
+            raise ValueError(f"{name} must contain 1 or {count} finite values")
+        return np.broadcast_to(values, (count,))
 
     def _format_command_mismatch(self, command_name: str, command: np.ndarray | list | tuple) -> str:
         prim_path = getattr(self, "prim_path", None)
@@ -251,7 +378,20 @@ class OgnIsaacArticulationController:
             if not state.joint_picked:
                 state.joint_indicator()
 
-            if not state.apply_action(db.inputs.positionCommand, db.inputs.velocityCommand, db.inputs.effortCommand):
+            if not state.apply_action(
+                db.inputs.positionCommand,
+                db.inputs.velocityCommand,
+                db.inputs.effortCommand,
+                position_scale=db.inputs.positionScale,
+                position_offset=db.inputs.positionOffset,
+                position_limit=db.inputs.positionLimit,
+                velocity_scale=db.inputs.velocityScale,
+                velocity_offset=db.inputs.velocityOffset,
+                velocity_limit=db.inputs.velocityLimit,
+                effort_scale=db.inputs.effortScale,
+                effort_offset=db.inputs.effortOffset,
+                effort_limit=db.inputs.effortLimit,
+            ):
                 db.log_error(
                     getattr(state, "command_error_message", None)
                     or f"Articulation controller command failed for prim '{getattr(state, 'prim_path', None)}'; ignoring command."

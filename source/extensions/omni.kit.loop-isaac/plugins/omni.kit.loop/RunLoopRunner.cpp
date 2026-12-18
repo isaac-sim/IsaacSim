@@ -36,6 +36,8 @@
 #include <omni/kit/IRunLoopRunner.h>
 
 #include <RunLoopRunner.hpp>
+#include <algorithm>
+#include <cmath>
 #include <iomanip>
 #include <iostream>
 
@@ -45,6 +47,11 @@
 
 static constexpr char kAppRunLoops[] = "/app/runLoops";
 static constexpr char kSyncToPresentGlobal[] = "/app/runLoopsGlobal/syncToPresent";
+static constexpr char kCapAsyncRenderingToMainRate[] = "/app/runLoopsGlobal/capAsyncRenderingToMainRate";
+static constexpr char kAsyncRendering[] = "/app/asyncRendering";
+static constexpr char kMainRateLimitEnabled[] = "/app/runLoops/main/rateLimitEnabled";
+static constexpr char kMainRateLimitFrequency[] = "/app/runLoops/main/rateLimitFrequency";
+static constexpr char kMainManualModeEnabled[] = "/app/runLoops/main/manualModeEnabled";
 
 // clang-format off
 const struct carb::PluginImplDesc g_kPluginDesc = {
@@ -504,16 +511,30 @@ public:
             } setDefaultOnce;
         }
 
-        const double freq = settings->getAsFloat64(m_minLoopTimeString.c_str());
-        minLoopTime = duration_cast<microseconds>(seconds(1) / freq);
+        const double configuredFrequency = settings->getAsFloat64(m_minLoopTimeString.c_str());
+        double timedFrequency = configuredFrequency;
         rateLimitEnabled = settings->getAsBool(m_rateLimitEnabledString.c_str());
+        const bool manualMode = settings->getAsBool(m_manualModeString.c_str());
+        if (rateLimitEnabled && !manualMode && name.rfind("rendering_", 0) == 0 &&
+            settings->getAsBool(kCapAsyncRenderingToMainRate) && settings->getAsBool(kAsyncRendering) &&
+            settings->getAsBool(kMainRateLimitEnabled) && !settings->getAsBool(kMainManualModeEnabled))
+        {
+            // Hydra waits for work from the main loop when it starts an async render update too early.
+            // Bound the effective frequency without overwriting the engine's requested rate.
+            const double mainFrequency = settings->getAsFloat64(kMainRateLimitFrequency);
+            if (std::isfinite(mainFrequency) && mainFrequency > 0)
+            {
+                timedFrequency = std::min(timedFrequency, mainFrequency);
+            }
+        }
+        minLoopTime = duration_cast<microseconds>(seconds(1) / timedFrequency);
         rateLimitUseBusyLoop = settings->getAsBool(m_rateLimitUseBusyLoopString.c_str());
         rateLimitUsePrecisionSleep = settings->getAsBool(m_rateLimitUsePrecisionSleepString.c_str());
         syncToPresent = settings->getAsBool(m_syncToPresent.c_str());
         syncToPresentGlobal = settings->getAsBool(kSyncToPresentGlobal);
         useSlidingMaximum = settings->getAsBool(m_slidingMaximumEnabledPath.c_str());
         updateEnabled = settings->getAsBool(m_updateEnabled.c_str());
-        m_manualMode = settings->getAsBool(m_manualModeString.c_str());
+        m_manualMode = manualMode;
 
         if (useSlidingMaximum)
         {
@@ -525,7 +546,7 @@ public:
 
         if (m_runLoopSynchronizer)
         {
-            m_runLoopSynchronizer->setTargetFPS(freq);
+            m_runLoopSynchronizer->setTargetFPS(configuredFrequency);
             m_runLoopSynchronizer->setActive(syncToPresent && syncToPresentGlobal);
         }
     }
@@ -876,7 +897,7 @@ static void SetManualMode(const bool enabled, const std::string& name = "")
         auto settings = getCachedInterface<settings::ISettings>();
         if (settings)
         {
-            settings->setBool("/app/runLoops/main/manualModeEnabled", enabled);
+            settings->setBool(kMainManualModeEnabled, enabled);
         }
         return;
     }

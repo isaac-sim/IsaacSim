@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.3.0] - 2026-11-05
+### Added
+- Added the Clearpath Dingo-D (DD100) warehouse navigation sample and the Dingo-D hospital and office multi-robot navigation samples.
+
+### Changed
+- Document the DD100 sample, navigation, joint-state, hospital and office workflows while preserving the independent Isaac ROS Sample Scene and IW Hub Perceptor sample.
+
+### Removed
+- Removed the Nova Carter Joint States sample. The Clearpath Dingo-D sample publishes joint states for `robot_state_publisher`.
+
 ## [1.2.9] - 2026-08-17
 ### Fixed
 - Waypoint follower: preserve waypoint orientation when creating Nav2 goals.

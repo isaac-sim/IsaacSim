@@ -125,7 +125,7 @@ Always ask: *"What's the general principle behind this specific fix?"*
 | Specific fix | Generalized skill |
 |-------------|-------------------|
 | Stripped RigidBodyAPI from table legs | Asset stability check procedure |
-| Replaced incidental `print()` diagnostics | Choose logging by owner: `isaacsim.common.logging.Logger` in standalone libraries, `carb.log_*` in Kit; keep `print()` only for intentional CLI/stdout contracts |
+| Replaced incidental `print()` diagnostics | Use the owning component's logging facility (`carb.log_*` in Kit extensions; never the deprecated `isaacsim.common`); keep `print()` only for intentional CLI/stdout contracts |
 | Added PhysxArticulationAPI.Apply() | Articulation setup checklist |
 | Robot moved but didn't grasp | Visual validation must confirm task outcome, not just motion |
 | User had to give detailed plan | Auto-decomposition: agent breaks down goals into phases |
@@ -170,17 +170,17 @@ For any code pattern in a skill:
 
 When library and extension implementations coexist, distill from the owning layer:
 
-1. `source/libraries/` implementation and public API are authoritative for standalone behavior.
-2. Library module tests are behavioral evidence.
-3. `source/examples/` demonstrates installed-package consumption.
-4. An extension that stages a library wheel owns only its manifest, staging, lifecycle, and adapter behavior; do not copy core logic into it.
-5. `source/standalone_examples/` remains authoritative for Kit application behavior.
+1. Published package implementations and public APIs are authoritative for standalone behavior.
+2. Behavioral evidence comes from upstream tests for published libraries and
+   owning extension suites for extension-owned code.
+3. An extension that stages a library wheel owns only its manifest, staging, lifecycle, and adapter behavior; do not copy core logic into it.
+4. `source/standalone_examples/` remains authoritative for Kit application behavior.
 
 An `isaacsim.*` import does not by itself imply that `SimulationApp`, Kit, or Carbonite is required.
 
 ### Why
 - Isaac Sim APIs change between versions. A skill with embedded code can silently guide agents down wrong paths.
-- Local owners and examples (`source/libraries/`, `source/examples/`, and Kit-specific `source/standalone_examples/`) reflect the checked-out version; choose the path matching the runtime boundary.
+- Local owners and examples (`source/extensions/` and Kit-specific `source/standalone_examples/`) reflect the checked-out version; choose the path matching the runtime boundary.
 - Docs at `docs.isaacsim.omniverse.nvidia.com` are version-tagged — link to `latest` unless pinning to a specific release is intentional.
 
 ### What to Write Instead of Code

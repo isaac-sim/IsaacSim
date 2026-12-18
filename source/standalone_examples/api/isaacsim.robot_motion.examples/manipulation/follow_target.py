@@ -88,18 +88,11 @@ def _target_state(scenario: ManipulationScenario, target: GeomPrim) -> mg.RobotS
         dtype=wp.float32,
         device=positions.device,
     )
-    return mg.RobotState(
-        sites=mg.SpatialState.from_name(
-            spatial_space=scenario.site_space,
-            positions=(
-                [scenario.robot_config.tool.controller_frame],
-                controller_position.reshape((1, 3)),
-            ),
-            orientations=(
-                [scenario.robot_config.tool.controller_frame],
-                controller_orientation.reshape((1, 4)),
-            ),
-        )
+    return scenario.robot_spec.spatial_state(
+        names=[scenario.robot_config.tool.controller_frame],
+        positions=controller_position.reshape((1, 3)),
+        orientations=controller_orientation.reshape((1, 4)),
+        as_robot_state=True,
     )
 
 
@@ -152,8 +145,7 @@ def main() -> None:
     controller = RmpFlowController(
         cumotion_robot=cumotion_robot,
         cumotion_world_interface=scenario.world_interface,
-        robot_joint_space=scenario.joint_space,
-        robot_site_space=scenario.site_space,
+        robot_spec=scenario.robot_spec,
         tool_frame=tool_frame,
     )
 
@@ -172,17 +164,18 @@ def main() -> None:
     while simulation_app.is_running():
         simulation_app.update()
         if app_utils.is_playing() and SimulationManager.is_simulating():
-            estimated = scenario.read_robot_state()
+            if reset_needed or args.test:
+                estimated = scenario.read_robot_state()
             setpoint = _target_state(scenario, target)
             if reset_needed:
                 controller_time = 0.0
-                if not controller.reset(estimated, setpoint, t=controller_time):
+                if not controller.reset(estimated_state=estimated, t=controller_time):
                     raise RuntimeError("RmpFlowController reset failed.")
                 reset_needed = False
             else:
                 controller_time += _PHYSICS_DT
                 scenario.sync_world()
-                desired = controller.forward(estimated, setpoint, controller_time)
+                desired = controller.forward(setpoint_state=setpoint, t=controller_time)
                 if desired is None:
                     raise RuntimeError("RmpFlowController returned no command.")
                 scenario.apply_robot_state(desired)

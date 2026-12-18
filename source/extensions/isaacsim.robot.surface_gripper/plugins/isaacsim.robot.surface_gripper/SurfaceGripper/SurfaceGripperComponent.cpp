@@ -27,6 +27,7 @@
 
 #include <PxConstraint.h>
 #include <PxRigidActor.h>
+#include <algorithm>
 
 
 namespace
@@ -105,6 +106,12 @@ void SurfaceGripperComponent::onPhysicsStep(double dt)
         }
     }
 
+    if (m_closePending)
+    {
+        setGripperStatus(GripperStatus::Closed);
+        return;
+    }
+
     // Handle retry timeout for closing gripper
     if (m_status == GripperStatus::Closing && m_retryInterval > 0 && m_retryCloseActive &&
         !m_inactiveAttachmentIndices.empty())
@@ -155,14 +162,14 @@ void SurfaceGripperComponent::tick()
 
 void SurfaceGripperComponent::onStop()
 {
+    m_closePending = false;
     // PhysX owns these objects; none of the pointers or queued actions survive stop.
     m_physxActions.clear();
     m_usdActions.clear();
-    m_attachmentJoints.clear();
     m_actorCache.clear();
     m_grippedObjects.clear();
     m_inactiveAttachmentIndices.clear();
-    for (size_t i = 0; i < m_attachmentPaths.size(); ++i)
+    for (size_t i = 0; i < m_attachmentJoints.size(); ++i)
     {
         m_inactiveAttachmentIndices.insert(i);
     }
@@ -179,6 +186,7 @@ bool SurfaceGripperComponent::setGripperStatus(GripperStatus status)
     {
         return false;
     }
+    m_closePending = false;
     if (gripperStatus != m_status)
     {
 
@@ -270,7 +278,6 @@ void SurfaceGripperComponent::updateGripperProperties()
 void SurfaceGripperComponent::updateAttachmentPoints()
 {
     auto prim = m_stage->GetPrimAtPath(m_primPath);
-    m_attachmentPaths.clear();
     m_attachmentJoints.clear();
     m_activeAttachmentIndices.clear();
     m_inactiveAttachmentIndices.clear();
@@ -299,7 +306,7 @@ void SurfaceGripperComponent::updateAttachmentPoints()
     std::vector<pxr::SdfPath> attachmentPaths;
     attachmentPointsRel.GetTargets(&attachmentPaths);
     // Preallocate buffers
-    m_attachmentPaths.reserve(attachmentPaths.size());
+    m_attachmentJoints.reserve(attachmentPaths.size());
     m_grippedObjectsBuffer.reserve(attachmentPaths.size());
     m_grippedObjects.reserve(attachmentPaths.size());
     m_activeAttachmentIndices.reserve(attachmentPaths.size());
@@ -307,7 +314,6 @@ void SurfaceGripperComponent::updateAttachmentPoints()
     m_jointSettlingCounters.clear();
     m_jointForwardAxis.clear();
     m_jointClearanceOffset.clear();
-    m_attachmentJoints.reserve(attachmentPaths.size());
     m_apIndicesToDetach.reserve(attachmentPaths.size());
     m_apIndicesToActivate.reserve(attachmentPaths.size());
     m_clearanceOffsetsToPersist.reserve(attachmentPaths.size());
@@ -349,41 +355,10 @@ void SurfaceGripperComponent::updateAttachmentPoints()
                 continue;
             }
             pxJoint->setConstraintFlag(physx::PxConstraintFlag::eDISABLE_CONSTRAINT, m_status == GripperStatus::Open);
-            m_attachmentPaths.push_back(path.GetString());
-            m_attachmentJoints.push_back(pxJoint);
+            m_attachmentJoints.push_back({ path, attachmentPrim, attachmentPrim.GetTypeName() });
             m_jointSettlingCounters[index] = 0;
 
-            // Cache per-joint forward axis
-            pxr::TfToken jointAxisToken;
-            attachmentPrim
-                .GetAttribute(isaacsim::robot::schema::getAttributeName(isaacsim::robot::schema::Attributes::FORWARD_AXIS))
-                .Get(&jointAxisToken);
-            // Schema default for `isaac:forwardAxis` is "X"; an unset or
-            // unrecognized token falls back to X to match.
-            Axis axisEnum = Axis::X;
-            if (!jointAxisToken.IsEmpty())
-            {
-                const char c = std::toupper(jointAxisToken.GetText()[0]);
-                if (c == 'Y')
-                {
-                    axisEnum = Axis::Y;
-                }
-                else if (c == 'Z')
-                {
-                    axisEnum = Axis::Z;
-                }
-            }
-            m_jointForwardAxis[index] = axisEnum;
-
-            // Cache clearance offset if present
-            float clearanceOffset = 0.0f;
-            pxr::UsdAttribute clearanceOffsetAttr = attachmentPrim.GetAttribute(
-                isaacsim::robot::schema::getAttributeName(isaacsim::robot::schema::Attributes::CLEARANCE_OFFSET));
-            if (clearanceOffsetAttr)
-            {
-                clearanceOffsetAttr.Get(&clearanceOffset);
-            }
-            m_jointClearanceOffset[index] = clearanceOffset;
+            _cacheJointProperties(index);
 
             // Cache body0 path for filtered pairs from the first joint
             if (m_body0PathForFilterPairs.empty())
@@ -400,7 +375,7 @@ void SurfaceGripperComponent::updateAttachmentPoints()
     }
     m_activeAttachmentIndices.clear();
     m_inactiveAttachmentIndices.clear();
-    for (size_t i = 0; i < m_attachmentPaths.size(); ++i)
+    for (size_t i = 0; i < m_attachmentJoints.size(); ++i)
     {
         m_inactiveAttachmentIndices.insert(i);
     }
@@ -434,7 +409,7 @@ void SurfaceGripperComponent::updateGrippedObjectsList()
         // Iterate through active attachment points to find gripped objects
         for (const auto& attachmentIndex : m_activeAttachmentIndices)
         {
-            physx::PxJoint* pxJoint = _getCachedJoint(attachmentIndex);
+            physx::PxJoint* pxJoint = _getAttachmentJoint(attachmentIndex);
 
             // Skip invalid or broken joints
             if (!pxJoint || (pxJoint->getConstraintFlags() &
@@ -478,7 +453,7 @@ void SurfaceGripperComponent::updateClosedGripper()
 {
     // CARB_PROFILE_ZONE(0, "[IsaacSim] SurfaceGripperComponent::updateClosedGripper");
     // If we have no attachment points, we can't do anything
-    if (m_attachmentPaths.empty())
+    if (m_attachmentJoints.empty())
     {
         return;
     }
@@ -552,7 +527,7 @@ void SurfaceGripperComponent::checkForceLimits()
             continue;
         }
         // Attachment lifetime is independent of force limits and the settling delay.
-        physx::PxJoint* pxJoint = _getCachedJoint(attachmentIndex);
+        physx::PxJoint* pxJoint = _getAttachmentJoint(attachmentIndex);
         if (!pxJoint || !pxJoint->getConstraint())
         {
             m_apIndicesToDetach.push_back(attachmentIndex);
@@ -563,7 +538,7 @@ void SurfaceGripperComponent::checkForceLimits()
         if (!pxActor0)
         {
             m_apIndicesToDetach.push_back(attachmentIndex);
-            _queueDetachJoint(pxJoint);
+            _queueDetachJoint(attachmentIndex);
             continue;
         }
         if (!checkForces)
@@ -599,7 +574,7 @@ void SurfaceGripperComponent::checkForceLimits()
             if (shouldRelease)
             {
                 m_apIndicesToDetach.push_back(attachmentIndex);
-                _queueDetachJoint(pxJoint);
+                _queueDetachJoint(attachmentIndex);
             }
         }
         else
@@ -666,7 +641,7 @@ void SurfaceGripperComponent::_processAttachmentForGrip(size_t attachmentIndex,
         return;
     }
 
-    if (attachmentIndex >= m_attachmentPaths.size() || attachmentIndex >= m_jointSettlingCounters.size() ||
+    if (attachmentIndex >= m_attachmentJoints.size() || attachmentIndex >= m_jointSettlingCounters.size() ||
         attachmentIndex >= m_jointClearanceOffset.size())
     {
         return;
@@ -677,8 +652,7 @@ void SurfaceGripperComponent::_processAttachmentForGrip(size_t attachmentIndex,
         return;
     }
 
-    const std::string& attachmentPath = m_attachmentPaths[attachmentIndex];
-    physx::PxJoint* pxJoint = _getCachedJoint(attachmentIndex);
+    physx::PxJoint* pxJoint = _getJointForGrip(attachmentIndex);
     if (!pxJoint || !pxJoint->getConstraint())
     {
         return;
@@ -760,7 +734,7 @@ void SurfaceGripperComponent::_processAttachmentForGrip(size_t attachmentIndex,
             physx::PxTransform adjustedWorldTransform = offsetTransform * worldTransform;
             physx::PxTransform hitLocalTransform = hitWorldTransform.transformInv(adjustedWorldTransform);
 
-            _queueAttachJoint(pxJoint, localActor0, hitActor, hitLocalTransform);
+            _queueAttachJoint(attachmentIndex, localActor0, hitActor, hitLocalTransform);
 
             apToRemove.push_back(attachmentIndex);
         }
@@ -771,7 +745,7 @@ void SurfaceGripperComponent::_processAttachmentForGrip(size_t attachmentIndex,
     }
     if (clearanceChanged)
     {
-        clearanceOffsetsToPersist.emplace_back(attachmentPath, clearanceOffset);
+        clearanceOffsetsToPersist.emplace_back(m_attachmentJoints[attachmentIndex].path.GetString(), clearanceOffset);
     }
 }
 
@@ -785,7 +759,7 @@ void SurfaceGripperComponent::updateOpenGripper()
         m_grippedObjects.clear();
         m_activeAttachmentIndices.clear();
         m_inactiveAttachmentIndices.clear();
-        for (size_t i = 0; i < m_attachmentPaths.size(); ++i)
+        for (size_t i = 0; i < m_attachmentJoints.size(); ++i)
         {
             m_inactiveAttachmentIndices.insert(i);
         }
@@ -807,16 +781,16 @@ void SurfaceGripperComponent::updateOpenGripper()
 void SurfaceGripperComponent::releaseAllObjects()
 {
     // Early return if no attachment points exist
-    if (m_attachmentPaths.empty())
+    if (m_attachmentJoints.empty())
     {
         return;
     }
 
     // Release all objects by disabling constraints on all attachment points
-    for (size_t i = 0; i < m_attachmentPaths.size(); ++i)
+    for (size_t i = 0; i < m_attachmentJoints.size(); ++i)
     {
         // Immediate release used for non-physics-step flows (e.g., onStop)
-        physx::PxJoint* px_joint = _getCachedJoint(i); // NOLINT(readability-identifier-naming)
+        physx::PxJoint* px_joint = _getAttachmentJoint(i); // NOLINT(readability-identifier-naming)
         if (px_joint)
         {
             px_joint->setConstraintFlag(physx::PxConstraintFlag::eDISABLE_CONSTRAINT, true);
@@ -825,14 +799,14 @@ void SurfaceGripperComponent::releaseAllObjects()
     }
     m_activeAttachmentIndices.clear();
     m_inactiveAttachmentIndices.clear();
-    for (size_t i = 0; i < m_attachmentPaths.size(); ++i)
+    for (size_t i = 0; i < m_attachmentJoints.size(); ++i)
     {
         m_inactiveAttachmentIndices.insert(i);
     }
 
 
     // Reset settling counters for all attachment points
-    for (size_t i = 0; i < m_attachmentPaths.size(); ++i)
+    for (size_t i = 0; i < m_attachmentJoints.size(); ++i)
     {
         m_jointSettlingCounters[i] = m_settlingDelay;
     }
@@ -843,33 +817,34 @@ void SurfaceGripperComponent::_queueReleaseAllObjectsActions()
 {
     for (size_t i = 0; i < m_attachmentJoints.size(); ++i)
     {
-        PhysxAction a;
-        a.type = PhysxActionType::Detach;
-        a.joint = _getCachedJoint(i);
-        m_physxActions.push_back(std::move(a));
+        _queueDetachJoint(i);
     }
 }
 
-void SurfaceGripperComponent::_queueDetachJoint(physx::PxJoint* joint)
+void SurfaceGripperComponent::_queueDetachJoint(size_t attachmentIndex)
 {
-    PhysxAction a;
-    a.type = PhysxActionType::Detach;
-    a.joint = joint;
-    m_physxActions.push_back(std::move(a));
+    const auto& attachment = m_attachmentJoints[attachmentIndex];
+    PhysxAction action;
+    action.type = PhysxActionType::Detach;
+    action.jointPrim = attachment.prim;
+    action.jointType = attachment.type;
+    m_physxActions.push_back(std::move(action));
 }
 
-void SurfaceGripperComponent::_queueAttachJoint(physx::PxJoint* joint,
+void SurfaceGripperComponent::_queueAttachJoint(size_t attachmentIndex,
                                                 physx::PxRigidActor* actor0,
                                                 physx::PxRigidActor* actor1,
                                                 const physx::PxTransform& localPose1)
 {
-    PhysxAction a;
-    a.type = PhysxActionType::Attach;
-    a.joint = joint;
-    a.actor0 = actor0;
-    a.actor1 = actor1;
-    a.localPose1 = localPose1;
-    m_physxActions.push_back(std::move(a));
+    const auto& attachment = m_attachmentJoints[attachmentIndex];
+    PhysxAction action;
+    action.type = PhysxActionType::Attach;
+    action.jointPrim = attachment.prim;
+    action.jointType = attachment.type;
+    action.actor0 = actor0;
+    action.actor1 = actor1;
+    action.localPose1 = localPose1;
+    m_physxActions.push_back(std::move(action));
 }
 
 
@@ -962,16 +937,88 @@ const std::vector<std::string>& SurfaceGripperComponent::getGrippedObjects() con
     return m_grippedObjectsVector;
 }
 
-physx::PxJoint* SurfaceGripperComponent::_getCachedJoint(size_t attachmentIndex) const
+bool SurfaceGripperComponent::_isCurrentJoint(const pxr::UsdPrim& prim, const pxr::TfToken& type)
 {
-    if (g_physx && attachmentIndex < m_attachmentPaths.size())
+    return prim && prim.IsActive() && prim.GetTypeName() == type;
+}
+
+physx::PxJoint* SurfaceGripperComponent::_getAttachmentJoint(size_t attachmentIndex) const
+{
+    if (!g_physx || attachmentIndex >= m_attachmentJoints.size())
     {
-        // Resolve at use time: USD edits may have removed or recreated the joint
-        // since attachment discovery. Callers still require a stable physics step.
-        return static_cast<physx::PxJoint*>(
-            g_physx->getPhysXPtr(pxr::SdfPath(m_attachmentPaths[attachmentIndex]), omni::physx::PhysXType::ePTJoint));
+        return nullptr;
     }
-    return nullptr;
+    const auto& attachment = m_attachmentJoints[attachmentIndex];
+    if (!_isCurrentJoint(attachment.prim, attachment.type))
+    {
+        return nullptr;
+    }
+    return static_cast<physx::PxJoint*>(g_physx->getPhysXPtr(attachment.path, omni::physx::PhysXType::ePTJoint));
+}
+
+physx::PxJoint* SurfaceGripperComponent::_getJointForGrip(size_t attachmentIndex)
+{
+    auto& attachment = m_attachmentJoints[attachmentIndex];
+    if (_isCurrentJoint(attachment.prim, attachment.type))
+    {
+        return _getAttachmentJoint(attachmentIndex);
+    }
+
+    // A stale record can only be rebound for a new grip, while the gripper still targets this path.
+    const auto gripperPrim = m_stage->GetPrimAtPath(m_primPath);
+    const auto replacement = m_stage->GetPrimAtPath(attachment.path);
+    if (!gripperPrim || !replacement || !replacement.IsActive() || !replacement.IsA<pxr::UsdPhysicsJoint>())
+    {
+        return nullptr;
+    }
+    const auto relationship = gripperPrim.GetRelationship(
+        isaacsim::robot::schema::relationNames.at(isaacsim::robot::schema::Relations::ATTACHMENT_POINTS));
+    pxr::SdfPathVector targets;
+    if (!relationship || !relationship.GetTargets(&targets) ||
+        std::find(targets.begin(), targets.end(), attachment.path) == targets.end())
+    {
+        return nullptr;
+    }
+    auto* joint = static_cast<physx::PxJoint*>(g_physx->getPhysXPtr(attachment.path, omni::physx::PhysXType::ePTJoint));
+    if (joint)
+    {
+        attachment.prim = replacement;
+        attachment.type = replacement.GetTypeName();
+        _cacheJointProperties(attachmentIndex);
+    }
+    return joint;
+}
+
+void SurfaceGripperComponent::_cacheJointProperties(size_t attachmentIndex)
+{
+    const auto& prim = m_attachmentJoints[attachmentIndex].prim;
+    pxr::TfToken axisToken;
+    prim.GetAttribute(isaacsim::robot::schema::getAttributeName(isaacsim::robot::schema::Attributes::FORWARD_AXIS))
+        .Get(&axisToken);
+    // Schema default for isaac:forwardAxis is X.
+    Axis axis = Axis::X;
+    if (!axisToken.IsEmpty())
+    {
+        const char axisName = std::toupper(axisToken.GetText()[0]);
+        if (axisName == 'Y')
+        {
+            axis = Axis::Y;
+        }
+        else if (axisName == 'Z')
+        {
+            axis = Axis::Z;
+        }
+    }
+    m_jointForwardAxis[attachmentIndex] = axis;
+
+    float clearance = 0.0f;
+    const auto clearanceAttr = prim.GetAttribute(
+        isaacsim::robot::schema::getAttributeName(isaacsim::robot::schema::Attributes::CLEARANCE_OFFSET));
+    if (clearanceAttr)
+    {
+        clearanceAttr.Get(&clearance);
+    }
+    m_jointClearanceOffset[attachmentIndex] = clearance;
 }
 
 physx::PxRigidActor* SurfaceGripperComponent::_getOrCacheActor(const std::string& actorPath)

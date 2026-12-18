@@ -56,19 +56,20 @@ class IsaacSimSystem : public hardware_interface::SystemInterface
 public:
     ~IsaacSimSystem() override;
 
-#if defined(ROS2_BACKEND_JAZZY)
     hardware_interface::CallbackReturn on_init(const hardware_interface::HardwareComponentInterfaceParams&) override;
-#else
-    hardware_interface::CallbackReturn on_init(const hardware_interface::HardwareInfo&) override;
-#endif
     hardware_interface::CallbackReturn on_configure(const rclcpp_lifecycle::State&) override;
     hardware_interface::CallbackReturn on_deactivate(const rclcpp_lifecycle::State&) override;
     hardware_interface::CallbackReturn on_cleanup(const rclcpp_lifecycle::State&) override;
     hardware_interface::CallbackReturn on_shutdown(const rclcpp_lifecycle::State&) override;
     hardware_interface::CallbackReturn on_error(const rclcpp_lifecycle::State&) override;
 
+#if defined(ROS2_BACKEND_LYRICAL)
+    std::vector<hardware_interface::StateInterface::ConstSharedPtr> on_export_state_interfaces() override;
+    std::vector<hardware_interface::CommandInterface::SharedPtr> on_export_command_interfaces() override;
+#else
     std::vector<hardware_interface::StateInterface> export_state_interfaces() override;
     std::vector<hardware_interface::CommandInterface> export_command_interfaces() override;
+#endif
 
     hardware_interface::return_type read(const rclcpp::Time&, const rclcpp::Duration&) override;
     hardware_interface::return_type write(const rclcpp::Time&, const rclcpp::Duration&) override;
@@ -99,6 +100,15 @@ private:
     std::vector<std::string> m_jointNames;
     std::vector<double> m_position, m_velocity, m_effort;
     std::vector<double> m_positionCmd, m_velocityCmd, m_effortCmd;
+#if defined(ROS2_BACKEND_LYRICAL)
+    std::vector<hardware_interface::StateInterface::SharedPtr> m_positionStateInterfaces;
+    std::vector<hardware_interface::StateInterface::SharedPtr> m_velocityStateInterfaces;
+    std::vector<hardware_interface::StateInterface::SharedPtr> m_effortStateInterfaces;
+    std::vector<hardware_interface::CommandInterface::SharedPtr> m_positionCommandInterfaces;
+    std::vector<hardware_interface::CommandInterface::SharedPtr> m_velocityCommandInterfaces;
+    std::vector<hardware_interface::CommandInterface::SharedPtr> m_effortCommandInterfaces;
+    std::vector<std::vector<hardware_interface::StateInterface::SharedPtr>> m_sensorStateInterfaces;
+#endif
     std::vector<uint8_t> m_cmdMask; // declared command interfaces (CmdBit bits)
     std::vector<int8_t> m_activeMode; // CommandKind currently claimed, kNone if unclaimed
     std::vector<int8_t> m_appliedMode; // mode whose drive gains have reached the physics backend
@@ -124,6 +134,7 @@ private:
     // Idempotent teardown shared by on_deactivate/on_cleanup/on_shutdown/on_error: removes
     // created sensors, unsubscribes the pre-step callback, and drops the tensor views.
     void releaseResources();
+    void _clearAppliedEfforts();
 
     omni::physics::tensors::TensorApi* m_tensorApi = nullptr;
     omni::physics::tensors::ISimulationView* m_simView = nullptr;
@@ -131,6 +142,7 @@ private:
     size_t m_numDofs = 0;
     std::vector<float> m_readBuf;
     std::vector<float> m_writeBuf;
+    std::vector<uint8_t> m_appliedEffort; // joints with a nonzero effort last written by this system
 
     // Warn-once guards so a persistent tensor-API failure logs without spamming.
     bool m_warnedReadFailure = false;

@@ -20,13 +20,13 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..provenance import build_dataset_metadata
-from ..trajectory_csv import TrajectoryDataset
-from ..trajectory_csv_core import validate_strictly_increasing_times
+from ..contracts.trajectory import TrajectoryDataset, build_dataset_metadata
 from .config_types import TrajectoryIngestError
+from .trajectory_csv_core import validate_strictly_increasing_times
 
 
 def _derive_velocities(times: np.ndarray, positions: np.ndarray) -> np.ndarray:
+    """Estimate velocities by backward finite differences of the positions, reusing the second row for the first."""
     velocities = np.zeros_like(positions)
     if times.shape[0] >= 2:
         dt = np.diff(times)

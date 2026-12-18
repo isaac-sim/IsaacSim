@@ -46,8 +46,6 @@ CpuRigidContactView::CpuRigidContactView(py::object newtonStage,
 
 const float* CpuRigidContactView::_resolveContactForce() const
 {
-    if (!m_hasSpatialForce)
-        return m_cachedContactForce;
     if (!m_cachedSpatialForce)
         return nullptr;
 

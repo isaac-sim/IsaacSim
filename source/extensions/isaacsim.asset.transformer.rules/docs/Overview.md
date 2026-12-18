@@ -39,6 +39,8 @@ Writing New Rules
 
 All rules must subclass `isaacsim.asset.transformer.RuleInterface` and implement `process_rule()`. Register the class in `extension.py` via `RuleRegistry.register()` and add an entry to `data/isaacsim_structure.json` if it should be part of the default Isaac Sim profile.
 
+The batch rules and the standalone authoring library share pattern and applied API property matching. The authoring library does not import this Kit-dependent extension.
+
 ### Idempotency
 
 Rules **must** be idempotent: running the full profile twice on the same asset (once on the original, then on the first run's output) must produce identical USD layers, except for the `doc` metadata field which embeds absolute paths. The extension includes an idempotency test (`test_profile_idempotency.py`) that enforces this by transforming a test asset twice and asserting that all generated layers match byte-for-byte (after stripping `doc`).

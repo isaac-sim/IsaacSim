@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import carb
+import carb.settings
 import isaacsim.core.experimental.utils.backend as backend_utils
 import isaacsim.core.experimental.utils.ops as ops_utils
 import isaacsim.core.experimental.utils.prim as prim_utils
@@ -26,6 +27,7 @@ import numpy as np
 import usdrt
 import usdrt.Gf
 import warp as wp
+from isaacsim.core.simulation_manager import SimulationManager
 from pxr import Gf, Usd, UsdGeom, UsdShade
 
 from . import _fabric, _transform
@@ -468,6 +470,9 @@ class XformPrim(Prim):
 
         Backends: :guilabel:`usd`, :guilabel:`usdrt`, :guilabel:`fabric`.
 
+        With no explicit backend, running Newton simulations with Fabric Scene Delegate enabled
+        read live poses through USDRT. Otherwise, the default backend is USD.
+
         Args:
             indices: Indices of prims to process (shape ``(N,)``). If not defined, all wrapped prims are processed.
 
@@ -493,7 +498,7 @@ class XformPrim(Prim):
             ((1, 3), (1, 4))
         """
         assert self.valid, _MSG_PRIM_NOT_VALID
-        backend = backend_utils.get_current_backend(["usd", "usdrt", "fabric"])
+        backend = self._get_world_pose_backend()
         # USD API
         if backend == "usd":
             indices = ops_utils.resolve_indices(indices, count=len(self), device="cpu")
@@ -514,7 +519,9 @@ class XformPrim(Prim):
             orientations = np.zeros((indices.shape[0], 4), dtype=np.float32)
             fabric_hierarchy = self._get_fabric_hierarchy()
             for i, index in enumerate(indices.numpy()):
-                matrix = fabric_hierarchy.get_world_xform(usdrt.Sdf.Path(self.paths[index]))
+                # A newly authored USD prim may still need to be populated in Fabric.
+                path = self._fabric_stage.GetPrimAtPath(self.paths[index]).GetPath()
+                matrix = fabric_hierarchy.get_world_xform(path)
                 quaternion = matrix.RemoveScaleShear().ExtractRotationQuat()
                 positions[i] = matrix.ExtractTranslation()
                 orientations[i] = np.array([quaternion.GetReal(), *quaternion.GetImaginary()])
@@ -563,9 +570,10 @@ class XformPrim(Prim):
 
         Backends: :guilabel:`usd`, :guilabel:`usdrt`, :guilabel:`fabric`.
 
-        .. note::
-
-            This method *teleports* prims to the specified poses.
+        During Newton simulation with Fabric Scene Delegate enabled, the default backend writes the
+        runtime transform through USDRT. An immediate world-pose read returns that transform. Newton
+        publishes the solver pose again on the next physics step for simulated rigid bodies. Use
+        :class:`RigidPrim` to move a simulated rigid body or select USD explicitly to edit the authored pose.
 
         Args:
             positions: Positions in the world frame (shape ``(N, 3)``).
@@ -592,7 +600,7 @@ class XformPrim(Prim):
             positions is not None or orientations is not None
         ), "Both 'positions' and 'orientations' are not defined. Define at least one of them"
         assert self.valid, _MSG_PRIM_NOT_VALID
-        backend = backend_utils.get_current_backend(["usd", "usdrt", "fabric"])
+        backend = self._get_world_pose_backend()
         # there is no Fabric implementation (world-matrix is read-only), fall back to USDRT
         if backend == "fabric":
             backend = "usdrt"
@@ -636,7 +644,7 @@ class XformPrim(Prim):
                 broadcast_orientations = orientations.shape[0] == 1
             fabric_hierarchy = self._get_fabric_hierarchy()
             for i, index in enumerate(indices.numpy()):
-                path = usdrt.Sdf.Path(self.paths[index])
+                path = self._fabric_stage.GetPrimAtPath(self.paths[index]).GetPath()
                 matrix = fabric_hierarchy.get_world_xform(path)
                 if positions is not None:
                     matrix.SetTranslateOnly(usdrt.Gf.Vec3d(*positions[0 if broadcast_positions else i]))
@@ -1148,7 +1156,9 @@ class XformPrim(Prim):
             [... 'xformOp:orient', 'xformOp:scale', 'xformOp:translate', 'xformOpOrder']
         """
         assert self.valid, _MSG_PRIM_NOT_VALID
-        positions, orientations = self.get_world_poses()
+        # Rebuild the authored USD ops from their authored pose, even while Fabric is simulating.
+        with backend_utils.use_backend("usd"):
+            positions, orientations = self.get_world_poses()
         properties_to_remove = [
             "xformOp:rotateX",
             "xformOp:rotateXZY",
@@ -1201,7 +1211,8 @@ class XformPrim(Prim):
             xformable.ClearXformOpOrder()
             xformable.SetXformOpOrder([xform_op_translate, xform_op_orient, xform_op_scale])
         # set pose
-        self.set_world_poses(positions=positions, orientations=orientations)
+        with backend_utils.use_backend("usd"):
+            self.set_world_poses(positions=positions, orientations=orientations)
 
     def reset_to_default_state(self, *, warn_on_non_default_state: bool = False) -> None:
         """Reset the prims to the specified default state.
@@ -1261,6 +1272,23 @@ class XformPrim(Prim):
     """
     Internal methods.
     """
+
+    @staticmethod
+    def _get_world_pose_backend() -> str:
+        """Select the backend for world pose reads and writes.
+
+        Returns:
+            Backend name for the current simulation and backend context.
+        """
+        # Newton publishes simulated world matrices to Fabric while USD retains authored poses.
+        if (
+            not backend_utils.is_backend_set()
+            and SimulationManager.is_simulating()
+            and SimulationManager.get_active_physics_engine() == "newton"
+            and carb.settings.get_settings().get_as_bool("/app/useFabricSceneDelegate")
+        ):
+            return "usdrt"
+        return backend_utils.get_current_backend(["usd", "usdrt", "fabric"])
 
     def _get_fabric_hierarchy(self) -> usdrt.hierarchy.IFabricHierarchy:
         """Get the IFabricHierarchy interface.

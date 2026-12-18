@@ -9,7 +9,7 @@ reloadable = false
 order = -97
 
 [package]
-version = "1.5.0"
+version = "1.6.5"
 category = "simulation"
 title = "cumotion"
 description = "Provides the isaacsim.robot_motion.cumotion library in Kit."
@@ -22,7 +22,6 @@ writeTarget.kit = true
 writeTarget.platform = true
 
 [dependencies]
-"isaacsim.common" = {}
 "isaacsim.core.experimental.materials" = {}
 "isaacsim.core.experimental.objects" = {}
 "isaacsim.core.experimental.prims" = {}
@@ -30,7 +29,7 @@ writeTarget.platform = true
 "isaacsim.robot_motion.experimental.motion_generation" = {}
 "isaacsim.robot_motion.schema" = {}
 
-# Add the wheel-provided cuMotion implementation and native runtime to Kit's Python path.
+# Add the cuMotion implementation and prebuilt native runtime to Kit's Python path.
 [[python.module]]
 path = "pip_prebundle"
 

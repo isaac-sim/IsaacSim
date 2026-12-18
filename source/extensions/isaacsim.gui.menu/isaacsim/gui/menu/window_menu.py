@@ -35,18 +35,17 @@ class WindowMenuExtension:
                         "Browsers",
                         [
                             MenuLayout.Item("Content", source="Window/Content"),
-                            MenuLayout.Item("Isaac Sim Assets"),
                             MenuLayout.Item("Materials"),
-                            MenuLayout.Item("NVIDIA Assets", source="Window/Browsers/Assets"),
-                            MenuLayout.Item("SimReady Explorer"),
-                        ],
-                    ),
-                    MenuLayout.SubMenu(
-                        "Examples",
-                        [
-                            MenuLayout.Item("Physics Examples", source="Window/Physics/Demo Scenes"),
-                            MenuLayout.Item("Robotics Examples"),
-                            MenuLayout.Item("Warp Sample Scenes", source="Window/Warp/Sample Scenes"),
+                            MenuLayout.Group(
+                                "Examples",
+                                [
+                                    MenuLayout.Item("Omniverse Examples", source="Window/Browsers/Examples"),
+                                    MenuLayout.Item("Physics Examples", source="Window/Physics/Demo Scenes"),
+                                    MenuLayout.Item("Robotics Examples", source="Window/Examples/Robotics Examples"),
+                                    MenuLayout.Item("Warp Sample Scenes", source="Window/Warp/Sample Scenes"),
+                                ],
+                                source="Window/Examples",
+                            ),
                         ],
                     ),
                     MenuLayout.SubMenu(
@@ -78,7 +77,7 @@ class WindowMenuExtension:
                     MenuLayout.Item("Simulation Settings"),
                     MenuLayout.Item("Stage"),
                     MenuLayout.Sort(
-                        exclude_items=["Browsers", "Examples", "Graph Editors", "Viewports", "Extensions"],
+                        exclude_items=["Browsers", "Graph Editors", "Viewports", "Extensions"],
                         sort_submenus=True,
                     ),
                 ],

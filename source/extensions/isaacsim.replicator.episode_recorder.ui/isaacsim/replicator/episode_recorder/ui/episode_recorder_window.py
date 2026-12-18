@@ -37,7 +37,7 @@ class EpisodeRecorderWindow(ui.Window):
     """
 
     def __init__(self, title: str) -> None:
-        super().__init__(title, dockPreference=ui.DockPreference.MAIN)
+        super().__init__(title, width=600, height=840, dockPreference=ui.DockPreference.MAIN)
         self.deferred_dock_in("Property", ui.DockPolicy.DO_NOTHING)
 
         self._panel = EpisodeRecorderPanel()

@@ -17,33 +17,33 @@
 
 from __future__ import annotations
 
+import warnings
 from types import SimpleNamespace
 
 import numpy as np
 import omni.kit.test
-from isaacsim.robot_setup.sysid.actuator_compatibility import ACTUATOR_RUNTIME_EXPLICIT
-from isaacsim.robot_setup.sysid.explicit_pd_actuator_compat import (
+from isaacsim.robot_setup.sysid.run_spec import ParameterRunSpec, SysIdRunSpec
+from pxr import Sdf, Usd, UsdPhysics
+
+from ..calibration.parameter_apply import ParameterApplyState
+from ..calibration.parameter_space import ParameterSpace
+from ..contracts.actuator_compatibility import ACTUATOR_RUNTIME_EXPLICIT
+from ..contracts.parameter_types import GLOBAL_DOF_INDEX, SysIdParameterType
+from ..contracts.trajectory import TrajectoryDataset
+from ..host.preflight import preflight_sysid_run_spec
+from ..runtimes.explicit_pd_actuators import (
     ExplicitPdActuatorCompat,
     ExplicitPdActuatorDescriptor,
+    TemporaryActuatorPromotion,
     _actuators_by_dof_index,
+    _load_runtime,
+    commit_session_actuator_promotions,
     discard_session_actuator_promotions,
     discover_explicit_pd_actuators,
     promote_selected_dofs_to_session_actuators,
     validate_explicit_pd_stage,
 )
-from isaacsim.robot_setup.sysid.parameter_apply import ParameterApplyState
-from isaacsim.robot_setup.sysid.parameter_space import ParameterSpace
-from isaacsim.robot_setup.sysid.parameter_types import (
-    GLOBAL_DOF_INDEX,
-    SysIdParameterType,
-    build_extended_parameter_specs,
-)
-from isaacsim.robot_setup.sysid.preflight import preflight_sysid_run_spec
-from isaacsim.robot_setup.sysid.run_spec import ParameterRunSpec, SysIdRunSpec
-from isaacsim.robot_setup.sysid.schema_validation import validate_sysid_run_spec_payload
-from isaacsim.robot_setup.sysid.trajectory_csv import TrajectoryDataset
-from isaacsim.robot_setup.sysid.usd_parameter_io import read_joint_usd_snapshot
-from pxr import Sdf, Usd, UsdPhysics
+from ..usd.parameter_io import read_joint_usd_snapshot, read_parameter_baselines, write_parameter_baselines
 
 
 class _Array:
@@ -80,8 +80,8 @@ class _Manager:
 
 def _actuator():
     return SimpleNamespace(
-        drive=SimpleNamespace(kp=_Array([0.0, 0.0]), kd=_Array([0.0, 0.0])),
-        delay=SimpleNamespace(delay_steps=_Array([0, 0])),
+        control=SimpleNamespace(kp=_Array([0.0, 0.0]), kd=_Array([0.0, 0.0])),
+        command_interface=SimpleNamespace(delay_steps=_Array([0, 0])),
     )
 
 
@@ -104,6 +104,15 @@ def _stage_with_pd(*, controller_schema: str = "NewtonPDControlAPI"):
 
 
 class ExplicitPdActuatorCompatTests(omni.kit.test.AsyncTestCase):
+    async def test_runtime_without_deprecated_newton_aliases(self) -> None:
+        """Load explicit PD components without deprecated Newton symbols."""
+        from newton.actuators import CommandInterfaceDelay
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            runtime = _load_runtime()
+        self.assertIs(runtime.CommandInterfaceDelay, CommandInterfaceDelay)
+
     async def test_maps_actuators_by_their_remapped_dof_indices(self) -> None:
         shoulder_actuator = SimpleNamespace(indices=_Array([0, 3]))
         wrist_actuator = SimpleNamespace(indices=_Array([2, 5]))
@@ -146,8 +155,8 @@ class ExplicitPdActuatorCompatTests(omni.kit.test.AsyncTestCase):
             manager.actuators = [
                 SimpleNamespace(
                     indices=_Array([dof_indices[name], 2 + dof_indices[name]]),
-                    drive=config.controller,
-                    delay=config.delay,
+                    control=config.controller,
+                    command_interface=config.delay,
                 )
                 for config, name in configs
             ]
@@ -155,9 +164,9 @@ class ExplicitPdActuatorCompatTests(omni.kit.test.AsyncTestCase):
 
         runtime = SimpleNamespace(
             wp=SimpleNamespace(array=lambda values, **kwargs: _Array(values), float32=np.float32, int32=np.int32),
-            DrivePD=SimpleNamespace,
-            DrivePID=SimpleNamespace,
-            Delay=SimpleNamespace,
+            ActuatorControlPD=SimpleNamespace,
+            ActuatorControlPID=SimpleNamespace,
+            CommandInterfaceDelay=SimpleNamespace,
             ClampingMaxEffort=SimpleNamespace,
             ActuatorConfig=SimpleNamespace,
             ArticulationActuators=SimpleNamespace(from_actuators=from_actuators),
@@ -179,10 +188,10 @@ class ExplicitPdActuatorCompatTests(omni.kit.test.AsyncTestCase):
                 delay_seconds=None,
             )
             joint2_actuator, joint1_actuator = manager.actuators
-            np.testing.assert_allclose(joint2_actuator.drive.kp.numpy(), [40.0, 80.0])
-            np.testing.assert_allclose(joint1_actuator.drive.kp.numpy(), [36.0, 60.0])
-            np.testing.assert_allclose(joint2_actuator.drive.kd.numpy(), [15.0, 25.0])
-            np.testing.assert_allclose(joint1_actuator.drive.kd.numpy(), [12.0, 18.0])
+            np.testing.assert_allclose(joint2_actuator.control.kp.numpy(), [40.0, 80.0])
+            np.testing.assert_allclose(joint1_actuator.control.kp.numpy(), [36.0, 60.0])
+            np.testing.assert_allclose(joint2_actuator.control.kd.numpy(), [15.0, 25.0])
+            np.testing.assert_allclose(joint1_actuator.control.kd.numpy(), [12.0, 18.0])
         finally:
             compat.close()
 
@@ -202,12 +211,31 @@ class ExplicitPdActuatorCompatTests(omni.kit.test.AsyncTestCase):
         self.assertEqual(descriptors[0].delay_steps, 2)
         self.assertEqual(descriptors[0].max_effort, 40.0)
 
-    async def test_accepts_pid_controller_as_mutable_explicit_actuator(self) -> None:
-        stage = _stage_with_pd(controller_schema="NewtonPIDControlAPI")
+    async def test_final_schema_bias_and_effort_speed_clamp_round_trip(self) -> None:
+        """Read canonical and legacy motor limits with authored bias taking precedence."""
+        from ..run_spec import NewtonSimulationRunSpec
+        from ..runtimes.newton_mujoco import NewtonActuatorConfig, NewtonSysIdBridge
 
-        descriptors = discover_explicit_pd_actuators(stage, "/World/Robot")
-
-        self.assertEqual(descriptors[0].controller_kind, "pid")
+        bridge = NewtonSysIdBridge.__new__(NewtonSysIdBridge)
+        bridge.newton_config = NewtonSimulationRunSpec(device="cpu")
+        for schema in ("NewtonEffortSpeedClampingAPI", "NewtonDCMotorClampingAPI"):
+            with self.subTest(schema=schema):
+                stage = _stage_with_pd()
+                prim = stage.GetPrimAtPath("/World/Robot/joint1_actuator")
+                prim.RemoveAppliedSchema("NewtonMaxEffortClampingAPI")
+                prim.ApplyAPI(schema)
+                prim.CreateAttribute("newton:saturationEffort", Sdf.ValueTypeNames.Float).Set(20.0)
+                prim.CreateAttribute("newton:velocityLimit", Sdf.ValueTypeNames.Float).Set(5.0)
+                prim.CreateAttribute("newton:maxMotorEffort", Sdf.ValueTypeNames.Float).Set(10.0)
+                for authored_bias, expected in ((False, 0.5), (True, 3.0)):
+                    if authored_bias:
+                        prim.CreateAttribute("newton:bias", Sdf.ValueTypeNames.Float).Set(3.0)
+                    descriptor = discover_explicit_pd_actuators(stage, "/World/Robot")[0]
+                    native = bridge._config_from_usd_prim(prim, NewtonActuatorConfig(dof_index=0))
+                    for config in (descriptor, native):
+                        self.assertEqual(config.const_effort, expected)
+                        self.assertEqual(config.clamp_kind, "dc_motor")
+                        self.assertEqual(config.velocity_limit, 5.0)
 
     async def test_rejects_ambiguous_controller_and_clamp_schema_ownership(self) -> None:
         stage = _stage_with_pd()
@@ -225,21 +253,6 @@ class ExplicitPdActuatorCompatTests(omni.kit.test.AsyncTestCase):
 
         with self.assertRaisesRegex(ValueError, "newton:ki"):
             discover_explicit_pd_actuators(stage, "/World/Robot")
-
-    async def test_unselected_non_pd_actuator_does_not_reject_selected_pd_joint(self) -> None:
-        stage = _stage_with_pd()
-        UsdPhysics.RevoluteJoint.Define(stage, "/World/Robot/joint2")
-        actuator = stage.DefinePrim("/World/Robot/joint2_actuator", "Xform")
-        actuator.AddAppliedSchema("NewtonPIDControlAPI")
-        actuator.CreateRelationship("newton:targets").AddTarget(Sdf.Path("/World/Robot/joint2"))
-
-        descriptors = discover_explicit_pd_actuators(
-            stage,
-            "/World/Robot",
-            selected_dof_paths=["/World/Robot/joint1"],
-        )
-
-        self.assertEqual([item.target_path for item in descriptors], ["/World/Robot/joint1"])
 
     async def test_selected_dof_validation_reports_missing_actuator(self) -> None:
         stage = _stage_with_pd()
@@ -345,9 +358,9 @@ class ExplicitPdActuatorCompatTests(omni.kit.test.AsyncTestCase):
             delay_seconds=np.asarray([[0.05], [0.11]], dtype=np.float32),
         )
 
-        np.testing.assert_allclose(actuator.drive.kp.values, [20.0, 5.0])
-        np.testing.assert_allclose(actuator.drive.kd.values, [6.0, 0.5])
-        np.testing.assert_array_equal(actuator.delay.delay_steps.values, [5, 11])
+        np.testing.assert_allclose(actuator.control.kp.values, [20.0, 5.0])
+        np.testing.assert_allclose(actuator.control.kd.values, [6.0, 0.5])
+        np.testing.assert_array_equal(actuator.command_interface.delay_steps.values, [5, 11])
         self.assertEqual(manager.reset_count, 1)
 
     async def test_writeback_targets_newton_attributes_not_drive_api(self) -> None:
@@ -379,7 +392,7 @@ class ExplicitPdActuatorCompatTests(omni.kit.test.AsyncTestCase):
         stage = Usd.Stage.CreateInMemory()
         joint = UsdPhysics.RevoluteJoint.Define(stage, "/World/Robot/joint1")
         space = ParameterSpace.for_robot(1)
-        space.read_usd_baselines(stage, [], ["/World/Robot/joint1"])
+        read_parameter_baselines(space, stage, [], ["/World/Robot/joint1"])
         state = ParameterApplyState(
             friction_scale=np.asarray([1.5], dtype=np.float32),
             stiffness_scale=np.asarray([2.0], dtype=np.float32),
@@ -391,7 +404,8 @@ class ExplicitPdActuatorCompatTests(omni.kit.test.AsyncTestCase):
             link_com_delta=np.zeros((1, 3), dtype=np.float32),
         )
 
-        space.write_usd_from_baselines(
+        write_parameter_baselines(
+            space,
             stage,
             state,
             skip_parameter_types={
@@ -442,7 +456,7 @@ class ExplicitPdActuatorCompatTests(omni.kit.test.AsyncTestCase):
         drive.CreateStiffnessAttr().Set(5.0)
         drive.CreateDampingAttr().Set(2.0)
         space = ParameterSpace.for_robot(1)
-        space.read_usd_baselines(stage, [], ["/World/Robot/joint1"])
+        read_parameter_baselines(space, stage, [], ["/World/Robot/joint1"])
         authored_snapshot = read_joint_usd_snapshot(stage, "/World/Robot/joint1")
 
         space.override_joint_runtime_baselines(
@@ -463,7 +477,8 @@ class ExplicitPdActuatorCompatTests(omni.kit.test.AsyncTestCase):
             link_mass_scale=np.ones(1, dtype=np.float32),
             link_com_delta=np.zeros((1, 3), dtype=np.float32),
         )
-        space.write_usd_from_baselines(
+        write_parameter_baselines(
+            space,
             stage,
             state,
             skip_parameter_types={
@@ -488,7 +503,8 @@ class ExplicitPdActuatorCompatTests(omni.kit.test.AsyncTestCase):
             drive.CreateDampingAttr().Set(2.0 + index)
             drives.append(drive)
         space = ParameterSpace.for_robot(2)
-        space.read_usd_baselines(
+        read_parameter_baselines(
+            space,
             stage,
             [],
             ["/World/Robot/joint1", "/World/Robot/joint2"],
@@ -514,7 +530,8 @@ class ExplicitPdActuatorCompatTests(omni.kit.test.AsyncTestCase):
             ).to_entry(),
         ]
 
-        space.write_usd_from_baselines(
+        write_parameter_baselines(
+            space,
             stage,
             state,
             skip_joint_parameter_dofs={
@@ -527,21 +544,36 @@ class ExplicitPdActuatorCompatTests(omni.kit.test.AsyncTestCase):
         self.assertEqual(drives[0].GetStiffnessAttr().Get(), 5.0)
         self.assertEqual(drives[0].GetDampingAttr().Get(), 2.0)
         self.assertEqual(drives[1].GetStiffnessAttr().Get(), 24.0)
-        self.assertEqual(drives[1].GetDampingAttr().Get(), 18.0)
+        saved_joint = read_joint_usd_snapshot(stage, "/World/Robot/joint2")
+        expected_damping = np.float32(space.baseline.usd_joint_snapshots[1].damping) * state.damping_scale[1]
+        self.assertEqual(np.float32(saved_joint.damping), expected_damping)
 
-    async def test_registry_and_run_spec_expose_opt_in_delay_and_actuator_runtime(self) -> None:
-        specs = build_extended_parameter_specs(
-            2,
-            1,
-            include_basic=False,
-            include_command_delay=True,
+
+class PromotionCommitTests(omni.kit.test.AsyncTestCase):
+    async def test_promotions_follow_the_edit_target_into_a_payload_layer(self) -> None:
+        """A payload layer that holds the robot under another path receives the prim at that path."""
+        payload = Sdf.Layer.CreateAnonymous("physics.usda")
+        Sdf.CreatePrimInLayer(payload, "/franka").specifier = Sdf.SpecifierDef
+        stage = Usd.Stage.CreateInMemory()
+        robot = stage.DefinePrim("/World/Robot")
+        robot.GetPayloads().AddPayload(payload.identifier, "/franka")
+        node = next(child for child in robot.GetPrimIndex().rootNode.children if payload in child.layerStack.layers)
+
+        promoted = "/World/Robot/actuators/joint1"
+        with Usd.EditContext(stage, stage.GetSessionLayer()):
+            stage.DefinePrim(promoted).CreateRelationship("newton:targets").SetTargets(["/World/Robot/joint1"])
+
+        with Usd.EditContext(stage, Usd.EditTarget(payload, node)):
+            committed = commit_session_actuator_promotions(
+                stage, [TemporaryActuatorPromotion(promoted, "/World/Robot/joint1")], target_layer=payload
+            )
+
+        self.assertTrue(committed)
+        self.assertIsNotNone(payload.GetPrimAtPath("/franka/actuators/joint1"))
+        self.assertIsNone(payload.GetPrimAtPath(promoted))
+        self.assertIsNone(stage.GetRootLayer().GetPrimAtPath(promoted))
+        # The saved actuator names its joint by the path the payload holds it under.
+        targets = payload.GetPrimAtPath("/franka/actuators/joint1").relationships["newton:targets"].targetPathList
+        self.assertEqual(
+            [str(path) for path in list(targets.explicitItems) + list(targets.prependedItems)], ["/franka/joint1"]
         )
-        self.assertEqual(len(specs), 1)
-        self.assertEqual(specs[0].param_type, SysIdParameterType.ACTUATOR_COMMAND_DELAY_SECONDS)
-        self.assertEqual(specs[0].dof_index, GLOBAL_DOF_INDEX)
-
-        spec = SysIdRunSpec.from_dict({"simulation": {"actuator_runtime": ACTUATOR_RUNTIME_EXPLICIT}})
-        self.assertEqual(spec.simulation.actuator_runtime, ACTUATOR_RUNTIME_EXPLICIT)
-        self.assertEqual(spec.to_dict()["simulation"]["actuator_runtime"], ACTUATOR_RUNTIME_EXPLICIT)
-        issues = validate_sysid_run_spec_payload(spec.to_dict())
-        self.assertFalse([issue for issue in issues if issue.path == "$.simulation.actuator_runtime"])

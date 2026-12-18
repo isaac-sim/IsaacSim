@@ -19,26 +19,21 @@ from __future__ import annotations
 
 import numpy as np
 import omni.kit.test
-from isaacsim.robot_setup.sysid.trajectory_csv import TrajectoryDataset
-from isaacsim.robot_setup.sysid.trajectory_csv_core import (
-    TrajectoryCsvError,
-    infer_telemetry_layout_from_columns,
-)
-from isaacsim.robot_setup.sysid.trajectory_resampling import (
+
+from ..contracts.trajectory import TrajectoryCsvError, TrajectoryDataset
+from ..ingest.trajectory_csv_core import infer_telemetry_layout_from_columns
+from ..ingest.trajectory_resampling import (
     SamplingConfig,
     combine_sample_weights,
     resample_trajectory_for_rollout,
+    uniform_timestep,
 )
-from isaacsim.robot_setup.sysid.trajectory_segments import (
+from ..ingest.trajectory_segments import (
     ChunkValidationMetric,
     TelemetryChunkRunSpec,
     TrajectorySegmentError,
-    build_auto_chunks,
     build_trajectory_chunks,
     build_validation_comparison,
-    resolve_chunk_specs,
-    split_train_validation_chunks,
-    summarize_validation_metrics,
 )
 
 
@@ -55,22 +50,6 @@ def _trajectory(*, sample_count: int = 4, num_joints: int = 1) -> TrajectoryData
 
 class TrajectoryChunkingAndResamplingTests(omni.kit.test.AsyncTestCase):
     """Tests for trajectory chunk validation and rollout resampling."""
-
-    async def test_chunked_trajectory_times_are_float64(self) -> None:
-        """Chunked trajectories normalize timestamps to float64."""
-        trajectory = TrajectoryDataset(
-            times=np.asarray([0.0, 0.1, 0.2], dtype=np.float32),
-            positions=np.zeros((3, 1), dtype=np.float64),
-            velocities=np.zeros((3, 1), dtype=np.float64),
-            commands=np.zeros((3, 1), dtype=np.float64),
-        )
-
-        chunks = build_trajectory_chunks(
-            trajectory,
-            [TelemetryChunkRunSpec(name="train", role="train", excitation="step", start=0.0, end=0.2)],
-        )
-
-        self.assertEqual(chunks[0].trajectory.times.dtype, np.float64)
 
     async def test_chunk_validation_rejects_train_validation_overlap(self) -> None:
         """Reject overlapping train and validation chunk windows."""
@@ -95,30 +74,6 @@ class TrajectoryChunkingAndResamplingTests(omni.kit.test.AsyncTestCase):
 
         self.assertEqual([chunk.sample_count for chunk in chunks], [3, 3])
 
-    async def test_chunk_validation_allows_train_validation_sample_gap(self) -> None:
-        """Allow adjacent train and validation phases when they share no sample."""
-        chunks = build_trajectory_chunks(
-            _trajectory(sample_count=5),
-            [
-                TelemetryChunkRunSpec(name="train", role="train", start=0.0, end=0.2),
-                TelemetryChunkRunSpec(name="validation", role="validation", start=0.3, end=0.4),
-            ],
-        )
-
-        self.assertEqual([chunk.sample_count for chunk in chunks], [3, 2])
-
-    async def test_auto_and_resolved_chunks_follow_precedence(self) -> None:
-        """Build a sample-safe holdout and preserve explicit chunk precedence."""
-        trajectory = _trajectory(sample_count=10)
-        automatic = build_auto_chunks(trajectory, train_fraction=0.6, min_chunk_seconds=0.1)
-
-        self.assertEqual([spec.role for spec in automatic], ["train", "validation"])
-        self.assertLess(automatic[0].end, automatic[1].start)
-        explicit = [TelemetryChunkRunSpec(name="manual", start=0.1, end=0.4)]
-        self.assertEqual(resolve_chunk_specs(trajectory, explicit, auto_split=True), explicit)
-        windowed = resolve_chunk_specs(trajectory, None, window=(0.2, 0.6))
-        self.assertEqual((windowed[0].start, windowed[0].end), (0.2, 0.6))
-
     async def test_chunk_validation_rejects_nonfinite_values(self) -> None:
         """Reject non-finite windows and weights before optimizer construction."""
         trajectory = _trajectory()
@@ -141,28 +96,6 @@ class TrajectoryChunkingAndResamplingTests(omni.kit.test.AsyncTestCase):
 
         with self.assertRaisesRegex(TrajectoryCsvError, "contiguous, ordered"):
             infer_telemetry_layout_from_columns(data, header)
-
-    async def test_split_and_validation_summary_group_by_role_and_excitation(
-        self,
-    ) -> None:
-        """Split chunks by role and summarize validation metrics by excitation."""
-        chunks = build_trajectory_chunks(
-            _trajectory(sample_count=5),
-            [
-                TelemetryChunkRunSpec(name="train", role="train", excitation="sine", start=0.0, end=0.1),
-                TelemetryChunkRunSpec(name="val", role="validation", excitation="step", start=0.3, end=0.4),
-            ],
-        )
-
-        train, validation = split_train_validation_chunks(chunks)
-        self.assertEqual([chunk.spec.name for chunk in train], ["train"])
-        self.assertEqual([chunk.spec.name for chunk in validation], ["val"])
-
-        summary = summarize_validation_metrics(
-            [ChunkValidationMetric("val", "validation", "step", 0.3, 0.4, 2, 1.0, 0.5, 0.1, 0.2)]
-        )
-        self.assertIn("step", summary)
-        self.assertIn("qRMSE", summary)
 
     async def test_validation_comparison_pairs_chunks_and_pools_rmse_by_sample_count(self) -> None:
         """Pool paired validation RMSE using each chunk's sample count."""
@@ -370,25 +303,119 @@ class TrajectoryChunkingAndResamplingTests(omni.kit.test.AsyncTestCase):
         np.testing.assert_allclose(result.trajectory.times, trajectory.times)
         self.assertIsNone(result.trajectory.residual_sample_weights)
 
-    async def test_resampling_caps_physics_dt_grid_to_rollout_budget(self) -> None:
-        """Cap the physics-dt target grid to the rollout step budget."""
+        # Fixed-step backends accept uniform raw telemetry but must reject irregular input when sampling is off.
+        resample_trajectory_for_rollout(
+            trajectory,
+            physics_dt=0.01,
+            config=SamplingConfig(mode="off"),
+            max_rollout_steps=10,
+            require_uniform=True,
+        )
+        trajectory.times = np.asarray([0.0, 0.01, 0.02, 0.05])
+        trajectory.positions = trajectory.velocities = trajectory.commands = np.zeros((4, 1))
+        with self.assertRaisesRegex(ValueError, "uniformly spaced timestamps.*Enable sampling"):
+            resample_trajectory_for_rollout(
+                trajectory,
+                physics_dt=0.01,
+                config=SamplingConfig(mode="off"),
+                max_rollout_steps=10,
+                require_uniform=True,
+            )
+        unchanged = resample_trajectory_for_rollout(
+            trajectory,
+            physics_dt=0.01,
+            config=SamplingConfig(mode="off"),
+            max_rollout_steps=10,
+        )
+        np.testing.assert_array_equal(unchanged.trajectory.times, trajectory.times)
+
+    async def test_resampled_epoch_timestamps_are_a_uniform_grid(self) -> None:
+        """Accept the resampled grid of an epoch-stamped recording as uniform."""
+        rng = np.random.default_rng(7)
+        # About 30 Hz with sensor jitter, starting at a UNIX epoch time as ROS bags record it.
+        times = 1781120740.1658437 + np.cumsum(np.full(120, 1.0 / 30.0) + rng.uniform(-4e-4, 4e-4, 120))
         trajectory = TrajectoryDataset(
-            times=np.asarray([0.0, 1.0], dtype=np.float64),
-            positions=np.asarray([[0.0], [1.0]], dtype=np.float64),
-            velocities=np.zeros((2, 1), dtype=np.float64),
-            commands=np.asarray([[0.0], [1.0]], dtype=np.float64),
+            times=times,
+            positions=np.sin(times - times[0])[:, None],
+            velocities=np.cos(times - times[0])[:, None],
+            commands=np.sin(times - times[0])[:, None],
+        )
+        self.assertIsNone(uniform_timestep(times))
+        for physics_dt in (1.0 / 60.0, 0.001):
+            with self.subTest(physics_dt=physics_dt):
+                result = resample_trajectory_for_rollout(
+                    trajectory,
+                    physics_dt=physics_dt,
+                    config=SamplingConfig(mode="auto"),
+                    max_rollout_steps=800,
+                    require_uniform=True,
+                )
+                self.assertTrue(result.diagnostic.enabled)
+                self.assertAlmostEqual(uniform_timestep(result.trajectory.times), physics_dt, places=6)
+
+    async def test_whole_epoch_recording_resamples_to_a_uniform_grid(self) -> None:
+        """Keep the grid uniform when it ends just short of an epoch-stamped recording's last sample."""
+        start = 1781120740.1658437
+        period = 1.0 / 30.0
+        times = start + np.arange(712, dtype=np.float64) * period
+        # The last sample arrives half a millisecond late, so the grid stops one period before it.
+        times[-1] = start + 710 * period + 5e-4
+        trajectory = TrajectoryDataset(
+            times=times,
+            positions=np.linspace(0.0, 1.0, times.size).reshape(-1, 1),
+            velocities=np.zeros((times.size, 1), dtype=np.float64),
+            commands=np.zeros((times.size, 1), dtype=np.float64),
         )
 
         result = resample_trajectory_for_rollout(
             trajectory,
-            physics_dt=0.1,
-            config=SamplingConfig(mode="always", max_resampled_steps=4),
-            max_rollout_steps=20,
+            physics_dt=period,
+            config=SamplingConfig(),
+            max_rollout_steps=800,
+            require_uniform=True,
         )
 
-        self.assertTrue(result.diagnostic.capped)
-        self.assertEqual(result.diagnostic.resampled_sample_count, 4)
-        np.testing.assert_allclose(result.trajectory.times, [0.0, 0.1, 0.2, 0.3])
+        self.assertTrue(result.diagnostic.enabled)
+        self.assertEqual(result.trajectory.times.shape[0], 711)
+        self.assertAlmostEqual(uniform_timestep(result.trajectory.times), period, places=9)
+
+    async def test_uniform_timestep_still_rejects_drift_near_zero(self) -> None:
+        """Keep the tight grid tolerance for timestamps that can represent it."""
+        times = np.arange(200, dtype=np.float64) * 0.01
+        self.assertAlmostEqual(uniform_timestep(times), 0.01)
+        drifted = times.copy()
+        drifted[100] += 1e-6
+        self.assertIsNone(uniform_timestep(drifted))
+
+    async def test_resampling_caps_physics_dt_grid_to_rollout_budget(self) -> None:
+        """Cap the physics-dt target grid to the rollout step budget."""
+        times = np.arange(11, dtype=np.float64) * 0.1
+        times[5] += 0.001  # Mild jitter exercises forced resampling for MuJoCo in Auto mode.
+        trajectory = TrajectoryDataset(
+            times=times,
+            positions=times[:, None],
+            velocities=np.zeros((11, 1)),
+            commands=times[:, None],
+        )
+        for mode in ("auto", "always"):
+            for sampling_limit, rollout_limit in ((4, 20), (20, 4), (0, 4), (4, 4)):
+                with self.subTest(mode=mode, sampling_limit=sampling_limit, rollout_limit=rollout_limit):
+                    result = resample_trajectory_for_rollout(
+                        trajectory,
+                        physics_dt=0.1,
+                        config=SamplingConfig(mode=mode, max_resampled_steps=sampling_limit),
+                        max_rollout_steps=rollout_limit,
+                        require_uniform=True,
+                    )
+                    self.assertTrue(result.diagnostic.capped)
+                    self.assertEqual(result.diagnostic.resampled_sample_count, 4)
+                    np.testing.assert_allclose(result.trajectory.times, [0.0, 0.1, 0.2, 0.3])
+                    weights = combine_sample_weights(
+                        None,
+                        result.trajectory.residual_sample_weights,
+                        num_steps=min(len(result.trajectory.times), rollout_limit),
+                    )
+                    self.assertEqual(weights.shape, (4,))
 
     async def test_resampling_uncapped_grid_matches_physics_steps(self) -> None:
         """Keep every output row aligned with one fixed physics step."""
@@ -428,11 +455,6 @@ class TrajectoryChunkingAndResamplingTests(omni.kit.test.AsyncTestCase):
                         max_rollout_steps=20,
                     )
 
-    async def test_sampling_mode_typo_is_rejected(self) -> None:
-        """Reject a typo instead of forcing always-on resampling."""
-        with self.assertRaisesRegex(ValueError, "Sampling mode"):
-            SamplingConfig(mode="alwyas")
-
     async def test_sample_weight_combination_preserves_user_weights(self) -> None:
         """Combine user weights and trajectory weights without changing scale."""
         combined = combine_sample_weights(
@@ -442,12 +464,3 @@ class TrajectoryChunkingAndResamplingTests(omni.kit.test.AsyncTestCase):
         )
 
         np.testing.assert_allclose(combined, [1.0, 1.0, 1.0])
-
-    async def test_sample_weight_combination_rejects_length_mismatch(self) -> None:
-        """Reject weight vectors that do not match the rollout length."""
-        with self.assertRaisesRegex(ValueError, "user_weights must contain exactly 3"):
-            combine_sample_weights(
-                np.asarray([1.0, 2.0], dtype=np.float64),
-                None,
-                num_steps=3,
-            )

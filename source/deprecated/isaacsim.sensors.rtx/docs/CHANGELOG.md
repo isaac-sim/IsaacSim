@@ -1,5 +1,11 @@
 # Changelog
 
+## [15.17.6] - 2026-12-13
+
+### Fixed
+
+- Include third-party license notices in the Linux ARM64 extension archive.
+
 ## [15.17.5] - 2026-08-11
 ### Fixed
 - `IsaacSensorCreateRtxLidar`, `IsaacSensorCreateRtxRadar`: derive Replicator's GenericModelOutput channels from the sensor's authored `auxOutputType`, not only from creation arguments, so aux outputs appear for referenced sensor assets.

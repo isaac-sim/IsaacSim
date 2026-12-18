@@ -183,16 +183,24 @@ class UR10ePickPlace:
             )
         self._init_pink_q0()
 
+        self._robot_spec = mg.RobotSpec(joint_space=self._articulation.dof_names, site_space=[self._TOOL_FRAME])
         self._controller = PinkIKController(
             pink_robot=self._pink_robot,
-            robot_joint_space=self._articulation.dof_names,
-            robot_site_space=[self._TOOL_FRAME],
+            robot_spec=self._robot_spec,
             tool_frame=self._TOOL_FRAME,
             position_cost=self._POSITION_COST,
             orientation_cost=self._ORIENTATION_COST,
             posture_cost=self._POSTURE_COST,
             solver="osqp",
             dt=self._PHYSICS_DT,
+        )
+
+        # Increase arm drive damping for this tutorial's UR10e asset to reduce descent oscillation.
+        arm_indices = self._articulation.get_dof_indices(self._pink_robot.controlled_joint_names)
+        stiffnesses, _ = self._articulation.get_dof_gains(dof_indices=arm_indices)
+        self._articulation.set_dof_gains(
+            dampings=stiffnesses.numpy() / 30.0,
+            dof_indices=arm_indices,
         )
 
     def initialize_after_play(self) -> None:
@@ -246,25 +254,6 @@ class UR10ePickPlace:
             7: [p[0], p[1], p[2] + hi],
         }
         return np.array(targets[self._event], dtype=np.float32)
-
-    def _make_setpoint(self, position: np.ndarray) -> mg.RobotState:
-        return mg.RobotState(
-            sites=mg.SpatialState.from_name(
-                spatial_space=[self._TOOL_FRAME],
-                positions=([self._TOOL_FRAME], wp.array([position.tolist()], dtype=wp.float32)),
-                orientations=([self._TOOL_FRAME], wp.array([self._DOWN_ORI.tolist()], dtype=wp.float32)),
-            ),
-        )
-
-    def _estimated_state(self) -> mg.RobotState:
-        names = self._articulation.dof_names
-        return mg.RobotState(
-            joints=mg.JointState.from_name(
-                robot_joint_space=names,
-                positions=(names, self._articulation.get_dof_positions()),
-                velocities=(names, self._articulation.get_dof_velocities()),
-            )
-        )
 
     def _set_gripper(self, pos: float) -> None:
         if self._finger_idx is not None:
@@ -320,7 +309,12 @@ class UR10ePickPlace:
             print(f"  Phase {self._event}: {self._PHASE_LABELS[self._event]}")
             if self._event in (0, 3, 7):
                 if not self._controller.reset(
-                    self._estimated_state(), self._make_setpoint(self._phase_ee_target()), t=0.0
+                    estimated_state=self._robot_spec.joint_state(
+                        names=self._articulation.dof_names,
+                        positions=self._articulation.get_dof_positions(),
+                        as_robot_state=True,
+                    ),
+                    t=0.0,
                 ):
                     raise RuntimeError("PinkIKController reset failed.")
                 self._t = 0.0
@@ -331,7 +325,17 @@ class UR10ePickPlace:
             self._set_gripper(self._OPEN_POS)
         else:
             desired = self._controller.forward(
-                self._estimated_state(), self._make_setpoint(self._phase_ee_target()), self._t
+                estimated_state=self._robot_spec.joint_state(
+                    names=self._articulation.dof_names,
+                    positions=self._articulation.get_dof_positions(),
+                    as_robot_state=True,
+                ),
+                setpoint_state=self._robot_spec.spatial_state(
+                    positions=wp.array([self._phase_ee_target().tolist()], dtype=wp.float32),
+                    orientations=wp.array([self._DOWN_ORI.tolist()], dtype=wp.float32),
+                    as_robot_state=True,
+                ),
+                t=self._t,
             )
             if desired is not None and desired.joints.positions is not None:
                 self._articulation.set_dof_position_targets(

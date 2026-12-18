@@ -18,6 +18,7 @@
 import array
 
 import numpy as np
+import omni.graph.core as og
 import omni.kit.test
 from isaacsim.ros2.core.impl.ros2_test_case import ROS2TestCase
 from isaacsim.ros2.nodes import interleave_point_cloud
@@ -25,7 +26,7 @@ from isaacsim.ros2.nodes.bindings import _ros2_nodes
 from isaacsim.ros2.nodes.impl.point_cloud_utils import fill_point_cloud2_message
 
 
-def _numpy_reference(xyz: np.ndarray, fields, point_step: int) -> np.ndarray:
+def _numpy_reference(xyz: np.ndarray, fields: list[tuple[np.ndarray, int]], point_step: int) -> np.ndarray:
     """Interleave with plain numpy as the ground truth; untouched bytes stay zero."""
     num_points = xyz.shape[0]
     out = np.zeros(num_points * point_step, dtype=np.uint8)
@@ -246,3 +247,202 @@ class TestFillPointCloud2Message(ROS2TestCase):
             np.frombuffer(message.data, dtype=np.uint8), _numpy_reference(xyz[:50], [(intensity[:50], 12)], 16)
         )
         del pinned_view
+
+
+class TestPointCloudPublisher(ROS2TestCase):
+    """Verify native PointCloud2 serialization through ROS subscriptions."""
+
+    async def test_point_cloud_density(self) -> None:
+        """Serialize the configured density without changing coordinates or metadata."""
+        import rclpy
+        from sensor_msgs.msg import PointCloud2
+
+        xyz = np.arange(1, 13, dtype=np.float32).reshape(4, 3)
+        intensity = np.array([0.25, 0.5, 0.75, 1.0], dtype=np.float32)
+        emitter = np.array([7, 2, 9, 1], dtype=np.uint32)
+        xyz[1::2] = 0
+        messages: dict[int, PointCloud2] = {}
+        node = self.create_node("test_point_cloud_density")
+        self.create_subscription(
+            node,
+            PointCloud2,
+            "point_cloud_density",
+            lambda message: messages.update({message.header.stamp.sec: message}),
+        )
+
+        def spin() -> None:
+            rclpy.spin_once(node, timeout_sec=0.01)
+
+        keys = og.Controller.Keys
+        og.Controller.edit(
+            {"graph_path": "/PointCloud", "evaluator_name": "execution"},
+            {
+                keys.CREATE_NODES: [
+                    ("Tick", "omni.graph.action.OnPlaybackTick"),
+                    ("Publish", "isaacsim.ros2.bridge.ROS2PublishPointCloud"),
+                ],
+                keys.CONNECT: [("Tick.outputs:tick", "Publish.inputs:execIn")],
+                keys.SET_VALUES: [
+                    ("Publish.inputs:topicName", "point_cloud_density"),
+                    ("Publish.inputs:dataPtr", xyz.ctypes.data),
+                    ("Publish.inputs:bufferSize", xyz.nbytes),
+                    ("Publish.inputs:intensityPtr", intensity.ctypes.data),
+                    ("Publish.inputs:emitterIdPtr", emitter.ctypes.data),
+                ],
+            },
+        )
+        self.assertTrue(og.Controller.attribute("/PointCloud/Publish.inputs:isDense").get())
+        self._timeline.play()
+        cases = [(True, True), (False, True), (False, False), (True, False)]
+        for tag, (is_dense, metadata) in enumerate(cases, 1):
+            with self.subTest(is_dense=is_dense, metadata=metadata):
+                for name, value in (
+                    ("isDense", is_dense),
+                    ("outputIntensity", metadata),
+                    ("outputEmitterId", metadata),
+                    ("timeStamp", float(tag)),
+                ):
+                    og.Controller.attribute(f"/PointCloud/Publish.inputs:{name}").set(value)
+                await self.simulate_until_condition(lambda: tag in messages, max_frames=180, per_frame_callback=spin)
+                self.assertIn(tag, messages)
+                message = messages[tag]
+                self.assertEqual((message.height, message.width, message.is_dense), (1, len(xyz), is_dense))
+                self.assertEqual(message.row_step, len(xyz) * message.point_step)
+                self.assertEqual(len(message.data), message.row_step)
+                fields = [(intensity, 12), (emitter, 16)] if metadata else []
+                np.testing.assert_array_equal(
+                    np.frombuffer(message.data, dtype=np.uint8),
+                    _numpy_reference(xyz, fields, 20 if metadata else 12),
+                )
+
+    async def test_organized_point_cloud_array(self) -> None:
+        """Publish organized clouds from an OmniGraph array, including unchanged-size layout updates."""
+        await self._check_organized_point_cloud("array")
+
+    async def test_organized_point_cloud_host_pointer(self) -> None:
+        """Publish organized clouds from a host XYZ buffer without compacting NaN holes."""
+        await self._check_organized_point_cloud("host")
+
+    async def test_organized_point_cloud_device_pointer(self) -> None:
+        """Preserve shape and payload when switching the same publisher between CUDA and host buffers."""
+        import warp as wp
+
+        if not wp.is_cuda_available():
+            self.skipTest("A CUDA device is required for device point-cloud publishing")
+        await self._check_organized_point_cloud("cuda")
+
+    async def _check_organized_point_cloud(self, source: str) -> None:
+        import rclpy
+        from sensor_msgs.msg import PointCloud2, PointField
+
+        xyz = np.arange(1, 19, dtype=np.float32).reshape(6, 3)
+        xyz[2] = np.nan
+        intensity = np.arange(6, dtype=np.float32) / 6
+        messages: dict[int, PointCloud2] = {}
+        node = self.create_node("test_organized_point_cloud")
+        self.create_subscription(
+            node,
+            PointCloud2,
+            "organized_point_cloud",
+            lambda message: messages.update({message.header.stamp.sec: message}),
+        )
+
+        def spin() -> None:
+            rclpy.spin_once(node, timeout_sec=0.01)
+
+        values = [
+            ("Publish.inputs:topicName", "organized_point_cloud"),
+            ("Publish.inputs:frameId", "organized_frame"),
+            ("Publish.inputs:outputIntensity", True),
+            ("Publish.inputs:intensityPtr", intensity.ctypes.data),
+            ("Publish.inputs:timeStamp", 1.0),
+        ]
+        if source == "array":
+            values.append(("Publish.inputs:data", xyz))
+        elif source == "host":
+            values.extend([("Publish.inputs:dataPtr", xyz.ctypes.data), ("Publish.inputs:bufferSize", xyz.nbytes)])
+        else:
+            import warp as wp
+
+            device_xyz = wp.array(xyz, dtype=wp.vec3, device="cuda:0")
+            device_intensity = wp.array(intensity, dtype=wp.float32, device="cuda:0")
+            wp.synchronize_device(device_xyz.device)
+            values = [(name, value) for name, value in values if name != "Publish.inputs:intensityPtr"]
+            values.extend(
+                [
+                    ("Publish.inputs:dataPtr", device_xyz.ptr),
+                    ("Publish.inputs:bufferSize", xyz.nbytes),
+                    ("Publish.inputs:cudaDeviceIndex", device_xyz.device.ordinal),
+                    ("Publish.inputs:intensityPtr", device_intensity.ptr),
+                ]
+            )
+
+        keys = og.Controller.Keys
+        og.Controller.edit(
+            {"graph_path": "/OrganizedPointCloud", "evaluator_name": "execution"},
+            {
+                keys.CREATE_NODES: [
+                    ("Tick", "omni.graph.action.OnPlaybackTick"),
+                    ("Publish", "isaacsim.ros2.bridge.ROS2PublishPointCloud"),
+                ],
+                keys.CONNECT: [("Tick.outputs:tick", "Publish.inputs:execIn")],
+                keys.SET_VALUES: values,
+            },
+        )
+        for name, expected in (("height", 1), ("width", 0), ("isDense", True)):
+            self.assertEqual(og.Controller.attribute(f"/OrganizedPointCloud/Publish.inputs:{name}").get(), expected)
+
+        self._timeline.play()
+        try:
+            await self.wait_for_publishers_on_topic(node, "organized_point_cloud", per_frame_callback=spin)
+            cases = [(1, 0, True), (2, 3, False), (3, 2, True), (3, 0, False), (1, 0, True)]
+            for tag, (height, width, dense) in enumerate(cases, 1):
+                current_source = source
+                if source == "cuda":
+                    current_source = {3: "host", 5: "array"}.get(tag, "cuda")
+                    # Keep one publisher alive across CUDA -> host -> CUDA -> array transitions.
+                    # A native transport buffer must be replaced before the host path writes into it.
+                    source_values = [
+                        ("dataPtr", device_xyz.ptr if current_source == "cuda" else xyz.ctypes.data),
+                        ("bufferSize", xyz.nbytes),
+                        ("cudaDeviceIndex", device_xyz.device.ordinal if current_source == "cuda" else -1),
+                        ("intensityPtr", device_intensity.ptr if current_source == "cuda" else intensity.ctypes.data),
+                    ]
+                    if current_source == "array":
+                        source_values.extend([("dataPtr", 0), ("data", xyz)])
+                    for name, value in source_values:
+                        og.Controller.attribute(f"/OrganizedPointCloud/Publish.inputs:{name}").set(value)
+                with self.subTest(source=current_source, height=height, width=width, dense=dense):
+                    for name, value in (
+                        ("height", height),
+                        ("width", width),
+                        ("isDense", dense),
+                        ("timeStamp", float(tag)),
+                    ):
+                        og.Controller.attribute(f"/OrganizedPointCloud/Publish.inputs:{name}").set(value)
+                    await self.simulate_until_condition(
+                        lambda: tag in messages,
+                        max_frames=180,
+                        per_frame_callback=spin,
+                        failure_message=f"No organized point cloud received for case {tag} ({current_source})",
+                    )
+                    message = messages[tag]
+                    expected_width = width or len(xyz) // height
+                    self.assertEqual((message.height, message.width, message.is_dense), (height, expected_width, dense))
+                    self.assertEqual(message.header.frame_id, "organized_frame")
+                    self.assertEqual(message.point_step, 16)
+                    self.assertEqual(message.row_step, expected_width * message.point_step)
+                    self.assertEqual(len(message.data), height * message.row_step)
+                    self.assertEqual(
+                        [(field.name, field.offset, field.datatype, field.count) for field in message.fields],
+                        [
+                            (name, offset, PointField.FLOAT32, 1)
+                            for name, offset in (("x", 0), ("y", 4), ("z", 8), ("intensity", 12))
+                        ],
+                    )
+                    np.testing.assert_array_equal(
+                        np.frombuffer(message.data, dtype=np.uint8), _numpy_reference(xyz, [(intensity, 12)], 16)
+                    )
+        finally:
+            self._timeline.stop()
+            await omni.kit.app.get_app().next_update_async()

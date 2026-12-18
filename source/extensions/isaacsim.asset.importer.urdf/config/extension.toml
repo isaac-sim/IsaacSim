@@ -9,7 +9,7 @@
 # its affiliates is strictly prohibited.
 
 [package]
-version = "3.11.12"
+version = "3.12.0"
 category = "Simulation"
 title = "Omniverse URDF Importer Core"
 description = "Imports URDF (Unified Robot Description Format) files into Omniverse USD scenes, converting robot models with their visual meshes, collision geometries, joints, and physics properties."
@@ -24,23 +24,22 @@ writeTarget.platform = true # the converter prebundle makes this extension OS sp
 [dependencies]
 "isaacsim.asset.importer.utils" = {}
 "isaacsim.asset.transformer.rules" = {}
-"isaacsim.core.experimental.utils" = {}
 "isaacsim.pip.newton" = {}
 "omni.usdex.libs" = {}
-
-[[python.module]]
-path = "pip_prebundle"
 
 [[python.module]]
 path = "urdf_prebundle"
 
 [[python.module]]
-name = "isaacsim.asset.importer.urdf"
+name = "isaacsim.asset.importer.urdf.impl.extension"
 
 [[python.module]]
 name = "isaacsim.asset.importer.urdf.tests"
 
 [[test]]
+dependencies = [
+    "omni.hydra.usdrt_delegate",
+]
 stdoutFailPatterns.exclude = [
     '*The NumPy module was reloaded*',
 ]
@@ -54,6 +53,7 @@ args = [
     "--/app/asyncRenderingLowLatency=0",
     "--/app/fastShutdown=1",
     "--/app/file/ignoreUnsavedStage=1",
+    "--/app/gatherRenderResultsDelayedBatch=true",
     "--/app/hydraEngine/waitIdle=0",
     "--/app/player/useFixedTimeStepping=false",
     "--/app/renderer/skipWhileMinimized=0",
@@ -67,7 +67,7 @@ args = [
     "--/app/viewport/createCameraModelRep=0",
     "--/crashreporter/skipOldDumpUpload=1",
     "--/exts/omni.usd/locking/onClose=0",
-    "--/omni/kit/plugin/syncUsdLoads=1",
+    "--/omni.kit.plugin/syncUsdLoads=1",
     "--/omni/replicator/asyncRendering=0",
     "--/omnihydra/parallelHydraSprimSync=1",
     '--/persistent/app/stage/upAxis="Z"',
@@ -81,6 +81,7 @@ args = [
     "--/persistent/simulation/minFrameRate=15",
     "--/renderer/multiGpu/autoEnable=0",
     "--/renderer/multiGpu/enabled=0",
+    "--/rendergraph/asyncEndFrameSubmit=true",
     "--/rtx-transient/dlssg/enabled=0",
     "--/rtx-transient/resourcemanager/enableTextureStreaming=1",
     "--/rtx/descriptorSets=360000",

@@ -105,6 +105,7 @@
   - TYPE_ID: str
   - def __init__(self)
   - def describe_channels(self) -> dict[str, ChannelDescriptor]
+  - def describe_recording_status(self) -> str
   - def on_session_open(self, stage: Any)
   - def on_session_close(self)
   - def on_episode_start(self)

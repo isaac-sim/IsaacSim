@@ -26,6 +26,7 @@ import omni.replicator.core as rep
 from isaacsim.core.nodes import BaseWriterNode
 from isaacsim.core.rendering_manager import ViewportManager
 from isaacsim.ros2.core import collect_namespace
+from isaacsim.ros2.nodes.ogn.OgnROS2RtxRadarHelperDatabase import OgnROS2RtxRadarHelperDatabase
 from pxr import Usd
 
 
@@ -152,9 +153,12 @@ class OgnROS2RtxRadarHelper:
             graph_instance_id: Graph instance identifier.
         """
         try:
-            state = OgnROS2RtxRadarHelperInternalState.per_instance_internal_state(node)
-        except Exception:
+            state = OgnROS2RtxRadarHelperDatabase.get_internal_state(node, graph_instance_id)
+        except Exception as e:
+            carb.log_warn(f"ROS2RtxRadarHelper: could not get the internal state to release: {e}")
             state = None
 
         if state is not None:
+            # `custom_reset()` detaches the writers; `reset()` only drops the timeline-stop subscription.
+            state.custom_reset()
             state.reset()

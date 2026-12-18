@@ -18,9 +18,10 @@
 from collections import namedtuple
 from functools import partial
 
+from isaacsim.physics.newton import get_newton_solver_from_api_schema
 from pxr import Sdf, Usd
 
-from .utils import NewtonWidgetBase, apply_codeless_api_with_dependencies
+from .utils import NewtonWidgetBase, apply_codeless_api_with_dependencies, switch_solver
 
 
 def _get_schema_attributes(schema: str) -> list[Sdf.AttributeSpec]:
@@ -58,10 +59,11 @@ def _can_apply_to_type(prim: Usd.Prim, schema: str, allowed_types: tuple[str, ..
 
 MujocoSchemaItem = namedtuple(
     "MujocoSchemaItem",
-    "name title menu_label schema attributes dependencies allowed_types exclusive_classes",
+    "name title menu_label schema attributes apply_fn dependencies allowed_types exclusive_classes",
 )
 MujocoSchemaItem.__new__.__defaults__ = (
     (),  # attributes
+    (),  # apply_fn
     (),  # dependencies
     (),  # allowed_types
     None,  # exclusive_classes
@@ -75,6 +77,7 @@ mujoco_schema_menu_items = [
         "Scene",
         "MjcSceneAPI",
         attributes=_get_schema_attributes("MjcSceneAPI"),
+        apply_fn=partial(switch_solver, solver=get_newton_solver_from_api_schema("MjcSceneAPI")),
         dependencies=("NewtonSceneAPI",),
         allowed_types=("PhysicsScene",),
     ),
@@ -157,11 +160,14 @@ class MujocoWidgets:
     def __init__(self) -> None:
         self._widgets = {}
         for item in mujoco_schema_menu_items:
-            apply_fn = partial(
-                apply_codeless_api_with_dependencies,
-                dependencies=item.dependencies,
-                api=item.schema,
-            )
+            if not item.apply_fn:
+                apply_fn = partial(
+                    apply_codeless_api_with_dependencies,
+                    dependencies=item.dependencies,
+                    api=item.schema,
+                )
+            else:
+                apply_fn = item.apply_fn
             show_fn = partial(
                 _can_apply_to_type,
                 schema=item.schema,

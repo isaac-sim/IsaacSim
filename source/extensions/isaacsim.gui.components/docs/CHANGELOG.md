@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.9.0] - 2026-10-30
+
+### Added
+- Allow menu helpers to show a check mark based on window visibility.
+
 ## [1.8.9] - 2026-08-14
 ### Fixed
 - Clamps the float input for `combo_floatfield_slider_builder`, as would be expected given the min/max inputs.

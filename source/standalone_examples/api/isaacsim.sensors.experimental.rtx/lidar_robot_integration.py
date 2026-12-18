@@ -13,10 +13,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""RTX Lidar integration with a NovaCarter robot using the new experimental API.
+"""RTX Lidar integration with a Clearpath DD100 robot using the new experimental API.
 
 This example demonstrates how to:
-- Load a NovaCarter robot and create a lidar parented to its chassis
+- Load a Clearpath DD100 robot and create a lidar parented to its chassis
 - Use ``Lidar.create()`` to attach a lidar at a specific robot location
 - Attach a custom Writer to receive and print GMO point counts
 - Attach the ``RtxSensorDebugDrawPointCloud`` writer for visualization
@@ -76,12 +76,14 @@ if assets_root_path is None:
 stage_utils.set_stage_units(meters_per_unit=1.0)
 GroundPlane("/World/GroundPlane")
 
-# Load NovaCarter robot
-asset_path = assets_root_path + "/Isaac/Robots/NVIDIA/NovaCarter/nova_carter.usd"
-my_carter = WheeledRobot(
-    "/World/Carter",
-    wheel_dof_names=["joint_wheel_left", "joint_wheel_right"],
-    usd_path=asset_path,
+# Load Clearpath DD100 robot
+# This example controls the robot directly, without its ROS graphs or active sensors.
+stage_utils.get_current_stage().GetRootLayer().expressionVariables = {"ROS": False}
+asset_path = assets_root_path + "/Isaac/Robots/Clearpath/DD100/dd100.usda"
+stage_utils.add_reference_to_stage(usd_path=asset_path, path="/World/dd100")
+my_dd100 = WheeledRobot(
+    "/World/dd100/Geometry/base_link/chassis_link",
+    wheel_dof_names=["front_left_wheel_joint", "front_right_wheel_joint"],
     positions=np.array([[0, 0.0, 0]]),
 )
 
@@ -126,7 +128,7 @@ if viewport:
 # The lidar is positioned at the chassis link so it moves with the robot.
 
 lidar = Lidar.create(
-    "/World/Carter/chassis_link/lidar",
+    "/World/dd100/Geometry/base_link/chassis_link/lidar",
     config="Example_Rotary",
     translations=np.array([0, 0, 0.5]),  # Raised slightly above chassis
     aux_output_level="FULL",
@@ -192,7 +194,7 @@ if args.test:
 # INITIALIZE WORLD AND CONTROLLER
 # =============================================================================
 SimulationManager.setup_simulation(dt=1.0 / 60.0, device="cpu")
-my_controller = DifferentialController(wheel_radius=0.04295, wheel_base=0.4132)
+my_controller = DifferentialController(wheel_radius=0.049, wheel_base=0.4523)
 
 # =============================================================================
 # RUN SIMULATION
@@ -215,11 +217,11 @@ while simulation_app.is_running():
     # DRIVE ROBOT IN A CIRCULAR PATTERN
     # =============================================================================
     wheel_velocities = my_controller.forward(command=[0.3, np.pi / 8])
-    my_carter.apply_wheel_actions(wheel_velocities)
+    my_dd100.apply_wheel_actions(wheel_velocities)
 
     frame_count += 1
 
-    if args.test and frame_count > 10:
+    if args.test and frame_count > 180:
         break
 
 # =============================================================================

@@ -17,39 +17,34 @@
 # Script to check ROS environment and source internal libraries if needed
 
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
-ISAAC_SIM_ROOT="$SCRIPT_DIR" 
+ISAAC_SIM_ROOT="$SCRIPT_DIR"
 
-DEFAULT_ROS_DISTRO="jazzy"
+DEFAULT_ROS_DISTRO="lyrical"
 
-# Check Ubuntu version
 if [ -f /etc/os-release ]; then
     . /etc/os-release
-    UBUNTU_VERSION=$(echo $VERSION_ID)
-    
-    if [[ "$UBUNTU_VERSION" == "22.04" ]]; then
-        DEFAULT_ROS_DISTRO="humble"
-    elif [[ "$UBUNTU_VERSION" == "24.04" ]]; then
+    if [ "${ID:-}" = "ubuntu" ] && [[ "${VERSION_ID%%.*}" =~ ^[0-9]+$ ]] \
+        && (( ${VERSION_ID%%.*} < 26 )); then
         DEFAULT_ROS_DISTRO="jazzy"
     fi
 fi
 
-# Check if ROS_DISTRO is set
-if [ -z "$ROS_DISTRO" ]; then
-    # Set ROS distro based on Ubuntu version
+if [ -z "${ROS_DISTRO:-}" ]; then
     export ROS_DISTRO="$DEFAULT_ROS_DISTRO"
-    
-    # Path to the ROS2 core extension
-    BRIDGE_EXT_PATH="$ISAAC_SIM_ROOT/exts/isaacsim.ros2.core"
+fi
 
-    # Update LD_LIBRARY_PATH to include the extension libraries
-    if [ -n "$LD_LIBRARY_PATH" ]; then
-        export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$BRIDGE_EXT_PATH/$ROS_DISTRO/lib"
-    else
-        export LD_LIBRARY_PATH="$BRIDGE_EXT_PATH/$ROS_DISTRO/lib"
+# Use bundled libraries only when no ROS installation is sourced.
+if [ -n "${ROS_DISTRO:-}" ] && [ -z "${AMENT_PREFIX_PATH:-}" ] && [ -z "${COLCON_PREFIX_PATH:-}" ]; then
+    INTERNAL_ROS_PREFIX="$ISAAC_SIM_ROOT/exts/isaacsim.ros2.core/$ROS_DISTRO"
+    if [ -d "$INTERNAL_ROS_PREFIX/lib" ]; then
+        case ":${LD_LIBRARY_PATH:-}:" in
+            *":$INTERNAL_ROS_PREFIX/lib:"*) ;;
+            *) export LD_LIBRARY_PATH="$INTERNAL_ROS_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
+        esac
+        export AMENT_PREFIX_PATH="$INTERNAL_ROS_PREFIX"
     fi
 fi
 
-# Set RMW implementation to FastDDS if not already set
-if [ -z "$RMW_IMPLEMENTATION" ]; then
+if [ -z "${RMW_IMPLEMENTATION:-}" ]; then
     export RMW_IMPLEMENTATION="rmw_fastrtps_cpp"
-fi 
+fi

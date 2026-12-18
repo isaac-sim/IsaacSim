@@ -1,0 +1,343 @@
+{
+  "benchmark_id": "benchmark_rtx_lidar",
+  "expectations": {
+    "product_0_range_mean_m": {
+      "expected": 7.99434442,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_0_range_q05_m": {
+      "expected": 1.97567642,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_0_range_q25_m": {
+      "expected": 2.29600209,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_0_range_q50_m": {
+      "expected": 3.35370719,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_0_range_q75_m": {
+      "expected": 8.64315939,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_0_valid_return_count": {
+      "expected": 462710.5,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.002
+      }
+    },
+    "product_1_range_mean_m": {
+      "expected": 7.57339259,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_1_range_q05_m": {
+      "expected": 2.07683065,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_1_range_q25_m": {
+      "expected": 2.37962586,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_1_range_q50_m": {
+      "expected": 3.73586988,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_1_range_q75_m": {
+      "expected": 8.16789865,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_1_valid_return_count": {
+      "expected": 464819.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.002
+      }
+    },
+    "product_2_range_mean_m": {
+      "expected": 7.55952018,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_2_range_q05_m": {
+      "expected": 2.01784192,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_2_range_q25_m": {
+      "expected": 2.50668815,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_2_range_q50_m": {
+      "expected": 4.40711749,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_2_range_q75_m": {
+      "expected": 8.47093642,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_2_valid_return_count": {
+      "expected": 465911.5,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.002
+      }
+    },
+    "product_3_range_mean_m": {
+      "expected": 7.09528915,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_3_range_q05_m": {
+      "expected": 1.96111025,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_3_range_q25_m": {
+      "expected": 2.37174565,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_3_range_q50_m": {
+      "expected": 3.99008811,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_3_range_q75_m": {
+      "expected": 8.63390326,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_3_valid_return_count": {
+      "expected": 464084.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.002
+      }
+    },
+    "product_4_range_mean_m": {
+      "expected": 6.97602457,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_4_range_q05_m": {
+      "expected": 2.00402494,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_4_range_q25_m": {
+      "expected": 2.33293462,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_4_range_q50_m": {
+      "expected": 3.89166737,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_4_range_q75_m": {
+      "expected": 9.66496515,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_4_valid_return_count": {
+      "expected": 465347.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.002
+      }
+    },
+    "product_5_range_mean_m": {
+      "expected": 6.8444984,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_5_range_q05_m": {
+      "expected": 2.01236979,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_5_range_q25_m": {
+      "expected": 2.30519223,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_5_range_q50_m": {
+      "expected": 4.28024352,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_5_range_q75_m": {
+      "expected": 8.44350684,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_5_valid_return_count": {
+      "expected": 463010.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.002
+      }
+    },
+    "product_6_range_mean_m": {
+      "expected": 8.36560453,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_6_range_q05_m": {
+      "expected": 2.07054844,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_6_range_q25_m": {
+      "expected": 3.50409961,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_6_range_q50_m": {
+      "expected": 6.44201779,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_6_range_q75_m": {
+      "expected": 9.94355702,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_6_valid_return_count": {
+      "expected": 462319.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.002
+      }
+    },
+    "product_7_range_mean_m": {
+      "expected": 8.69037042,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_7_range_q05_m": {
+      "expected": 3.37185066,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_7_range_q25_m": {
+      "expected": 4.01356655,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_7_range_q50_m": {
+      "expected": 6.71600628,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_7_range_q75_m": {
+      "expected": 10.9541597,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_7_valid_return_count": {
+      "expected": 462457.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.002
+      }
+    }
+  },
+  "schema_version": 2,
+  "variant": "rotary"
+}

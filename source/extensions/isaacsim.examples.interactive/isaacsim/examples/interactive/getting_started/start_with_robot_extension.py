@@ -34,7 +34,7 @@ class GettingStartedRobotExtension(omni.ext.IExt):
     This extension implements the "Part II: Robot" tutorial from the Getting Started documentation series.
     It creates a UI that guides users through adding manipulators and mobile robots to a scene, controlling
     them, and monitoring their states. The tutorial covers working with Franka Panda manipulators and
-    Nova Carter mobile robots, demonstrating basic robot operations like positioning, movement, and state
+    Clearpath DD100 mobile robots, demonstrating basic robot operations like positioning, movement, and state
     querying.
 
     The extension registers itself with the examples browser under the "Tutorials" category and provides
@@ -84,7 +84,7 @@ class GettingStartedRobotUI(BaseSampleUITemplate):
     """UI interface for the Getting Started with a Robot tutorial.
 
     Provides an interactive UI that guides users through adding and controlling robots in Isaac Sim.
-    Users can add a Franka Panda manipulator and a Nova Carter mobile robot to the scene,
+    Users can add a Franka Panda manipulator and a Clearpath DD100 mobile robot to the scene,
     control their movements, and print joint states. The interface includes buttons for adding
     robots, moving them, and monitoring their states with timeline event handling.
 
@@ -225,7 +225,7 @@ class GettingStartedRobotUI(BaseSampleUITemplate):
             self.task_ui_elements["Add Arm"].enabled = False
 
     def _add_vehicle(self) -> None:
-        """Adds a Nova Carter mobile robot to the scene and creates an articulation handle for it."""
+        """Adds a Clearpath DD100 mobile robot to the scene and creates an articulation handle for it."""
         import carb
         from isaacsim.core.experimental.prims import Articulation
         from isaacsim.core.experimental.utils import stage as stage_utils
@@ -238,8 +238,10 @@ class GettingStartedRobotUI(BaseSampleUITemplate):
             assets_root_path = get_assets_root_path()
             if assets_root_path is None:
                 carb.log_error("Could not find Isaac Sim assets folder")
-            usd_path = assets_root_path + "/Isaac/Robots/NVIDIA/NovaCarter/nova_carter.usd"
-            prim_path = "/World/Car"
+            layer = stage_utils.get_current_stage().GetRootLayer()
+            layer.expressionVariables = {**layer.expressionVariables, "ROS": False}
+            usd_path = assets_root_path + "/Isaac/Robots/Clearpath/DD100/dd100.usda"
+            prim_path = "/World/dd100"
 
             # Add vehicle using experimental stage utils
             stage_utils.add_reference_to_stage(
@@ -248,7 +250,7 @@ class GettingStartedRobotUI(BaseSampleUITemplate):
             )
 
             # add vehicle articulation
-            self.car_handle = Articulation(prim_path)
+            self.car_handle = Articulation(prim_path + "/Geometry/base_link/chassis_link")
             self.sample.car_handle = self.car_handle
 
             self.task_ui_elements["Move Vehicle"].text = "PRESS PLAY"
@@ -273,15 +275,16 @@ class GettingStartedRobotUI(BaseSampleUITemplate):
 
     def _move_vehicle(self) -> None:
         """Toggles the vehicle between moving and stopped states by setting DOF velocities."""
+        wheel_dof_indices = self.car_handle.get_dof_indices(["front_left_wheel_joint", "front_right_wheel_joint"])
         if self.task_ui_elements["Move Vehicle"].text.upper() == "MOVE VEHICLE":
             # move the vehicle
-            self.car_handle.set_dof_velocities([[2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0]])
+            self.car_handle.set_dof_velocity_targets([[2.0, 2.0]], dof_indices=wheel_dof_indices)
             # toggle btn
             self.task_ui_elements["Move Vehicle"].text = "STOP VEHICLE"
 
         elif self.task_ui_elements["Move Vehicle"].text.upper() == "STOP VEHICLE":
             # stop the vehicle
-            self.car_handle.set_dof_velocities([[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]])
+            self.car_handle.set_dof_velocity_targets([[0.0, 0.0]], dof_indices=wheel_dof_indices)
 
             # toggle btn
             self.task_ui_elements["Move Vehicle"].text = "MOVE VEHICLE"

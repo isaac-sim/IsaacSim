@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Demonstrate robot articulation control with Franka arm and Nova Carter."""
+"""Demonstrate robot articulation control with Franka arm and Clearpath Dingo-D (DD100)."""
 
 from isaacsim import SimulationApp
 
@@ -65,18 +65,20 @@ arm_transform.set_world_poses(positions=[0.0, 1.0, 0.0])
 
 arm = Articulation("/World/Arm")  # - Create an articulation object `arm`
 
-# Add Carter
-asset_path = assets_root_path + "/Isaac/Robots/NVIDIA/NovaCarter/nova_carter.usd"
+# Add DD100
+# Control DD100 directly without its bundled ROS graphs or active sensors.
+stage_utils.get_current_stage().GetRootLayer().expressionVariables = {"ROS": False}
+asset_path = assets_root_path + "/Isaac/Robots/Clearpath/DD100/dd100.usda"
 stage_utils.add_reference_to_stage(
     usd_path=asset_path,
-    path="/World/Car",
+    path="/World/dd100",
 )
 
 # Set initial pose before creating articulation.
-car_transform = XformPrim("/World/Car")
+car_transform = XformPrim("/World/dd100", reset_xform_op_properties=True)
 car_transform.set_world_poses(positions=[0.0, -1.0, 0.0])
 
-car = Articulation("/World/Car")  # - Create an articulation object `car`
+car = Articulation("/World/dd100/Geometry/base_link/chassis_link")  # - Create an articulation object `car`
 
 # Initialize physics
 SimulationManager.set_physics_dt(1.0 / 60.0)
@@ -85,6 +87,8 @@ SimulationManager.set_physics_dt(1.0 / 60.0)
 app_utils.play()
 simulation_app.update()
 
+wheel_dof_indices = car.get_dof_indices(["front_left_wheel_joint", "front_right_wheel_joint"])
+
 for i in range(4):
     print("Running cycle:", i)
     if i == 1 or i == 3:
@@ -92,13 +96,13 @@ for i in range(4):
         # - Move the `arm`
         arm.set_dof_positions([-1.5, 0.0, 0.0, -1.5, 0.0, 1.5, 0.5, 0.04, 0.04])
         # - Move the `car`
-        car.set_dof_velocities([1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0])
+        car.set_dof_velocity_targets([1.0, 1.0], dof_indices=wheel_dof_indices)
     if i == 2:
         print("Stopping")
         # - Reset the `arm`
         arm.set_dof_positions([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
         # - Stop the `car`
-        car.set_dof_velocities([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        car.set_dof_velocity_targets([0.0, 0.0], dof_indices=wheel_dof_indices)
 
     for j in range(100):
         # - Step the simulation, both rendering and physics.
@@ -108,7 +112,7 @@ for i in range(4):
         # - Print the joint positions of `car` at every physics step
         if i == 3:
             car_joint_positions = car.get_dof_positions()
-            print("Car joint positions:", car_joint_positions)
+            print("DD100 joint positions:", car_joint_positions)
 
 # Stop timeline before closing
 app_utils.stop()

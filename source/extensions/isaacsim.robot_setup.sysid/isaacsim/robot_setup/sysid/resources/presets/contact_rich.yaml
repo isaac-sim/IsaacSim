@@ -28,9 +28,6 @@ residual_weights:
   torque_weight: 0.2
   end_effector_pose_weight: 0.2
   contact_force_weight: 1.2
-recommended_scenes:
-  - data/scenes/contact_probing.usda
-  - data/scenes/benchtop_force.usda
 notes:
   - Verify collision geometry against the measured hardware before collecting contact-rich data.
   - Weight force residuals only after the signal frame and sign convention are verified.

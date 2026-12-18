@@ -15,6 +15,7 @@
 
 """Tools menu layout for Isaac Sim."""
 
+import omni.kit.app
 import omni.kit.menu.utils
 from omni.kit.menu.utils import LayoutSourceSearch, MenuItemDescription, MenuLayout, add_menu_items
 
@@ -27,6 +28,15 @@ class ToolsMenuExtension:
     """
 
     def __init__(self, ext_id: str) -> None:
+        self._ext_id = ext_id
+        self._replicator_menu = None
+        manager = omni.kit.app.get_app().get_extension_manager()
+        self._replicator_hooks = manager.subscribe_to_extension_enable(
+            lambda _: self._add_replicator_menu(),
+            lambda _: self._remove_replicator_menu(),
+            ext_name="omni.replicator.core",
+            hook_name="Replicator play controls",
+        )
         self.__menu_layout = [
             MenuLayout.Menu(
                 "Tools",
@@ -81,12 +91,8 @@ class ToolsMenuExtension:
                             MenuLayout.Item(name="Semantics Schema Editor"),
                             MenuLayout.Item(name="Synthetic Data Recorder"),
                             MenuLayout.Seperator("Orchestrator"),
-                            MenuLayout.Item(name="Preview"),
-                            MenuLayout.Item(name="Start"),
-                            MenuLayout.Item(name="Step"),
-                            MenuLayout.Item(name="Pause"),
-                            MenuLayout.Item(name="Resume"),
-                            MenuLayout.Item(name="Stop"),
+                            MenuLayout.Item("Preview", source="Tools/Replicator/Preview"),
+                            MenuLayout.Item("Play Controls", source="Tools/Replicator/Play Controls"),
                             MenuLayout.Seperator("Grasping"),
                             MenuLayout.Item(name="Grasping"),
                             MenuLayout.Seperator("Teleop"),
@@ -97,26 +103,39 @@ class ToolsMenuExtension:
                     MenuLayout.SubMenu(
                         "Robotics",
                         [
-                            MenuLayout.SubMenu(
+                            MenuLayout.Group(
                                 "Asset Editors",
                                 [
                                     MenuLayout.Item("Gain Tuner"),
                                     MenuLayout.Item("Mesh Merge Tool"),
                                     MenuLayout.Item("Robot Assembler"),
-                                    MenuLayout.Item("Robot Self-Collision Detector"),
+                                    MenuLayout.Item(
+                                        "Robot Self-Collision Detector",
+                                        source="Tools/Robotics/Robot Self-Collision Detector",
+                                    ),
                                     MenuLayout.Item("System Identification"),
+                                    MenuLayout.Item("Asset Transformer", source="Tools/Robotics/Asset Transformer"),
                                 ],
+                                source="Tools/Robotics/Asset Editors",
                             ),
-                            MenuLayout.SubMenu(
+                            MenuLayout.Group(
                                 "OmniGraph Controllers",
                                 [
-                                    MenuLayout.Item(name="Differential Controller"),
-                                    MenuLayout.Item(name="Joint Position"),
-                                    MenuLayout.Item(name="Joint Velocity"),
-                                    MenuLayout.Item(name="Open Loop Gripper"),
+                                    MenuLayout.Item(
+                                        "Differential Controller", source="Tools/Robotics/Differential Controller"
+                                    ),
+                                    MenuLayout.Item("Joint Position", source="Tools/Robotics/Joint Position"),
+                                    MenuLayout.Item("Joint Velocity", source="Tools/Robotics/Joint Velocity"),
+                                    MenuLayout.Item("Open Loop Gripper", source="Tools/Robotics/Open Loop Gripper"),
+                                    MenuLayout.Item(
+                                        "Motion Generation Controller",
+                                        source="Tools/Robotics/Motion Generation Controller",
+                                    ),
                                 ],
+                                source="Tools/Robotics/OmniGraph Controllers",
                             ),
                             MenuLayout.Item("ROS 2 OmniGraphs"),
+                            MenuLayout.Item("ROS Layer Setup"),
                             MenuLayout.Seperator("Navigation"),
                             MenuLayout.Item("Heightmap Importer"),
                             MenuLayout.Item("Occupancy Map"),
@@ -157,6 +176,18 @@ class ToolsMenuExtension:
 
         add_menu_items([physics_inspector], "Tools")
 
+    def _add_replicator_menu(self) -> None:
+        """Register controls when Replicator is enabled."""
+        from isaacsim.gui.menu.replicator_menu import ReplicatorMenu
+
+        self._replicator_menu = ReplicatorMenu(self._ext_id)
+
+    def _remove_replicator_menu(self) -> None:
+        """Release controls before Replicator shuts down."""
+        if self._replicator_menu:
+            self._replicator_menu.shutdown()
+            self._replicator_menu = None
+
     def shutdown(self) -> None:
         """Remove menu layouts.
 
@@ -166,4 +197,6 @@ class ToolsMenuExtension:
                 menu = ToolsMenuExtension("ext.id")
                 menu.shutdown()
         """
+        self._replicator_hooks = None
+        self._remove_replicator_menu()
         omni.kit.menu.utils.remove_layout(self.__menu_layout)

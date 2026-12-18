@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.19.2] - 2026-12-01
+### Fixed
+- Keep a SIGINT handler or `SIG_IGN` that the caller installs before constructing `SimulationApp`. Under fast shutdown, Ctrl+C with the default handler now exits with status 130 instead of 0.
+- Exit with status 1 instead of 0 under fast shutdown when the script ends with an uncaught exception, including one raised in `SimulationApp.__init__` after Kit starts.
+
+## [2.19.1] - 2026-11-17
+### Fixed
+- `sync_loads`: set Kit's `/omni.kit.plugin/syncUsdLoads` setting again; the `/omni/kit/plugin/syncUsdLoads` path used since 2.18.4 is not read by Kit, so USD loads were asynchronous.
+
 ## [2.19.0] - 2026-08-20
 ### Added
 - Added `active_cuda_gpus` launch option for renderer selection using CUDA device ordering.

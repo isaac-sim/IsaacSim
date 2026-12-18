@@ -236,6 +236,34 @@ def remove_empty_scopes(prim: Usd.Prim, stage: Usd.Stage) -> None:
                 stage_utils.delete_prim(prim)
 
 
+def ensure_prim_spec_in_edit_target(prim: Usd.Prim) -> None:
+    """Author an ``over`` spec for the prim in the stage's edit target layer if none exists.
+
+    Replicator functional transform writes (``write_to_usd=True``) fail on prims without a spec in the edit target
+    layer, such as descendants of referenced assets.
+
+    Args:
+        prim: The USD prim that will receive transform edits.
+
+    Example:
+
+    .. code-block:: python
+
+        >>> import omni.replicator.core as rep
+        >>> from isaacsim.replicator.behavior.utils.behavior_utils import ensure_prim_spec_in_edit_target
+
+        >>> ensure_prim_spec_in_edit_target(prim)  # doctest: +SKIP
+        >>> rep.functional.modify.position(prim, (0.0, 0.0, 1.0), write_to_usd=True)  # doctest: +SKIP
+    """
+    edit_target = prim.GetStage().GetEditTarget()
+    spec_path = edit_target.MapToSpecPath(prim.GetPath())
+    if spec_path.isEmpty:
+        return
+    layer = edit_target.GetLayer()
+    if not layer.GetPrimAtPath(spec_path):
+        Sdf.CreatePrimInLayer(layer, spec_path)
+
+
 def add_behavior_script(prim: Usd.Prim, script_path: str, allow_duplicates: bool = False) -> None:
     """Add a behavior script to the prim avoiding duplicates by default.
 

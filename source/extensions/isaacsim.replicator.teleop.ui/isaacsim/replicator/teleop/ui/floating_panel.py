@@ -38,12 +38,11 @@ from isaacsim.replicator.teleop import (
     FloatingRigidBodyController,
     TeleopManager,
 )
-from isaacsim.replicator.teleop.controllers._utils import (
-    DEFAULT_ROTATION_OFFSET_DEG,
-    ROTATION_OFFSET_DEGREES,
-    ROTATION_OFFSET_LABELS,
-)
+from isaacsim.replicator.teleop.interactive_runtime import InteractiveTeleopRuntime
 
+from .controller_guide import build_controller_guide
+from .profile_binding import profile_edit, profile_values
+from .side_controller_panel import SideControllerPanel
 from .ui_helpers import (
     CLR_DIM,
     CLR_GREEN,
@@ -84,21 +83,32 @@ def set_status(
 _SETTINGS_PREFIX = "/persistent/exts/isaacsim.replicator.teleop/floating"
 
 
-class FloatingPanel:
+class FloatingPanel(SideControllerPanel):
     """Floating controller panel with per-side path, gains, and enable/disable.
 
     Args:
         floating_controller: Controller backing floating rigid-body tracking.
         teleop_manager: Shared teleop manager for controller assignment state.
         collapsed_states: Mutable panel collapsed-state cache.
+        runtime: Shared runtime whose profile edits are published, or None for a standalone panel.
+        profile_section: Name of this panel's section in the teleop profile.
+        rendering_profile: Suppress widget edits until :meth:`enable_profile_edits`.
     """
 
-    _ROTATION_OFFSET_VALUES = list(ROTATION_OFFSET_DEGREES)
-    _ROTATION_OFFSET_LABELS = list(ROTATION_OFFSET_LABELS)
+    _SETTINGS_PREFIX = _SETTINGS_PREFIX
+    _ROTATION_PREFIX = "target_rot"
 
     def __init__(
-        self, floating_controller: FloatingRigidBodyController, teleop_manager: TeleopManager, collapsed_states: dict
+        self,
+        floating_controller: FloatingRigidBodyController,
+        teleop_manager: TeleopManager,
+        collapsed_states: dict,
+        *,
+        runtime: InteractiveTeleopRuntime | None = None,
+        profile_section: str = "",
+        rendering_profile: bool = False,
     ) -> None:
+        self._init_profile_panel(runtime, profile_section, rendering_profile)
         self._fc = floating_controller
         self._tm = teleop_manager
         self._collapsed = collapsed_states
@@ -106,6 +116,7 @@ class FloatingPanel:
 
         self._widgets: dict[str, dict] = {"left": {}, "right": {}}
         self._configured: dict[str, bool] = {"left": False, "right": False}
+        self._absolute_rotation = dict.fromkeys(("left", "right"), False)
         self._desired_enabled: dict[str, bool] = {"left": False, "right": False}
         self._is_playing: bool = False
         event_dispatcher = carb.eventdispatcher.get_eventdispatcher()
@@ -122,29 +133,14 @@ class FloatingPanel:
 
         # Register persistent setting defaults
         for side in ("left", "right"):
-            self._settings.set_default_string(f"{_SETTINGS_PREFIX}/{side}/path", "")
-            self._settings.set_default_int(f"{_SETTINGS_PREFIX}/{side}/target_rot_x_deg", DEFAULT_ROTATION_OFFSET_DEG)
-            self._settings.set_default_int(f"{_SETTINGS_PREFIX}/{side}/target_rot_y_deg", DEFAULT_ROTATION_OFFSET_DEG)
-            self._settings.set_default_int(f"{_SETTINGS_PREFIX}/{side}/target_rot_z_deg", DEFAULT_ROTATION_OFFSET_DEG)
+            self._register_setting_defaults(side)
 
-    # ------------------------------------------------------------------
-    # Persistent settings helpers
-    # ------------------------------------------------------------------
+    @property
+    def _controller(self) -> FloatingRigidBodyController:
+        return self._fc
 
-    def _save(self, side: str, key: str, value: object) -> None:
-        path = f"{_SETTINGS_PREFIX}/{side}/{key}"
-        if isinstance(value, str):
-            self._settings.set_string(path, value)
-        elif isinstance(value, (int, bool)):
-            self._settings.set_int(path, int(value))
-        elif isinstance(value, float):
-            self._settings.set_float(path, value)
-
-    def _load_str(self, side: str, key: str) -> str:
-        return self._settings.get_as_string(f"{_SETTINGS_PREFIX}/{side}/{key}") or ""
-
-    def _load_int(self, side: str, key: str) -> int:
-        return int(self._settings.get_as_int(f"{_SETTINGS_PREFIX}/{side}/{key}"))
+    def _set_rotation_offsets(self, side: str, x_deg: float, y_deg: float, z_deg: float) -> None:
+        self._fc.set_target_rotation_offsets(side, x_deg, y_deg, z_deg)
 
     # ------------------------------------------------------------------
     # Build
@@ -158,6 +154,7 @@ class FloatingPanel:
         with frame:
             frame.set_collapsed_changed_fn(lambda c, k=_PANEL_NAME: self._collapsed.__setitem__(k, c))
             with ui.VStack(spacing=0):
+                build_controller_guide("floating")
                 self._build_side("left")
                 self._build_side("right")
 
@@ -183,33 +180,13 @@ class FloatingPanel:
                 w["plus_btn"] = path_btns.get("plus")
                 w["del_btn"] = path_btns.get("delete")
 
-                with ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT):
-                    ui.Spacer(width=INDENT)
-                    ui.Label(
-                        "Target Rot:",
-                        width=75,
-                        tooltip=(
-                            "Additional local rotation offset for the selected rigid body target.\n"
-                            "Read the body's local axes in the viewport and apply 90/180 degree corrections here.\n"
-                            "Offsets are composed in local X -> Y -> Z order.\n"
-                            "Live-editable during Play."
-                        ),
-                    )
-                    for axis_name in ("x", "y", "z"):
-                        ui.Label(f"{axis_name.upper()}:", width=18)
-                        combo_key = f"rot_{axis_name}_combo"
-                        w[combo_key] = ui.ComboBox(
-                            2,
-                            *self._ROTATION_OFFSET_LABELS,
-                            width=60,
-                            tooltip=f"Local {axis_name.upper()} rotation offset in degrees.",
-                        )
-                        w[combo_key].model.add_item_changed_fn(
-                            lambda m, _i, s=side, a=axis_name: self._on_rotation_offset_changed(
-                                s, a, m.get_item_value_model().as_int
-                            )
-                        )
-                    self._apply_rotation_offsets(side)
+                self._build_offset_rows(
+                    side,
+                    "Target Rot:",
+                    "Additional local rotation offset for the selected rigid body target.\n"
+                    "Offsets are composed in local X -> Y -> Z order.\n"
+                    "Live-editable during Play.",
+                )
 
                 # PD gains
                 with ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT):
@@ -256,6 +233,7 @@ class FloatingPanel:
                     ui.Spacer(width=INDENT)
                     w["status"] = ui.Label("", style={"color": CLR_DIM}, word_wrap=True)
 
+    @profile_values
     def _apply_config_to_side(self, side: str, cfg: dict) -> None:
         w = self._widgets[side]
 
@@ -264,7 +242,8 @@ class FloatingPanel:
         if path_field:
             path_field.model.set_value(prim_path)
             self._save(side, "path", prim_path)
-            self._fc.set_prim_path(side, prim_path)
+            if not self._rendering_profile:
+                self._fc.set_prim_path(side, prim_path)
 
         for key, widget_key in (
             ("pos_kp", "kp"),
@@ -277,13 +256,11 @@ class FloatingPanel:
                 if widget:
                     widget.model.set_value(float(cfg[key]))
 
-        for axis_name in ("x", "y", "z"):
-            key = f"target_rot_{axis_name}_deg"
-            if key in cfg:
-                degrees = int(cfg[key])
-                self._set_rotation_offset_combo(side, axis_name, degrees)
-                self._save(side, key, degrees)
-
+        self._hydrate_offsets(side, cfg)
+        self._absolute_rotation[side] = bool(cfg.get("absolute_target_rotation", False))
+        if not self._rendering_profile:
+            self._fc.set_absolute_target_rotation(side, self._absolute_rotation[side])
+        self._apply_position_offsets(side)
         self._apply_rotation_offsets(side)
         self._push_gains(side)
         self._sync_side_controls(side)
@@ -299,9 +276,8 @@ class FloatingPanel:
         settings["pos_kd"] = kd
         settings["orient_kp"] = rkp
         settings["orient_kd"] = rkd
-        settings["target_rot_x_deg"] = self._get_rotation_offset_value(side, "x")
-        settings["target_rot_y_deg"] = self._get_rotation_offset_value(side, "y")
-        settings["target_rot_z_deg"] = self._get_rotation_offset_value(side, "z")
+        settings.update(self._collect_offset_settings(side))
+        settings["absolute_target_rotation"] = self._absolute_rotation[side]
         return settings
 
     def collect_profile(self) -> BimanualControllerProfile:
@@ -321,85 +297,9 @@ class FloatingPanel:
             ),
         )
 
-    def apply_profile(self, profile: BimanualControllerProfile, resolve_stage: bool) -> None:
-        """Apply a floating-controller teleop profile section.
-
-        Args:
-            profile: Floating-controller profile section to apply.
-            resolve_stage: Whether to validate profile paths against the active stage.
-        """
-        for side, side_profile in (("left", profile.left), ("right", profile.right)):
-            self._fc.destroy(side)
-            self._tm.clear_floating_side(side)
-            self._configured[side] = False
-            desired_enabled = bool(side_profile.enabled)
-            self._desired_enabled[side] = False
-            self._apply_config_to_side(side, side_profile.settings)
-
-            status = self._get_field(side, "status")
-            path = str(side_profile.settings.get("prim_path", "")).strip()
-            if not path:
-                set_status(status, "", CLR_DIM)
-                self._sync_side_controls(side)
-                continue
-
-            if resolve_stage:
-                self._on_path_changed(side)
-                if desired_enabled and self._configured[side]:
-                    self._on_toggle(side)
-            else:
-                self._desired_enabled[side] = desired_enabled
-                set_status(status, "Profile loaded - stage resolution deferred", CLR_YELLOW)
-                self._sync_side_controls(side)
-
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
-
-    def _get_field(self, side: str, key: str) -> object:
-        """Return the widget stored under the given key for this side.
-
-        Args:
-            side: Controller side containing the widget.
-            key: Widget key to read.
-
-        Returns:
-            Stored widget, or None if the key is not present.
-        """
-        return self._widgets[side].get(key)
-
-    def _get_path(self, side: str) -> str:
-        f = self._get_field(side, "path")
-        return f.model.get_value_as_string() if f else ""
-
-    def _get_rotation_offset_value(self, side: str, axis_name: str) -> int:
-        key = f"rot_{axis_name}_combo"
-        combo = self._get_field(side, key)
-        if combo is None:
-            return DEFAULT_ROTATION_OFFSET_DEG
-        idx = combo.model.get_item_value_model().get_value_as_int()
-        if 0 <= idx < len(self._ROTATION_OFFSET_VALUES):
-            return self._ROTATION_OFFSET_VALUES[idx]
-        return DEFAULT_ROTATION_OFFSET_DEG
-
-    def _set_rotation_offset_combo(self, side: str, axis_name: str, degrees: int) -> None:
-        key = f"rot_{axis_name}_combo"
-        combo = self._get_field(side, key)
-        if combo is None:
-            return
-        try:
-            idx = self._ROTATION_OFFSET_VALUES.index(int(degrees))
-        except ValueError:
-            idx = self._ROTATION_OFFSET_VALUES.index(DEFAULT_ROTATION_OFFSET_DEG)
-        combo.model.get_item_value_model().set_value(idx)
-
-    def _apply_rotation_offsets(self, side: str) -> None:
-        self._fc.set_target_rotation_offsets(
-            side,
-            self._get_rotation_offset_value(side, "x"),
-            self._get_rotation_offset_value(side, "y"),
-            self._get_rotation_offset_value(side, "z"),
-        )
 
     def _read_gains(self, side: str) -> tuple[float, float, float, float]:
         w = self._widgets[side]
@@ -409,6 +309,7 @@ class FloatingPanel:
         rkd = w["rkd"].model.get_value_as_float() if w.get("rkd") else 0.2
         return kp, kd, rkp, rkd
 
+    @profile_edit
     def _push_gains(self, side: str) -> None:
         kp, kd, rkp, rkd = self._read_gains(side)
         self._fc.set_gains(kp, kd, rkp, rkd, side=side)
@@ -424,6 +325,14 @@ class FloatingPanel:
             status = self._get_field(side, "status")
             if self._fc.is_running(side):
                 set_status(status, "Active", CLR_GREEN, emit_terminal=True, side=side)
+            elif self._desired_enabled[side] and self._fc.is_configured(side):
+                set_status(
+                    status,
+                    "Standby: stop, enable input in Session, then Play",
+                    CLR_YELLOW,
+                    emit_terminal=True,
+                    side=side,
+                )
 
     def _on_timeline_stop(self, _event: object) -> None:
         self._is_playing = False
@@ -439,15 +348,7 @@ class FloatingPanel:
     # Callbacks
     # ------------------------------------------------------------------
 
-    def _on_rotation_offset_changed(self, side: str, axis_name: str, index: int) -> None:
-        degrees = (
-            self._ROTATION_OFFSET_VALUES[index]
-            if 0 <= index < len(self._ROTATION_OFFSET_VALUES)
-            else DEFAULT_ROTATION_OFFSET_DEG
-        )
-        self._save(side, f"target_rot_{axis_name}_deg", degrees)
-        self._apply_rotation_offsets(side)
-
+    @profile_edit
     def _on_path_changed(self, side: str) -> None:
         """Auto-validate when the prim path field changes and destroy stale controller state.
 
@@ -482,6 +383,7 @@ class FloatingPanel:
             set_status(status, f"Apply failed - {msg}", CLR_RED, emit_terminal=True, side=side)
         self._sync_side_controls(side)
 
+    @profile_edit
     def _on_clear(self, side: str) -> None:
         """Destroy controller resources for a side.
 
@@ -498,6 +400,7 @@ class FloatingPanel:
         status = self._get_field(side, "status")
         set_status(status, "Cleared", CLR_DIM, emit_terminal=True, side=side)
 
+    @profile_edit
     def _on_toggle(self, side: str) -> None:
         if self._is_playing:
             return
@@ -537,7 +440,6 @@ class FloatingPanel:
 
     def _sync_side_controls(self, side: str) -> None:
         configured = self._configured[side]
-        running = self._fc.is_configured(side)
         path_editable = (not self._is_playing) and (not configured)
         for key in ("path", "plus_btn", "del_btn", "configure_btn"):
             widget = self._get_field(side, key)
@@ -550,11 +452,6 @@ class FloatingPanel:
             enable_btn.text = "Disable" if self._desired_enabled[side] else "Enable"
         if clear_btn:
             clear_btn.enabled = (not self._is_playing) and configured
-
-    def update_tracking_button(self) -> None:
-        """Public refresh for cross-panel coordination."""
-        for side in ("left", "right"):
-            self._sync_side_controls(side)
 
     def reset_ui(self) -> None:
         """Reset all UI widgets to idle state (e.g. after stage close)."""

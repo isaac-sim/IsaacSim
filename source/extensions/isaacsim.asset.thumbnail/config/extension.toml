@@ -1,0 +1,52 @@
+[package]
+version = "0.1.3"
+category = "Simulation"
+title = "Isaac Sim Asset Thumbnail"
+description = "Generate asset thumbnails with Isaac Sim's RTX renderer using the SimReady thumbnail look."
+keywords = ["isaac", "asset", "thumbnail", "simready", "render"]
+changelog = "docs/CHANGELOG.md"
+readme = "docs/Overview.md"
+preview_image = "data/preview.png"
+icon = "data/icon.png"
+
+[dependencies]
+"omni.hydra.rtx" = {}
+"omni.kit.hydra_texture" = {}
+"omni.kit.pip_archive" = {}
+"omni.kit.renderer.capture" = {}
+"omni.usd" = {}
+"omni.usd.libs" = {}
+
+[[python.module]]
+path = "pip_prebundle_simready"
+
+[[python.module]]
+name = "isaacsim.asset.thumbnail.extension"
+
+[[python.module]]
+name = "isaacsim.asset.thumbnail.tests"
+
+[settings]
+# Isaac Sim Python launcher (python.sh / python.bat) used to start the headless thumbnail worker.
+# Empty uses the launcher beside the running app's `apps` folder.
+exts."isaacsim.asset.thumbnail".worker_python = ""
+# Opt-in fixed-phase diagnostics for background workers.
+exts."isaacsim.asset.thumbnail".record_worker_progress = false
+
+# On slow Windows CI runners, the first render waits minutes for RTX shader compilation.
+[[test]]
+timeout = 600
+args = [
+    "--/app/asyncRendering=0",
+    "--/app/file/ignoreUnsavedStage=1",
+    "--/app/gatherRenderResultsDelayedBatch=true",
+    "--/app/settings/persistent=0",
+    '--/persistent/app/stage/upAxis="Z"',
+    "--/rtx/materialDb/syncLoads=1",
+]
+stdoutFailPatterns.exclude = [
+    '*The NumPy module was reloaded*',
+]
+
+[documentation]
+pages = ["docs/Overview.md", "docs/CHANGELOG.md"]

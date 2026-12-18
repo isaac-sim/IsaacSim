@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.25.0] - 2026-11-25
+### Added
+- `prim.get_api`: get an already applied API schema instance without applying it.
+
+## [0.24.0] - 2026-10-27
+### Added
+- Add `rotation_vector_to_matrix`, `rotation_between_vectors`, and `rotation_matrix_distance` with single and batched CPU/CUDA support.
+
+### Fixed
+- `quaternion_to_rotation_matrix`: return identity for a zero quaternion instead of dividing by zero.
+
 ## [0.23.3] - 2026-09-24
 ### Fixed
 - `update_app`: reject UI and asynchronous contexts that would re-enter the Kit update loop.

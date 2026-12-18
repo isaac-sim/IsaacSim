@@ -25,7 +25,7 @@
         "outputs": {
             "simulationTime": {
                 "type": "double",
-                "description": "Current Simulation Time in Seconds",
+                "description": "Current Simulation Time in Seconds, plus the simulation time origin (see SimulationManager.set_simulation_time_origin)",
                 "uiName": "Simulation Time"
             }
         }

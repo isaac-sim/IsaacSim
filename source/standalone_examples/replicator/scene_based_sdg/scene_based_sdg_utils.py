@@ -144,10 +144,10 @@ def simulate_falling_objects(
         config: Pallet and cardboard-box asset paths and semantic classes.
         max_sim_steps: Maximum physics steps to run while waiting for the stack to settle.
         num_boxes: Number of cardboard boxes to drop onto the pallet.
-        rng: Generator for pallet and box pose sampling. When ``None``, create a fresh generator.
+        rng: Generator for pallet and box pose sampling. When ``None``, create a generator with seed 42.
     """
     if rng is None:
-        rng = np.random.default_rng()
+        rng = np.random.default_rng(42)
 
     forklift_transform = omni.usd.get_world_transform_matrix(forklift_prim)
     sim_pallet_offset = Gf.Matrix4d().SetTranslate(Gf.Vec3d(rng.uniform(-1, 1), rng.uniform(-4, -3.6), 0))

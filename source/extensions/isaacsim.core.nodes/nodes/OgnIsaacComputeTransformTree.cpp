@@ -239,6 +239,9 @@ public:
         m_parentPath.clear();
         m_parentFrame = "world";
         m_frameNamesStale = true;
+        m_targetToViewIdx.clear();
+        m_parentFrameNameOverride = NameToken{};
+        m_childFrameNameOverrides.clear();
         m_primInfo.clear();
         m_pathToGlobalIdx.clear();
         m_physicsViewPaths.clear();
@@ -379,6 +382,7 @@ private:
             return false;
         }
 
+        m_targetToViewIdx.assign(targetPrims.size(), -1);
         for (size_t i = 0; i < targetPrims.size(); i++)
         {
             std::string primPathStr = omni::fabric::toSdfPath(targetPrims[i]).GetString();
@@ -538,6 +542,7 @@ private:
             if (!isArticulation)
             {
                 // Not an articulation (or no links found): treat as a single prim.
+                m_targetToViewIdx[i] = static_cast<int>(m_viewPaths.size());
                 m_viewPaths.push_back(primPathStr);
                 linkParents[primPathStr] = "";
 
@@ -945,6 +950,49 @@ private:
             frameNames[i] = name;
         }
 
+        // --- User-provided names: `childFrameNames` wins over the derived name and is never disambiguated. ---
+        const auto& childNameOverrides = db.inputs.childFrameNames();
+        m_childFrameNameOverrides.assign(childNameOverrides.begin(), childNameOverrides.end());
+        for (size_t t = 0; t < childNameOverrides.size(); ++t)
+        {
+            std::string overrideName = db.tokenToString(childNameOverrides[t]);
+            if (overrideName.empty())
+            {
+                continue;
+            }
+            if (t >= m_targetToViewIdx.size() || m_targetToViewIdx[t] < 0)
+            {
+                CARB_LOG_WARN(
+                    "IsaacComputeTransformTree: childFrameNames[%zu] '%s' ignored, the target prim at that index was "
+                    "skipped or is expanded into a link tree",
+                    t, overrideName.c_str());
+                continue;
+            }
+            const int viewIdx = m_targetToViewIdx[t];
+            frameNames[viewIdx] = std::move(overrideName);
+        }
+
+        // Check the final names after every override is applied: swapping names must not report a collision.
+        for (size_t t = 0; t < std::min(childNameOverrides.size(), m_targetToViewIdx.size()); ++t)
+        {
+            const int viewIdx = m_targetToViewIdx[t];
+            if (viewIdx < 0 || std::string(db.tokenToString(childNameOverrides[t])).empty())
+            {
+                continue;
+            }
+            for (size_t other = 0; other < numTargets; ++other)
+            {
+                if (static_cast<int>(other) != viewIdx && frameNames[other] == frameNames[viewIdx])
+                {
+                    CARB_LOG_WARN(
+                        "IsaacComputeTransformTree: childFrameNames[%zu] '%s' is also the frame name of '%s', so two "
+                        "transforms with the same child frame are published",
+                        t, frameNames[viewIdx].c_str(), m_viewPaths[other].c_str());
+                    break;
+                }
+            }
+        }
+
         // --- Promoted physics ancestors: simple USD-derived name for parent tokens. --------------
         // They never appear as a pair's child, so they don't need deepest-path or disambiguation
         // logic — and we must not log collision warnings for paths the user didn't request.
@@ -953,15 +1001,39 @@ private:
             frameNames[i] = resolveFrameName(m_viewPaths[i]);
         }
 
+        // `parentFrameName` replaces the name of the root parent frame (parentPrim, or world).
+        m_parentFrameNameOverride = db.inputs.parentFrameName();
+        const std::string parentFrameOverride = db.tokenToString(m_parentFrameNameOverride);
+        const std::string& rootParentFrame = parentFrameOverride.empty() ? m_parentFrame : parentFrameOverride;
+
         for (auto& pair : m_pairs)
         {
             pair.childToken = db.stringToToken(frameNames[pair.childViewIdx].c_str());
             const std::string& parentName =
-                (pair.parentViewIdx != kWorldParentViewIdx) ? frameNames[pair.parentViewIdx] : m_parentFrame;
+                (pair.parentViewIdx != kWorldParentViewIdx) ? frameNames[pair.parentViewIdx] : rootParentFrame;
             pair.parentToken = db.stringToToken(parentName.c_str());
+            if (parentName == frameNames[pair.childViewIdx])
+            {
+                CARB_LOG_WARN(
+                    "IsaacComputeTransformTree: frame '%s' is published as its own parent, which ROS rejects. "
+                    "Check parentFrameName and childFrameNames.",
+                    parentName.c_str());
+            }
         }
 
         m_frameNamesStale = false;
+    }
+
+    /// True when `parentFrameName` or `childFrameNames` differ from the values the cached frame names were built with.
+    bool _frameNameOverridesChanged(OgnIsaacComputeTransformTreeDatabase& db) const
+    {
+        const auto& childNames = db.inputs.childFrameNames();
+        if (db.inputs.parentFrameName() != m_parentFrameNameOverride ||
+            childNames.size() != m_childFrameNameOverrides.size())
+        {
+            return true;
+        }
+        return !std::equal(childNames.begin(), childNames.end(), m_childFrameNameOverrides.begin());
     }
 
     bool computeTransforms(OgnIsaacComputeTransformTreeDatabase& db)
@@ -970,6 +1042,10 @@ private:
         assert(m_primInfo.size() == m_viewPaths.size());
         assert(m_computedWorldPoses.size() == m_viewPaths.size());
 
+        if (!m_frameNamesStale && _frameNameOverridesChanged(db))
+        {
+            m_frameNamesStale = true;
+        }
         if (m_frameNamesStale)
         {
             CARB_PROFILE_ZONE(1, "[IsaacSim] ComputeTransformTree::rebuildFrameNames");
@@ -1222,6 +1298,13 @@ private:
     // Parent frame
     std::string m_parentPath;
     std::string m_parentFrame = "world";
+
+    /// Index into m_viewPaths of each `targetPrims` entry's own frame, or -1 when the target was skipped or
+    /// expanded into an articulation or robot link tree. Used to apply `childFrameNames`.
+    std::vector<int> m_targetToViewIdx;
+    /// Frame-name override inputs that the cached frame names were built with.
+    NameToken m_parentFrameNameOverride{};
+    std::vector<NameToken> m_childFrameNameOverrides;
 
     bool m_firstFrame = true;
     bool m_frameNamesStale = true;

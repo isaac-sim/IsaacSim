@@ -1,0 +1,57 @@
+{
+    "ReadRobotState": {
+        "version": 1,
+        "language": "Python",
+        "description": "Read one articulation and optional named-site world poses into RobotState. Joint arrays are reordered by spec names. Site names map explicitly to prim paths in matching order. Does not infer site twists, wrenches, or custom signals; compose those from other producers. Rebind on configuration changes or Stop/Play.",
+        "categories": {
+            "isaacSim": "Robot motion controller graph adapters"
+        },
+        "metadata": {
+            "uiName": "Read Robot State"
+        },
+        "inputs": {
+            "execIn": {
+                "type": "execution",
+                "description": "Execute this node after all upstream state producers for this tick."
+            },
+            "robotSpec": {
+                "type": "uint64",
+                "description": "Shared RobotSpec. Process-local managed handle; never persist a nonzero value.",
+                "default": 0
+            },
+            "robotPath": {
+                "type": "string",
+                "description": "Articulation root path."
+            },
+            "siteNames": {
+                "type": "token[]",
+                "description": "Names declared in the shared spec."
+            },
+            "sitePrimPaths": {
+                "type": "token[]",
+                "description": "One prim path per site name; sampled world poses, wxyz quaternions."
+            },
+            "readEfforts": {
+                "type": "bool",
+                "description": "Include measured joint efforts.",
+                "default": false
+            },
+            "time": {
+                "type": "double",
+                "description": "Current simulation time in seconds; connect the same clock throughout the graph.",
+                "default": 0.0
+            }
+        },
+        "outputs": {
+            "execOut": {
+                "type": "execution",
+                "description": "Enabled only when the current invocation succeeds."
+            },
+            "robotState": {
+                "type": "uint64",
+                "description": "Complete RobotState, including optional joints, sites, and signals. Process-local managed handle; never persist a nonzero value.",
+                "default": 0
+            }
+        }
+    }
+}

@@ -133,6 +133,7 @@ class NewtonStageUpdateFunctions:
             True if pause was successful.
         """
         try:
+            self.newton_stage.interaction.cancel()
             self.is_paused_state = True
             self.newton_stage.playing = False
             self.newton_stage.graph = None
@@ -148,6 +149,7 @@ class NewtonStageUpdateFunctions:
             True if reset was successful.
         """
         try:
+            self.newton_stage.interaction.cancel()
             self.update_count = 0
             self.is_paused_state = False
             self.newton_stage.playing = False
@@ -170,6 +172,7 @@ class NewtonStageUpdateFunctions:
             True if the request was accepted.
         """
         try:
+            self.newton_stage.interaction.reset()
             self.newton_stage.initialized = False
             self.is_physics_loaded = False
             return True
@@ -190,19 +193,6 @@ class NewtonStageUpdateFunctions:
         except Exception as e:
             carb.log_error(f"[Newton] release_physics_objects failed: {e}")
             return False
-
-    def handle_raycast(self, origin: carb.Float3 | None, direction: carb.Float3 | None, has_input: bool) -> bool:
-        """Called when a raycast request is executed.
-
-        Args:
-            origin: Start position of the raycast.
-            direction: Direction of the raycast.
-            has_input: Whether the input control is set or reset.
-
-        Returns:
-            True if raycast was handled.
-        """
-        return True
 
     def reset_simulation(self) -> bool:
         """Called when a reset of physics simulation is requested.

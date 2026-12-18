@@ -1,5 +1,13 @@
 # Changelog
 
+## [4.16.10] - 2026-11-07
+### Changed
+- Use the Clearpath DD100 and named front wheel joints in Getting Started Part II.
+
+## [4.16.9] - 2026-10-13
+### Fixed
+- Share each RoboParty robot's RobotSpec between its controller and states.
+
 ## [4.16.8] - 2026-08-10
 ### Fixed
 - Surface Gripper: raise GPU broadphase `foundLostAggregatePairsCapacity` to avoid dropped contact events.

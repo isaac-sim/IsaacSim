@@ -37,10 +37,11 @@ Runtime navigation specialization. Driving a robot through a USD scene live, in 
 
 For policy export or deployment, start with [Robot policy deployment](references/policy-deployment.md).
 It covers artifact discovery, direct `env.yaml` reuse, launch commands, validation, failure checks, and teardown.
+For a composed SIL handoff, name `isaac-sim-robot-navigation` as policy implementation owner and
+`isaac-sim-orchestrator` as integration owner; record the measured policy gate before handing off capture.
 Use the linked Unitree H2 sample when a concrete robot example is needed.
 The navigation and rendering prerequisites below apply when also planning paths or capturing renders.
-Do not apply the heavy-stage physics-stripping recipe below to policy deployment. Preserve the actual robot
-roots, ground/contact surfaces, and task objects, including their rigid-body and collision APIs.
+For large scenes, use the [stage strategy and VRAM checks](#choose-a-stage-strategy).
 
 - **navigation-primitives** — occupancy maps, A* planning, differential/holonomic kinematics, robot footprints (Spot Z=0.69, etc.), look-at chase camera math, common gotchas. This skill *assumes* you know that substrate.
 - **isaac-sim-rendering** — RT2, persistent session, ACES, frame validation
@@ -59,11 +60,41 @@ roots, ground/contact surfaces, and task objects, including their rigid-body and
 
 | Capability | API |
 |---|---|
-| RL policy execution | `isaacsim.robot.policy.examples.RobotPolicyRunner` + root `get_*_spec` factory |
+| RL policy execution | `isaacsim.robot.policy.examples.RobotPolicyRunner` with a shipped `get_*_spec` or a custom `PolicySpec` |
 | Robot articulation | `isaacsim.core.experimental.prims.Articulation` |
 | Physics lifecycle | `isaacsim.core.simulation_manager.SimulationManager` |
 
+The policy extension in Isaac Sim 6.3 uses `RobotPolicyRunner`. The old `PolicyController` import
+resolves to a migration shim that raises an error when constructed. For Carter, obtain a compatible
+exported actor, matching `env.yaml`, and `IO_descriptors.yaml` before claiming live RL deployment.
+Build a custom spec against those artifacts. Carter differential-drive waypoint control can test
+the route but does not exercise policy inference.
+
 For shared primitives (omap, A*, kinematics, look-at), see `navigation-primitives`.
+
+## Choose a Stage Strategy
+
+| Strategy | How it moves the robot | When to use |
+|---|---|---|
+| A. Live physics | The policy reads simulated state and applies actions on physics ticks. | Use for live RL and any run that needs physical contacts or feedback. |
+| B. Baked time samples | USD stores precomputed poses as transform time samples and the timeline plays them back. | Use for saved animation when the trajectory is already known. Baking a long run can add memory pressure, especially on a large RT2 stage. |
+| C. Per-frame transforms | The loop applies the next pose at each frame without storing a full animation on the stage. | Use for kinematic replay or visualization when baking is too costly. |
+
+For a live Carter policy in a heavy scene, choose **live physics**. Keep the actual robot
+articulation, ground and other contact surfaces, obstacles along the route, and task objects
+active with their required joint, rigid-body, and collision APIs.
+
+1. Record GPU memory before launch and after stage load. Start with the policy and physics
+   alone if the policy does not consume rendered observations. Keep any sensors and render
+   products required by the exported observations.
+2. Bring up the runner using the exported physics timing and action decimation. Start the
+   timeline before initialization and step the runner once per physics tick.
+3. If GPU memory is tight, reduce optional viewport and capture resolution, disable unused
+   render products or graphs, and unload unrelated USD payloads only after checking that
+   they contain no required observations, colliders, or task objects. Test changes one at a
+   time in a disposable session layer when changing the stage.
+4. Re-run the route with the required sensors and report peak VRAM, policy inference or
+   command-tracking evidence, and any Vulkan or CUDA allocation errors.
 
 ## Physics Simulation on Kit 110 (CRITICAL)
 
@@ -73,7 +104,7 @@ import isaacsim.core.experimental.utils.app as app_utils
 app_utils.play(commit=True)  # WITHOUT THIS, PHYSICS NEVER STEPS
 ```
 
-### Strip non-robot physics from heavy stages
+### Strip non-robot physics for disposable visualization
 
 This legacy recipe is excluded from policy deployment, including locomotion and manipulation. It removes
 all physics outside a hardcoded `/World/Robot` prefix, including ground, task objects, and robots rooted
@@ -113,8 +144,8 @@ The look-at math and standard camera offsets (chase/overhead/POV) live in `navig
 
 **FAILURE:** `VkResult: ERROR_OUT_OF_DEVICE_MEMORY` during navigation render
 - SYMPTOMS: Vulkan crash partway through capture loop on heavy stage
-- CAUSE: Approach B (baked timeSamples) + RT2 + 50K+ prims
-- FIX: Switch to approach C (per-frame transform)
+- POSSIBLE CAUSE: Baked time samples and RT2 on a large stage
+- FIX: For replay, apply per-frame transforms. For live policy control, keep physics active and follow the VRAM checks in [Choose a Stage Strategy](#choose-a-stage-strategy).
 
 **FAILURE:** Robot floats above ground or falls through floor
 - CAUSE: Wrong Z offset

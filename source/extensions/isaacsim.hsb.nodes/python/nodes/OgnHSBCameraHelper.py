@@ -28,6 +28,7 @@ import omni.syntheticdata
 import omni.syntheticdata._syntheticdata as sd
 from isaacsim.core.experimental.objects import Camera
 from isaacsim.core.nodes import BaseWriterNode
+from isaacsim.hsb.nodes.ogn.OgnHSBCameraHelperDatabase import OgnHSBCameraHelperDatabase
 from pxr import Usd
 
 # Real Eagle hardware ships a stereo rig with the two VB1940 imagers separated by ~88 mm
@@ -240,9 +241,12 @@ class OgnHSBCameraHelper:
             graph_instance_id: Graph instance identifier for the node.
         """
         try:
-            state = OgnHSBCameraHelperInternalState.per_instance_internal_state(node)
-        except Exception:
+            state = OgnHSBCameraHelperDatabase.get_internal_state(node, graph_instance_id)
+        except Exception as e:
+            carb.log_warn(f"HSBCameraHelper: could not get the internal state to release: {e}")
             state = None
 
         if state is not None:
+            # `custom_reset()` detaches the writers; `reset()` only drops the timeline-stop subscription.
+            state.custom_reset()
             state.reset()

@@ -583,16 +583,22 @@ class XrAnchorManager:
             return self._build_matrix(self._cached_pos, self._cached_quat_xyzw)
         return self._build_matrix(self._anchor_pos, self._anchor_rot_xyzw)
 
-    def sync(self) -> bool:
+    def sync(self, *, dt: float | None = None) -> bool:
         """Resolve and publish the current canonical anchor pose.
 
         Teleop pose composition calls this before consuming a frame so robot
         targets and Kit XR use the same transform.
 
+        Args:
+            dt: Optional simulation timestep for yaw smoothing. Zero refreshes
+                the pose without advancing smoothing; None uses wall time.
+
         Returns:
             Whether a pose was resolved successfully.
         """
-        return self._sync()
+        if dt is not None and (not math.isfinite(dt) or dt < 0.0):
+            raise ValueError("Anchor dt must be finite and nonnegative")
+        return self._sync(dt=dt)
 
     def get_world_pose(self) -> tuple[Gf.Vec3d, Gf.Quatd]:
         """Return the last resolved anchor pose without coordinate conversion.
@@ -610,10 +616,10 @@ class XrAnchorManager:
     # Internal: sync anchor prim to Tracking Space + write XR Core
     # ------------------------------------------------------------------
 
-    def _sync(self) -> bool:
+    def _sync(self, *, dt: float | None = None) -> bool:
         """Read tracking-space pose, apply offset and rotation mode, update XR anchor, and cache result."""
         try:
-            anchor_pos, anchor_quat = self._compute_anchor_pose()
+            anchor_pos, anchor_quat = self._compute_anchor_pose(dt=dt)
         except Exception as exc:
             print(f"[Teleop][Anchor] _sync failed: {exc}")
             return False
@@ -635,7 +641,7 @@ class XrAnchorManager:
                 return False
         return True
 
-    def _compute_anchor_pose(self) -> tuple[Gf.Vec3d, Gf.Quatd]:
+    def _compute_anchor_pose(self, *, dt: float | None = None) -> tuple[Gf.Vec3d, Gf.Quatd]:
         """Compute the final anchor world pose from config + tracking-space prim.
 
         Returns:
@@ -666,7 +672,7 @@ class XrAnchorManager:
 
         # Resolve rotation before translation because Offset is expressed in
         # the final anchor's local axes rather than in world axes.
-        anchor_quat = self._compute_rotation(ref_matrix, cfg_quat)
+        anchor_quat = self._compute_rotation(ref_matrix, cfg_quat, dt=dt)
         offset = Gf.Rotation(anchor_quat).TransformDir(Gf.Vec3d(*self._anchor_pos))
         anchor_pos = ref_pos + offset
 
@@ -727,12 +733,15 @@ class XrAnchorManager:
 
         return None, None
 
-    def _compute_rotation(self, ref_matrix: Gf.Matrix4d | None, cfg_quat: Gf.Quatd) -> Gf.Quatd:
+    def _compute_rotation(
+        self, ref_matrix: Gf.Matrix4d | None, cfg_quat: Gf.Quatd, *, dt: float | None = None
+    ) -> Gf.Quatd:
         """Apply the rotation mode to produce the final anchor quaternion.
 
         Args:
             ref_matrix: Value for ref matrix.
             cfg_quat: Value for cfg quat.
+            dt: Optional simulation timestep for yaw smoothing.
 
         Returns:
             The requested value.
@@ -764,10 +773,11 @@ class XrAnchorManager:
                 if self._smoothed_quat is None:
                     self._smoothed_quat = anchor_quat
                 else:
-                    now = time.monotonic()
-                    dt = now - self._last_sync_time if self._last_sync_time > 0 else 1.0 / 60.0
-                    dt = min(dt, 0.1)
-                    self._last_sync_time = now
+                    if dt is None:
+                        now = time.monotonic()
+                        dt = now - self._last_sync_time if self._last_sync_time > 0 else 0.0
+                        dt = min(dt, 0.1)
+                        self._last_sync_time = now
                     alpha = 1.0 - math.exp(-dt / self._smoothing_time)
                     alpha = min(1.0, max(0.0, alpha))
                     self._smoothed_quat = Gf.Slerp(alpha, self._smoothed_quat, anchor_quat)

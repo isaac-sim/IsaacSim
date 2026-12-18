@@ -283,9 +283,79 @@ class TestRos2GraphApi(ROS2TestCase):
         nodes_by_type = self._get_nodes_by_type(graph_path)
         self.assertIn("isaacsim.core.nodes.IsaacComputeOdometry", nodes_by_type)
         self.assertIn("isaacsim.ros2.bridge.ROS2PublishOdometry", nodes_by_type)
-        self.assertIn("isaacsim.ros2.bridge.ROS2PublishRawTransformTree", nodes_by_type)
-        self.assertEqual(len(nodes_by_type["isaacsim.ros2.bridge.ROS2PublishRawTransformTree"]), 2)
-        self.assertIn("isaacsim.ros2.bridge.ROS2PublishTransformTree", nodes_by_type)
+        # world->odom, odom->chassis, and the robot TF tree are all transform-tree nodes; no deprecated raw nodes.
+        self.assertNotIn("isaacsim.ros2.bridge.ROS2PublishRawTransformTree", nodes_by_type)
+        self.assertEqual(len(nodes_by_type["isaacsim.ros2.bridge.ROS2PublishTransformTree"]), 3)
+        for tf_name, parent_frame, child_frame in (
+            ("TFWorld2Odom", "world", "odom"),
+            ("TFOdom2Robot", "odom", "chassis"),
+        ):
+            self.assertEqual(og.Controller.get(f"{graph_path}/{tf_name}.inputs:mode"), "Manual")
+            self.assertEqual(og.Controller.get(f"{graph_path}/{tf_name}.inputs:manualParentFrameId"), parent_frame)
+            self.assertEqual(og.Controller.get(f"{graph_path}/{tf_name}.inputs:manualChildFrameId"), child_frame)
+        self.assertEqual(og.Controller.get(f"{graph_path}/TFRobot.inputs:mode"), "Computed")
+
+    async def test_create_ros2_odometry_graph_extends_existing_graph(self) -> None:
+        """Verify extending an odometry graph adds uniquely named transform-tree nodes."""
+        config = Ros2OdometryGraphConfig(
+            graph_path="/Graph/ROS_Odometry",
+            articulation_root="/World/Robot",
+            chassis_prim="/World/Robot/chassis",
+        )
+        graph_path = create_ros2_odometry_graph(config)
+        await omni.kit.app.get_app().next_update_async()
+        config.add_to_existing_graph = True
+        self.assertEqual(create_ros2_odometry_graph(config), graph_path)
+        await omni.kit.app.get_app().next_update_async()
+
+        nodes_by_type = self._get_nodes_by_type(graph_path)
+        self.assertNotIn("isaacsim.ros2.bridge.ROS2PublishRawTransformTree", nodes_by_type)
+        tf_nodes = nodes_by_type["isaacsim.ros2.bridge.ROS2PublishTransformTree"]
+        self.assertEqual(len(tf_nodes), 6)
+        self.assertEqual(len({node.get_prim_path() for node in tf_nodes}), 6)
+
+    async def test_create_ros2_odometry_graph_extends_legacy_raw_graph(self) -> None:
+        """Verify extending a graph with legacy raw odometry TF nodes adds uniquely named transform-tree nodes."""
+        graph_path = "/Graph/ROS_Odometry"
+        og.Controller.edit(
+            {"graph_path": graph_path, "evaluator_name": "execution"},
+            {
+                og.Controller.Keys.CREATE_NODES: [
+                    ("OnPlaybackTick", "omni.graph.action.OnPlaybackTick"),
+                    ("Context", "isaacsim.ros2.bridge.ROS2Context"),
+                    ("ReadSimTime", "isaacsim.core.nodes.IsaacReadSimulationTime"),
+                    ("TFWorld2Odom", "isaacsim.ros2.bridge.ROS2PublishRawTransformTree"),
+                    ("TFOdom2Robot", "isaacsim.ros2.bridge.ROS2PublishRawTransformTree"),
+                ],
+            },
+        )
+        legacy_paths = {f"{graph_path}/TFWorld2Odom", f"{graph_path}/TFOdom2Robot"}
+
+        config = Ros2OdometryGraphConfig(
+            graph_path=graph_path,
+            articulation_root="/World/Robot",
+            chassis_prim="/World/Robot/chassis",
+            add_to_existing_graph=True,
+        )
+        self.assertEqual(create_ros2_odometry_graph(config), graph_path)
+        await omni.kit.app.get_app().next_update_async()
+
+        nodes_by_type = self._get_nodes_by_type(graph_path)
+        raw_nodes = nodes_by_type["isaacsim.ros2.bridge.ROS2PublishRawTransformTree"]
+        self.assertEqual({node.get_prim_path() for node in raw_nodes}, legacy_paths)
+        tf_paths = {node.get_prim_path() for node in nodes_by_type["isaacsim.ros2.bridge.ROS2PublishTransformTree"]}
+        self.assertEqual(len(tf_paths), 3)
+        self.assertFalse(tf_paths & legacy_paths)
+
+        frame_ids = {
+            (
+                og.Controller.get(f"{path}.inputs:manualParentFrameId"),
+                og.Controller.get(f"{path}.inputs:manualChildFrameId"),
+            )
+            for path in tf_paths
+        }
+        # The robot TF tree node publishes the articulation in Computed mode, so its manual frame IDs stay empty.
+        self.assertEqual(frame_ids, {("world", "odom"), ("odom", "chassis"), ("", "")})
 
     async def test_create_ros2_rtx_lidar_graph_creates_lidar_helper(self) -> None:
         """Verify RTX lidar helper graph creates render product and lidar helper nodes."""

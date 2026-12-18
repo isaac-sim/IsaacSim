@@ -1,0 +1,45 @@
+{
+    "MergeRobotStates": {
+        "version": 1,
+        "language": "Python",
+        "description": "Merge two required same-tick RobotStates with equal RobotSpecs. Overlapping joint/quantity entries, site/quantity entries, or signal keys fail. Chain merge nodes for more than two controllers. Missing or stale inputs suppress downstream execution.",
+        "categories": {
+            "isaacSim": "Robot motion controller graph adapters"
+        },
+        "metadata": {
+            "uiName": "Merge Robot States"
+        },
+        "inputs": {
+            "execIn": {
+                "type": "execution",
+                "description": "Execute this node after all upstream state producers for this tick."
+            },
+            "stateA": {
+                "type": "uint64",
+                "description": "Complete RobotState, including optional joints, sites, and signals. Process-local managed handle; never persist a nonzero value.",
+                "default": 0
+            },
+            "stateB": {
+                "type": "uint64",
+                "description": "Complete RobotState, including optional joints, sites, and signals. Process-local managed handle; never persist a nonzero value.",
+                "default": 0
+            },
+            "time": {
+                "type": "double",
+                "description": "Current simulation time in seconds; connect the same clock throughout the graph.",
+                "default": 0.0
+            }
+        },
+        "outputs": {
+            "execOut": {
+                "type": "execution",
+                "description": "Enabled only when the current invocation succeeds."
+            },
+            "robotState": {
+                "type": "uint64",
+                "description": "Complete RobotState, including optional joints, sites, and signals. Process-local managed handle; never persist a nonzero value.",
+                "default": 0
+            }
+        }
+    }
+}

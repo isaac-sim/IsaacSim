@@ -4,7 +4,7 @@
 # Isaac Sim
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://docs.python.org/3/whatsnew/3.12.html)
-[![Linux platform](https://img.shields.io/badge/platform-linux--64-orange.svg)](https://releases.ubuntu.com/22.04/)
+[![Linux platform](https://img.shields.io/badge/platform-linux--64-orange.svg)](https://releases.ubuntu.com/24.04/)
 [![Linux aarch64 platform](https://img.shields.io/badge/platform-linux--aarch64-orange.svg)](https://docs.nvidia.com/dgx/dgx-os-7-user-guide/introduction.html)
 [![Windows platform](https://img.shields.io/badge/platform-windows--64-orange.svg)](https://www.microsoft.com/en-us/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-yellow.svg)](LICENSE)
@@ -37,10 +37,10 @@ Follow these links to get started:
 
 Ensure your system is set up with the following before building Isaac Sim:
 
-- **Operating System**: Windows 11 or Linux (Ubuntu 22.04/24.04)
+- **Operating System**: Windows 11 or Linux (Ubuntu 24.04/26.04)
 
-  > **(Linux) Ubuntu 24.04**
-  > Building with Ubuntu 24.04 requires GCC/G++ 11 to be installed, GCC/G++ 12+ is not supported.
+  > **(Linux) Ubuntu 24.04 and 26.04**
+  > Building on Ubuntu 24.04 or 26.04 requires GCC/G++ 11. GCC/G++ 12 and later are not supported.
 
 - **GPU**: For additional information on GPU features and requirements, see [NVIDIA GPU Requirements](https://docs.omniverse.nvidia.com/dev-guide/latest/common/technical-requirements.html)
 
@@ -82,7 +82,7 @@ Ensure your system is set up with the following before building Isaac Sim:
   [Additional information on Windows development configuration](docs/readme/windows_developer_configuration.md)
 
 
-- **(Linux) build-essentials**: A package that includes `make` and other essential tools for building applications.  For Ubuntu, install with:
+- **(Linux) build-essential**: A package that includes `make` and other essential tools for building applications.  For Ubuntu, install with:
 
   ```bash
   sudo apt-get install build-essential
@@ -129,7 +129,13 @@ git lfs pull
 
 ### 2. Build
 
-Run the following command to initiate the configuration wizard:
+The first build prompts you to accept the [NVIDIA Software License Agreement](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-software-license-agreement/),
+[Product-Specific Terms for NVIDIA AI Products](https://www.nvidia.com/en-us/agreements/enterprise-software/product-specific-terms-for-ai-products/),
+and [NVIDIA Isaac Sim Asset License](https://docs.isaacsim.omniverse.nvidia.com/6.3.0/common/license-isaac-sim-asset.html).
+The build saves your acceptance in `.eula_accepted` in the repository root. Subsequent builds skip the prompt while this file exists.
+See [License](#license) for the source code and component licenses.
+
+Run the command for your platform to build Isaac Sim.
 
 **Linux:**
 
@@ -147,10 +153,10 @@ g++ --version
 **Windows:**
 
 > **⚠️ Windows Path Length Limitation**
-> Windows has a path length limitation of 260 characters. If you encounter errors related missing files or other build errors, try moving the repository to a shorter path.
+> Windows has a path length limitation of 260 characters. If you encounter missing files or other build errors, try moving the repository to a shorter path.
 
 ```powershell
-build.bat
+.\build.bat
 ```
 
 ### 3. Run
@@ -177,12 +183,8 @@ cd _build/linux-aarch64/release
 **Windows:**
 ```powershell
 cd _build/windows-x86_64/release
-isaac-sim.bat
+.\isaac-sim.bat
 ```
-
-> NOTE: If this is your first time building Isaac Sim, you will be prompted to accept the Omniverse Licensing Terms.
-
-
 
 ## Advanced Build Options
 
@@ -322,11 +324,17 @@ for broader dissemination of your work.
 
 ## License
 
-Licensing terms can be found in the [License File](LICENSE).
+The Isaac Sim source code in this repository is licensed under the [Apache License 2.0](LICENSE).
 
-See the [vendored library source notices](source/libraries/README.md#vendored-source-notices) for third-party source
-included with the libraries. The [generated third-party inventory](THIRD_PARTY_NOTICE.md) covers the packaged
-dependencies listed there.
+Additional components have separate terms:
+
+- [NVIDIA Isaac Sim Asset License](https://docs.isaacsim.omniverse.nvidia.com/6.3.0/common/license-isaac-sim-asset.html) for NVIDIA-provided assets.
+- [Omniverse licensing](https://docs.omniverse.nvidia.com/ov/latest/common/NVIDIA_Omniverse_License_Agreement.html) for the Omniverse Kit SDK.
+- The [NVIDIA Software License Agreement](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-software-license-agreement/) and
+  [Product-Specific Terms for NVIDIA AI Products](https://www.nvidia.com/en-us/agreements/enterprise-software/product-specific-terms-for-ai-products/)
+  for the NVIDIA Isaac Sim WebRTC Streaming Client.
+
+The [generated third-party inventory](THIRD_PARTY_NOTICE.md) covers the packaged dependencies listed there.
 
 ## Citation
 
@@ -335,6 +343,8 @@ To cite Isaac Sim, click on "Cite this repository" in the right sidebar of the [
 ## Contributing
 
 Isaac Sim accepts a limited set of external code and documentation contributions. External pull requests should
-target the repository's current default branch. Before opening a pull request,
+target the repository's current default branch (see
+[choosing the target branch](CONTRIBUTING.md#choose-the-target-branch)). Before opening a pull request,
 read the [contribution guidelines](CONTRIBUTING.md) for the contribution terms, supported scope, validation
-requirements, and pull request process.
+requirements, and pull request process. See the [local testing guide](TESTING.md) for running and writing
+tests, and the [pull request template](.github/PULL_REQUEST_TEMPLATE.md) for submission details.

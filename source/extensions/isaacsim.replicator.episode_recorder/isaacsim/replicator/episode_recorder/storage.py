@@ -88,11 +88,6 @@ def _coerce_attr(value: Any) -> Any:
     return json.dumps(value, default=str)
 
 
-def _h5_string_dtype() -> Any:
-    h5py = _require_h5py()
-    return h5py.string_dtype(encoding="utf-8")
-
-
 class SessionStorage:
     """Write-side HDF5 session. One instance per session; holds one open file.
 
@@ -140,7 +135,6 @@ class SessionStorage:
         self._group_plans: dict[str, tuple[tuple[str, ...], tuple[np.ndarray, ...], tuple[tuple[int, ...], ...]]] = {}
         # Episode-level frame counter (matches the driver's tick count).
         self._episode_frames: int = 0
-        self._episode_started_at: str | None = None
 
     # --- lifecycle -----------------------------------------------------
 
@@ -243,7 +237,6 @@ class SessionStorage:
             grp.attrs["user_metadata"] = json.dumps(dict(metadata), default=str)
 
         self._episode_group = grp
-        self._episode_started_at = grp.attrs["started_at"]
         self._episode_frames = 0
         self._datasets.clear()
         self._datasets_by_group.clear()
@@ -406,7 +399,6 @@ class SessionStorage:
         self._episode_index += 1
         self._num_episodes = self._episode_index
         self._h5.attrs["num_episodes"] = self._num_episodes
-        self._episode_started_at = None
         self._episode_frames = 0
         self._datasets.clear()
         self._datasets_by_group.clear()

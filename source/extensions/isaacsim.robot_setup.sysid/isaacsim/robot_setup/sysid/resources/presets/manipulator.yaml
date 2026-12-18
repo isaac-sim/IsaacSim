@@ -28,9 +28,6 @@ residual_weights:
   torque_weight: 0.2
   end_effector_pose_weight: 0.5
   contact_force_weight: 0.0
-recommended_scenes:
-  - data/scenes/free_space.usda
-  - data/scenes/gravity_comp.usda
 notes:
   - Use excitation trajectories that avoid joint limits for the first pass.
   - Enable end-effector residuals when external tracking is available.

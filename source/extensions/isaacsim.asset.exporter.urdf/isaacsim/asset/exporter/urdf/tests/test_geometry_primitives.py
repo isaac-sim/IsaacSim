@@ -12,7 +12,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Tests for Capsule/Cone geometry export, breadcrumbs, and round-trip reconstruction."""
+"""Tests for native capsule export and cone breadcrumb round-trip reconstruction."""
 
 from __future__ import annotations
 
@@ -24,12 +24,13 @@ import xml.etree.ElementTree as ET
 
 import omni.kit.test
 from isaacsim.asset.exporter.urdf.converter.geometry_reader import GeometryData, read_geometry
+from isaacsim.asset.exporter.urdf.converter.link_reader import read_link
 from isaacsim.asset.exporter.urdf.converter.mesh_exporter import MeshExporter
 from pxr import Gf, Usd, UsdGeom, UsdPhysics
 
 
 class TestCapsuleGeometryReader(omni.kit.test.AsyncTestCase):
-    """Verify that read_geometry decomposes a UsdGeomCapsule into cylinder + 2 spheres."""
+    """Verify that `read_geometry` preserves a native URDF 1.2 capsule."""
 
     async def setUp(self) -> None:
         """Set up test fixtures."""
@@ -48,85 +49,27 @@ class TestCapsuleGeometryReader(omni.kit.test.AsyncTestCase):
         capsule.GetAxisAttr().Set(axis)
         return capsule.GetPrim()
 
-    async def test_capsule_returns_three_elements(self) -> None:
-        """Capsule returns three elements."""
+    async def test_capsule_returns_one_native_element(self) -> None:
+        """Return one native capsule element."""
         prim = self._make_capsule()
         result = read_geometry(prim)
-        self.assertEqual(len(result), 3)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0].geom_type, "capsule")
 
-    async def test_capsule_body_is_cylinder(self) -> None:
-        """Capsule body is cylinder."""
+    async def test_capsule_dimensions_are_preserved(self) -> None:
+        """Preserve capsule radius and cylindrical length."""
         prim = self._make_capsule(radius=0.1, height=0.4)
-        body, _, _ = read_geometry(prim)
-        self.assertEqual(body.geom_type, "cylinder")
-        self.assertAlmostEqual(body.cylinder_radius, 0.1)
-        self.assertAlmostEqual(body.cylinder_length, 0.4)
-        self.assertEqual(body.name_suffix, "_body")
+        geometry = read_geometry(prim)[0]
+        self.assertAlmostEqual(geometry.capsule_radius, 0.1)
+        self.assertAlmostEqual(geometry.capsule_length, 0.4)
 
-    async def test_capsule_caps_are_spheres(self) -> None:
-        """Capsule caps are spheres."""
-        prim = self._make_capsule(radius=0.1, height=0.4)
-        _, top, bottom = read_geometry(prim)
-
-        self.assertEqual(top.geom_type, "sphere")
-        self.assertAlmostEqual(top.sphere_radius, 0.1)
-        self.assertEqual(top.name_suffix, "_top_cap")
-
-        self.assertEqual(bottom.geom_type, "sphere")
-        self.assertAlmostEqual(bottom.sphere_radius, 0.1)
-        self.assertEqual(bottom.name_suffix, "_bottom_cap")
-
-    async def test_capsule_cap_offsets_z_axis(self) -> None:
-        """Capsule cap offsets z axis."""
-        prim = self._make_capsule(radius=0.1, height=0.4, axis="Z")
-        _, top, bottom = read_geometry(prim)
-        self.assertAlmostEqual(top.local_offset_xyz[2], 0.2)
-        self.assertAlmostEqual(bottom.local_offset_xyz[2], -0.2)
-        self.assertAlmostEqual(top.local_offset_xyz[0], 0.0)
-        self.assertAlmostEqual(top.local_offset_xyz[1], 0.0)
-
-    async def test_capsule_cap_offsets_x_axis(self) -> None:
-        """Capsule cap offsets x axis."""
-        prim = self._make_capsule(radius=0.05, height=1.0, axis="X")
-        _, top, bottom = read_geometry(prim)
-        self.assertAlmostEqual(top.local_offset_xyz[0], 0.5)
-        self.assertAlmostEqual(bottom.local_offset_xyz[0], -0.5)
-        self.assertAlmostEqual(top.local_offset_xyz[1], 0.0)
-        self.assertAlmostEqual(top.local_offset_xyz[2], 0.0)
-
-    async def test_capsule_cap_offsets_y_axis(self) -> None:
-        """Capsule cap offsets y axis."""
-        prim = self._make_capsule(radius=0.05, height=0.6, axis="Y")
-        _, top, bottom = read_geometry(prim)
-        self.assertAlmostEqual(top.local_offset_xyz[1], 0.3)
-        self.assertAlmostEqual(bottom.local_offset_xyz[1], -0.3)
-
-    async def test_capsule_breadcrumb_metadata(self) -> None:
-        """Capsule breadcrumb metadata."""
-        prim = self._make_capsule(radius=0.1, height=0.4, axis="Z")
-        result = read_geometry(prim)
-        for geom in result:
-            self.assertEqual(geom.original_type, "Capsule")
-            self.assertIn("radius", geom.original_params)
-            self.assertIn("height", geom.original_params)
-            self.assertIn("axis", geom.original_params)
-            self.assertIn("source_prim_name", geom.original_params)
-            self.assertAlmostEqual(geom.original_params["radius"], 0.1)
-            self.assertAlmostEqual(geom.original_params["height"], 0.4)
-            self.assertEqual(geom.original_params["axis"], "Z")
-
-    async def test_capsule_all_share_source_prim(self) -> None:
-        """Capsule all share source prim."""
-        prim = self._make_capsule()
-        result = read_geometry(prim)
-        for geom in result:
-            self.assertIs(geom.source_prim, prim)
-
-    async def test_capsule_body_has_zero_offset(self) -> None:
-        """Capsule body has zero offset."""
-        prim = self._make_capsule()
-        body = read_geometry(prim)[0]
-        self.assertEqual(body.local_offset_xyz, (0.0, 0.0, 0.0))
+    async def test_capsule_axis_and_source_are_preserved(self) -> None:
+        """Preserve capsule axis and source prim."""
+        prim = self._make_capsule(axis="X")
+        geometry = read_geometry(prim)[0]
+        self.assertEqual(geometry.axis, "X")
+        self.assertIs(geometry.source_prim, prim)
+        self.assertIsNone(geometry.original_type)
 
 
 class TestConeGeometryReader(omni.kit.test.AsyncTestCase):
@@ -242,6 +185,30 @@ class TestExistingTypesUnchanged(omni.kit.test.AsyncTestCase):
         self.assertEqual(len(result), 0)
 
 
+class TestLinkGeometryTraversal(omni.kit.test.AsyncTestCase):
+    """Verify that each rigid body owns only geometry in its link subtree."""
+
+    async def test_nested_rigid_body_and_joint_subtrees_are_pruned(self) -> None:
+        """Exclude geometry below nested rigid bodies and joints."""
+        stage = Usd.Stage.CreateInMemory()
+        parent = UsdGeom.Xform.Define(stage, "/parent").GetPrim()
+        UsdPhysics.RigidBodyAPI.Apply(parent)
+        UsdGeom.Cube.Define(stage, "/parent/parent_visual")
+
+        child = UsdGeom.Xform.Define(stage, "/parent/child").GetPrim()
+        UsdPhysics.RigidBodyAPI.Apply(child)
+        UsdGeom.Sphere.Define(stage, "/parent/child/child_visual")
+
+        UsdPhysics.FixedJoint.Define(stage, "/parent/helper_joint")
+        UsdGeom.Cube.Define(stage, "/parent/helper_joint/joint_geometry")
+
+        parent_link = read_link(parent)
+        child_link = read_link(child)
+
+        self.assertEqual([visual.name for visual in parent_link.visuals], ["parent_visual"])
+        self.assertEqual([visual.name for visual in child_link.visuals], ["child_visual"])
+
+
 class TestConeMeshExporter(omni.kit.test.AsyncTestCase):
     """Verify procedural cone OBJ tessellation."""
 
@@ -315,26 +282,11 @@ class TestUrdfWriterBreadcrumbs(omni.kit.test.AsyncTestCase):
         root = ET.Element("link", name="test_link")
         if element_type == "visual":
             visual = VisualData(name="test_geom", geometry=geom)
-            _write_visual(root, visual)
+            _write_visual(root, visual, urdf_version="1.2")
         else:
             collision = CollisionData(name="test_geom", geometry=geom)
-            _write_collision(root, collision)
+            _write_collision(root, collision, urdf_version="1.2")
         return ET.tostring(root, encoding="unicode")
-
-    async def test_capsule_body_breadcrumb(self) -> None:
-        """Capsule body breadcrumb."""
-        geom = GeometryData(
-            geom_type="cylinder",
-            cylinder_radius=0.1,
-            cylinder_length=0.4,
-            name_suffix="_body",
-            original_type="Capsule",
-            original_params={"radius": 0.1, "height": 0.4, "axis": "Z", "source_prim_name": "cap0"},
-        )
-        xml_str = self._make_urdf_xml(geom)
-        self.assertIn("isaac:source_geometry", xml_str)
-        self.assertIn('"type": "Capsule"', xml_str)
-        self.assertIn('"role": "body"', xml_str)
 
     async def test_cone_breadcrumb(self) -> None:
         """Cone breadcrumb."""
@@ -354,19 +306,6 @@ class TestUrdfWriterBreadcrumbs(omni.kit.test.AsyncTestCase):
         xml_str = self._make_urdf_xml(geom)
         self.assertNotIn("isaac:source_geometry", xml_str)
 
-    async def test_collision_breadcrumb(self) -> None:
-        """Collision breadcrumb."""
-        geom = GeometryData(
-            geom_type="sphere",
-            sphere_radius=0.1,
-            name_suffix="_top_cap",
-            original_type="Capsule",
-            original_params={"radius": 0.1, "height": 0.4, "axis": "Z", "source_prim_name": "cap0"},
-        )
-        xml_str = self._make_urdf_xml(geom, element_type="collision")
-        self.assertIn("isaac:source_geometry", xml_str)
-        self.assertIn('"role": "top_cap"', xml_str)
-
 
 class TestBreadcrumbParsing(omni.kit.test.AsyncTestCase):
     """Verify that parse_source_geometry_breadcrumbs extracts metadata from URDF XML."""
@@ -385,18 +324,6 @@ class TestBreadcrumbParsing(omni.kit.test.AsyncTestCase):
 <?xml version="1.0" encoding="utf-8"?>
 <robot name="test">
   <link name="base">
-    <visual name="cap_body">
-      <geometry><cylinder radius="0.1" length="0.4"/></geometry>
-      <!-- isaac:source_geometry {"axis": "Z", "height": 0.4, "radius": 0.1, "role": "body", "source_prim_name": "capsule0", "type": "Capsule"} -->
-    </visual>
-    <visual name="cap_top_cap">
-      <geometry><sphere radius="0.1"/></geometry>
-      <!-- isaac:source_geometry {"axis": "Z", "height": 0.4, "radius": 0.1, "role": "top_cap", "source_prim_name": "capsule0", "type": "Capsule"} -->
-    </visual>
-    <visual name="cap_bottom_cap">
-      <geometry><sphere radius="0.1"/></geometry>
-      <!-- isaac:source_geometry {"axis": "Z", "height": 0.4, "radius": 0.1, "role": "bottom_cap", "source_prim_name": "capsule0", "type": "Capsule"} -->
-    </visual>
     <visual name="cone_vis">
       <geometry><mesh filename="./meshes/cone.obj"/></geometry>
       <!-- isaac:source_geometry {"axis": "Z", "height": 1.0, "radius": 0.5, "source_prim_name": "cone0", "type": "Cone"} -->
@@ -406,25 +333,6 @@ class TestBreadcrumbParsing(omni.kit.test.AsyncTestCase):
 """
         with open(path, "w") as f:
             f.write(content)
-
-    async def test_parse_capsule_breadcrumbs(self) -> None:
-        """Parse capsule breadcrumbs."""
-        from isaacsim.asset.importer.urdf.impl.geometry_reconstruction import (
-            parse_source_geometry_breadcrumbs,
-        )
-
-        with tempfile.TemporaryDirectory() as td:
-            urdf_path = os.path.join(td, "test.urdf")
-            self._write_urdf_with_breadcrumbs(urdf_path)
-            results = parse_source_geometry_breadcrumbs(urdf_path)
-
-        capsule_entries = [r for r in results if r.original_type == "Capsule"]
-        self.assertEqual(len(capsule_entries), 3)
-        roles = {e.role for e in capsule_entries}
-        self.assertEqual(roles, {"body", "top_cap", "bottom_cap"})
-        for entry in capsule_entries:
-            self.assertEqual(entry.link_name, "base")
-            self.assertAlmostEqual(entry.params["radius"], 0.1)
 
     async def test_parse_cone_breadcrumbs(self) -> None:
         """Parse cone breadcrumbs."""
@@ -457,7 +365,7 @@ class TestBreadcrumbParsing(omni.kit.test.AsyncTestCase):
 
 
 class TestReconstructSourceGeometry(omni.kit.test.AsyncTestCase):
-    """Verify that reconstruct_source_geometry replaces converted geometry with originals."""
+    """Verify that reconstruct_source_geometry restores converted cones."""
 
     async def setUp(self) -> None:
         """Set up test fixtures."""
@@ -467,30 +375,6 @@ class TestReconstructSourceGeometry(omni.kit.test.AsyncTestCase):
     async def tearDown(self) -> None:
         """Tear down test fixtures."""
         await omni.kit.app.get_app().next_update_async()
-
-    def _build_capsule_stage(self) -> Usd.Stage:
-        stage = Usd.Stage.CreateInMemory()
-        UsdGeom.SetStageMetersPerUnit(stage, 1.0)
-        root = UsdGeom.Xform.Define(stage, "/robot")
-        stage.SetDefaultPrim(root.GetPrim())
-
-        UsdGeom.Xform.Define(stage, "/robot/Geometry")
-        UsdGeom.Xform.Define(stage, "/robot/Geometry/base")
-
-        UsdGeom.Xform.Define(stage, "/robot/Geometry/base/cap_body")
-        cyl = UsdGeom.Cylinder.Define(stage, "/robot/Geometry/base/cap_body/cylinder")
-        cyl.GetRadiusAttr().Set(0.1)
-        cyl.GetHeightAttr().Set(0.4)
-
-        UsdGeom.Xform.Define(stage, "/robot/Geometry/base/cap_top_cap")
-        sph_top = UsdGeom.Sphere.Define(stage, "/robot/Geometry/base/cap_top_cap/sphere")
-        sph_top.GetRadiusAttr().Set(0.1)
-
-        UsdGeom.Xform.Define(stage, "/robot/Geometry/base/cap_bottom_cap")
-        sph_bot = UsdGeom.Sphere.Define(stage, "/robot/Geometry/base/cap_bottom_cap/sphere")
-        sph_bot.GetRadiusAttr().Set(0.1)
-
-        return stage
 
     def _build_cone_stage(self) -> Usd.Stage:
         stage = Usd.Stage.CreateInMemory()
@@ -505,58 +389,6 @@ class TestReconstructSourceGeometry(omni.kit.test.AsyncTestCase):
         UsdGeom.Mesh.Define(stage, "/robot/Geometry/base/cone_vis/mesh")
 
         return stage
-
-    async def test_capsule_reconstruction(self) -> None:
-        """Capsule reconstruction."""
-        from isaacsim.asset.importer.urdf.impl.geometry_reconstruction import (
-            SourceGeometryInfo,
-            reconstruct_source_geometry,
-        )
-
-        stage = self._build_capsule_stage()
-
-        breadcrumbs = [
-            SourceGeometryInfo(
-                link_name="base",
-                element_type="visual",
-                element_name="cap_body",
-                original_type="Capsule",
-                role="body",
-                params={"type": "Capsule", "radius": 0.1, "height": 0.4, "axis": "Z", "source_prim_name": "capsule0"},
-            ),
-            SourceGeometryInfo(
-                link_name="base",
-                element_type="visual",
-                element_name="cap_top_cap",
-                original_type="Capsule",
-                role="top_cap",
-                params={"type": "Capsule", "radius": 0.1, "height": 0.4, "axis": "Z", "source_prim_name": "capsule0"},
-            ),
-            SourceGeometryInfo(
-                link_name="base",
-                element_type="visual",
-                element_name="cap_bottom_cap",
-                original_type="Capsule",
-                role="bottom_cap",
-                params={"type": "Capsule", "radius": 0.1, "height": 0.4, "axis": "Z", "source_prim_name": "capsule0"},
-            ),
-        ]
-
-        count = reconstruct_source_geometry(stage, breadcrumbs)
-        self.assertEqual(count, 1)
-
-        self.assertFalse(stage.GetPrimAtPath("/robot/Geometry/base/cap_body").IsValid())
-        self.assertFalse(stage.GetPrimAtPath("/robot/Geometry/base/cap_top_cap").IsValid())
-        self.assertFalse(stage.GetPrimAtPath("/robot/Geometry/base/cap_bottom_cap").IsValid())
-
-        capsule_prim = stage.GetPrimAtPath("/robot/Geometry/base/capsule0")
-        self.assertTrue(capsule_prim.IsValid())
-        self.assertEqual(capsule_prim.GetTypeName(), "Capsule")
-
-        capsule = UsdGeom.Capsule(capsule_prim)
-        self.assertAlmostEqual(capsule.GetRadiusAttr().Get(), 0.1)
-        self.assertAlmostEqual(capsule.GetHeightAttr().Get(), 0.4)
-        self.assertEqual(capsule.GetAxisAttr().Get(), "Z")
 
     async def test_cone_reconstruction(self) -> None:
         """Cone reconstruction."""
@@ -573,7 +405,6 @@ class TestReconstructSourceGeometry(omni.kit.test.AsyncTestCase):
                 element_type="visual",
                 element_name="cone_vis",
                 original_type="Cone",
-                role="",
                 params={"type": "Cone", "radius": 0.5, "height": 1.0, "axis": "Z", "source_prim_name": "cone0"},
             ),
         ]
@@ -601,48 +432,6 @@ class TestReconstructSourceGeometry(omni.kit.test.AsyncTestCase):
         UsdGeom.SetStageMetersPerUnit(stage, 1.0)
         count = reconstruct_source_geometry(stage, [])
         self.assertEqual(count, 0)
-
-    async def test_capsule_collision_api_preserved(self) -> None:
-        """Capsule collision api preserved."""
-        from isaacsim.asset.importer.urdf.impl.geometry_reconstruction import (
-            SourceGeometryInfo,
-            reconstruct_source_geometry,
-        )
-
-        stage = self._build_capsule_stage()
-        cyl_prim = stage.GetPrimAtPath("/robot/Geometry/base/cap_body/cylinder")
-        UsdPhysics.CollisionAPI.Apply(cyl_prim)
-
-        breadcrumbs = [
-            SourceGeometryInfo(
-                link_name="base",
-                element_type="collision",
-                element_name="cap_body",
-                original_type="Capsule",
-                role="body",
-                params={"type": "Capsule", "radius": 0.1, "height": 0.4, "axis": "Z", "source_prim_name": "cap0"},
-            ),
-            SourceGeometryInfo(
-                link_name="base",
-                element_type="collision",
-                element_name="cap_top_cap",
-                original_type="Capsule",
-                role="top_cap",
-                params={"type": "Capsule", "radius": 0.1, "height": 0.4, "axis": "Z", "source_prim_name": "cap0"},
-            ),
-            SourceGeometryInfo(
-                link_name="base",
-                element_type="collision",
-                element_name="cap_bottom_cap",
-                original_type="Capsule",
-                role="bottom_cap",
-                params={"type": "Capsule", "radius": 0.1, "height": 0.4, "axis": "Z", "source_prim_name": "cap0"},
-            ),
-        ]
-
-        reconstruct_source_geometry(stage, breadcrumbs)
-        capsule_prim = stage.GetPrimAtPath("/robot/Geometry/base/cap0")
-        self.assertTrue(capsule_prim.HasAPI(UsdPhysics.CollisionAPI))
 
 
 class TestComposeLocalOffset(omni.kit.test.AsyncTestCase):
@@ -696,58 +485,6 @@ class TestEndToEndBreadcrumbRoundTrip(omni.kit.test.AsyncTestCase):
     async def tearDown(self) -> None:
         """Tear down test fixtures."""
         await omni.kit.app.get_app().next_update_async()
-
-    async def test_write_then_parse_capsule(self) -> None:
-        """Write then parse capsule."""
-        from isaacsim.asset.exporter.urdf.converter.link_reader import LinkData, VisualData
-        from isaacsim.asset.exporter.urdf.converter.urdf_writer import write_urdf
-        from isaacsim.asset.importer.urdf.impl.geometry_reconstruction import (
-            parse_source_geometry_breadcrumbs,
-        )
-
-        body = GeometryData(
-            geom_type="cylinder",
-            cylinder_radius=0.1,
-            cylinder_length=0.4,
-            name_suffix="_body",
-            original_type="Capsule",
-            original_params={"radius": 0.1, "height": 0.4, "axis": "Z", "source_prim_name": "cap"},
-        )
-        top = GeometryData(
-            geom_type="sphere",
-            sphere_radius=0.1,
-            name_suffix="_top_cap",
-            original_type="Capsule",
-            original_params={"radius": 0.1, "height": 0.4, "axis": "Z", "source_prim_name": "cap"},
-        )
-        bot = GeometryData(
-            geom_type="sphere",
-            sphere_radius=0.1,
-            name_suffix="_bottom_cap",
-            original_type="Capsule",
-            original_params={"radius": 0.1, "height": 0.4, "axis": "Z", "source_prim_name": "cap"},
-        )
-
-        link = LinkData(
-            name="base",
-            visuals=[
-                VisualData(name="cap_body", geometry=body),
-                VisualData(name="cap_top_cap", geometry=top),
-                VisualData(name="cap_bottom_cap", geometry=bot),
-            ],
-        )
-
-        with tempfile.TemporaryDirectory() as td:
-            urdf_path = os.path.join(td, "test.urdf")
-            write_urdf("test_robot", [link], [], [], urdf_path)
-            self.assertTrue(os.path.exists(urdf_path))
-
-            results = parse_source_geometry_breadcrumbs(urdf_path)
-
-        capsules = [r for r in results if r.original_type == "Capsule"]
-        self.assertEqual(len(capsules), 3)
-        roles = {r.role for r in capsules}
-        self.assertEqual(roles, {"body", "top_cap", "bottom_cap"})
 
     async def test_write_then_parse_cone(self) -> None:
         """Write then parse cone."""
@@ -1511,10 +1248,8 @@ class TestDriveBreadcrumbRoundTrip(omni.kit.test.AsyncTestCase):
         self.assertAlmostEqual(float(drv.GetDampingAttr().Get()), 100.0)
         self.assertAlmostEqual(float(drv.GetMaxForceAttr().Get()), 50.0)
 
-        from pxr import PhysxSchema
-
-        physx = PhysxSchema.PhysxJointAPI(jp)
-        self.assertAlmostEqual(float(physx.GetArmatureAttr().Get()), 0.01)
+        self.assertTrue(jp.HasAPI("NewtonJointAPI"))
+        self.assertAlmostEqual(float(jp.GetAttribute("newton:armature").Get()), 0.01)
 
     async def test_reconstruct_mujoco_actuator(self) -> None:
         """Reconstruct MjcActuator from parsed breadcrumb onto a USD stage."""
@@ -1570,11 +1305,9 @@ class TestDriveBreadcrumbRoundTrip(omni.kit.test.AsyncTestCase):
         fr_max = act_prim.GetAttribute("mjc:forceRange:max").Get()
         self.assertAlmostEqual(float(fr_max), 200.0)
 
-        from pxr import PhysxSchema
-
         jp = stage.GetPrimAtPath("/Robot/Physics/arm_joint")
-        physx = PhysxSchema.PhysxJointAPI(jp)
-        self.assertAlmostEqual(float(physx.GetArmatureAttr().Get()), 0.01)
+        self.assertTrue(jp.HasAPI("NewtonJointAPI"))
+        self.assertAlmostEqual(float(jp.GetAttribute("newton:armature").Get()), 0.01)
 
     async def test_reconstruct_armature_only(self) -> None:
         """Reconstruct just armature when no drive/actuator data present."""
@@ -1582,7 +1315,6 @@ class TestDriveBreadcrumbRoundTrip(omni.kit.test.AsyncTestCase):
             SourceDriveInfo,
             reconstruct_source_drives,
         )
-        from pxr import PhysxSchema
 
         stage = Usd.Stage.CreateInMemory()
         UsdGeom.SetStageMetersPerUnit(stage, 1.0)
@@ -1603,5 +1335,5 @@ class TestDriveBreadcrumbRoundTrip(omni.kit.test.AsyncTestCase):
         self.assertEqual(count, 1)
 
         jp = stage.GetPrimAtPath("/Robot/Physics/arm_joint")
-        physx = PhysxSchema.PhysxJointAPI(jp)
-        self.assertAlmostEqual(float(physx.GetArmatureAttr().Get()), 0.05)
+        self.assertTrue(jp.HasAPI("NewtonJointAPI"))
+        self.assertAlmostEqual(float(jp.GetAttribute("newton:armature").Get()), 0.05)

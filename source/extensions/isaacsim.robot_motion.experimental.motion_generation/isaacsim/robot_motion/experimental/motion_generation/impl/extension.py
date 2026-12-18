@@ -17,14 +17,6 @@
 
 import omni.ext
 
-from ._logging import configure_logging_channel
-
-_EXTENSION_LOGGING_CHANNEL = "isaacsim.robot_motion.experimental.motion_generation"
-
 
 class Extension(omni.ext.IExt):
-    """Configure the motion generation library for use as a Kit extension."""
-
-    def on_startup(self, _ext_id: str) -> None:
-        """Configure the extension-specific logging channel."""
-        configure_logging_channel(_EXTENSION_LOGGING_CHANNEL)
+    """Load the motion generation library as a Kit extension."""

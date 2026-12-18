@@ -36,16 +36,61 @@
             },
             "positionCommand":{
                 "type": "double[]",
-                "description": ["position commands", "Units:", "    linear (m)", "    angular (rad)"]
+                "description": ["position commands", "Units:", "    linear (stage units)", "    angular (rad)"]
             },
             "velocityCommand":{
                 "type": "double[]",
-                "description": ["velocity commands", "Units:", "    linear (m/s)", "    angular (rad/s)"]
+                "description": ["velocity commands", "Units:", "    linear (stage units/s)", "    angular (rad/s)"]
             },            
             "effortCommand":{
                 "type": "double[]",
                 "description": ["effort commands", "Force Units:  ", "    linear (kg*m/s^2) i.e. a force", "    angular (kg*m^2/s^2) i.e. a torque", "Acceleration Units:", "    linear (m/s^2), i.e. a linear acceleration", "    angular (rad/s^2) i.e. an angular acceleration"]
-            }            
+            },
+            "positionScale": {
+                "type": "double[]",
+                "default": [],
+                "description": "Position command multipliers. Empty means 1. Accepts one finite value or one per selected joint."
+            },
+            "positionOffset": {
+                "type": "double[]",
+                "default": [],
+                "description": "Position command offsets in command units, applied after scaling. Empty means 0. Accepts one finite value or one per selected joint."
+            },
+            "positionLimit": {
+                "type": "double[]",
+                "default": [],
+                "description": "Position bounds in command units, applied after scale and offset. Empty means unbounded. For N selected joints, accepts 1 shared symmetric magnitude, N symmetric magnitudes, or 2N interleaved lower/upper bounds. Symmetric magnitudes must be nonnegative; bounds must not be NaN. NaN commands leave targets unchanged."
+            },
+            "velocityScale": {
+                "type": "double[]",
+                "default": [],
+                "description": "Velocity command multipliers. Empty means 1. Accepts one finite value or one per selected joint."
+            },
+            "velocityOffset": {
+                "type": "double[]",
+                "default": [],
+                "description": "Velocity command offsets in command units, applied after scaling. Empty means 0. Accepts one finite value or one per selected joint."
+            },
+            "velocityLimit": {
+                "type": "double[]",
+                "default": [],
+                "description": "Velocity bounds in command units, applied after scale and offset. Empty means unbounded. For N selected joints, accepts 1 shared symmetric magnitude, N symmetric magnitudes, or 2N interleaved lower/upper bounds. Symmetric magnitudes must be nonnegative; bounds must not be NaN. NaN commands leave targets unchanged."
+            },
+            "effortScale": {
+                "type": "double[]",
+                "default": [],
+                "description": "Effort command multipliers. Empty means 1. Accepts one finite value or one per selected joint."
+            },
+            "effortOffset": {
+                "type": "double[]",
+                "default": [],
+                "description": "Effort command offsets in command units, applied after scaling. Empty means 0. Accepts one finite value or one per selected joint."
+            },
+            "effortLimit": {
+                "type": "double[]",
+                "default": [],
+                "description": "Effort bounds in command units, applied after scale and offset. Empty means unbounded. For N selected joints, accepts 1 shared symmetric magnitude, N symmetric magnitudes, or 2N interleaved lower/upper bounds. Symmetric magnitudes must be nonnegative; bounds must not be NaN. NaN commands leave targets unchanged."
+            }
         }
     }
 }

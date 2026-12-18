@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Verify that the staged logging module submits through Kit's Carbonite backend."""
+"""Verify that the compatibility logger submits records through Kit's Carbonite logging."""
 
 from __future__ import annotations
 
@@ -27,13 +27,24 @@ from isaacsim.common.logging import Logger, flush
 
 LogRecord = tuple[str, int, str, int, str]
 
-# Coverage discovery may import this module before the extension plugin starts. Constructing a logger here verifies
-# that channel creation remains backend-neutral and does not prevent the plugin from attaching Kit's logging backend.
+# Coverage discovery may import this module before the extension starts. Constructing a logger here verifies that a
+# logger created at import time still submits through Kit's logging.
 _PRESTART_LOGGER = Logger("isaacsim.common.tests.python.prestart")
 
 
 def _emit_from_python_wrapper(logger: Logger, message: str) -> int:
-    """Emit one record and return the wrapper line expected in its source metadata."""
+    """Emit one record and return the wrapper line expected in its source metadata.
+
+    Args:
+        logger: Compatibility logger that submits the record.
+        message: Message to include in the record.
+
+    Returns:
+        Source line number of the logging call.
+
+    Raises:
+        RuntimeError: If the interpreter cannot provide the current frame.
+    """
     frame = inspect.currentframe()
     if frame is None:
         raise RuntimeError("The Python interpreter did not provide the current frame")
@@ -43,7 +54,7 @@ def _emit_from_python_wrapper(logger: Logger, message: str) -> int:
 
 
 class TestLoggingIntegration(omni.kit.test.AsyncTestCase):
-    """Exercise the wheel import and borrowed Kit backend together."""
+    """Exercise the compatibility logger against Kit's logging callbacks."""
 
     async def test_python_record_reaches_kit_logging_callback(self) -> None:
         """Observe a module record and safe recursive submission through Kit."""

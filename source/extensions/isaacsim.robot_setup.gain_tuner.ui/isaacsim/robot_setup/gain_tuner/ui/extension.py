@@ -73,6 +73,7 @@ class Extension(omni.ext.IExt):
             MenuItemDescription(
                 name=EXTENSION_TITLE,
                 onclick_action=(self._ext_name, f"CreateUIExtension:{EXTENSION_TITLE}"),
+                ticked_fn=lambda: self._window.visible,
             )
         ]
         self._menu_items = [MenuItemDescription(name="Robotics", sub_menu=self._menu_items)]
@@ -247,7 +248,7 @@ class Extension(omni.ext.IExt):
 
         # Give UIBuilder a reference to the scrolling frame so it can read the
         # stable viewport height (polled each render step).
-        self.ui_builder.set_scroll_frame_ref(self._content_scroll_frame)
+        self.ui_builder.set_scroll_frame_ref(self._content_scroll_frame, self._window)
 
         async def _dock() -> None:
             await omni.kit.app.get_app().next_update_async()

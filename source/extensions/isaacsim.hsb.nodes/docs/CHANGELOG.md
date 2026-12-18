@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.1.2] - 2026-12-13
+
+### Fixed
+
+- Include third-party license notices in the Linux extension archives.
+
+## [1.1.1] - 2026-11-16
+### Fixed
+- `HSBCameraHelper`: detach Replicator writers when the node or its graph is removed during playback.
+
 ## [1.1.0] - 2026-07-22
 ### Added
 - `OgnHSBSend`: optional `calibrationIntrinsics` (`double[]`) and `calibrationTranslation` (`double[3]`) inputs, forwarded to `HSBSender::setCalibration` and programmed into the emulated VB1940 rig EEPROM (I²C peripheral `0x51`).

@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.1.1] - 2026-11-30
+
+### Fixed
+
+- Provide independent fixtures for the manipulation controller and scenario API examples.
+
+## [1.1.0] - 2026-10-15
+
+### Changed
+
+- Accept absent estimated states in controller signatures; reject missing required feedback through the existing failure contract.
+
+## [1.0.0] - 2026-10-13
+
+### Changed
+
+- Share `RobotSpec` across manipulation controllers, observations, and named goal sites.
+
 ## [0.2.6] - 2026-08-26
 ### Fixed
 

@@ -223,6 +223,27 @@ It also manages USD notice handling to track stage changes.)pbdoc";
                 Returns:
                     double: The current simulation time.
              )pbdoc")
+        .def("set_simulation_time_origin", &ISimulationManager::setSimulationTimeOrigin, py::arg("origin"),
+             R"pbdoc(
+                Set the simulation time origin added to published timestamps (Isaac Read Simulation Time nodes).
+
+                Does not change get_simulation_time(). Set it before playing; it survives stop and stage attach.
+                The /exts/isaacsim.core.simulation_manager/simulation_time_origin Carb setting configures the same
+                value and follows the same stopped-state restriction.
+
+                Args:
+                    origin: Origin in seconds. Must be finite and in the range [0, 2^31).
+
+                Returns:
+                    Whether the origin was applied. The value is rejected if it is invalid or the timeline is active.
+             )pbdoc")
+        .def("get_simulation_time_origin", &ISimulationManager::getSimulationTimeOrigin,
+             R"pbdoc(
+                Get the simulation time origin.
+
+                Returns:
+                    The origin in seconds.
+             )pbdoc")
         .def("get_system_time", &ISimulationManager::getSystemTime,
              R"pbdoc(
                 Get the current system time.

@@ -1,0 +1,185 @@
+{
+  "benchmark_id": "benchmark_single_view_depth_sensor",
+  "expectations": {
+    "product_0_class_coverage": {
+      "expected": {
+        "classes": {
+          "/Root/Box_22819/SM_CardBoxB_01/SM_CardBoxB_01": 0.104722222,
+          "/Root/Box_22833/SM_CardBoxB_01/SM_CardBoxB_01": 0.00619791667,
+          "/Root/Box_22847/SM_CardBoxA_01/SM_CardBoxA_01": 0.234467231,
+          "/Root/Box_33990/SM_CardBoxD_04/SM_CardBoxD_04": 0.00160047743,
+          "/Root/Box_35886/SM_CardBoxC_01/SM_CardBoxC_01": 0.00510416667,
+          "/Root/Box_35888/SM_CardBoxC_01/SM_CardBoxC_01": 0.0252224392,
+          "/Root/Box_35894/SM_CardBoxC_01/SM_CardBoxC_01": 0.000504557292,
+          "/Root/Box_35898/SM_CardBoxC_01/SM_CardBoxC_01": 0.0234385851,
+          "/Root/Box_35900/SM_CardBoxC_01/SM_CardBoxC_01": 0.00294487847,
+          "/Root/Box_37454/SM_CardBoxB_01/SM_CardBoxB_01": 0.00188585069,
+          "/Root/Box_37468/SM_CardBoxB_01/SM_CardBoxB_01": 0.000821397569,
+          "/Root/Box_38006/SM_CardBoxD_01/SM_CardBoxD_01": 0.00139648437,
+          "/Root/Box_38062/SM_CardBoxB_01/SM_CardBoxB_01": 0.00514865451,
+          "/Root/Box_38076/SM_CardBoxB_01/SM_CardBoxB_01": 0.00168619792,
+          "/Root/Box_38090/SM_CardBoxA_01/SM_CardBoxA_01": 0.00580729167,
+          "/Root/Box_38104/SM_CardBoxD_01/SM_CardBoxD_01": 0.00133246528,
+          "/Root/Box_38160/SM_CardBoxC_01/SM_CardBoxC_01": 0.00149956597,
+          "/Root/Box_38174/SM_CardBoxC_01/SM_CardBoxC_01": 0.000546875,
+          "/Root/Box_38756/SM_CardBoxB_01/SM_CardBoxB_01": 0.00544053819,
+          "/Root/Box_38784/SM_CardBoxD_04/SM_CardBoxD_04": 0.00164605035,
+          "/Root/Box_38840/SM_CardBoxD_01/SM_CardBoxD_01": 0.00176866319,
+          "/Root/Box_38954/SM_CardBoxA_01/SM_CardBoxA_01": 0.00413845486,
+          "/Root/Box_40744/SM_CardBoxC_01/SM_CardBoxC_01": 0.00415798611,
+          "/Root/Box_40772/SM_CardBoxC_01/SM_CardBoxC_01": 0.0011859809,
+          "/Root/Box_42668/SM_CardBoxC_01/SM_CardBoxC_01": 0.000877821181,
+          "/Root/Box_42738/SM_CardBoxD_04/SM_CardBoxD_04": 0.000608723958,
+          "/Root/SM_CardBoxB_01_29/SM_CardBoxB_01": 0.0136176215,
+          "/Root/SM_FloorDecal_StripeFull_4m110/SM_FloorDecal_StripeFull_4m": 0.000747612847,
+          "/Root/SM_PaletteA_3877/SM_PaletteA_01": 0.00423936632,
+          "/Root/SM_PaletteA_423/SM_PaletteA_01": 0.00452148437,
+          "/Root/SM_PaletteA_426/SM_PaletteA_01": 0.00390082465,
+          "/Root/SM_PaletteA_483/SM_PaletteA_01": 0.00931640625,
+          "/Root/SM_PaletteA_485/SM_PaletteA_01": 0.00243381076,
+          "/Root/SM_RackFrame_213/SM_RackFrame_03/SM_RackFrame_03/Section1": 0.00227756076,
+          "/Root/SM_RackFrame_214/SM_RackFrame_03/SM_RackFrame_03/Section1": 0.00121202257,
+          "/Root/SM_RackFrame_3825/SM_RackFrame_03/SM_RackFrame_03/Section1": 0.0459027778,
+          "/Root/SM_RackFrame_3826/SM_RackFrame_03/SM_RackFrame_03/Section1": 0.0126063368,
+          "/Root/SM_RackFrame_4483/SM_RackFrame_03/SM_RackFrame_03/Section0": 0.00434244792,
+          "/Root/SM_RackFrame_4483/SM_RackFrame_03/SM_RackFrame_03/Section1": 0.286417101,
+          "/Root/SM_RackShelf_227/SM_RackShelf_01/SM_RackShelf_01/Section1": 0.000549045139,
+          "/Root/SM_RackShelf_227/SM_RackShelf_01/SM_RackShelf_01/Section2": 0.00253472222,
+          "/Root/SM_RackShelf_228/SM_RackShelf_01/SM_RackShelf_01/Section2": 0.00421006944,
+          "/Root/SM_RackShelf_229/SM_RackShelf_01/SM_RackShelf_01/Section0": 0.00100477431,
+          "/Root/SM_RackShelf_229/SM_RackShelf_01/SM_RackShelf_01/Section2": 0.00801432292,
+          "/Root/SM_RackShelf_230/SM_RackShelf_01/SM_RackShelf_01/Section2": 0.00172417535,
+          "/Root/SM_RackShelf_231/SM_RackShelf_01/SM_RackShelf_01/Section2": 0.00284396701,
+          "/Root/SM_RackShelf_232/SM_RackShelf_01/SM_RackShelf_01/Section2": 0.0031890191,
+          "/Root/SM_RackShelf_3822/SM_RackShelf_01/SM_RackShelf_01/Section1": 0.00172851563,
+          "/Root/SM_RackShelf_3822/SM_RackShelf_01/SM_RackShelf_01/Section2": 0.0106966146,
+          "/Root/SM_RackShelf_3823/SM_RackShelf_01/SM_RackShelf_01/Section0": 0.000513237847,
+          "/Root/SM_RackShelf_3823/SM_RackShelf_01/SM_RackShelf_01/Section2": 0.0122471788,
+          "/Root/SM_RackShelf_3827/SM_RackShelf_01/SM_RackShelf_01/Section1": 0.0013422309,
+          "/Root/SM_RackShelf_3827/SM_RackShelf_01/SM_RackShelf_01/Section2": 0.0126595052,
+          "/Root/SM_RackShelf_3828/SM_RackShelf_01/SM_RackShelf_01/Section2": 0.0127788628,
+          "/Root/SM_RackShelf_4481/SM_RackShelf_01/SM_RackShelf_01/Section2": 0.00487521701,
+          "/Root/SM_SignCVer_302/SM_SignCVer_07": 0.0127886285,
+          "/Root/SM_WallA_6M16/SM_WallA_6M/SM_WallA_6M/Section0": 0.0270909288,
+          "/Root/SM_WallA_6M16/SM_WallA_6M/SM_WallA_6M/Section1": 0.00315321181,
+          "/Root/SM_WallA_InnerCorner24/SM_WallB_6M/SM_WallB_6M": 0.0252094184,
+          "/Root/SM_floor53/SM_floor02/SM_floor02": 0.00205295139,
+          "/Root/SM_floor54/SM_floor02/SM_floor02": 0.00817599826
+        },
+        "resolution": [
+          1280,
+          720
+        ]
+      },
+      "kind": "coverage",
+      "limits": {
+        "class_set_mismatch": 2.0,
+        "max_fraction_error": 0.01,
+        "total_variation": 0.02
+      }
+    },
+    "product_0_depth_mean_m": {
+      "expected": 4.58466465,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.2
+      }
+    },
+    "product_0_valid_depth_fraction": {
+      "expected": 0.0567610677,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.01
+      }
+    },
+    "product_1_class_coverage": {
+      "expected": {
+        "classes": {
+          "/Root/Barrel_15407/SM_BarelPlastic_A_01": 0.0565907118,
+          "/Root/Barrel_16083/SM_BarelPlastic_A_01": 0.0984396701,
+          "/Root/Barrel_16304/SM_BarelPlastic_C_01": 0.0067437066,
+          "/Root/Barrel_16306/SM_BarelPlastic_A_01": 0.00574761285,
+          "/Root/Box_12746/SM_CardBoxC_01/SM_CardBoxC_01": 0.00506727431,
+          "/Root/Box_12748/SM_CardBoxC_01/SM_CardBoxC_01": 0.00921983507,
+          "/Root/Box_12774/SM_CardBoxC_02/SM_CardBoxC_02": 0.00126302083,
+          "/Root/Box_12776/SM_CardBoxC_02/SM_CardBoxC_02": 0.00223741319,
+          "/Root/Box_13078/SM_CardBoxC_01/SM_CardBoxC_01": 0.00402777778,
+          "/Root/Box_13102/SM_CardBoxB_02/SM_CardBoxB_02": 0.000944010417,
+          "/Root/Box_14208/SM_CardBoxA_01/SM_CardBoxA_01": 0.00650065104,
+          "/Root/Box_14254/SM_CardBoxD_04/SM_CardBoxD_04": 0.00232204861,
+          "/Root/Box_14278/SM_CardBoxA_01/SM_CardBoxA_01": 0.00785481771,
+          "/Root/Box_19415/SM_CardBoxB_02": 0.190052083,
+          "/Root/Box_20897/SM_CardBoxD_05/SM_CardBoxD_05": 0.00597981771,
+          "/Root/Box_20957/SM_CardBoxA_01/SM_CardBoxA_01": 0.0293023003,
+          "/Root/Box_20971/SM_CardBoxB_01/SM_CardBoxB_01": 0.0297743056,
+          "/Root/Box_2421/SM_CardBoxB_01/SM_CardBoxB_01": 0.000981987847,
+          "/Root/Box_3915/SM_CardBoxB_02": 0.00133355035,
+          "/Root/Crate_15930/SM_CratePlastic_C_01": 0.00895833333,
+          "/Root/SM_FloorDecal_StripeFull_4m66_1161/SM_FloorDecal_StripeFull_4m": 0.000787760417,
+          "/Root/SM_FloorDecal_StripeFull_4m67_1162/SM_FloorDecal_StripeFull_4m": 0.00108289931,
+          "/Root/SM_PaletteA_1937/SM_PaletteA_02": 0.00627278646,
+          "/Root/SM_PaletteA_1954/SM_PaletteA_01": 0.0117328559,
+          "/Root/SM_PaletteA_1976/SM_PaletteA_01": 0.00327256944,
+          "/Root/SM_PaletteA_258/SM_PaletteA_01": 0.00613932292,
+          "/Root/SM_PaletteA_3053/SM_PaletteA_01": 0.0195659722,
+          "/Root/SM_PaletteA_465/SM_PaletteA_01": 0.000909288194,
+          "/Root/SM_PaletteA_482/SM_PaletteA_01": 0.00173719618,
+          "/Root/SM_RackFrame_1072/SM_RackFrame_03/SM_RackFrame_03/Section1": 0.00208333333,
+          "/Root/SM_RackFrame_1073/SM_RackFrame_03/SM_RackFrame_03/Section1": 0.00119249132,
+          "/Root/SM_RackFrame_139/SM_RackFrame_03/SM_RackFrame_03/Section1": 0.0209027778,
+          "/Root/SM_RackFrame_140/SM_RackFrame_03/SM_RackFrame_03/Section1": 0.00135850694,
+          "/Root/SM_RackFrame_169/SM_RackFrame_03/SM_RackFrame_03/Section1": 0.290058594,
+          "/Root/SM_RackShelf_1071/SM_RackShelf_01/SM_RackShelf_01/Section2": 0.000865885417,
+          "/Root/SM_RackShelf_135/SM_RackShelf_01/SM_RackShelf_01/Section1": 0.000692274306,
+          "/Root/SM_RackShelf_135/SM_RackShelf_01/SM_RackShelf_01/Section2": 0.00459418403,
+          "/Root/SM_RackShelf_136/SM_RackShelf_01/SM_RackShelf_01/Section2": 0.00622395833,
+          "/Root/SM_RackShelf_138/SM_RackShelf_01/SM_RackShelf_01/Section2": 0.0224772135,
+          "/Root/SM_RackShelf_139/SM_RackShelf_01/SM_RackShelf_01/Section0": 0.00117513021,
+          "/Root/SM_RackShelf_139/SM_RackShelf_01/SM_RackShelf_01/Section2": 0.0298328993,
+          "/Root/SM_RackShelf_157/SM_RackShelf_01/SM_RackShelf_01/Section2": 0.00191731771,
+          "/Root/SM_RackShelf_160/SM_RackShelf_01/SM_RackShelf_01/Section2": 0.00866753472,
+          "/Root/SM_RackShelf_161/SM_RackShelf_01/SM_RackShelf_01/Section2": 0.00159830729,
+          "/Root/SM_RackShelf_177/SM_RackShelf_01/SM_RackShelf_01/Section2": 0.0138020833,
+          "/Root/SM_RackShelf_178/SM_RackShelf_01/SM_RackShelf_01/Section0": 0.000533854167,
+          "/Root/SM_RackShelf_178/SM_RackShelf_01/SM_RackShelf_01/Section2": 0.00458767361,
+          "/Root/SM_RackShelf_180/SM_RackShelf_01/SM_RackShelf_01/Section2": 0.00330403646,
+          "/Root/SM_RackShelf_181/SM_RackShelf_01/SM_RackShelf_01/Section0": 0.000508897569,
+          "/Root/SM_RackShelf_181/SM_RackShelf_01/SM_RackShelf_01/Section2": 0.00157877604,
+          "/Root/SM_RackShelf_2971/SM_RackShelf_01/SM_RackShelf_01/Section2": 0.00391276042,
+          "/Root/SM_SignCVer_3198/SM_SignCVer_04": 0.00855251736,
+          "/Root/SM_WallA_3M18_460/SM_WallB_6M/SM_WallB_6M": 0.0154264323,
+          "/Root/SM_WallA_6M10/SM_WallA_6M/SM_WallA_6M/Section0": 0.00671657986,
+          "/Root/SM_floor39/SM_floor02/SM_floor02": 0.00347873264,
+          "/Root/SM_floor57/SM_floor02/SM_floor02": 0.00112630208,
+          "/Root/SM_floor58/SM_floor02/SM_floor02": 0.0151768663
+        },
+        "resolution": [
+          1280,
+          720
+        ]
+      },
+      "kind": "coverage",
+      "limits": {
+        "class_set_mismatch": 2.0,
+        "max_fraction_error": 0.01,
+        "total_variation": 0.02
+      }
+    },
+    "product_1_depth_mean_m": {
+      "expected": 4.52489228,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.2
+      }
+    },
+    "product_1_valid_depth_fraction": {
+      "expected": 0.0401296658,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.01
+      }
+    }
+  },
+  "schema_version": 2,
+  "variant": "default"
+}

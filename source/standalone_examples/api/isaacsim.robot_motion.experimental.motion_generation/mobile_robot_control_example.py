@@ -31,6 +31,7 @@ simulation_app = SimulationApp({"headless": False})
 import argparse
 from typing import Optional
 
+import carb
 import isaacsim.core.experimental.utils.stage as stage_utils
 import isaacsim.robot_motion.experimental.motion_generation as mg
 import numpy as np
@@ -55,17 +56,45 @@ class LowPassFilterController(mg.BaseController):
     of the input RobotState, filtering all joint outputs simultaneously.
 
     Args:
-        robot_joint_space: Ordered joint names represented by the controller states.
+        robot_spec: Shared robot interface used by controller inputs and outputs.
         alpha: Low-pass filter coefficient between zero and one; smaller values produce more filtering.
+
+    Raises:
+        ValueError: If robot_spec is not a RobotSpec.
+
+    Example:
+
+        .. code-block:: python
+
+            >>> controller = LowPassFilterController(robot_spec=spec)
     """
 
     # <start-low-pass-filter-init-snippet>
-    def __init__(self, robot_joint_space: list[str], alpha: float = 0.1) -> None:
-        self.robot_joint_space = robot_joint_space
+    def __init__(self, robot_spec: mg.RobotSpec, alpha: float = 0.1) -> None:
+        self._robot_spec: mg.RobotSpec = robot_spec
+        if not isinstance(self._robot_spec, mg.RobotSpec):
+            raise ValueError("robot_spec must be a RobotSpec.")
+        self.robot_joint_space = robot_spec.joint_space
         self.alpha = alpha
 
         # Internal state: filtered data array (shape: (3, N))
         self.filtered_data_array = None
+
+    @property
+    def robot_spec(self) -> mg.RobotSpec:
+        """Return the shared robot interface.
+
+        Returns:
+            The spec supplied when constructing this controller.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> controller.robot_spec is spec
+                True
+        """
+        return self._robot_spec
 
     # <end-low-pass-filter-init-snippet>
 
@@ -95,7 +124,12 @@ class LowPassFilterController(mg.BaseController):
 
     # <start-low-pass-filter-reset-snippet>
     def reset(
-        self, estimated_state: mg.RobotState, setpoint_state: Optional[mg.RobotState], t: float, **kwargs: object
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: object,
     ) -> bool:
         """Initialize the controller.
 
@@ -114,6 +148,11 @@ class LowPassFilterController(mg.BaseController):
             matching joint space; otherwise False.
         """
         # Validate joint spaces match
+        if estimated_state is None:
+            carb.log_warn("LowPassFilterController.reset requires an estimated state.")
+            return False
+        if not mg.check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return False
         if not self._validate_joint_spaces(estimated_state, setpoint_state):
             return False
 
@@ -130,7 +169,12 @@ class LowPassFilterController(mg.BaseController):
 
     # <start-low-pass-filter-forward-snippet>
     def forward(
-        self, estimated_state: mg.RobotState, setpoint_state: Optional[mg.RobotState], t: float, **kwargs: object
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: object,
     ) -> Optional[mg.RobotState]:
         """Compute filtered joint state.
 
@@ -147,6 +191,11 @@ class LowPassFilterController(mg.BaseController):
             Filtered joint setpoint, or None if the state is missing, incompatible, or not initialized.
         """
         # Validate joint spaces match
+        if estimated_state is None:
+            carb.log_warn("LowPassFilterController.forward requires an estimated state.")
+            return None
+        if not mg.check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return None
         if not self._validate_joint_spaces(estimated_state, setpoint_state):
             return None
 
@@ -169,7 +218,7 @@ class LowPassFilterController(mg.BaseController):
         self.filtered_data_array = wp.from_numpy(filtered_data_np, dtype=wp.float32)
 
         # Output filtered joint state with same valid array as input
-        return mg.RobotState(
+        return self.robot_spec.state(
             joints=mg.JointState(
                 robot_joint_space=self.robot_joint_space,
                 data_array=self.filtered_data_array,
@@ -185,9 +234,9 @@ class LowPassFilterController(mg.BaseController):
 
 # <start-differential-drive-snippet>
 class DifferentialDriveController(mg.BaseController):
-    """A differential drive controller that tracks desired root velocity.
+    """A differential drive controller that tracks desired control-point velocity.
 
-    This controller converts desired root linear and angular velocities
+    This controller converts desired control-point linear and angular velocities
     into left and right wheel angular velocities using differential drive kinematics.
 
     Uses the unicycle model conversion:
@@ -198,22 +247,50 @@ class DifferentialDriveController(mg.BaseController):
     r is the radius of the wheels, and b is the distance between them.
 
     Args:
-        robot_joint_space: Ordered joint names represented by the controller states.
+        robot_spec: Shared robot interface used by controller inputs and outputs.
         wheel_radius: Radius of left and right wheels in meters.
         wheel_base: Distance between left and right wheels in meters.
+
+    Raises:
+        ValueError: If robot_spec is not a RobotSpec.
+
+    Example:
+
+        .. code-block:: python
+
+            >>> controller = DifferentialDriveController(robot_spec=spec, wheel_radius=0.03, wheel_base=0.12)
     """
 
     # <start-differential-drive-init-snippet>
     def __init__(
         self,
-        robot_joint_space: list[str],
+        robot_spec: mg.RobotSpec,
         wheel_radius: float,
         wheel_base: float,
     ) -> None:
-        self.robot_joint_space = robot_joint_space
+        self._robot_spec: mg.RobotSpec = robot_spec
+        if not isinstance(self._robot_spec, mg.RobotSpec):
+            raise ValueError("robot_spec must be a RobotSpec.")
+        self.robot_joint_space = robot_spec.joint_space
         self.wheel_radius = wheel_radius
         self.wheel_base = wheel_base
         self.controlled_joints = ["left_wheel_joint", "right_wheel_joint"]
+
+    @property
+    def robot_spec(self) -> mg.RobotSpec:
+        """Return the shared robot interface.
+
+        Returns:
+            The spec supplied when constructing this controller.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> controller.robot_spec is spec
+                True
+        """
+        return self._robot_spec
 
     # <end-differential-drive-init-snippet>
 
@@ -238,7 +315,12 @@ class DifferentialDriveController(mg.BaseController):
 
     # <start-differential-drive-reset-snippet>
     def reset(
-        self, estimated_state: mg.RobotState, setpoint_state: Optional[mg.RobotState], t: float, **kwargs: object
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: object,
     ) -> bool:
         """Initialize the controller.
 
@@ -253,17 +335,24 @@ class DifferentialDriveController(mg.BaseController):
         Returns:
             Always True because the controller has no state to reset.
         """
+        if not mg.check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return False
         return True
 
     # <end-differential-drive-reset-snippet>
 
     # <start-differential-drive-forward-snippet>
     def forward(
-        self, estimated_state: mg.RobotState, setpoint_state: Optional[mg.RobotState], t: float, **kwargs: object
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: object,
     ) -> Optional[mg.RobotState]:
-        """Compute desired wheel angular velocities from root velocity setpoint.
+        """Compute desired wheel angular velocities from control-point velocity setpoint.
 
-        Converts desired root linear and angular velocities to wheel angular velocities
+        Converts desired control-point linear and angular velocities to wheel angular velocities
         using differential drive kinematics:
             ω_R = (1/(2r)) * (2V + ωb)
             ω_L = (1/(2r)) * (2V - ωb)
@@ -273,7 +362,7 @@ class DifferentialDriveController(mg.BaseController):
 
         Args:
             estimated_state: Current state whose joint space identifies the commanded robot.
-            setpoint_state: Desired root state containing forward and yaw velocities.
+            setpoint_state: Desired site state containing forward and yaw velocities.
             t: Current controller time, accepted for the controller interface.
             **kwargs: Additional controller inputs accepted for interface compatibility.
 
@@ -281,29 +370,34 @@ class DifferentialDriveController(mg.BaseController):
             Joint state commanding left and right wheel velocities, or None when required state is unavailable.
         """
         # First, verify that the correct inputs are there
-        # We need a setpoint root state. If there is no root state, we return None.
-        if setpoint_state is None or setpoint_state.root is None:
+        # We need a setpoint site state. If there is no site state, we return None.
+        if estimated_state is None:
+            carb.log_warn("DifferentialDriveController.forward requires an estimated state.")
+            return None
+        if not mg.check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return None
+        if setpoint_state is None or setpoint_state.sites is None:
             return None
 
         # If the input joint state doesn't use the same robot_joint_space, we return None.
         if estimated_state.joints is None or estimated_state.joints.robot_joint_space != self.robot_joint_space:
             return None
 
-        root_state = setpoint_state.root
+        sites = setpoint_state.sites
 
         # Get desired linear and angular velocities
         # Default to zero if not provided
-        if root_state.linear_velocity is not None:
-            v_linear = root_state.linear_velocity.numpy()[0]  # Forward velocity (x-axis)
+        if sites.linear_velocities is not None:
+            v_linear = sites.linear_velocities.numpy()[0, 0]  # Forward velocity (x-axis)
         else:
             v_linear = 0.0
 
-        if root_state.angular_velocity is not None:
-            v_angular = root_state.angular_velocity.numpy()[2]  # Yaw rate (z-axis)
+        if sites.angular_velocities is not None:
+            v_angular = sites.angular_velocities.numpy()[0, 2]  # Yaw rate (z-axis)
         else:
             v_angular = 0.0
 
-        # Convert root velocities to wheel angular velocities using differential drive kinematics
+        # Convert site velocities to wheel angular velocities using differential drive kinematics
         # ω_R = (1/(2r)) * (2V + ωb)
         # ω_L = (1/(2r)) * (2V - ωb)
         inv_denominator = 1.0 / (2.0 * self.wheel_radius)
@@ -311,14 +405,8 @@ class DifferentialDriveController(mg.BaseController):
         omega_right = ((2.0 * v_linear) + (v_angular * self.wheel_base)) * inv_denominator
 
         # Output velocity commands for both wheels
-        return mg.RobotState(
-            joints=mg.JointState.from_name(
-                robot_joint_space=self.robot_joint_space,
-                velocities=(
-                    self.controlled_joints,
-                    wp.array([omega_left, omega_right]),
-                ),
-            )
+        return self.robot_spec.joint_state(
+            names=self.controlled_joints, velocities=wp.array([omega_left, omega_right]), as_robot_state=True
         )
 
     # <end-differential-drive-forward-snippet>
@@ -330,31 +418,6 @@ class DifferentialDriveController(mg.BaseController):
 # ============================================================================
 # 3. Helper Functions
 # ============================================================================
-
-
-# <start-create-robotstate-from-robot-snippet>
-def get_estimated_state_from_robot(robot: Articulation, robot_joint_space: list[str]) -> mg.RobotState:
-    """Get the current estimated state of the robot.
-
-    Args:
-        robot: The robot articulation
-        robot_joint_space: The full joint space of the robot
-
-    Returns:
-        RobotState representing the current robot state
-    """
-    # Get current joint positions, velocities, and efforts
-    return mg.RobotState(
-        joints=mg.JointState.from_name(
-            robot_joint_space=robot_joint_space,
-            positions=(robot_joint_space, robot.get_dof_positions()),
-            velocities=(robot_joint_space, robot.get_dof_velocities()),
-            efforts=(robot_joint_space, robot.get_dof_efforts()),
-        )
-    )
-
-
-# <end-create-robotstate-from-robot-snippet>
 
 
 # <start-apply-desired-state-to-robot-snippet>
@@ -397,13 +460,13 @@ def run_differential_control_loop(
 ) -> None:
     """Run a real-time control loop with a differential drive controller.
 
-    This function provides root velocity setpoints (with optional noise) to the controller.
+    This function provides control-point velocity setpoints (with optional noise) to the controller.
 
     Args:
         controller: The controller to run (differential drive, optionally wrapped with filter)
         robot: The robot articulation
         robot_joint_space: The full joint space of the robot
-        add_noise: If True, add noise to the root velocity setpoints
+        add_noise: If True, add noise to the control-point velocity setpoints
         duration_seconds: How long to run the simulation
     """
     # Start timeline
@@ -412,10 +475,17 @@ def run_differential_control_loop(
     simulation_app.update()  # Allow physics to initialize
 
     # Get initial estimated state
-    estimated_state = get_estimated_state_from_robot(robot, robot_joint_space)
+    # <start-create-robotstate-from-robot-snippet>
+    estimated_state = controller.robot_spec.joint_state(
+        positions=robot.get_dof_positions(),
+        velocities=robot.get_dof_velocities(),
+        efforts=robot.get_dof_efforts(),
+        as_robot_state=True,
+    )
+    # <end-create-robotstate-from-robot-snippet>
 
     # Reset controller
-    if not controller.reset(estimated_state, None, 0.0):
+    if not controller.reset(estimated_state=estimated_state, t=0.0):
         return
 
     # Run simulation loop
@@ -436,7 +506,12 @@ def run_differential_control_loop(
         simulation_time += dt
 
         # Get current estimated state
-        estimated_state = get_estimated_state_from_robot(robot, robot_joint_space)
+        estimated_state = controller.robot_spec.joint_state(
+            positions=robot.get_dof_positions(),
+            velocities=robot.get_dof_velocities(),
+            efforts=robot.get_dof_efforts(),
+            as_robot_state=True,
+        )
 
         if simulation_time > 2.0:
 
@@ -448,18 +523,19 @@ def run_differential_control_loop(
                 v_angular_command += np.random.normal(0.0, noise_std_angular)
 
             # <start-create-robotstate-root-space-snippet>
-            setpoint_state = mg.RobotState(
-                root=mg.RootState(
-                    linear_velocity=wp.array([v_linear_command, 0.0, 0.0]),  # Forward velocity
-                    angular_velocity=wp.array([0.0, 0.0, v_angular_command]),  # Yaw rate
-                )
+            setpoint_state = controller.robot_spec.spatial_state(
+                linear_velocities=wp.array([[v_linear_command, 0.0, 0.0]]),
+                angular_velocities=wp.array([[0.0, 0.0, v_angular_command]]),
+                as_robot_state=True,
             )
             # <end-create-robotstate-root-space-snippet>
         else:
             setpoint_state = None  # No setpoint for first 2 seconds (robot comes to stop)
 
         # Run controller
-        desired_state = controller.forward(estimated_state, setpoint_state, simulation_time)
+        desired_state = controller.forward(
+            estimated_state=estimated_state, setpoint_state=setpoint_state, t=simulation_time
+        )
 
         # Apply desired state to robot
         if desired_state is not None:
@@ -479,18 +555,19 @@ def run_differential_control_loop(
 def differential_drive_control(
     robot: Articulation, robot_joint_space: list[str], add_noise: bool = False, use_filter: bool = False
 ) -> None:
-    """Example: Differential drive controller tracking root velocity.
+    """Example: Differential drive controller tracking control-point velocity.
 
     Args:
         robot: The robot articulation
         robot_joint_space: The full joint space of the robot
-        add_noise: If True, add noise to the root velocity setpoints
+        add_noise: If True, add noise to the control-point velocity setpoints
         use_filter: If True, wrap the differential controller with a low-pass filter
     """
     # Create differential drive controller
     # For Jetbot, adjust these parameters as needed
+    robot_spec = mg.RobotSpec(joint_space=robot_joint_space, site_space=["control_point"])
     differential_controller = DifferentialDriveController(
-        robot_joint_space=robot_joint_space,
+        robot_spec=robot_spec,
         wheel_radius=0.03,  # 3 cm wheel radius
         wheel_base=0.1125,  # 11.25 cm wheel base
     )
@@ -498,7 +575,7 @@ def differential_drive_control(
     # Optionally wrap with low-pass filter using ChainedController
     if use_filter:
         filter_controller = LowPassFilterController(
-            robot_joint_space=robot_joint_space,
+            robot_spec=robot_spec,
             alpha=0.01,  # Low-pass filter coefficient
         )
         # ChainedController: differential controller output becomes filter input
@@ -570,7 +647,7 @@ def main() -> None:
     parser.add_argument(
         "--noise",
         action="store_true",
-        help="Add noise to the root velocity setpoints",
+        help="Add noise to the control-point velocity setpoints",
     )
     parser.add_argument(
         "--filter",

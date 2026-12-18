@@ -1,32 +1,39 @@
 # Overview
 
-The `isaacsim.common` extension packages the common modules for Kit and connects logging and profiling to the
-application's Carbonite services. Callers use the same `isaacsim.common.logging` and `isaacsim.common.profiling` APIs
-inside and outside Kit.
+The `isaacsim.common` extension is deprecated. It is kept only so that downstream code that imports it keeps working,
+and it will be removed in a future release. No Isaac Sim extension or app depends on it. New code uses Kit's APIs
+directly:
+
+| Deprecated API | Replacement |
+|---|---|
+| `isaacsim.common.logging.Logger` | `carb.log_verbose`, `carb.log_info`, `carb.log_warn`, `carb.log_error` |
+| `isaacsim.common.profiling.ovpc.profile(name=...)` | `carb.profiler.profile(zone_name=...)` |
+| `isaacsim.common.exceptions.IsaacSimException` | The built-in exception classes |
+
+## Deprecation warning
+
+Each of `isaacsim.common.logging`, `isaacsim.common.profiling.ovpc` and `isaacsim.common.exceptions` logs one
+warning the first time a process imports it. The message names the package and its replacement and matches
+`*isaacsim.common* is deprecated and will be removed in a future release*`. A test suite that fails on warnings can
+exclude that pattern in its `stdoutFailPatterns.exclude` until it migrates.
 
 ## Functionality
 
-The native adapter makes `isaacsim.common.logging` borrow Kit's existing Carbonite logging interface. It does not
-acquire, release, or configure Kit's Carbonite framework, so the Kit application continues to own process-wide
-logging settings.
+The extension is pure Python and runs only inside Kit.
 
-Logger construction only caches channel state. It does not initialize the standalone backend, so feature modules may
-construct loggers before this extension starts. The adapter registers those existing channels when it attaches Kit's
-logging interface.
-
-Extensions that depend on `isaacsim.common` can use the logging API:
+- `isaacsim.common.logging.Logger(channel)` submits each record to Kit's Carbonite logging with the channel as its
+  source. Pass `capture_source=True` to attach the calling function's file, name and line. `report` also prints
+  `[channel] message` to standard output. `is_enabled` and the records follow Kit's global `/log/level` setting;
+  per-channel `/log/channels/<name>` thresholds do not apply. `flush()` returns at once.
+- The logging configuration names (`configure_global`, `GlobalLoggingConfig`, `ChannelLoggingConfig`,
+  `ChannelSettingBehavior`, `ConfigureResult`, `ElapsedTimeUnit`, `OutputStream`) can be imported but raise
+  `NotImplementedError` when used. Configure logging with Kit's `/log/*` settings.
+- `isaacsim.common.profiling.ovpc.profile` accepts the released arguments and returns the decorated function
+  unchanged, so it records nothing. `InstrumentationMode` keeps its members.
+- `isaacsim.common.exceptions.IsaacSimException` is a plain `Exception` subclass.
 
 ```python
-from isaacsim.common.logging import Logger
+import carb
 
-logger = Logger("isaacsim.example.feature")
-logger.info("The feature started")
-logger.warning("The fallback path was selected", capture_source=True)
+carb.log_warn("The fallback path was selected")
 ```
-
-Python source capture is disabled by default. Pass `capture_source=True` to an individual logging call when its
-filename, function, and line should be forwarded to the application logging system.
-
-Runtime libraries can add profiling zones without depending on Kit or a specific profiler. The extension attaches
-`isaacsim.common.profiling` to Kit's Carbonite profiler for its lifetime. Profiling calls are no-ops when the
-application profiler does not admit them.

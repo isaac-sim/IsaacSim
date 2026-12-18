@@ -62,6 +62,29 @@ class TestRobotSchemaUtils(omni.kit.test.AsyncTestCase):
         limit_api.CreateLowAttr().Set(low)
         limit_api.CreateHighAttr().Set(high)
 
+    async def test_root_joint_with_nonrigid_world_target(self) -> None:
+        """Start both discovery walks at the rigid link and retain joint order."""
+        stage = self._stage
+        robot = stage.DefinePrim("/robot", "Xform")
+        base = stage.DefinePrim("/robot/base", "Xform")
+        child = stage.DefinePrim("/robot/child", "Xform")
+        UsdPhysics.RigidBodyAPI.Apply(base)
+        UsdPhysics.RigidBodyAPI.Apply(child)
+        anchor = UsdPhysics.FixedJoint.Define(stage, "/robot/anchor")
+        anchor.CreateBody0Rel().SetTargets([robot.GetPath()])
+        anchor.CreateBody1Rel().SetTargets([base.GetPath()])
+        UsdPhysics.ArticulationRootAPI.Apply(anchor.GetPrim())
+        hinge = UsdPhysics.RevoluteJoint.Define(stage, "/robot/hinge")
+        hinge.CreateBody0Rel().SetTargets([base.GetPath()])
+        hinge.CreateBody1Rel().SetTargets([child.GetPath()])
+
+        links, joints = robot_utils._discover_articulation_prims(stage, robot)
+        self.assertEqual(links, [base, child])
+        self.assertEqual(joints, [anchor.GetPrim(), hinge.GetPrim()])
+        root, joint = robot_utils.PopulateRobotSchemaFromArticulation(stage, robot, robot)
+        self.assertEqual(root, base)
+        self.assertEqual(joint, anchor.GetPrim())
+
     async def test_apply_robot_api_populates_relationships(self) -> None:
         """Verify ApplyRobotAPI creates links and joints relationships."""
         robot_xform, link_xform, joint = self._create_robot_with_joint()
@@ -165,6 +188,19 @@ class TestRobotSchemaUtils(omni.kit.test.AsyncTestCase):
         self.assertAlmostEqual(translation[0], 1.0)
         self.assertAlmostEqual(translation[1], 0.0)
         self.assertAlmostEqual(translation[2], 0.0)
+
+    async def test_get_joint_local_transform(self) -> None:
+        """Read either joint body frame and reject invalid body indices."""
+        _, _, joint = self._create_robot_with_joint()
+
+        local0 = robot_utils.GetJointLocalTransform(joint, 0)
+        local1 = robot_utils.GetJointLocalTransform(joint, 1)
+
+        self.assertEqual(robot_utils._get_joint_local_transform(joint, body_index=0), local0)
+        self.assertEqual(local0.ExtractTranslation(), Gf.Vec3f(1.0, 0.0, 0.0))
+        self.assertEqual(local1.ExtractTranslation(), Gf.Vec3f(0.0, 0.0, 0.0))
+        with self.assertRaises(ValueError):
+            robot_utils.GetJointLocalTransform(joint, 2)
 
     async def test_update_deprecated_schemas(self) -> None:
         """Verify deprecated schema migration to current versions."""

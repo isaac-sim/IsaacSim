@@ -15,11 +15,39 @@
 
 """UI tests for menu behaviors and links."""
 
+import sys
+import unittest
+from unittest.mock import patch
+
+import omni.kit.actions.core
 import omni.kit.test
 import omni.usd
 from omni.kit.ui_test.menu import *
 from omni.kit.ui_test.query import *
 from omni.ui.tests.test_base import OmniUiTest
+
+
+class TestHelpMenuLauncher(omni.kit.test.AsyncTestCase):
+    """Test browser launching through the registered Help menu action."""
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "xdg-open is the Linux URL launcher")
+    async def test_physics_manual_launcher(self) -> None:
+        """Open the manual with xdg-open and report the URL when the launcher is missing."""
+        url = "https://example.test/physics-manual"
+        with (
+            patch("isaacsim.gui.menu.help_menu.resolve_physics_ref_url", return_value=url),
+            patch("subprocess.Popen") as launch,
+        ):
+            omni.kit.actions.core.execute_action("isaacsim.gui.menu", "open_physics_manual")
+            launch.assert_called_once_with(["xdg-open", url])
+
+            launch.side_effect = FileNotFoundError("xdg-open")
+            with patch("carb.log_warn") as warn:
+                omni.kit.actions.core.execute_action("isaacsim.gui.menu", "open_physics_manual")
+                warn.assert_called_once_with(
+                    "xdg-open was not found. On Ubuntu, install xdg-utils to enable Help links. "
+                    f"Open this URL in your browser: {url}"
+                )
 
 
 class TestMenuUI(OmniUiTest):

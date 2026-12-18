@@ -46,7 +46,7 @@ _RECORD_AIM_KEY = "/persistent/exts/isaacsim.replicator.teleop/record/record_aim
 _RECORD_HEAD_KEY = "/persistent/exts/isaacsim.replicator.teleop/record/record_head_pose"
 
 
-def _add_if_absent(recorder: "EpisodeRecorder", recordable: "Recordable") -> None:
+def _add_if_absent(recorder: EpisodeRecorder, recordable: Recordable) -> None:
     """Add ``recordable`` to ``recorder`` unless its group is already claimed.
 
     Keeps the teleop injector idempotent across multiple ``TeleopManager``
@@ -89,23 +89,15 @@ def install_teleop_session_injector(teleop_manager: Any) -> Callable[[], None]:
     settings.set_default_bool(_RECORD_AIM_KEY, True)
     settings.set_default_bool(_RECORD_HEAD_KEY, True)
 
-    def _inject(recorder: "EpisodeRecorder") -> None:
-        from .recordables import TeleopControllerRecordable, TeleopHeadRecordable
+    def _inject(recorder: EpisodeRecorder) -> None:
+        from .recorder_factory import create_teleop_recordables
 
         record_aim = bool(settings.get_as_bool(_RECORD_AIM_KEY))
         record_head = bool(settings.get_as_bool(_RECORD_HEAD_KEY))
 
-        for side in ("left", "right"):
-            _add_if_absent(
-                recorder,
-                TeleopControllerRecordable(
-                    group=f"teleop/{side}",
-                    side=side,
-                    record_aim_pose=record_aim,
-                    teleop_manager=teleop_manager,
-                ),
-            )
-        if record_head and hasattr(teleop_manager, "add_head_observer"):
-            _add_if_absent(recorder, TeleopHeadRecordable(group="teleop/head", teleop_manager=teleop_manager))
+        for track in create_teleop_recordables(
+            teleop_manager, record_aim_pose=record_aim, record_head_pose=record_head
+        ):
+            _add_if_absent(recorder, track)
 
     return register_session_injector(_inject)

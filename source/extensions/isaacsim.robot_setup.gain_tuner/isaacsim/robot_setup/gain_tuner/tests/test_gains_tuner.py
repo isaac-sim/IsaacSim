@@ -800,15 +800,7 @@ class TestEffectiveMaxVelocity(omni.kit.test.AsyncTestCase):
 
 
 class TestEffectiveMaxVelocityAgainstBackend(TestGainTunerHarness):
-    """The engine limit on a live articulation whose two backends are tuned apart.
-
-    Which authored value the engine enforces is decided by the running backend and
-    solver -- PhysX reads ``physxJoint:maxJointVelocity``, Newton resolves through
-    ``newton:velocityLimit`` first -- so the assertion is phrased against the
-    resolution for the active engine rather than against one schema.  Run under
-    either backend, this pins the reported effective value to what the velocity
-    sweeps will actually command.
-    """
+    """Both engines consume the shared limit while a legacy opinion is preserved."""
 
     async def test_engine_enforces_the_resolved_value_for_the_active_backend(self) -> None:
         """The reported effective value is the one the engine really enforces."""
@@ -823,10 +815,8 @@ class TestEffectiveMaxVelocityAgainstBackend(TestGainTunerHarness):
         )
         spec = gain_tuner.joint_param_spec("max_joint_velocity")
         joint = self._stage.GetPrimAtPath(f"{robot_path}/joint_0")
-        joint.ApplyAPI(gain_tuner.NEWTON_JOINT_API)
-        joint.ApplyAPI(gain_tuner.PHYSX_JOINT_API)
-        joint.GetAttribute(spec.newton_attr).Set(90.0)
-        joint.GetAttribute(spec.physx_attr).Set(180.0)
+        gain_tuner.author_joint_param(joint, spec, 90.0, gain_tuner.BACKEND_PHYSX)
+        joint.CreateAttribute(spec.physx_attr, Sdf.ValueTypeNames.Float, custom=False).Set(180.0)
 
         self._gain_tuner.setup(robot_path)
         for _ in range(2):
@@ -846,27 +836,21 @@ class TestEffectiveMaxVelocityAgainstBackend(TestGainTunerHarness):
         self.assertIsNotNone(effective, "the engine limit must be readable while playing")
         self.assertAlmostEqual(effective, resolution.effective_value, delta=0.01)
         self.assertTrue(gain_tuner.max_velocity_agrees(resolution.effective_value, effective))
-        # The other backend keeps its own, deliberately different limit.
-        self.assertAlmostEqual(resolution.other_value, 180.0 if newton_active else 90.0, places=5)
+        # Switching engines keeps the shared setting; the obsolete opinion is untouched.
+        self.assertAlmostEqual(resolution.other_value, 90.0, places=5)
+        self.assertAlmostEqual(joint.GetAttribute(spec.physx_attr).Get(), 180.0, places=5)
 
 
 class TestLiveUsdWriteReachesTheEngine(TestGainTunerHarness):
-    """Whether authoring an advanced joint param mid-run changes what is simulated.
+    """Validate shared writes and their axis compatibility mirror in simulation.
 
-    The two backends differ, which is why ``backend_reads_usd_while_playing``
-    exists.  PhysX picks a mid-run ``physxJoint:*`` edit up on the next step.
-    Newton does not: it builds its ``Model`` once, in ``ModelBuilder.add_usd`` at
-    initialization, and ``isaacsim.physics.newton`` registers no USD notice
-    handler, so a ``newton:*`` edit sits in the stage unread until the next play.
-    Neither behaviour is documented, so it is measured here, and the panel's
-    "replay to apply" note is gated on the result.
-
-    Run under either backend, these assert that backend's behaviour, so they also
-    catch Newton gaining a live-update path -- at which point the note should go.
+    Legacy PhysxJointAPI attributes are never authored. Kit 110.4 needs the
+    axis mirror for armature/friction; newer runtimes can read shared values.
+    D6 axis live updates need separate runtime coverage.
     """
 
     async def _play_one_joint(self) -> Usd.Prim:
-        """Build, author 0.05 armature / 90 deg-per-s on both schemas, and play."""
+        """Build, author shared 0.05 armature / 90 deg-per-s, and play."""
         robot_path = self._create_articulation(
             [JointModality.REVOLUTE],
             DriveSubmodality.FORCE,
@@ -877,14 +861,11 @@ class TestLiveUsdWriteReachesTheEngine(TestGainTunerHarness):
             damping_ratio=0.05,
         )
         joint = self._stage.GetPrimAtPath(f"{robot_path}/joint_0")
-        joint.ApplyAPI(gain_tuner.NEWTON_JOINT_API)
-        joint.ApplyAPI(gain_tuner.PHYSX_JOINT_API)
         for spec, value in (
             (gain_tuner.joint_param_spec("armature"), 0.05),
             (gain_tuner.joint_param_spec("max_joint_velocity"), 90.0),
         ):
-            joint.GetAttribute(spec.newton_attr).Set(value)
-            joint.GetAttribute(spec.physx_attr).Set(value)
+            gain_tuner.author_joint_param(joint, spec, value, gain_tuner.BACKEND_PHYSX)
 
         self._gain_tuner.setup(robot_path)
         for _ in range(2):
@@ -920,8 +901,7 @@ class TestLiveUsdWriteReachesTheEngine(TestGainTunerHarness):
         spec = gain_tuner.joint_param_spec("armature")
         parsed = self._gain_tuner.get_dof_engine_armature(0)
 
-        joint.GetAttribute(spec.newton_attr).Set(0.42)
-        joint.GetAttribute(spec.physx_attr).Set(0.42)
+        gain_tuner.author_joint_param(joint, spec, 0.42, self._live_backend()[0])
         for _ in range(30):
             await app_utils.update_app_async()
         after = self._gain_tuner.get_dof_engine_armature(0)
@@ -939,14 +919,31 @@ class TestLiveUsdWriteReachesTheEngine(TestGainTunerHarness):
             msg=f"{backend} reported {after} for a mid-run write of 0.42 over a parsed 0.05",
         )
 
+    async def test_physx_receives_paired_friction_efforts_without_the_legacy_api(self) -> None:
+        joint = await self._play_one_joint()
+        backend, _ = self._live_backend()
+        if backend != gain_tuner.BACKEND_PHYSX:
+            self.skipTest("This regression checks PhysX axis friction efforts")
+        # The native runner also rejects PhysX errors during each transition,
+        # even when the final tensor values happen to be correct.
+        for effort in (0.25, 0.5, 0.1, 0.0):
+            with self.subTest(effort=effort):
+                gain_tuner.author_joint_param(joint, gain_tuner.joint_param_spec("joint_friction"), effort, backend)
+                for _ in range(30):
+                    await app_utils.update_app_async()
+                static, dynamic, viscous = self._gain_tuner._articulation.get_dof_friction_properties(dof_indices=[0])
+                self.assertAlmostEqual(float(static.numpy().item()), effort, places=5)
+                self.assertAlmostEqual(float(dynamic.numpy().item()), effort, places=5)
+                self.assertAlmostEqual(float(viscous.numpy().item()), 0.0, places=5)
+                self.assertFalse(joint.HasAPI(gain_tuner.PHYSX_JOINT_API))
+
     async def test_a_mid_run_velocity_write_reaches_physx_but_not_newton(self) -> None:
         """The velocity limit, which does at least warn once the timeline plays."""
         joint = await self._play_one_joint()
         spec = gain_tuner.joint_param_spec("max_joint_velocity")
         parsed = self._gain_tuner.get_dof_effective_max_velocity(0)
 
-        joint.GetAttribute(spec.newton_attr).Set(37.0)
-        joint.GetAttribute(spec.physx_attr).Set(37.0)
+        gain_tuner.author_joint_param(joint, spec, 37.0, self._live_backend()[0])
         for _ in range(30):
             await app_utils.update_app_async()
         after = self._gain_tuner.get_dof_effective_max_velocity(0)
@@ -968,8 +965,7 @@ class TestLiveUsdWriteReachesTheEngine(TestGainTunerHarness):
         """Which is why the note says to replay rather than that the edit was lost."""
         joint = await self._play_one_joint()
         spec = gain_tuner.joint_param_spec("armature")
-        joint.GetAttribute(spec.newton_attr).Set(0.42)
-        joint.GetAttribute(spec.physx_attr).Set(0.42)
+        gain_tuner.author_joint_param(joint, spec, 0.42, self._live_backend()[0])
         for _ in range(10):
             await app_utils.update_app_async()
 

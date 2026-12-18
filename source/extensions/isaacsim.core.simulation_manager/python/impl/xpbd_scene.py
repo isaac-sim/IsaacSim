@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from pxr import Usd
 
+from .newton_solver import switch_newton_solver
 from .physics_scene import PhysicsScene
 
 
@@ -38,8 +39,7 @@ class NewtonXpbdScene(PhysicsScene):
 
     def __init__(self, prim: str | Usd.Prim) -> None:
         super().__init__(prim)
-        if not self._prim.HasAPI("NewtonXpbdSceneAPI"):
-            self._prim.ApplyAPI("NewtonXpbdSceneAPI")
+        switch_newton_solver("xpbd", self._prim)
 
     def get_soft_body_relaxation(self) -> float:
         """Get the soft body relaxation parameter.
@@ -232,4 +232,9 @@ class NewtonXpbdScene(PhysicsScene):
             attr.Set(bool(enabled))
 
     def get_newton_solver_type(self) -> str:
+        """Return the solver identifier.
+
+        Returns:
+            The solver identifier.
+        """
         return "xpbd"

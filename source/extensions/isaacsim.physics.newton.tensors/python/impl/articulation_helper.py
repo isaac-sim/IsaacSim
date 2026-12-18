@@ -29,6 +29,7 @@ def wrangle_matrix_kernel(
     n_arti: int,
     n_rows: int,
     n_cols: int,
+    row_offset: int,
     m_tensor: wp.array3d[float],
 ) -> None:
     """Gather articulation matrices into tensor-view order.
@@ -39,6 +40,7 @@ def wrangle_matrix_kernel(
         n_arti: Number of selected articulations.
         n_rows: Rows per matrix.
         n_cols: Columns per matrix.
+        row_offset: Rows to skip, excluding the fixed root from Jacobians.
         m_tensor: Destination matrices.
     """
     art_idx = wp.tid()
@@ -47,11 +49,17 @@ def wrangle_matrix_kernel(
     orig_id = arti_indices[art_idx]
     for i in range(n_rows):
         for j in range(n_cols):
-            m_tensor[art_idx, i, j] = m_warp[orig_id, i, j]
+            m_tensor[art_idx, i, j] = m_warp[orig_id, i + row_offset, j]
 
 
 def wrangle_matrix(
-    m_warp: wp.array, m_tensor: wp.array | None, arti_indices: wp.array, n_rows: int, n_cols: int, device: str
+    m_warp: wp.array,
+    m_tensor: wp.array | None,
+    arti_indices: wp.array,
+    n_rows: int,
+    n_cols: int,
+    device: str,
+    row_offset: int = 0,
 ) -> wp.array:
     """Compact newton's matrix into what tensor API wants. Newton's matrix dimension is containing all articulations in the scene.
 
@@ -62,6 +70,7 @@ def wrangle_matrix(
         n_rows: number of rows of the tensor matrix
         n_cols: number of cols of the tensor matrix
         device: device to allocate the buffer
+        row_offset: Rows to skip in the source matrix.
     Returns:
         The matrix in the tensor format.
     """
@@ -78,6 +87,7 @@ def wrangle_matrix(
             n_arti,
             n_rows,
             n_cols,
+            row_offset,
         ],
         outputs=[m_tensor],
         device=device,

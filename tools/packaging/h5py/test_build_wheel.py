@@ -27,10 +27,22 @@ from pathlib import Path
 from unittest.mock import patch
 
 import build_wheel
+import ci_build_wheel
 
 
 class BuildWheelTests(unittest.TestCase):
     """Exercise fail-closed handling of packaging inputs."""
+
+    def test_zlib_checkout_refuses_unpinned_revision(self) -> None:
+        """Keep fetched zlib files out of the worktree when the tag has moved."""
+        with (
+            patch.object(ci_build_wheel, "_run") as run,
+            patch.object(ci_build_wheel.subprocess, "check_output", return_value="0" * 40 + "\n"),
+        ):
+            with self.assertRaisesRegex(ValueError, "zlib tag .* resolved to"):
+                ci_build_wheel._checkout_zlib(Path("work"), {})
+        run.assert_called_once()
+        self.assertIn("--no-checkout", run.call_args.args[0])
 
     def test_platform_matrix(self) -> None:
         self.assertEqual(build_wheel._platform_tag("Linux", "aarch64"), "manylinux_2_35_aarch64")

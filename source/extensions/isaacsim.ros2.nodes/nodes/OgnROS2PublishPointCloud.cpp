@@ -104,57 +104,35 @@ public:
         metadata.radialVelocityMSPtr =
             db.inputs.outputRadialVelocityMS() ? reinterpret_cast<float*>(db.inputs.radialVelocityMSPtr()) : nullptr;
 
+        const isaacsim::ros2::nodes::PointCloudShape shape{ db.inputs.height(), db.inputs.width(), db.inputs.isDense() };
         if (db.inputs.cudaDeviceIndex() == -1)
         {
-            if (db.inputs.dataPtr() != 0)
+            const size_t bufferSize =
+                db.inputs.dataPtr() ? db.inputs.bufferSize() : sizeof(GfVec3f) * db.inputs.data.size();
+            if (bufferSize == 0)
             {
-                if (db.inputs.bufferSize() == 0)
-                {
-                    return false;
-                }
-                state.m_pub.getPointCloudMessage()->generateBuffer(
-                    db.inputs.timeStamp(), state.m_pub.getFrameId(), db.inputs.bufferSize(), metadata.intensityPtr,
-                    metadata.timestampPtr, metadata.emitterIdPtr, metadata.channelIdPtr, metadata.materialIdPtr,
-                    metadata.tickIdPtr, metadata.hitNormalPtr, metadata.velocityPtr, metadata.objectIdPtr,
-                    metadata.echoIdPtr, metadata.tickStatePtr, metadata.radialVelocityMSPtr);
-                // Data is on host as ptr
-                if (state.m_pub.getPointCloudMessage()->getOrderedFields().empty())
-                {
-                    // Direct copy when no metadata interleaving is needed
-                    memcpy(state.m_pub.getPointCloudMessage()->getBufferPtr(),
-                           reinterpret_cast<void*>(db.inputs.dataPtr()),
-                           state.m_pub.getPointCloudMessage()->getTotalBytes());
-                }
-                else
-                {
-                    // Host interleave: fill buffer with xyz + metadata per point
-                    isaacsim::ros2::nodes::fillPointCloudBufferHost(
-                        reinterpret_cast<uint8_t*>(state.m_pub.getPointCloudMessage()->getBufferPtr()),
-                        reinterpret_cast<const float*>(db.inputs.dataPtr()),
-                        state.m_pub.getPointCloudMessage()->getOrderedFields(),
-                        state.m_pub.getPointCloudMessage()->getPointStep(),
-                        state.m_pub.getPointCloudMessage()->getNumPoints());
-                }
+                return false;
             }
-            else
+            auto* message = state.m_pub.getPointCloudMessage();
+            message->setBufferAllocationDevice(-1);
+            message->setUsePinnedBuffer(false);
+            message->setIsDense(shape.isDense);
+            message->setDimensions(shape.height, shape.width);
+            message->generateBuffer(db.inputs.timeStamp(), state.m_pub.getFrameId(), bufferSize, metadata.intensityPtr,
+                                    metadata.timestampPtr, metadata.emitterIdPtr, metadata.channelIdPtr,
+                                    metadata.materialIdPtr, metadata.tickIdPtr, metadata.hitNormalPtr,
+                                    metadata.velocityPtr, metadata.objectIdPtr, metadata.echoIdPtr,
+                                    metadata.tickStatePtr, metadata.radialVelocityMSPtr);
+            if (!message->getTotalBytes())
             {
-                const size_t totalBytes = sizeof(GfVec3f) * db.inputs.data.size();
-                if (totalBytes == 0)
-                {
-                    return false;
-                }
-                state.m_pub.getPointCloudMessage()->generateBuffer(
-                    db.inputs.timeStamp(), state.m_pub.getFrameId(), totalBytes, metadata.intensityPtr,
-                    metadata.timestampPtr, metadata.emitterIdPtr, metadata.channelIdPtr, metadata.materialIdPtr,
-                    metadata.tickIdPtr, metadata.hitNormalPtr, metadata.velocityPtr, metadata.objectIdPtr,
-                    metadata.echoIdPtr, metadata.tickStatePtr, metadata.radialVelocityMSPtr);
-                // Data is on host as ogn data, copy from cpu
-                {
-                    memcpy(state.m_pub.getPointCloudMessage()->getBufferPtr(),
-                           reinterpret_cast<const uint8_t*>(db.inputs.data.cpu().data()),
-                           state.m_pub.getPointCloudMessage()->getTotalBytes());
-                }
+                db.logError("Unable to generate point cloud: check height, width, and XYZ buffer size");
+                return false;
             }
+            const float* data = db.inputs.dataPtr() ? reinterpret_cast<const float*>(db.inputs.dataPtr()) :
+                                                      reinterpret_cast<const float*>(db.inputs.data.cpu().data());
+            isaacsim::ros2::nodes::fillPointCloudBufferHost(static_cast<uint8_t*>(message->getBufferPtr()), data,
+                                                            message->getOrderedFields(), message->getPointStep(),
+                                                            message->getNumPoints());
 
             if (state.m_multithreadingDisabled)
             {
@@ -180,9 +158,9 @@ public:
 
             if (state.m_multithreadingDisabled)
             {
-                state.m_pub.publishFromDevice(devicePtr, bufferSize, timestamp, cudaDeviceIndex, metadata);
+                state.m_pub.publishFromDevice(devicePtr, bufferSize, timestamp, cudaDeviceIndex, metadata, shape);
             }
-            else if (state.m_pub.prepareFromDevice(devicePtr, bufferSize, timestamp, cudaDeviceIndex, metadata))
+            else if (state.m_pub.prepareFromDevice(devicePtr, bufferSize, timestamp, cudaDeviceIndex, metadata, shape))
             {
                 tasking->addTask(carb::tasking::Priority::eHigh, state.m_tasks, [&state] { state.m_pub.send(); });
             }

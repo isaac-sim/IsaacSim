@@ -25,6 +25,8 @@ __all__ = [
     "PolicyMobilityGenRobot",
     "JetbotRobot",
     "CarterRobot",
+    "DD100Robot",
+    "DD100MultiSensorRobot",
     "H1Robot",
     "SpotRobot",
     "KeyboardTeleoperationScenario",

@@ -1,5 +1,63 @@
 # Changelog
 
+## [1.21.2] - 2026-12-13
+
+### Fixed
+
+- Include third-party license notices in the Linux ARM64 extension archive.
+
+## [1.21.1] - 2026-12-07
+### Fixed
+- Complete scene-wrapper and simulation-manager API documentation and refresh settings defaults.
+
+## [1.21.0] - 2026-12-04
+### Added
+- Add explicit PADMM/SCC dynamics selection to `NewtonKaminoScene` and `switch_newton_solver`.
+### Fixed
+- Reconcile derived SCC scene APIs and their bases on solver and physics engine changes, including SCC-only stages switching to PADMM.
+- Reject invalid solver/dynamics combinations before editing the scene.
+
+## [1.20.3] - 2026-12-03
+### Fixed
+- Release stage update callbacks and physics event subscriptions before Kit unloads their plugins during graceful shutdown.
+
+## [1.20.2] - 2026-12-01
+### Fixed
+- `SimulationManager.register_callback`: bound-method callbacks no longer keep their owner alive, so dropped prim wrappers are garbage collected and stop receiving physics events
+
+## [1.20.1] - 2026-11-11
+### Added
+- Add MPM solver
+
+## [1.20.0] - 2026-11-10
+### Added
+- Add VBD solver
+
+### Changed
+- Update to always use `newton:timeStepsPerSecond` for newton solvers for dt
+
+## [1.19.0] - 2026-10-20
+### Added
+- Add a configurable simulation time origin through `set_simulation_time_origin` and `get_simulation_time_origin` (`ISimulationManager` 2.1), and the global `exts."isaacsim.core.simulation_manager".simulation_time_origin` Carb setting.
+- Apply the origin to Isaac Read Simulation Time outputs. It persists across stops and stage changes, can be set to `[0, 2^31)` only while stopped, and leaves internal clocks zero-based.
+
+## [1.18.2] - 2026-10-15
+### Fixed
+- Stop and commit a playing or paused timeline before switching physics engines; invalid engine requests preserve playback.
+- Stop playback on viewport backend activation changes through the simulation registry callback, and log engine transitions.
+- Preserve playback when an unselected backend is registered and left inactive.
+
+## [1.18.1] - 2026-10-13
+### Changed
+- Remove the `isaacsim.test.utils` test dependency that only applied coverage.py NumPy workarounds.
+
+## [1.18.0] - 2026-10-05
+### Added
+- Add NewtonKaminoScene for Kamino scene configuration and scene-object resolution.
+
+### Fixed
+- Reconcile Newton scene solver APIs without importing the physics runtime.
+
 ## [1.17.4] - 2026-09-30
 ### Fixed
 - Initialize native `PhysicsScene` objects constructed from `SdfPath` or `UsdPrim` inputs.

@@ -22,7 +22,7 @@
 # Check host, Docker, GPU, compose file, ports, mounts, and optional NGC image.
 #
 # Usage:
-#   preflight.sh [--image IMAGE] [--host HOST] [--port PORT]
+#   preflight.sh [--image IMAGE] [--host HOST] [--public-url URL] [--port PORT]
 #                [--signal-port PORT] [--require-image]
 #                [--compose-file FILE] [--repo-root DIR]
 #
@@ -37,6 +37,7 @@ HOST="${ISAACSIM_HOST:-127.0.0.1}"
 PORT="${WEB_VIEWER_PORT:-8210}"
 SIGNAL_PORT="${ISAACSIM_SIGNAL_PORT:-49100}"
 STREAM_PORT="${ISAACSIM_STREAM_PORT:-47998}"
+PUBLIC_URL="${ISAACSIM_PUBLIC_URL:-}"
 COMPOSE_FILE_ARG=""
 REPO_ROOT_ARG=""
 REQUIRE_IMAGE=0
@@ -49,6 +50,7 @@ Usage: $(basename "$0") [options]
 
   --image IMAGE         Prebuilt NGC image to look for (default: latest NGC catalog tag)
   --host HOST           Planned ISAACSIM_HOST (127.0.0.1, auto, or an IP)
+  --public-url URL      Required remotely: HTTPS origin served by an operator-managed TLS/WSS proxy
   --port PORT           Planned WEB_VIEWER_PORT
   --signal-port PORT    Planned ISAACSIM_SIGNAL_PORT
   --stream-port PORT    Planned ISAACSIM_STREAM_PORT (WebRTC media, UDP)
@@ -65,6 +67,7 @@ while [[ $# -gt 0 ]]; do
     --repo-root) REPO_ROOT_ARG="${2:?}"; shift 2 ;;
     --image) IMAGE="${2:?}"; shift 2 ;;
     --host) HOST="${2:?}"; shift 2 ;;
+    --public-url) PUBLIC_URL="${2:?}"; shift 2 ;;
     --port) PORT="${2:?}"; shift 2 ;;
     --signal-port) SIGNAL_PORT="${2:?}"; shift 2 ;;
     --stream-port) STREAM_PORT="${2:?}"; shift 2 ;;
@@ -87,6 +90,37 @@ require_isaacsim_bind_host "${HOST}"
 fail() { echo "FAIL: $*" >&2; FAILS=$((FAILS + 1)); }
 warn() { echo "WARN: $*" >&2; WARNS=$((WARNS + 1)); }
 ok() { echo "OK: $*"; }
+
+if is_loopback_isaacsim_host "${HOST}"; then
+  if [[ -n "${PUBLIC_URL}" ]]; then
+    fail "--public-url is only for remote access; use localhost without it"
+  fi
+  PUBLIC_URL="http://127.0.0.1:${PORT}"
+  PLAN_URL="${PUBLIC_URL}"
+  SIGNALING_HOST="${HOST}"
+  WSS_PORT="${SIGNAL_PORT}"
+  FORCE_WSS="false"
+else
+  if [[ -z "${PUBLIC_URL}" ]]; then
+    fail "remote access requires --public-url https://<certificate-covered-host> and an HTTPS/WSS proxy"
+    PLAN_URL="HTTPS URL required from the TLS proxy"
+    SIGNALING_HOST="${HOST}"
+    WSS_PORT="443"
+  else
+    if endpoint="$(python3 "${SCRIPT_DIR}/validate_stream_bind.py" --public-url "${PUBLIC_URL}" --print-public-endpoint 2>&1)"; then
+      mapfile -t endpoint_parts <<<"${endpoint}"
+      SIGNALING_HOST="${endpoint_parts[0]}"
+      WSS_PORT="${endpoint_parts[1]}"
+      PLAN_URL="${PUBLIC_URL}"
+    else
+      fail "${endpoint}"
+      PLAN_URL="invalid HTTPS proxy URL"
+      SIGNALING_HOST="${HOST}"
+      WSS_PORT="443"
+    fi
+  fi
+  FORCE_WSS="true"
+fi
 
 die_if_unsupported_host
 ok "host is Ubuntu/Linux (not Windows/WSL)"
@@ -131,6 +165,7 @@ fi
 if [[ -n "${COMPOSE_FILE}" && -f "${COMPOSE_FILE}" ]]; then
   if ISAAC_SIM_IMAGE="${IMAGE}" ISAACSIM_HOST="${HOST}" WEB_VIEWER_PORT="${PORT}" \
     ISAACSIM_SIGNAL_PORT="${SIGNAL_PORT}" ISAACSIM_STREAM_PORT="${STREAM_PORT}" \
+    ISAACSIM_SIGNALING_HOST="${SIGNALING_HOST}" ISAACSIM_WSS_PORT="${WSS_PORT}" ISAACSIM_FORCE_WSS="${FORCE_WSS}" \
     docker compose -p isim -f "${COMPOSE_FILE}" config >/dev/null; then
     ok "compose config validates with ISAAC_SIM_IMAGE=${IMAGE}"
   else
@@ -206,8 +241,12 @@ else
 fi
 
 echo
-echo "Planned web viewer URL: http://${HOST}:${PORT}"
-print_host_url_hint "${HOST}" "${PORT}"
+echo "Planned web viewer URL: ${PLAN_URL}"
+if [[ "${FORCE_WSS}" == "true" ]]; then
+  echo "Remote mode requires HTTPS/WSS proxying to the loopback page service and Kit signaling; block direct TCP ${PORT} and ${SIGNAL_PORT} from remote clients."
+else
+  print_host_url_hint "127.0.0.1" "${PORT}"
+fi
 if [[ "${FAILS}" -gt 0 ]]; then
   echo "Preflight failed (${FAILS} fail, ${WARNS} warn)." >&2
   exit 1

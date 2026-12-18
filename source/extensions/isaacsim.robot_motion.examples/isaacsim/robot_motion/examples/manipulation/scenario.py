@@ -68,6 +68,7 @@ class ManipulationScenario:
         robot_usd_path: str | None = None,
         offset: tuple[float, float, float] = (0.0, 0.0, 0.0),
     ) -> None:
+        self._robot_spec: mg.RobotSpec | None = None
         if (
             not Sdf.Path.IsValidPathString(robot_prim_path)
             or not Sdf.Path(robot_prim_path).IsAbsolutePath()
@@ -166,9 +167,39 @@ class ManipulationScenario:
         .. code-block:: python
 
             >>> scenario.site_space  # doctest: +SKIP
-            ['panda_hand']
+            ['panda_hand', 'pick', 'place']
         """
-        return [self._robot_config.tool.controller_frame]
+        return [self._robot_config.tool.controller_frame, "pick", "place"]
+
+    @property
+    def robot_spec(self) -> mg.RobotSpec:
+        """Return the interface shared by the scenario's states and controllers.
+
+        Returns:
+            The shared RobotSpec object.
+
+        Raises:
+            RuntimeError: If the scene has not been set up.
+
+        Example:
+
+            Use a stand-in for the articulation that :meth:`setup_scene` initializes.
+
+            .. code-block:: python
+
+                >>> from types import SimpleNamespace
+                >>> from unittest.mock import patch
+                >>> from isaacsim.robot_motion.examples.manipulation import ManipulationScenario
+
+                >>> scenario = ManipulationScenario("franka")
+                >>> articulation = SimpleNamespace(dof_names=["panda_joint1"])
+                >>> with patch.object(ManipulationScenario, "articulation", articulation):
+                ...     scenario.robot_spec.joint_space == scenario.joint_space
+                True
+        """
+        if self._robot_spec is None:
+            self._robot_spec = mg.RobotSpec(joint_space=self.joint_space, site_space=self.site_space)
+        return self._robot_spec
 
     @property
     def world_interface(self) -> CumotionWorldInterface:
@@ -454,22 +485,16 @@ class ManipulationScenario:
         controller_positions, controller_orientations = self.read_tool_pose()
         joints = self.joint_space
         tool_frame = self._robot_config.tool.controller_frame
-        return mg.RobotState(
-            joints=mg.JointState.from_name(
-                robot_joint_space=joints,
-                positions=(joints, self.articulation.get_dof_positions()),
-                velocities=(joints, self.articulation.get_dof_velocities()),
+        return self.robot_spec.state(
+            joints=self.robot_spec.joint_state(
+                names=joints,
+                positions=self.articulation.get_dof_positions(),
+                velocities=self.articulation.get_dof_velocities(),
             ),
-            sites=mg.SpatialState.from_name(
-                spatial_space=[tool_frame],
-                positions=(
-                    [tool_frame],
-                    wp.array(controller_positions, dtype=wp.float32, device="cpu"),
-                ),
-                orientations=(
-                    [tool_frame],
-                    wp.array(controller_orientations, dtype=wp.float32, device="cpu"),
-                ),
+            sites=self.robot_spec.spatial_state(
+                names=[tool_frame],
+                positions=wp.array(controller_positions, dtype=wp.float32, device="cpu"),
+                orientations=wp.array(controller_orientations, dtype=wp.float32, device="cpu"),
             ),
         )
 

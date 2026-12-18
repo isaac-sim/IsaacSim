@@ -1,0 +1,391 @@
+{
+  "benchmark_id": "benchmark_robots_ur10",
+  "expectations": {
+    "controller_steps": {
+      "expected": 10.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.001
+      }
+    },
+    "measured_physics_steps": {
+      "expected": 10.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.001
+      }
+    },
+    "robot_0_joint_position_native": {
+      "expected": [
+        -3.12108302,
+        -3.12108254,
+        -3.10313082,
+        -3.10312963,
+        -3.10312939,
+        -3.10312939
+      ],
+      "kind": "vector",
+      "limits": {
+        "max_abs": 0.0001
+      }
+    },
+    "robot_0_orientation_wxyz": {
+      "expected": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "kind": "quaternion",
+      "limits": {
+        "angle_rad": 0.0001
+      }
+    },
+    "robot_0_position_m": {
+      "expected": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "kind": "position",
+      "limits": {
+        "distance_m": 0.0001
+      }
+    },
+    "robot_1_joint_position_native": {
+      "expected": [
+        -3.12108302,
+        -3.12108254,
+        -3.10313082,
+        -3.10312963,
+        -3.10312939,
+        -3.10312939
+      ],
+      "kind": "vector",
+      "limits": {
+        "max_abs": 0.0001
+      }
+    },
+    "robot_1_orientation_wxyz": {
+      "expected": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "kind": "quaternion",
+      "limits": {
+        "angle_rad": 0.0001
+      }
+    },
+    "robot_1_position_m": {
+      "expected": [
+        -2.0,
+        0.0,
+        0.0
+      ],
+      "kind": "position",
+      "limits": {
+        "distance_m": 0.0001
+      }
+    },
+    "robot_2_joint_position_native": {
+      "expected": [
+        -3.12108302,
+        -3.12108254,
+        -3.10313082,
+        -3.10312963,
+        -3.10312939,
+        -3.10312939
+      ],
+      "kind": "vector",
+      "limits": {
+        "max_abs": 0.0001
+      }
+    },
+    "robot_2_orientation_wxyz": {
+      "expected": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "kind": "quaternion",
+      "limits": {
+        "angle_rad": 0.0001
+      }
+    },
+    "robot_2_position_m": {
+      "expected": [
+        -4.0,
+        0.0,
+        0.0
+      ],
+      "kind": "position",
+      "limits": {
+        "distance_m": 0.0001
+      }
+    },
+    "robot_3_joint_position_native": {
+      "expected": [
+        -3.12108302,
+        -3.12108254,
+        -3.10313082,
+        -3.10312963,
+        -3.10312939,
+        -3.10312939
+      ],
+      "kind": "vector",
+      "limits": {
+        "max_abs": 0.0001
+      }
+    },
+    "robot_3_orientation_wxyz": {
+      "expected": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "kind": "quaternion",
+      "limits": {
+        "angle_rad": 0.0001
+      }
+    },
+    "robot_3_position_m": {
+      "expected": [
+        -6.0,
+        0.0,
+        0.0
+      ],
+      "kind": "position",
+      "limits": {
+        "distance_m": 0.0001
+      }
+    },
+    "robot_4_joint_position_native": {
+      "expected": [
+        -3.12108302,
+        -3.12108254,
+        -3.10313082,
+        -3.10312963,
+        -3.10312939,
+        -3.10312939
+      ],
+      "kind": "vector",
+      "limits": {
+        "max_abs": 0.0001
+      }
+    },
+    "robot_4_orientation_wxyz": {
+      "expected": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "kind": "quaternion",
+      "limits": {
+        "angle_rad": 0.0001
+      }
+    },
+    "robot_4_position_m": {
+      "expected": [
+        -8.0,
+        0.0,
+        0.0
+      ],
+      "kind": "position",
+      "limits": {
+        "distance_m": 0.0001
+      }
+    },
+    "robot_5_joint_position_native": {
+      "expected": [
+        -3.12108302,
+        -3.12108254,
+        -3.10313082,
+        -3.10312963,
+        -3.10312939,
+        -3.10312939
+      ],
+      "kind": "vector",
+      "limits": {
+        "max_abs": 0.0001
+      }
+    },
+    "robot_5_orientation_wxyz": {
+      "expected": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "kind": "quaternion",
+      "limits": {
+        "angle_rad": 0.0001
+      }
+    },
+    "robot_5_position_m": {
+      "expected": [
+        -10.0,
+        0.0,
+        0.0
+      ],
+      "kind": "position",
+      "limits": {
+        "distance_m": 0.0001
+      }
+    },
+    "robot_6_joint_position_native": {
+      "expected": [
+        -3.12108302,
+        -3.12108254,
+        -3.10313082,
+        -3.10312963,
+        -3.10312939,
+        -3.10312939
+      ],
+      "kind": "vector",
+      "limits": {
+        "max_abs": 0.0001
+      }
+    },
+    "robot_6_orientation_wxyz": {
+      "expected": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "kind": "quaternion",
+      "limits": {
+        "angle_rad": 0.0001
+      }
+    },
+    "robot_6_position_m": {
+      "expected": [
+        -12.0,
+        0.0,
+        0.0
+      ],
+      "kind": "position",
+      "limits": {
+        "distance_m": 0.0001
+      }
+    },
+    "robot_7_joint_position_native": {
+      "expected": [
+        -3.12108302,
+        -3.12108254,
+        -3.10313082,
+        -3.10312963,
+        -3.10312939,
+        -3.10312939
+      ],
+      "kind": "vector",
+      "limits": {
+        "max_abs": 0.0001
+      }
+    },
+    "robot_7_orientation_wxyz": {
+      "expected": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "kind": "quaternion",
+      "limits": {
+        "angle_rad": 0.0001
+      }
+    },
+    "robot_7_position_m": {
+      "expected": [
+        -14.0,
+        0.0,
+        0.0
+      ],
+      "kind": "position",
+      "limits": {
+        "distance_m": 0.0001
+      }
+    },
+    "robot_8_joint_position_native": {
+      "expected": [
+        -3.12108302,
+        -3.12108254,
+        -3.10313082,
+        -3.10312963,
+        -3.10312939,
+        -3.10312939
+      ],
+      "kind": "vector",
+      "limits": {
+        "max_abs": 0.0001
+      }
+    },
+    "robot_8_orientation_wxyz": {
+      "expected": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "kind": "quaternion",
+      "limits": {
+        "angle_rad": 0.0001
+      }
+    },
+    "robot_8_position_m": {
+      "expected": [
+        -16.0,
+        0.0,
+        0.0
+      ],
+      "kind": "position",
+      "limits": {
+        "distance_m": 0.0001
+      }
+    },
+    "robot_9_joint_position_native": {
+      "expected": [
+        -3.12108302,
+        -3.12108254,
+        -3.10313082,
+        -3.10312963,
+        -3.10312939,
+        -3.10312939
+      ],
+      "kind": "vector",
+      "limits": {
+        "max_abs": 0.0001
+      }
+    },
+    "robot_9_orientation_wxyz": {
+      "expected": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "kind": "quaternion",
+      "limits": {
+        "angle_rad": 0.0001
+      }
+    },
+    "robot_9_position_m": {
+      "expected": [
+        -18.0,
+        0.0,
+        0.0
+      ],
+      "kind": "position",
+      "limits": {
+        "distance_m": 0.0001
+      }
+    }
+  },
+  "schema_version": 2,
+  "variant": "default"
+}

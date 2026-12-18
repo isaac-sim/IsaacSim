@@ -68,6 +68,7 @@ includedirs {
     "%{root}/source/extensions/isaacsim.core.includes/include",
     "%{root}/source/extensions/isaacsim.core.simulation_manager/include",
     "%{kit_sdk_bin_dir}/dev/fabric/include/",
+    target_deps .. "/omni_physics/%{config}/include",
     "%{target_deps}/usd/%{cfg.buildcfg}/include",
     "%{target_deps}/usd/%{cfg.buildcfg}/include/boost",
 }

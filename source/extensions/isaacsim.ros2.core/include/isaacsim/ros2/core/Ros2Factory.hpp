@@ -49,7 +49,7 @@ namespace core
  * publishers, subscribers, and different message types. It serves as a bridge between Isaac Sim and
  * ROS 2, allowing simulation components to communicate with ROS 2 ecosystem.
  *
- * Implementations of this class handle the specific ROS 2 distribution being used (e.g., Foxy, Humble)
+ * Implementations of this class handle the specific ROS 2 distribution being used (e.g., Jazzy, Lyrical)
  * while providing a consistent interface for the simulation.
  */
 class Ros2Factory

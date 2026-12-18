@@ -1,5 +1,5 @@
 [package]
-version = "1.1.5"
+version = "1.3.3"
 category = "Simulation"
 title = "Isaac Sim Asset Transformer"
 description = "UI tool for applying and previewing asset transformations"
@@ -14,16 +14,28 @@ feature = true
 [dependencies]
 "isaacsim.asset.transformer" = {}
 "isaacsim.asset.transformer.rules" = {}
+"isaacsim.asset.validation.ui" = { version = "1.1.0", optional = true }
+"isaacsim.gui.components" = {}
+"isaacsim.gui.menu" = { version = "2.11.0" }
+"omni.appwindow" = {}
+"omni.client" = {}
+"omni.kit.commands" = {}
 "omni.kit.menu.utils" = {}
+"omni.kit.notification_manager" = {}
 "omni.kit.window.file" = {}
 "omni.kit.window.filepicker" = {}
+"omni.kit.window.preferences" = {}
+"omni.ui" = {}
 "omni.usd" = {}
 
 [[python.module]]
 name = "isaacsim.asset.transformer.ui"
 
+[[python.module]]
+name = "isaacsim.asset.transformer.ui.tests"
+
 [[test]]
-dependencies = []
+dependencies = ["isaacsim.asset.validation.ui", "omni.kit.ui_test"]
 args = [
     "--enable",
     "omni.kit.loop-isaac",
@@ -33,6 +45,7 @@ args = [
     "--/app/asyncRenderingLowLatency=0",
     "--/app/fastShutdown=1",
     "--/app/file/ignoreUnsavedStage=1",
+    "--/app/gatherRenderResultsDelayedBatch=true",
     "--/app/hydraEngine/waitIdle=0",
     "--/app/player/useFixedTimeStepping=false",
     "--/app/renderer/skipWhileMinimized=0",
@@ -46,7 +59,7 @@ args = [
     "--/app/viewport/createCameraModelRep=0",
     "--/crashreporter/skipOldDumpUpload=1",
     "--/exts/omni.usd/locking/onClose=0",
-    "--/omni/kit/plugin/syncUsdLoads=1",
+    "--/omni.kit.plugin/syncUsdLoads=1",
     "--/omni/replicator/asyncRendering=0",
     "--/omnihydra/parallelHydraSprimSync=1",
     '--/persistent/app/stage/upAxis="Z"',
@@ -60,6 +73,7 @@ args = [
     "--/persistent/simulation/minFrameRate=15",
     "--/renderer/multiGpu/autoEnable=0",
     "--/renderer/multiGpu/enabled=0",
+    "--/rendergraph/asyncEndFrameSubmit=true",
     "--/rtx-transient/dlssg/enabled=0",
     "--/rtx-transient/resourcemanager/enableTextureStreaming=1",
     "--/rtx/descriptorSets=360000",

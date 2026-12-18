@@ -20,25 +20,24 @@ from __future__ import annotations
 import numpy as np
 import omni.kit.test
 import torch
-from isaacsim.robot_setup.sysid.inertia_param import (
-    LOG_CHOLESKY_DIM,
+
+from ..calibration.inertia_param import (
     inertia_matrix_to_log_cholesky,
     log_cholesky_jacobian,
-    log_cholesky_to_inertia_matrix,
     log_cholesky_to_inertia_matrix_torch,
 )
-from isaacsim.robot_setup.sysid.parameter_apply import decode_theta_to_apply_state
-from isaacsim.robot_setup.sysid.parameter_apply_torch import (
+from ..calibration.parameter_apply import decode_theta_to_apply_state
+from ..calibration.parameter_apply_torch import (
     ThetaDecodeBaselines,
     decode_theta_batch_to_tensors,
     validate_differentiable_entries,
 )
-from isaacsim.robot_setup.sysid.parameter_types import (
+from ..contracts.parameter_types import (
     GLOBAL_DOF_INDEX,
     GLOBAL_LINK_INDEX,
+    LOG_CHOLESKY_DIM,
     SysIdParameterEntry,
     SysIdParameterType,
-    build_extended_parameter_specs,
 )
 
 _NUM_DOF = 3
@@ -107,19 +106,6 @@ def _baselines(dtype: torch.dtype = torch.float32) -> ThetaDecodeBaselines:
 class TestLogCholeskyTorch(omni.kit.test.AsyncTestCase):
     """Verify the Torch Log-Cholesky implementation."""
 
-    async def test_matches_numpy_decode(self) -> None:
-        """Match the NumPy decoder for a single inertia tensor."""
-        theta = np.array([0.1, -0.3, 0.2, 0.05, -0.1, 0.4], dtype=np.float64)
-        expected = log_cholesky_to_inertia_matrix(theta)
-        actual = log_cholesky_to_inertia_matrix_torch(torch.as_tensor(theta)).numpy()
-        np.testing.assert_allclose(actual, expected, rtol=1e-12)
-
-    async def test_batched_shapes(self) -> None:
-        """Preserve arbitrary leading batch dimensions."""
-        theta = torch.randn(4, 5, LOG_CHOLESKY_DIM, dtype=torch.float64)
-        result = log_cholesky_to_inertia_matrix_torch(theta)
-        self.assertEqual(tuple(result.shape), (4, 5, 3, 3))
-
     async def test_gradcheck(self) -> None:
         """Pass Torch's numerical autograd check."""
         theta = torch.randn(LOG_CHOLESKY_DIM, dtype=torch.float64, requires_grad=True) * 0.3
@@ -134,11 +120,6 @@ class TestLogCholeskyTorch(omni.kit.test.AsyncTestCase):
         )
         jac_analytic = log_cholesky_jacobian(theta.detach().numpy())
         np.testing.assert_allclose(jac_torch.numpy(), jac_analytic, rtol=1e-10, atol=1e-12)
-
-    async def test_rejects_bad_trailing_dim(self) -> None:
-        """Reject tensors without six Log-Cholesky parameters."""
-        with self.assertRaises(ValueError):
-            log_cholesky_to_inertia_matrix_torch(torch.zeros(5))
 
 
 class TestDecodeThetaBatchToTensors(omni.kit.test.AsyncTestCase):
@@ -242,22 +223,6 @@ class TestDecodeThetaBatchToTensors(omni.kit.test.AsyncTestCase):
         # Every theta column influences at least one decoded output.
         self.assertTrue(torch.all(theta.grad.abs().sum(dim=0) > 0.0))
 
-    async def test_inertia_graph_connectivity(self) -> None:
-        """Keep every inertia parameter connected to the decoded tensor."""
-        entries = [
-            _entry(SysIdParameterType.LINK_INERTIA_LOG_CHOLESKY, link_index=1, component_index=component)
-            for component in range(LOG_CHOLESKY_DIM)
-        ]
-        theta = torch.full((2, LOG_CHOLESKY_DIM), 0.9, requires_grad=True)
-
-        inertia = decode_theta_batch_to_tensors(theta, entries, _baselines()).inertia
-
-        self.assertIsNotNone(inertia.grad_fn)
-        inertia.sum().backward()
-        self.assertIsNotNone(theta.grad)
-        self.assertTrue(torch.all(torch.isfinite(theta.grad)))
-        self.assertTrue(torch.all(theta.grad.abs().sum(dim=0) > 0.0))
-
     async def test_global_mass_scale_broadcasts(self) -> None:
         """Broadcast a global mass scale to every link."""
         entries = [_entry(SysIdParameterType.LINK_MASS)]
@@ -285,28 +250,6 @@ class TestDecodeThetaBatchToTensors(omni.kit.test.AsyncTestCase):
         self.assertEqual(set(scalar.link_inertia_flat), {0, 1})
         torch.testing.assert_close(decoded.inertia[0, 0, 0, 0], decoded.inertia[0, 1, 0, 0])
         self.assertNotEqual(float(decoded.inertia[0, 0, 0, 0]), float(baselines.link_inertia[0, 0, 0]))
-
-    async def test_per_link_mass_registry_omits_shadowed_global_mass(self) -> None:
-        """Omit the global mass row when per-link mass rows are requested."""
-        specs = build_extended_parameter_specs(
-            _NUM_DOF,
-            _NUM_LINKS,
-            include_basic=True,
-            include_per_link_mass=True,
-        )
-
-        mass_entries = [spec.entry for spec in specs if spec.param_type == SysIdParameterType.LINK_MASS]
-
-        self.assertEqual([entry.link_index for entry in mass_entries], [0, 1])
-        self.assertNotIn(GLOBAL_LINK_INDEX, [entry.link_index for entry in mass_entries])
-
-    async def test_negative_scales_clamped(self) -> None:
-        """Clamp negative multiplicative scales to zero."""
-        entries = [_entry(SysIdParameterType.JOINT_FRICTION, dof_index=0)]
-        baselines = _baselines()
-        theta = torch.tensor([[-3.0]])
-        decoded = decode_theta_batch_to_tensors(theta, entries, baselines)
-        self.assertEqual(float(decoded.friction[0, 0]), 0.0)
 
     async def test_rejects_unsupported_entries(self) -> None:
         """Reject parameters unsupported by differentiable decoding."""

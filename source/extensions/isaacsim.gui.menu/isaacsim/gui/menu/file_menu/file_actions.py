@@ -22,6 +22,8 @@ import omni.kit.actions.core
 import omni.kit.window.file
 import omni.usd
 
+from ..save_dispatch import clear_save_handler
+
 
 def post_notification(message: str, info: bool = False, duration: int = 3) -> None:
     """Post a notification with a message.
@@ -82,6 +84,15 @@ def open_stage_with_new_edit_layer() -> None:
     omni.kit.window.file.open_with_new_edit_layer(stage.GetRootLayer().identifier)
 
 
+def save_interactive() -> None:
+    """Dispatch File Save once through the registered authoring adapter."""
+    try:
+        omni.kit.actions.core.execute_action("omni.kit.window.file", "save")
+    except Exception as exc:
+        carb.log_error(f"Interactive Save failed: {exc}")
+        post_notification("Save could not complete. Review the error before retrying.")
+
+
 def register_actions(extension_id: str) -> None:
     """Register file-related actions within an extension.
 
@@ -95,6 +106,15 @@ def register_actions(extension_id: str) -> None:
     """
     action_registry = omni.kit.actions.core.get_action_registry()
     actions_tag = "File Actions"
+
+    action_registry.register_action(
+        extension_id,
+        "save",
+        save_interactive,
+        display_name="File->Save",
+        description="Review structured asset edits or save the current stage.",
+        tag=actions_tag,
+    )
 
     action_registry.register_action(
         extension_id,
@@ -136,3 +156,4 @@ def deregister_actions(extension_id: str) -> None:
     """
     action_registry = omni.kit.actions.core.get_action_registry()
     action_registry.deregister_all_actions_for_extension(extension_id)
+    clear_save_handler()

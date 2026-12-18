@@ -22,19 +22,12 @@ import contextlib
 import numpy as np
 import omni.kit.test
 import torch
-from isaacsim.robot_setup.sysid.backend_capabilities import (
-    ISAAC_SIM_NEWTON_CAPABILITIES,
-)
-from isaacsim.robot_setup.sysid.env_bridge import SysIdEnvironmentBridgeError
-from isaacsim.robot_setup.sysid.fabric_batch import (
-    read_batched_joint_state,
-    read_batched_link_pose,
-)
-from isaacsim.robot_setup.sysid.isaac_sim_sysid_bridge import IsaacSimSysIdBridge
-from isaacsim.robot_setup.sysid.parameter_types import (
-    SysIdParameterEntry,
-    SysIdParameterType,
-)
+
+from ..contracts.backend_capabilities import ISAAC_SIM_NEWTON_CAPABILITIES
+from ..contracts.env_bridge import SysIdEnvironmentBridgeError
+from ..contracts.parameter_types import SysIdParameterEntry, SysIdParameterType
+from ..runtimes.fabric_batch import read_batched_joint_state, read_batched_link_pose
+from ..runtimes.isaac_sim import IsaacSimSysIdBridge
 
 # ruff: noqa: ANN001, ANN003, ANN202, D102
 

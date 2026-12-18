@@ -31,8 +31,8 @@ The implementation of the wrappers' properties and methods is done using one or 
 The docstring of such properties and methods will indicate which backends (in order of call) are supported.
 
 .. |OpenUSD| replace:: `OpenUSD <https://www.nvidia.com/en-us/omniverse/usd>`__
-.. |IFabricHierarchy| replace:: `Fabric Scene Delegate (FSD) and IFabricHierarchy <https://docs.omniverse.nvidia.com/kit/docs/usdrt/latest/docs/fabric_hierarchy.html>`__
-.. |Fabric| replace:: `USD, Fabric, and USDRT <https://docs.omniverse.nvidia.com/kit/docs/usdrt/latest/docs/usd_fabric_usdrt.html>`__
+.. |IFabricHierarchy| replace:: `Fabric Scene Delegate (FSD) and IFabricHierarchy <https://docs.omniverse.nvidia.com/kit/docs/usdrt.scenegraph/latest/fabricsd/fabric_hierarchy.html>`__
+.. |Fabric| replace:: `USD, Fabric, and USDRT <https://docs.omniverse.nvidia.com/kit/docs/usdrt.scenegraph/latest/usd_fabric_usdrt.html>`__
 .. |Omni Physics Tensors| replace:: `Omni Physics Tensors <https://docs.omniverse.nvidia.com/kit/docs/omni_physics/latest/extensions/runtime/source/omni.physics.tensors/docs/index.html>`__
 
 .. list-table::

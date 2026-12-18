@@ -1,5 +1,5 @@
 [package]
-version = "2.2.1"
+version = "2.3.5"
 category = "Simulation"
 title = "Gain Tuner UI"
 description = "UI components for the Gain Tuner extension"
@@ -14,7 +14,7 @@ writeTarget.kit = true
 "isaacsim.core.simulation_manager" = {}
 "isaacsim.gui.components" = {}
 "isaacsim.robot.schema" = {}
-"isaacsim.robot_setup.gain_tuner" = {}
+"isaacsim.robot_setup.gain_tuner" = { version = "3.12.0" }
 "omni.appwindow" = {}
 "omni.kit.actions.core" = {}
 # Registers the command that copies a joint's advanced parameters from the active
@@ -38,6 +38,9 @@ name = "isaacsim.robot_setup.gain_tuner.ui.tests"
 
 [[test]]
 name = "startup"
+dependencies = [
+    "omni.kit.ui_test",
+]
 
 stdoutFailPatterns.exclude = [
     '*The NumPy module was reloaded*',

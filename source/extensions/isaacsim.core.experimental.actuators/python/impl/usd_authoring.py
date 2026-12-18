@@ -121,7 +121,7 @@ class PIDControlConfig:
 class NeuralControlConfig:
     """Configuration for a neural-network controller (MLP or LSTM).
 
-    The concrete class (``DriveNeuralMLP`` or ``DriveNeuralLSTM``) is
+    The concrete class (``ActuatorControlNeuralMLP`` or ``ActuatorControlNeuralLSTM``) is
     selected at parse time by inspecting the ``model_type`` metadata stored inside
     the checkpoint at `model_path`.
 
@@ -178,7 +178,7 @@ class DCMotorClampingConfig:
 
         ``effort_max(vel) = min(saturation_effort * (1 - vel / velocity_limit), max_motor_effort)``
 
-    Corresponds to `NewtonDCMotorClampingAPI` in the Newton USD schema.
+    Corresponds to `NewtonEffortSpeedClampingAPI` in the Newton USD schema.
 
     Args:
         saturation_effort: Peak motor effort at stall (zero velocity).
@@ -349,14 +349,14 @@ def _apply_controller(
         prim.AddAppliedSchema("NewtonPDControlAPI")
         prim.CreateAttribute("newton:kp", Sdf.ValueTypeNames.Float).Set(cfg.kp)
         prim.CreateAttribute("newton:kd", Sdf.ValueTypeNames.Float).Set(cfg.kd)
-        prim.CreateAttribute("newton:constEffort", Sdf.ValueTypeNames.Float).Set(cfg.const_effort)
+        prim.CreateAttribute("newton:bias", Sdf.ValueTypeNames.Float).Set(cfg.const_effort)
     elif isinstance(cfg, PIDControlConfig):
         prim.AddAppliedSchema("NewtonPIDControlAPI")
         prim.CreateAttribute("newton:kp", Sdf.ValueTypeNames.Float).Set(cfg.kp)
         prim.CreateAttribute("newton:ki", Sdf.ValueTypeNames.Float).Set(cfg.ki)
         prim.CreateAttribute("newton:kd", Sdf.ValueTypeNames.Float).Set(cfg.kd)
         prim.CreateAttribute("newton:integralMax", Sdf.ValueTypeNames.Float).Set(cfg.integral_max)
-        prim.CreateAttribute("newton:constEffort", Sdf.ValueTypeNames.Float).Set(cfg.const_effort)
+        prim.CreateAttribute("newton:bias", Sdf.ValueTypeNames.Float).Set(cfg.const_effort)
     elif isinstance(cfg, NeuralControlConfig):
         prim.AddAppliedSchema("NewtonNeuralControlAPI")
         prim.CreateAttribute("newton:modelPath", Sdf.ValueTypeNames.Asset).Set(cfg.model_path)
@@ -383,7 +383,7 @@ def _apply_clamping(
         prim.AddAppliedSchema("NewtonMaxEffortClampingAPI")
         prim.CreateAttribute("newton:maxEffort", Sdf.ValueTypeNames.Float).Set(cfg.max_effort)
     elif isinstance(cfg, DCMotorClampingConfig):
-        prim.AddAppliedSchema("NewtonDCMotorClampingAPI")
+        prim.AddAppliedSchema("NewtonEffortSpeedClampingAPI")
         prim.CreateAttribute("newton:saturationEffort", Sdf.ValueTypeNames.Float).Set(cfg.saturation_effort)
         prim.CreateAttribute("newton:velocityLimit", Sdf.ValueTypeNames.Float).Set(cfg.velocity_limit)
         prim.CreateAttribute("newton:maxMotorEffort", Sdf.ValueTypeNames.Float).Set(cfg.max_motor_effort)
@@ -426,20 +426,20 @@ def add_actuator(
     delay: DelayConfig | None = None,
     overwrite_existing: bool = False,
 ) -> Usd.Prim:
-    """Author a `NewtonActuator` prim targeting one or more DOFs of an articulation.
+    """Author a `NewtonActuator` prim targeting one DOF of an articulation.
 
     The prim is created at ``{articulation_root}/Actuators/{name}`` on the current
     USD stage.  All provided config objects are translated to the corresponding Newton
     USD API schemas and their attributes are authored immediately.
 
-    Target DOFs are identified by name — the last segment of their full USD path
-    (e.g. ``"RevoluteJoint"`` for ``/World/Robot/Arm/RevoluteJoint``).  The stage is
-    traversed at authoring time to validate that each name resolves to exactly one
-    joint prim under `articulation_root`.
+    The target DOF is identified by the joint name — the last segment of its full
+    USD path (e.g. ``"RevoluteJoint"`` for ``/World/Robot/Arm/RevoluteJoint``).
+    The name must resolve to exactly one joint prim under `articulation_root`.
+    Create a separate actuator prim for each joint.
 
     Args:
         articulation_root: Root USD path of the articulation (e.g. ``"/World/Robot"``).
-        target_names: Name or list of names of the target joint DOFs (last path segment).
+        target_names: Target joint DOF name (last path segment), or a list containing exactly one name.
         name: Name for the `NewtonActuator` prim, used as the final path segment under
             ``{articulation_root}/Actuators/``.
         controller: Controller configuration.  Must be one of `PDControlConfig`,
@@ -457,8 +457,9 @@ def add_actuator(
     Raises:
         ValueError: If `overwrite_existing` is ``False`` and a prim already exists at
             the computed path.
-        ValueError: If any entry in `target_names` does not match exactly one joint
-            DOF under `articulation_root`.
+        ValueError: If `target_names` does not contain exactly one name.
+        ValueError: If `target_names` does not match exactly one joint DOF under
+            `articulation_root`.
         ValueError: If `clamping` contains duplicate config types.
         ValueError: If `clamping` contains a `PositionBasedClampingConfig` with invalid
             lookup table data.
@@ -487,8 +488,12 @@ def add_actuator(
         ...     delay=DelayConfig(delay_steps=2),
         ... )
     """
-    root = Sdf.Path(str(articulation_root))
     names = [target_names] if isinstance(target_names, str) else list(target_names)
+    if len(names) != 1:
+        raise ValueError(
+            "Exactly one target name is required per actuator. " "Create a separate actuator prim for each joint."
+        )
+    root = Sdf.Path(str(articulation_root))
     prim_path = root.AppendPath(f"Actuators/{name}")
 
     stage = stage_utils.get_current_stage(backend="usd")

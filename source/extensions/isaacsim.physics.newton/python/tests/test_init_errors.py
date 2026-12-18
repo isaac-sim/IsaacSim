@@ -22,6 +22,7 @@ import os
 import sys
 import tempfile
 import unittest
+from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
@@ -37,15 +38,12 @@ from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
 
 
 @contextmanager
-def _capture_errors() -> Any:
+def _capture_errors() -> Iterator[list[str]]:
     """Capture carb ERROR-level log messages via the event dispatcher.
-
-    Returns:
-        Context manager that yields captured ERROR-level log messages.
 
     Yields:
         Mutable list populated with captured ERROR-level log messages.
-    """  # noqa: DOC403
+    """
     messages: list[str] = []
 
     def _on_event(e: Any) -> Any:
@@ -67,10 +65,16 @@ def _capture_errors() -> Any:
         sub = None  # noqa: F841
 
 
-def _flush_process_output() -> Any:
+def _flush_process_output() -> None:
+    """Flush buffered output so redirection captures everything written so far."""
     sys.stdout.flush()
     sys.stderr.flush()
-    ctypes.CDLL(None).fflush(None)
+    # ``CDLL(None)`` maps to ``dlopen(NULL)`` on POSIX (process-global symbols). Windows has no
+    # equivalent, and ``CDLL.__init__`` evaluates ``'/' in name`` before loading, raising
+    # ``TypeError`` on ``None``. Kit's MSVC runtime and the embedded CPython share
+    # ``ucrtbase.dll``, so ``fflush(NULL)`` still drains the native stdio buffers there.
+    libc = ctypes.CDLL("ucrtbase" if os.name == "nt" else None)
+    libc.fflush(None)
 
 
 class _CaptureFds:
@@ -170,7 +174,8 @@ class TestNewtonInitErrors(omni.kit.test.AsyncTestCase):
         Without a collider, Newton cannot compute body mass from shapes (mass
         stays zero). Bodies with zero mass are skipped when Newton adds free
         joints to floating bodies, leaving joint_count == 0 and triggering the
-        MuJoCo conversion error.
+        MuJoCo conversion error. The scene still holds a body, so this is a
+        real constraint error rather than an empty scene.
 
         Expected error (MuJoCo solver):
             Newton model has rigid bodies but no joints

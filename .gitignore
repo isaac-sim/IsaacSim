@@ -70,8 +70,10 @@ exts.deps.generated.kit
 *.obj
 *.mat
 
-# Authored USD fixtures for standalone libraries.
-!source/libraries/**/resources/tests/**/*.usda
+# Authored schema definitions owned by extensions.
+!source/extensions/isaacsim.robot.schema/**/*.usda
+!source/extensions/isaacsim.robot_motion.schema/**/*.usda
+!source/extensions/isaacsim.robot_setup.virtual_gantry_schema/**/*.usda
 
 # Skill eval fixtures under skills/**/evals/files/ (tiny authored USD snippets).
 !skills/**/evals/files/**
@@ -105,9 +107,6 @@ docs/source/*
 
 # ignore the cache
 data/cache
-
-# ignore browser cache
-source/extensions/isaacsim.asset.browser/cache/isaacsim.asset.browser.cache.json
 
 symbols.txt
 /.vs
@@ -154,7 +153,8 @@ output
 !SensorSchema.usda
 !RangeSensorSchema.usda
 generatedSchema.usda
-!source/libraries/isaacsim/asset/importer/utils/python/impl/schemas/generatedSchema.usda
+# The importer utilities' PhysX fallback schema is a tracked source file.
+!source/extensions/isaacsim.asset.importer.utils/isaacsim/asset/importer/utils/impl/schemas/generatedSchema.usda
 !RobotMotionSchema.usda
 !VirtualGantrySchema.usda
 
@@ -262,4 +262,3 @@ skills/**/evals/results/**
 /skills/_internal/evals/
 
 # Library wheel build artifacts (never commit; use CMake/wheel build output)
-source/libraries/dist/

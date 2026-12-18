@@ -94,6 +94,7 @@ class ExampleBrowserExtension(omni.ext.IExt):
 
         Cleans up menu items, actions, browser model, and destroys the window if it exists.
         """
+        ui.Workspace.set_show_window_fn(ExampleBrowserWindow.WINDOW_TITLE, None)
         omni.kit.menu.utils.remove_menu_items(self._menu_entry, name=BROWSER_MENU_ROOT)
         action_registry = omni.kit.actions.core.get_action_registry()
         action_registry.deregister_action("isaacsim.examples.browser", f"open_isaac_sim_examples_browser")
@@ -173,6 +174,7 @@ class ExampleBrowserExtension(omni.ext.IExt):
             if self._window is None:
                 self._window = ExampleBrowserWindow(self._browser_model, visible=True)
                 self._window.set_visibility_changed_fn(self._on_visibility_changed)
+                self._on_visibility_changed(True)
             else:
                 self._window.visible = True
         else:

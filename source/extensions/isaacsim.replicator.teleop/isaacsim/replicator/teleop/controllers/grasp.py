@@ -31,19 +31,21 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import carb
 import isaacsim.core.experimental.utils.app as app_utils
-import isaacsim.core.experimental.utils.prim as prim_utils
+import isaacsim.core.experimental.utils.backend as backend_utils
 import isaacsim.core.experimental.utils.stage as stage_utils
 import numpy as np
 import omni.usd
 from isaacsim.core.experimental.prims import Articulation
-from pxr import PhysxSchema, Sdf, Usd, UsdPhysics
+from pxr import Sdf, Usd, UsdPhysics
 
-from .base import find_owning_articulation_root
+from .._definitions import BUILTIN_GRASP_CONFIG_SCHEME
+from ..stage_assessment import assess_teleop_target
+from .grasp_types import GraspDriveMode
+from .joint_binding import bind_joint_paths
 
 # ── Data types ───────────────────────────────────────────────────────
-
-BUILTIN_GRASP_CONFIG_SCHEME = "builtin://"
 
 
 @dataclass
@@ -136,8 +138,12 @@ class _GraspState:
     config: GraspConfig | None = None
     # joint USD path -> (mapping, cached DriveAPI) -- USD fallback path
     active_joints: dict[str, tuple[JointMapping, UsdPhysics.DriveAPI]] = field(default_factory=dict)
+    override_layer: Sdf.Layer | None = None
+    override_stage: Usd.Stage | None = None
+    unit_scales: dict[str, float] = field(default_factory=dict)
+    runtime_bound: bool = False
     input_value: float = 0.0
-    drive_mode: str = "trigger"
+    drive_mode: GraspDriveMode = GraspDriveMode.TRIGGER
     retargeter_kind: str | None = None
     joint_aliases: dict[str, str] = field(default_factory=dict)
     retargeted_targets: dict[str, float] = field(default_factory=dict)
@@ -386,48 +392,17 @@ class GraspController:
         Returns:
             The requested value.
         """
-        result = GraspValidationResult()
-
-        if not stage_utils.is_stage_set() and omni.usd.get_context().get_stage() is None:
-            result.errors.append("Stage not available")
-            return result
-        stage = stage_utils.get_current_stage()
-
-        if not prim_path or not Sdf.Path.IsValidPathString(prim_path):
-            result.errors.append(f"Invalid path: '{prim_path}'")
-            return result
-
-        prim = stage.GetPrimAtPath(prim_path)
-        if not prim or not prim.IsValid():
-            result.errors.append(f"Prim not found: '{prim_path}'")
-            return result
-
-        # Traverse instance proxies so joints inside instanced gripper hierarchies are included.
-        for p in Usd.PrimRange(prim, Usd.TraverseInstanceProxies(Usd.PrimAllPrimsPredicate)):
-            if p.IsA(UsdPhysics.Joint):
-                result.total_joints += 1
-                path = str(p.GetPath())
-                is_mimic = prim_utils.has_api(p, PhysxSchema.PhysxMimicJointAPI)
-                has_drive = prim_utils.has_api(p, UsdPhysics.DriveAPI, instance_name="angular") or prim_utils.has_api(
-                    p, UsdPhysics.DriveAPI, instance_name="linear"
-                )
-                if is_mimic:
-                    result.mimic_joints += 1
-                if has_drive:
-                    result.drive_joints += 1
-                if has_drive and not is_mimic:
-                    result.controllable_joints += 1
-                    result.drive_joint_paths.append(path)
-
-        if result.controllable_joints == 0:
-            result.errors.append("No controllable joints (need DriveAPI without MimicJointAPI)")
-        else:
-            result.is_valid = True
-
-        if result.total_joints == 0:
-            result.warnings.append("No joints found in hierarchy")
-
-        return result
+        report = assess_teleop_target(prim_path, "grasp", search_children=True)
+        return GraspValidationResult(
+            is_valid=report.structural_ready,
+            total_joints=len(report.joint_paths),
+            drive_joints=len(report.drive_joint_paths),
+            mimic_joints=len(report.mimic_joint_paths),
+            controllable_joints=len(report.controllable_joint_paths),
+            drive_joint_paths=list(report.controllable_joint_paths),
+            errors=[issue.message for issue in report.issues if issue.severity == "error"],
+            warnings=[issue.message for issue in report.issues if issue.severity == "warning"],
+        )
 
     # ── Configure ─────────────────────────────────────────────────────
 
@@ -478,6 +453,10 @@ class GraspController:
             from ..retargeting_grasp import validate_trihand_joint_aliases
 
             controllable_joint_names = {Sdf.Path(path).name for path in result.drive_joint_paths}
+            controllable_joint_names.update(result.drive_joint_paths)
+            controllable_joint_names.update(
+                str(Sdf.Path(path).MakeRelativePath(Sdf.Path(prim_path))) for path in result.drive_joint_paths
+            )
             alias_errors = validate_trihand_joint_aliases(
                 config,
                 joint_aliases,
@@ -487,17 +466,22 @@ class GraspController:
                 print(f"[Teleop][Grasp] Retargeting validation failed for '{prim_path}': {alias_errors}")
                 return False
 
-        state = self._side(side)
+        state = _GraspState()
         state.prim_path = prim_path
         state.config = config
         state.articulation = None
         state.art_joint_map = {}
-        state.drive_mode = drive_mode
+        state.drive_mode = GraspDriveMode(drive_mode)
         state.retargeter_kind = retargeter_kind
         state.joint_aliases = dict(joint_aliases or {})
         state.retargeted_targets = {}
 
         state.active_joints = self._match_config_joints(config, result.drive_joint_paths)
+        stage = stage_utils.get_current_stage()
+        state.unit_scales = {
+            path: (float(np.pi / 180.0) if stage.GetPrimAtPath(path).IsA(UsdPhysics.RevoluteJoint) else 1.0)
+            for path in state.active_joints
+        }
 
         # Try to bind to the owning Articulation so drive targets go through
         # the tensor backend (required when an IK controller or similar is
@@ -507,6 +491,8 @@ class GraspController:
         art_root = self._find_runtime_articulation_root(prim_path)
         if art_root:
             art_bind_error = self._bind_articulation(state, art_root)
+            if art_bind_error:
+                carb.log_warn(f"[Teleop][Grasp] {art_bind_error}")
 
         if not state.active_joints and not state.art_joint_map:
             if art_bind_error:
@@ -514,11 +500,15 @@ class GraspController:
             print(f"[Teleop][Grasp] No joints matched for {side}")
             return False
 
+        if not self._install_drive_overrides(state):
+            return False
+        self.remove(side)
+        self._sides[side.lower()] = state
         self._tracking_enabled[side.lower()] = False
         self._enabled = True
         matched = len(state.art_joint_map or state.active_joints)
         mode = "articulation" if state.articulation else "DriveAPI"
-        drive_label = state.drive_mode
+        drive_label = state.drive_mode.value
         if state.drive_mode == "retargeted" and state.retargeter_kind:
             drive_label = f"{state.drive_mode}/{state.retargeter_kind}"
         print(f"[Teleop][Grasp] Configured {side}: '{prim_path}' ({matched} joint(s), {mode}, {drive_label})")
@@ -533,36 +523,14 @@ class GraspController:
         then exposes only the external root through the tensor backend. Prefer
         that connected root and use the gripper's own root only when standalone.
         """
-        if stage_utils.is_stage_set() or omni.usd.get_context().get_stage() is not None:
-            stage = stage_utils.get_current_stage()
-            gripper_root = Sdf.Path(prim_path)
-            joints = prim_utils.get_all_matching_child_prims(
-                stage.GetPrimAtPath(gripper_root),
-                predicate=lambda prim, _: prim.IsA(UsdPhysics.Joint),
-                include_self=True,
-            )
-            for joint_prim in joints:
-                joint = UsdPhysics.Joint(joint_prim)
-                body_paths = list(joint.GetBody0Rel().GetTargets()) + list(joint.GetBody1Rel().GetTargets())
-                for body_path in body_paths:
-                    if body_path.HasPrefix(gripper_root):
-                        continue
-                    connected_root = find_owning_articulation_root(str(body_path))
-                    if connected_root:
-                        return connected_root
-        return find_owning_articulation_root(prim_path)
+        return assess_teleop_target(prim_path, "grasp", search_children=True).articulation_root_path
 
     def _bind_articulation(self, state: _GraspState, art_root_path: str) -> str | None:
         """Bind matched joints to an Articulation's DOF indices.
 
-        Uses ``dof_names`` (from the physics tensor) for matching rather
-        than ``dof_paths`` (from USD), because assembled robots can have
-        DOF type mismatches that make USD-derived paths unreliable.
-
-        Returns an error message describing why binding did not happen, or
-        ``None`` on success or when the articulation simply has no matching
-        DOFs. Callers decide whether to surface the message based on whether
-        the DriveAPI fallback is viable.
+        Exact runtime paths are preferred. A unique-name fallback is accepted
+        only when assembled USD metadata is incomplete. Live writes require a
+        valid tensor binding; stopped previews can still use USD drives.
 
         Args:
             state: Value for state.
@@ -573,29 +541,17 @@ class GraspController:
         """
         try:
             robot = Articulation(art_root_path)
-            dof_names_attr = robot.dof_names
         except Exception as exc:
             return f"Could not create Articulation at '{art_root_path}': {exc}"
 
-        if not dof_names_attr:
-            return f"Articulation at '{art_root_path}' exposes no DOFs yet"
-
-        dof_names = list(dof_names_attr)
-        dof_name_to_idx: dict[str, int] = {name: idx for idx, name in enumerate(dof_names)}
-
-        art_map: dict[str, tuple[JointMapping, int]] = {}
-        for jp, (mapping, _drive_api) in state.active_joints.items():
-            joint_name = Sdf.Path(jp).name
-            dof_idx = dof_name_to_idx.get(joint_name)
-            if dof_idx is not None:
-                art_map[jp] = (mapping, dof_idx)
-                print(f"[Teleop][Grasp] Mapped '{joint_name}' -> DOF index {dof_idx}")
-            else:
-                print(f"[Teleop][Grasp] Joint '{joint_name}' not found in articulation DOFs ({dof_names})")
-
-        if art_map:
-            state.articulation = robot
-            state.art_joint_map = art_map
+        try:
+            paths = list(state.active_joints)
+            indices = bind_joint_paths(robot, paths)
+        except ValueError as exc:
+            return str(exc)
+        state.articulation = robot
+        state.art_joint_map = {path: (state.active_joints[path][0], index) for path, index in zip(paths, indices)}
+        state.runtime_bound = bool(robot.is_physics_tensor_entity_valid())
         return None
 
     def _match_config_joints(
@@ -616,13 +572,15 @@ class GraspController:
             return {}
         stage = stage_utils.get_current_stage()
 
-        name_to_path: dict[str, str] = {}
-        for jp in drive_joint_paths:
-            name_to_path[Sdf.Path(jp).name] = jp
-
         active: dict[str, tuple[JointMapping, UsdPhysics.DriveAPI]] = {}
         for mapping in config.joints:
-            joint_path = name_to_path.get(mapping.name)
+            candidates = [
+                path for path in drive_joint_paths if path == mapping.name or path.endswith("/" + mapping.name)
+            ]
+            if len(candidates) > 1:
+                carb.log_error(f"[Teleop][Grasp] Ambiguous joint '{mapping.name}'; use an exact or relative joint path")
+                return {}
+            joint_path = candidates[0] if candidates else None
             if joint_path is None:
                 print(f"[Teleop][Grasp] Warning: config joint '{mapping.name}' not found in prim hierarchy")
                 continue
@@ -640,10 +598,53 @@ class GraspController:
 
             drive_api = UsdPhysics.DriveAPI.Get(prim, drive_type)
             if drive_api:
-                self._apply_drive_overrides(mapping, drive_api)
                 active[joint_path] = (mapping, drive_api)
 
         return active
+
+    def _install_drive_overrides(self, state: _GraspState) -> bool:
+        if not any(
+            any(
+                value is not None for value in (mapping.drive_stiffness, mapping.drive_damping, mapping.drive_max_force)
+            )
+            for mapping, _drive in state.active_joints.values()
+        ):
+            return True
+        stage = stage_utils.get_current_stage()
+        layer = Sdf.Layer.CreateAnonymous("teleop-grasp-overrides")
+        stage.GetSessionLayer().subLayerPaths.insert(0, layer.identifier)
+        state.override_layer, state.override_stage = layer, stage
+        try:
+            with Usd.EditContext(stage, layer):
+                for mapping, drive in state.active_joints.values():
+                    self._apply_drive_overrides(mapping, drive)
+        except (RuntimeError, ValueError) as exc:
+            self._remove_drive_overrides(state)
+            carb.log_error(f"[Teleop][Grasp] Cannot apply temporary drive overrides: {exc}")
+            return False
+        return True
+
+    @staticmethod
+    def _remove_drive_overrides(state: _GraspState) -> None:
+        if state.override_stage is not None and state.override_layer is not None:
+            paths = state.override_stage.GetSessionLayer().subLayerPaths
+            if state.override_layer.identifier in paths:
+                paths.remove(state.override_layer.identifier)
+        state.override_stage = state.override_layer = None
+
+    def _require_runtime_binding(self, state: _GraspState) -> None:
+        if (
+            state.runtime_bound
+            and state.articulation is not None
+            and state.articulation.is_physics_tensor_entity_valid()
+        ):
+            return
+        root = self._find_runtime_articulation_root(state.prim_path)
+        error = self._bind_articulation(state, root) if root else "No owning articulation"
+        if error or not state.runtime_bound:
+            raise RuntimeError(
+                f"[Teleop][Grasp] Cannot bind live grasp '{state.prim_path}': {error or 'physics tensors unavailable'}"
+            )
 
     @staticmethod
     def _apply_drive_overrides(mapping: JointMapping, drive_api: UsdPhysics.DriveAPI) -> None:
@@ -694,7 +695,7 @@ class GraspController:
 
         Uses the Articulation tensor API when available (required for
         assembled robots where another controller owns the articulation).
-        Falls back to direct DriveAPI writes for standalone grippers.
+        Uses direct DriveAPI writes only for stopped-stage previews.
 
         Args:
             state: Value for state.
@@ -702,14 +703,16 @@ class GraspController:
         if state.drive_mode == "retargeted":
             self._apply_retargeted(state)
             return
-        if state.articulation and state.art_joint_map:
+        if app_utils.is_playing():
+            self._require_runtime_binding(state)
             self._apply_via_articulation(state)
         else:
             self._apply_via_drive_api(state)
 
     def _apply_retargeted(self, state: _GraspState) -> None:
         """Apply explicit per-joint targets produced by a grasp retargeter."""
-        if state.articulation and state.art_joint_map:
+        if app_utils.is_playing():
+            self._require_runtime_binding(state)
             robot = state.articulation
             try:
                 indices: list[int] = []
@@ -719,16 +722,14 @@ class GraspController:
                     if configured_target is None:
                         continue
                     indices.append(dof_idx)
-                    articulation_targets.append(
-                        self._to_articulation_position(joint_path=jp, configured_target=float(configured_target))
-                    )
+                    articulation_targets.append(float(configured_target) * state.unit_scales[jp])
                 if indices:
-                    robot.set_dof_position_targets(
-                        np.array([articulation_targets], dtype=np.float32),
-                        dof_indices=indices,
-                    )
-            except (AssertionError, RuntimeError):
-                self._apply_retargeted_via_drive_api(state)
+                    with backend_utils.use_backend("tensor"):
+                        robot.set_dof_position_targets(
+                            np.array([articulation_targets], dtype=np.float32), dof_indices=indices
+                        )
+            except (AssertionError, RuntimeError) as exc:
+                raise RuntimeError(f"[Teleop][Grasp] Tensor target write failed for '{state.prim_path}'") from exc
             return
         self._apply_retargeted_via_drive_api(state)
 
@@ -771,16 +772,11 @@ class GraspController:
             for jp, (mapping, dof_idx) in state.art_joint_map.items():
                 indices.append(dof_idx)
                 configured_target = mapping.compute_target(state.input_value)
-                articulation_targets.append(
-                    self._to_articulation_position(joint_path=jp, configured_target=configured_target)
-                )
-            robot.set_dof_position_targets(
-                np.array([articulation_targets], dtype=np.float32),
-                dof_indices=indices,
-            )
-        except (AssertionError, RuntimeError):
-            # Tensor not ready (simulation not playing) -- fall back to USD
-            self._apply_via_drive_api(state)
+                articulation_targets.append(configured_target * state.unit_scales[jp])
+            with backend_utils.use_backend("tensor"):
+                robot.set_dof_position_targets(np.array([articulation_targets], dtype=np.float32), dof_indices=indices)
+        except (AssertionError, RuntimeError) as exc:
+            raise RuntimeError(f"[Teleop][Grasp] Tensor target write failed for '{state.prim_path}'") from exc
 
     def _apply_via_drive_api(self, state: _GraspState) -> None:
         """Set drive targets directly on USD DriveAPI attributes.
@@ -804,13 +800,16 @@ class GraspController:
         state = self._sides.get(side)
         if state is None:
             return
+        self._remove_drive_overrides(state)
+        state.runtime_bound = False
+        state.unit_scales.clear()
         state.prim_path = None
         state.config = None
         state.active_joints.clear()
         state.art_joint_map.clear()
         state.articulation = None
         state.input_value = 0.0
-        state.drive_mode = "trigger"
+        state.drive_mode = GraspDriveMode.TRIGGER
         state.retargeter_kind = None
         state.joint_aliases = {}
         state.retargeted_targets = {}
@@ -875,6 +874,32 @@ class GraspController:
     def get_side_config(self, side: str) -> GraspConfig | None:
         """Return the loaded grasp config for one side."""
         return self._side(side).config
+
+    def get_side_joint_bindings(self, side: str) -> dict[str, tuple[str, int]]:
+        """Return a snapshot of the side's validated live articulation bindings.
+
+        Args:
+            side: Configured controller side.
+
+        Returns:
+            Source joint paths mapped to native DOF names and indices in the
+            grasp controller's owning articulation. Empty when no live binding
+            is available. Mutating the snapshot does not change the controller.
+
+        Raises:
+            RuntimeError: If cached bindings disagree with native DOF metadata.
+        """
+        state = self._side(side)
+        if (
+            not state.runtime_bound
+            or state.articulation is None
+            or not state.articulation.is_physics_tensor_entity_valid()
+        ):
+            return {}
+        names = list(state.articulation.dof_names or [])
+        if any(index < 0 or index >= len(names) for _mapping, index in state.art_joint_map.values()):
+            raise RuntimeError(f"The {side} grasp binding no longer matches its articulation DOFs")
+        return {path: (names[index], index) for path, (_mapping, index) in state.art_joint_map.items()}
 
     def get_side_drive_settings(self, side: str) -> tuple[str, str | None, dict[str, str]]:
         """Return drive mode, retargeter kind, and joint aliases for one side."""

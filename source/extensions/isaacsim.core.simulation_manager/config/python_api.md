@@ -60,6 +60,93 @@
   - def get_gpu_configuration(self) -> PhysxGpuCfg
   - def set_gpu_configuration(self, cfg: PhysxGpuCfg | dict)
 
+- class NewtonMjcScene(PhysicsScene)
+  - def __init__(self, prim: str | Usd.Prim)
+  - def get_dt(self) -> float
+  - def get_integrator(self) -> Literal[euler, rk4, implicit, implicitfast]
+  - def set_integrator(self, integrator: Literal[euler, rk4, implicit, implicitfast])
+  - def get_solver(self) -> Literal[pgs, cg, newton]
+  - def set_solver(self, solver: Literal[pgs, cg, newton])
+  - def get_iterations(self) -> int
+  - def set_iterations(self, iterations: int)
+  - def get_tolerance(self) -> float
+  - def set_tolerance(self, tolerance: float)
+  - def get_cone(self) -> Literal[pyramidal, elliptic]
+  - def set_cone(self, cone: Literal[pyramidal, elliptic])
+  - def get_jacobian(self) -> Literal[auto, dense, sparse]
+  - def set_jacobian(self, jacobian: Literal[auto, dense, sparse])
+  - def get_impratio(self) -> float
+  - def set_impratio(self, impratio: float)
+  - def get_wind(self) -> Gf.Vec3d
+  - def set_wind(self, wind: Gf.Vec3d | tuple[float, float, float] | list[float])
+  - def get_density(self) -> float
+  - def set_density(self, density: float)
+  - def get_viscosity(self) -> float
+  - def set_viscosity(self, viscosity: float)
+  - def get_newton_solver_type(self) -> str
+
+- class NewtonXpbdScene(PhysicsScene)
+  - def __init__(self, prim: str | Usd.Prim)
+  - def get_soft_body_relaxation(self) -> float
+  - def set_soft_body_relaxation(self, relaxation: float)
+  - def get_soft_contact_relaxation(self) -> float
+  - def set_soft_contact_relaxation(self, relaxation: float)
+  - def get_joint_linear_relaxation(self) -> float
+  - def set_joint_linear_relaxation(self, relaxation: float)
+  - def get_joint_angular_relaxation(self) -> float
+  - def set_joint_angular_relaxation(self, relaxation: float)
+  - def get_joint_linear_compliance(self) -> float
+  - def set_joint_linear_compliance(self, compliance: float)
+  - def get_joint_angular_compliance(self) -> float
+  - def set_joint_angular_compliance(self, compliance: float)
+  - def get_rigid_contact_relaxation(self) -> float
+  - def set_rigid_contact_relaxation(self, relaxation: float)
+  - def get_rigid_contact_con_weighting(self) -> bool
+  - def set_rigid_contact_con_weighting(self, enabled: bool)
+  - def get_angular_damping(self) -> float
+  - def set_angular_damping(self, damping: float)
+  - def get_enabled_restitution(self) -> bool
+  - def set_enabled_restitution(self, enabled: bool)
+  - def get_newton_solver_type(self) -> str
+
+- class NewtonKaminoScene(PhysicsScene)
+  - def __init__(self, prim: str | Usd.Prim)
+  - def get_newton_solver_type(self) -> str
+  - def get_dynamics_solver(self) -> str
+  - def set_dynamics_solver(self, solver: str)
+  - def get_padmm_tolerances(self) -> tuple[float, float, float]
+  - def set_padmm_tolerances(self, primal: float, dual: float, complementarity: float)
+  - def get_constraint_stabilization(self) -> tuple[float, float, float]
+  - def set_constraint_stabilization(self, alpha: float, beta: float, gamma: float)
+  - def get_warmstarting(self) -> str
+  - def set_warmstarting(self, mode: str)
+  - def get_joint_correction(self) -> str
+  - def set_joint_correction(self, mode: str)
+  - def get_enabled_acceleration(self) -> bool
+  - def set_enabled_acceleration(self, enabled: bool)
+  - def get_enabled_preconditioning(self) -> bool
+  - def set_enabled_preconditioning(self, enabled: bool)
+
+- class NewtonVbdScene(PhysicsScene)
+  - def __init__(self, prim: str | Usd.Prim)
+  - def get_rigid_contact_history(self) -> bool
+  - def set_rigid_contact_history(self, history: bool)
+  - def get_rigid_joint_linear_stiffness(self) -> float
+  - def set_rigid_joint_linear_stiffness(self, stiffness: float)
+  - def get_rigid_joint_angular_stiffness(self) -> float
+  - def set_rigid_joint_angular_stiffness(self, stiffness: float)
+  - def get_rigid_joint_linear_damping(self) -> float
+  - def set_rigid_joint_linear_damping(self, damping: float)
+  - def get_rigid_joint_angular_damping(self) -> float
+  - def set_rigid_joint_angular_damping(self, damping: float)
+  - def get_newton_solver_type(self) -> str
+
+- class NewtonMPMScene(PhysicsScene)
+  - def __init__(self, prim: str | Usd.Prim)
+  - def get_voxel_size(self) -> float
+  - def set_voxel_size(self, value: float)
+  - def get_newton_solver_type(self) -> str
+
 - class SimulationEvent(Enum)
   - PHYSICS_PRE_STEP: str
   - PHYSICS_POST_STEP: str
@@ -75,12 +162,15 @@
   - class def get_default_engine(cls) -> str
   - class def get_available_physics_engines(cls, verbose: bool = False) -> list[tuple[str, bool]]
   - class def switch_physics_engine(cls, engine_name: Literal[physx, newton, remotesim], verbose: bool = False) -> bool
+  - class def get_physics_scene_object(cls, prim: Usd.Prim | None) -> PhysicsScene | None
   - class def initialize_physics(cls)
   - class def invalidate_physics(cls)
   - class def setup_simulation(cls, dt: float | None = None, device: str | wp.Device | None = None)
   - class def get_physics_scenes(cls) -> list[PhysicsScene]
   - class def get_physics_simulation_view(cls) -> Any | None
   - class def get_simulation_time(cls) -> float
+  - class def set_simulation_time_origin(cls, origin: float) -> bool
+  - class def get_simulation_time_origin(cls) -> float
   - class def get_num_physics_steps(cls) -> int
   - class def is_simulating(cls) -> bool
   - class def is_paused(cls) -> bool

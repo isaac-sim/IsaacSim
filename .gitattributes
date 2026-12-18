@@ -24,7 +24,6 @@ licenses/*.txt text eol=lf gitlab-generated
 *.stl filter=lfs diff=lfs merge=lfs -text
 *.pdf filter=lfs diff=lfs merge=lfs -text
 *.ico filter=lfs diff=lfs merge=lfs -text
-source/apps/cache/isaacsim.asset.browser.cache.json filter=lfs diff=lfs merge=lfs -text
 # User guide docs LFS rules (migrated from isaacsim-docs)
 docs/**/*content/** filter=lfs diff=lfs merge=lfs -text
 docs/images/** filter=lfs diff=lfs merge=lfs -text

@@ -19,8 +19,13 @@
 
 #include <geometry_msgs/msg/transform_stamped.h>
 #include <isaacsim/ros2/tf_viewer/Tf2FactoryImpl.hpp>
-#include <tf2/buffer_core.h>
 #include <tf2_msgs/msg/tf_message.h>
+
+#if __has_include(<tf2/buffer_core.hpp>)
+#    include <tf2/buffer_core.hpp>
+#else
+#    include <tf2/buffer_core.h>
+#endif
 
 namespace isaacsim
 {

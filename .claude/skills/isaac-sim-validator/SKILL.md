@@ -39,7 +39,8 @@ Final gate before delivery. Reject outputs that fail the checks below; do not so
 
 For a standalone library, validate a normal-process public import, declared
 package/native closure, relocation, SDK consumer when applicable, and
-`isaacsim.common.logging.Logger` diagnostics. Do not require `SimulationApp`,
+diagnostics through the owning component's logging facility (`carb.log_*` in Kit
+extensions; no dependency on the deprecated `isaacsim.common`). Do not require `SimulationApp`,
 rendering, or a GPU.
 
 ## Kit-only validation helper
@@ -115,7 +116,7 @@ when a shorter presentation cut is made.
 | `AppLauncher` not first | reject: `AppLauncher must precede any isaaclab imports` |
 | Task `__init__.py` non-empty | reject: `Task __init__.py must be empty; do not import configs` |
 | `omni.isaac.lab` import | reject: `Use isaaclab.*; omni.isaac.lab is deprecated` |
-| PhysX backend (when Newton applies) | reject: `Use Newton; it is the default on Kit 110` |
+| Task requires Newton but PhysX is active | select Newton explicitly; the standard Isaac Sim app starts with PhysX |
 | Missing `PYTHONUNBUFFERED=1` | warn: `Set PYTHONUNBUFFERED=1 to see logs in real time` |
 | No GPU memory logging | suggest: `Log torch.cuda.memory_allocated()/1e6 to W&B` |
 | Batch size exceeds VRAM | suggest: `Reduce num_envs (try 2048)` |
@@ -136,27 +137,27 @@ when a shorter presentation cut is made.
 
 ```mermaid
 graph TD
-    A[Received Output] --> B{Has script?}
-    B -->|No| C[Reject: "No script provided"]
-    B -->|Yes| D{File size >1KB?}
-    D -->|No| E[Reject: "Script empty or corrupted"]
-    D -->|Yes| F{Python?}
-    F -->|Yes| G{isaacsim.* imports?}
-    G -->|No| H[Reject: "Use isaacsim.* not omni.isaac.core"]
-    G -->|Yes| I{SimulationApp or --exec?}
-    I -->|Neither| J[Reject: "Must use SimulationApp with window args OR isaac-sim.sh --exec"]
-    I -->|SimulationApp| K{width and height set?}
-    K -->|No| L[Reject: "SimulationApp requires explicit width and height"]
-    K -->|Yes| M{Dome + Distant lights?}
-    M -->|No| N[Reject: "Add DomeLight and DistantLight (min intensity 100 and 500)"]
-    M -->|Yes| O{RayTracedLighting?}
-    O -->|No| P[Reject: "Use RayTracedLighting for iteration"]
-    O -->|Yes| Q{Render output exists?}
-    Q -->|No| R[Reject: "No render output"]
-    Q -->|Yes| S{>= 150 KB and mean_RGB > 30?}
-    S -->|No| T[Reject: "Render is black, too dark, or corrupted"]
-    S -->|Yes| U{Hardcoded user paths or bare IPs?}
-    U -->|Yes| V[Reject: "Replace hardcoded user paths/IPs with env vars or args"]
+    A[Received Output] --> B{"Has script?"}
+    B -->|No| C["Reject: No script provided"]
+    B -->|Yes| D{"File size >1KB?"}
+    D -->|No| E["Reject: Script empty or corrupted"]
+    D -->|Yes| F{"Python?"}
+    F -->|Yes| G{"isaacsim.* imports?"}
+    G -->|No| H["Reject: Use isaacsim.* not omni.isaac.core"]
+    G -->|Yes| I{"SimulationApp or --exec?"}
+    I -->|Neither| J["Reject: Must use SimulationApp with window args OR isaac-sim.sh --exec"]
+    I -->|SimulationApp| K{"width and height set?"}
+    K -->|No| L["Reject: SimulationApp requires explicit width and height"]
+    K -->|Yes| M{"Dome + Distant lights?"}
+    M -->|No| N["Reject: Add DomeLight and DistantLight (min intensity 100 and 500)"]
+    M -->|Yes| O{"RayTracedLighting?"}
+    O -->|No| P["Reject: Use RayTracedLighting for iteration"]
+    O -->|Yes| Q{"Render output exists?"}
+    Q -->|No| R["Reject: No render output"]
+    Q -->|Yes| S{">= 150 KB and mean_RGB > 30?"}
+    S -->|No| T["Reject: Render is black, too dark, or corrupted"]
+    S -->|Yes| U{"Hardcoded user paths or bare IPs?"}
+    U -->|Yes| V["Reject: Replace hardcoded user paths/IPs with env vars or args"]
     U -->|No| Y[VALID - deliver]
 ```
 

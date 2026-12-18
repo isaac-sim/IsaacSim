@@ -1,0 +1,83 @@
+{
+    "IsaacConvertRGBAToYUV": {
+        "version": 1,
+        "icon": "icons/isaac-sim.svg",
+        "description": "Converts an RGBA8 frame to tightly packed, limited-range BT.601 NV12, NV21, or NV24",
+        "uiName": "Isaac RGBA to YUV",
+        "categoryDefinitions": "config/CategoryDefinition.json",
+        "categories": "isaacCore",
+        "inputs": {
+            "execIn": {
+                "type": "execution",
+                "description": "Triggers frame conversion"
+            },
+            "dataPtr": {
+                "type": "uint64",
+                "description": "Pointer to tightly packed RGBA8 pixels, or a CUDA mipmapped RGBA8 texture"
+            },
+            "cudaDeviceIndex": {
+                "type": "int",
+                "description": "CUDA device holding the input, or -1 for host memory",
+                "default": -1
+            },
+            "width": {
+                "type": "uint",
+                "description": "Image width in pixels. NV12 and NV21 require an even width"
+            },
+            "height": {
+                "type": "uint",
+                "description": "Image height in pixels. NV12 and NV21 require an even height"
+            },
+            "outputEncoding": {
+                "type": "token",
+                "description": "Output chroma format. NV12 and NV21 subsample chroma over each 2x2 block in UV and VU order respectively. NV24 uses a UV pair per pixel",
+                "metadata": {
+                    "allowedTokens": {
+                        "Type_NV12": "nv12",
+                        "Type_NV21": "nv21",
+                        "Type_NV24": "nv24"
+                    }
+                },
+                "default": "nv12"
+            },
+            "bufferSize": {
+                "type": "uint",
+                "description": "Input buffer size in bytes, or zero for a CUDA texture"
+            }
+        },
+        "outputs": {
+            "execOut": {
+                "type": "execution",
+                "description": "Triggers when the converted frame is ready"
+            },
+            "dataPtr": {
+                "type": "uint64",
+                "description": "Pointer to the full-resolution Y plane followed by the interleaved chroma plane"
+            },
+            "cudaDeviceIndex": {
+                "type": "int",
+                "description": "CUDA device holding the output, or -1 for host memory"
+            },
+            "width": {
+                "type": "uint",
+                "description": "Image width in pixels"
+            },
+            "height": {
+                "type": "uint",
+                "description": "Image height in pixels"
+            },
+            "bufferSize": {
+                "type": "uint",
+                "description": "Packed byte count, 3/2 bytes per pixel for NV12 or NV21, and 3 bytes per pixel for NV24"
+            },
+            "dataShape": {
+                "type": "int[]",
+                "description": "Shape of the packed byte array, including the chroma rows"
+            },
+            "encoding": {
+                "type": "token",
+                "description": "Encoding of the converted frame"
+            }
+        }
+    }
+}

@@ -157,6 +157,31 @@ async def populate_stage(max_num_prims: int, operation: Literal["wrap", "create"
 class TestCameraSensor(omni.kit.test.AsyncTestCase):
     """Test case class for the CameraSensor class."""
 
+    async def test_rgb_numpy_conversion(self) -> None:
+        """Copy ordinary-camera RGB from CUDA to NumPy at a normal render resolution."""
+        await populate_stage(1, "create")
+        camera = RtxCamera("/World/numpy_camera")
+        sensor = CameraSensor(camera, resolution=(480, 640), annotators=["rgb"])
+        try:
+            app_utils.play(commit=True)
+            data = None
+            for _ in range(30):
+                await app_utils.update_app_async()
+                data, _ = sensor.get_data("rgb")
+                if data is not None:
+                    break
+            self.assertIsNotNone(data, "No RGB data after 30 app updates")
+            self.assertIsInstance(data, wp.array)
+            self.assertTrue(data.device.is_cuda)
+            rgb_numpy = data.numpy()
+            self.assertIsInstance(rgb_numpy, np.ndarray)
+            self.assertEqual(rgb_numpy.shape, (480, 640, 3))
+            self.assertEqual(rgb_numpy.dtype, np.uint8)
+        finally:
+            app_utils.stop(commit=True)
+            del sensor
+            await app_utils.update_app_async()
+
     async def setUp(self) -> None:
         """Method called to prepare the test fixture."""
         super().setUp()
@@ -291,14 +316,18 @@ class TestCameraSensor(omni.kit.test.AsyncTestCase):
         """
         for path in prim.camera.paths:
             ViewportManager.set_camera_view(path, eye=[3.0, 1.25, 1.0], target=[0.0, 0.0, 0.25])
-        # get frame
+        # get frame (used as a background when drawing the annotator data)
+        # - wait for the annotator warm-up to deliver the first frame
         self.frame = None
         for i in range(10):
             await app_utils.update_app_async()
             if prim.get_data("rgb")[0] is not None:
                 break
+        # - render a few more frames: the first delivered frames can still show rendering artifacts
         await app_utils.update_app_async(steps=3)
-        self.frame = prim.get_data("rgb")[0]  # get next available frames to avoid rendering artifacts
+        # - clone the frame: `get_data` (`do_array_copy=False`) returns a renderer buffer that can be released on the
+        #   next app update
+        self.frame = wp.clone(prim.get_data("rgb")[0])
         # test cases
         for annotator in sorted(EXPECTED_ANNOTATOR_SPEC.keys()):
             cprint(f"  |    |-- annotator: {annotator}")

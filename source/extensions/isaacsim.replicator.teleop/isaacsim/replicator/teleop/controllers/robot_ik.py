@@ -39,20 +39,26 @@ import carb
 import isaacsim.core.experimental.utils.app as app_utils
 import isaacsim.core.experimental.utils.prim as prim_utils
 import isaacsim.core.experimental.utils.stage as stage_utils
+import numpy as np
 import omni.usd
 from isaacsim.core.experimental.prims import Articulation, RigidPrim
 from pxr import Sdf, UsdPhysics
 
+from .._controller_offsets import offset_target_position
 from ..coordinate_utils import CoordinateSystem, transform_pose
+from ..stage_assessment import assess_teleop_target
 from ._utils import (
     DEFAULT_ROTATION_OFFSET_DEG,
     FLOATING_BASE_MESSAGE,
     quat_mul_xyzw,
     rotation_offset_quat_xyzw,
+    validate_solver_parameter,
 )
+from .joint_binding import bind_joint_paths
 from .lm_ik import LMIKController
 from .pink_ik import PinkIKController
 from .position_ik import PositionBasedIKController
+from .timing import IKTiming, resolve_control_dt
 from .velocity_ik import VelocityBasedIKController
 
 
@@ -130,6 +136,18 @@ class IKSolverType(Enum):
         return self == IKSolverType.PINK
 
     @property
+    def supported_settings(self) -> frozenset[str]:
+        """Solver tuning fields this backend can apply, before method-specific filtering."""
+        common = {"target_smoothing_time", "max_joint_speed"}
+        specific = {
+            self.POSITION_BASED: {"method", "scale", "damping"},
+            self.VELOCITY_BASED: {"method", "gain", "damping"},
+            self.LEVENBERG_MARQUARDT: {"scale", "damping"},
+            self.PINK: {"pink_qp_solver", "pink_response_rate", "pink_posture_cost", "pink_lm_damping"},
+        }
+        return frozenset(common | specific[self])
+
+    @property
     def label(self) -> str:
         """Human-readable name for UI display.
 
@@ -153,7 +171,7 @@ class IKSolverType(Enum):
         return {
             "position-based": "Single-step Jacobian differential IK with configurable inversion method.",
             "velocity-based": "Velocity-space IK with proportional gain.",
-            "levenberg-marquardt": "Multi-iteration Levenberg-Marquardt per frame (uses damped least-squares internally).",
+            "levenberg-marquardt": "Bounded nonlinear LM with recomputed FK/Jacobians, adaptive damping, and rejected worsening steps.",
             "pink": "PINK task-based QP IK (Pinocchio backend) with joint limits and posture regularisation.",
         }[self.value]
 
@@ -173,6 +191,7 @@ class IKValidationResult:
     is_fixed_base: bool | None = None
     arm_dof_names: list[str] = field(default_factory=list)
     arm_dof_indices: list[int] = field(default_factory=list)
+    arm_dof_paths: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -184,22 +203,25 @@ class _ArmState:
     ee_rot_x_deg: float = DEFAULT_ROTATION_OFFSET_DEG
     ee_rot_y_deg: float = DEFAULT_ROTATION_OFFSET_DEG
     ee_rot_z_deg: float = DEFAULT_ROTATION_OFFSET_DEG
+    target_position_offset: tuple[float, float, float] = (0.0, 0.0, 0.0)
     ik_method: IKMethod = IKMethod.SVD
     explicit_num_arm_dofs: int | None = None
     arm_dof_names: list[str] = field(default_factory=list)
     arm_dof_indices: list[int] = field(default_factory=list)
+    arm_dof_paths: list[str] = field(default_factory=list)
+    runtime_binding_checked: bool = False
     scale: float = 1.0
     damping: float = 0.05
-    vr_target_filter: float = 0.0
-    max_joint_step: float = 0.0
+    timing: IKTiming = field(default_factory=IKTiming)
     solver_type: IKSolverType = IKSolverType.POSITION_BASED
     gain: float = 5.0
     pink_qp_solver: str = "daqp"
-    pink_task_gain: float = 0.5
     pink_posture_cost: float = 1e-3
     pink_lm_damping: float = 1.0
     running: bool = False
+    enabled: bool = False
     prev_reachable: bool = True
+    velocity_targets_active: bool = False
     resolved_path: str | None = None
     robot: Articulation | None = None
     ee_link: RigidPrim | None = None
@@ -229,8 +251,7 @@ def _make_position_ik(arm: _ArmState) -> PositionBasedIKController:
         method=arm.ik_method.value,
         scale=arm.scale,
         damping=arm.damping,
-        vr_target_filter=arm.vr_target_filter,
-        max_joint_step_rad=arm.max_joint_step,
+        timing=arm.timing,
     )
 
 
@@ -244,7 +265,7 @@ def _make_velocity_ik(arm: _ArmState) -> VelocityBasedIKController:
         method=arm.ik_method.value,
         damping=arm.damping,
         gain=arm.gain,
-        max_joint_step_rad=arm.max_joint_step,
+        timing=arm.timing,
     )
 
 
@@ -256,8 +277,8 @@ def _make_lm_ik(arm: _ArmState) -> LMIKController:
         num_arm_dofs=len(arm.arm_dof_indices),
         arm_dof_indices=arm.arm_dof_indices,
         damping=arm.damping,
-        vr_target_filter=arm.vr_target_filter,
-        max_joint_step_rad=arm.max_joint_step,
+        scale=arm.scale,
+        timing=arm.timing,
     )
 
 
@@ -268,7 +289,7 @@ def _make_pink_ik(arm: _ArmState) -> PinkIKController:
         ee_link_index=arm.ee_link_index,
         num_arm_dofs=len(arm.arm_dof_indices),
         arm_dof_indices=arm.arm_dof_indices,
-        ee_link_name=arm.ee_link_name,
+        ee_link_name=arm.ee_link_name.rsplit("/", 1)[-1],
         articulation_path=arm.resolved_path,
         # PhysX resolves the articulation at its root link (for example,
         # ``.../ur3e/base_link``), but the USD joints are commonly authored as
@@ -278,9 +299,7 @@ def _make_pink_ik(arm: _ArmState) -> PinkIKController:
         solver=arm.pink_qp_solver,
         posture_cost=arm.pink_posture_cost,
         lm_damping=arm.pink_lm_damping,
-        gain=arm.pink_task_gain,
-        vr_target_filter=arm.vr_target_filter,
-        max_joint_step_rad=arm.max_joint_step,
+        timing=arm.timing,
     )
 
 
@@ -305,12 +324,7 @@ def _find_articulation_root_paths(prim_path: str) -> list[str]:
     Returns:
         Articulation root prim paths in ascending path order.
     """
-    prims = prim_utils.get_all_matching_child_prims(
-        prim_path,
-        predicate=lambda candidate, _: candidate.HasAPI(UsdPhysics.ArticulationRootAPI),
-        include_self=True,
-    )
-    return sorted(str(prim.GetPath()) for prim in prims)
+    return assess_teleop_target(prim_path, "articulation", search_children=True).candidate_paths
 
 
 def _read_physics_fixed_base(robot: Articulation) -> bool | None:
@@ -363,12 +377,16 @@ def _collect_chain_joint_records(art_path: str, ee_link_name: str) -> list[dict]
 
     try:
         robot = Articulation(art_path)
+        if app_utils.is_playing():
+            robot.get_dof_positions()
         link_names = list(robot.link_names)
-        if ee_link_name not in link_names:
-            return None
-
         all_link_paths = [str(p) for p in robot.link_paths[0]]
-        ee_idx = robot.get_link_indices(ee_link_name).numpy().item()
+        if ee_link_name.startswith("/"):
+            ee_idx = all_link_paths.index(ee_link_name)
+        elif link_names.count(ee_link_name) == 1:
+            ee_idx = link_names.index(ee_link_name)
+        else:
+            return None
         ee_link_path = all_link_paths[ee_idx]
         root_link_path = all_link_paths[0]
     except Exception:
@@ -689,51 +707,81 @@ class RobotIKController:
         return self._arm(side).ik_method
 
     def set_scale(self, side: Literal["left", "right"], scale: float) -> None:
-        """Set the IK step scale factor for one side.
+        """Set the position/LM step scale, preserving the value while other solvers are selected.
 
         Args:
             side: Value for side.
             scale: Value for scale.
         """
-        self._arm(side).scale = scale
+        arm = self._arm(side)
+        arm.scale = validate_solver_parameter(scale, "scale")
+        if arm.ctrl is not None and "scale" in arm.solver_type.supported_settings:
+            arm.ctrl.scale = arm.scale
 
     def set_damping(self, side: Literal["left", "right"], damping: float) -> None:
-        """Set the DLS damping factor for one side.
+        """Set DLS/LM damping; stored but inactive for PINK and non-DLS methods.
 
         Args:
             side: Value for side.
             damping: Value for damping.
         """
         arm = self._arm(side)
-        arm.damping = damping
-        if arm.ctrl is not None and hasattr(arm.ctrl, "damping"):
-            arm.ctrl.damping = damping
+        arm.damping = max(1e-6, validate_solver_parameter(damping, "damping"))
+        if arm.ctrl is not None and "damping" in arm.solver_type.supported_settings:
+            arm.ctrl.damping = arm.damping
 
-    def set_vr_target_filter(self, side: Literal["left", "right"], value: float) -> None:
-        """VR target low-pass filter strength (0.0 = off, ~0.9 = heavy).
+    def get_scale(self, side: Literal["left", "right"]) -> float:
+        """Return the saved step scale, including when inactive for the selected solver."""
+        return self._arm(side).scale
 
-        Args:
-            side: Value for side.
-            value: Value for value.
+    def get_damping(self, side: Literal["left", "right"]) -> float:
+        """Return saved DLS/LM damping, including when inactive for the selected method."""
+        return self._arm(side).damping
+
+    def get_supported_settings(self, side: Literal["left", "right"]) -> frozenset[str]:
+        """Return tuning fields effective for this side's current solver and method.
+
+        Unsupported values can remain stored in a profile for switching back to
+        another solver. They are not applied to the active backend.
         """
-        clamped = max(0.0, min(0.99, value))
         arm = self._arm(side)
-        arm.vr_target_filter = clamped
-        if arm.ctrl:
-            arm.ctrl.vr_target_filter = clamped
+        settings = arm.solver_type.supported_settings
+        if arm.solver_type.supports_method and arm.ik_method != IKMethod.DAMPED_LEAST_SQUARES:
+            settings = settings - {"damping"}
+        return frozenset(settings)
 
-    def set_max_joint_step(self, side: Literal["left", "right"], value: float) -> None:
-        """Max joint change per step in radians. ``0.0`` disables the clamp.
-
-        Args:
-            side: Value for side.
-            value: Value for value.
-        """
-        clamped = max(0.0, value)
+    def set_target_smoothing_time(self, side: Literal["left", "right"], value: float) -> None:
+        """Set target smoothing time in physical time units."""
         arm = self._arm(side)
-        arm.max_joint_step = clamped
-        if arm.ctrl:
-            arm.ctrl.max_joint_step_rad = clamped
+        arm.timing.smoothing_time = validate_solver_parameter(value, "target_smoothing_time")
+        if arm.ctrl is not None:
+            arm.ctrl.timing.smoothing_time = arm.timing.smoothing_time
+
+    def get_target_smoothing_time(self, side: Literal["left", "right"]) -> float:
+        """Return target smoothing time in physical time units."""
+        return self._arm(side).timing.smoothing_time
+
+    def set_max_joint_speed(self, side: Literal["left", "right"], value: float) -> None:
+        """Set max joint speed in physical time units."""
+        arm = self._arm(side)
+        arm.timing.max_joint_speed = validate_solver_parameter(value, "max_joint_speed")
+        if arm.ctrl is not None:
+            arm.ctrl.timing.max_joint_speed = arm.timing.max_joint_speed
+
+    def get_max_joint_speed(self, side: Literal["left", "right"]) -> float:
+        """Return max joint speed in physical time units."""
+        return self._arm(side).timing.max_joint_speed
+
+    def set_pink_response_rate(self, side: Literal["left", "right"], value: float) -> None:
+        """Set pink response rate in physical time units."""
+        arm = self._arm(side)
+        arm.timing.response_rate = validate_solver_parameter(value, "pink_response_rate")
+        if arm.ctrl is not None:
+            arm.ctrl.timing.response_rate = arm.timing.response_rate
+
+    def get_pink_response_rate(self, side: Literal["left", "right"]) -> float:
+        """Return pink response rate in physical time units."""
+        return self._arm(side).timing.response_rate
 
     def set_solver_type(self, side: Literal["left", "right"], solver_type: IKSolverType) -> tuple[bool, str]:
         """Switch IK solver type. Lightweight swap if already set up.
@@ -765,6 +813,7 @@ class RobotIKController:
                 return False, message
             if previous_ctrl is not None:
                 previous_ctrl.reset()
+            self._stop_velocity_targets(arm)
             arm.ctrl = new_ctrl
         return True, f"Switched to {solver_type.value}"
 
@@ -800,7 +849,7 @@ class RobotIKController:
             side: Value for side.
             value: Value for value.
         """
-        clamped = max(0.01, value)
+        clamped = max(0.01, validate_solver_parameter(value, "gain"))
         arm = self._arm(side)
         arm.gain = clamped
         if arm.ctrl is not None and arm.solver_type.supports_gain:
@@ -816,30 +865,6 @@ class RobotIKController:
             The requested value.
         """
         return self._arm(side).gain
-
-    def set_pink_task_gain(self, side: Literal["left", "right"], value: float) -> None:
-        """Set PINK FrameTask gain.
-
-        Args:
-            side: Value for side.
-            value: Value for value.
-        """
-        clamped = max(0.01, value)
-        arm = self._arm(side)
-        arm.pink_task_gain = clamped
-        if isinstance(arm.ctrl, PinkIKController):
-            arm.ctrl.task_gain = clamped
-
-    def get_pink_task_gain(self, side: Literal["left", "right"]) -> float:
-        """Return the PINK FrameTask gain for one side.
-
-        Args:
-            side: Value for side.
-
-        Returns:
-            The requested value.
-        """
-        return self._arm(side).pink_task_gain
 
     def set_pink_qp_solver(self, side: Literal["left", "right"], solver_name: str) -> tuple[bool, str]:
         """Set the QP backend used by the PINK solver.
@@ -905,7 +930,7 @@ class RobotIKController:
             side: Value for side.
             value: Value for value.
         """
-        clamped = max(0.0, value)
+        clamped = validate_solver_parameter(value, "pink_posture_cost")
         arm = self._arm(side)
         arm.pink_posture_cost = clamped
         if isinstance(arm.ctrl, PinkIKController):
@@ -929,7 +954,7 @@ class RobotIKController:
             side: Value for side.
             value: Value for value.
         """
-        clamped = max(1e-6, value)
+        clamped = max(1e-6, validate_solver_parameter(value, "pink_lm_damping"))
         arm = self._arm(side)
         arm.pink_lm_damping = clamped
         if isinstance(arm.ctrl, PinkIKController):
@@ -974,29 +999,16 @@ class RobotIKController:
         if not arm.path or not arm.path.strip():
             return IKValidationResult(valid=False, message="Set prim path first.")
 
-        try:
-            art_paths = Articulation.fetch_articulation_root_api_prim_paths(arm.path)
-        except (AssertionError, RuntimeError) as e:
-            return IKValidationResult(valid=False, message=f"Prim not found: {e}")
-
-        art_path = art_paths[0] if art_paths else None
-        if art_path is None:
-            return IKValidationResult(
-                valid=False,
-                message=f"No ArticulationRootAPI found at or under '{arm.path}'.",
-            )
-
         root_paths = _find_articulation_root_paths(arm.path)
+        if not root_paths:
+            return IKValidationResult(valid=False, message=f"No ArticulationRootAPI found for '{arm.path}'.")
         if len(root_paths) > 1:
             return IKValidationResult(
                 valid=False,
-                message=(
-                    f"'{arm.path}' contains {len(root_paths)} articulation roots: {root_paths}. "
-                    f"IK would bind '{art_path}' alone and leave the others uncontrolled. "
-                    f"Set the arm path to a single articulation root."
-                ),
+                message=f"'{arm.path}' contains {len(root_paths)} articulation roots: {root_paths}. Select one articulation explicitly.",
                 articulation_root_paths=root_paths,
             )
+        art_path = root_paths[0]
 
         arm.resolved_path = art_path
 
@@ -1005,6 +1017,11 @@ class RobotIKController:
         except Exception as e:
             return IKValidationResult(valid=False, message=f"Invalid articulation: {e}")
 
+        if app_utils.is_playing():
+            try:
+                robot.get_dof_positions()
+            except (AssertionError, RuntimeError) as exc:
+                return IKValidationResult(valid=False, message=f"Physics articulation metadata unavailable: {exc}")
         link_names_raw = robot.link_names
         dof_names_raw = robot.dof_names
         if link_names_raw is None or dof_names_raw is None:
@@ -1035,33 +1052,32 @@ class RobotIKController:
             partial.message = FLOATING_BASE_MESSAGE.format(context=f"articulation '{art_path}'")
             return partial
 
-        if not arm.ee_link_name or arm.ee_link_name not in link_names:
-            partial.message = f"Articulation: {art_path} ({num_dofs} DOFs). Select EE link."
+        link_paths = [str(path) for path in robot.link_paths[0]]
+        if len(link_paths) != len(link_names):
+            partial.message = "Articulation link paths are incomplete; initialize physics and revalidate."
             return partial
-
-        chain = _collect_chain_joint_names(art_path, arm.ee_link_name)
+        partial.link_names = [
+            path if link_names.count(name) > 1 else name for name, path in zip(link_names, link_paths)
+        ]
+        if arm.ee_link_name in link_paths:
+            ee_path = arm.ee_link_name
+        elif link_names.count(arm.ee_link_name) == 1:
+            ee_path = link_paths[link_names.index(arm.ee_link_name)]
+        else:
+            partial.message = "Select an end-effector link; use its absolute path when link names repeat."
+            return partial
+        records = _collect_chain_joint_records(art_path, ee_path)
+        chain_paths = [record["joint_path"] for record in (records or []) if not record["is_fixed"]]
+        chain = [str(Sdf.Path(path).name) for path in chain_paths]
         context = f"arm '{art_path}', EE link '{arm.ee_link_name}'"
-        if not chain:
+        if not chain_paths:
             partial.message = f"No movable joints on the kinematic chain for {context}. Articulation DOFs: {dof_names}."
             return partial
-
-        dof_index_by_name = {name: index for index, name in enumerate(dof_names)}
-        missing = [name for name in chain if name not in dof_index_by_name]
-        if missing:
-            partial.message = (
-                f"Chain joints {missing} are not articulation DOFs for {context}. "
-                f"Chain joints: {chain}. Articulation DOFs: {dof_names}."
-            )
+        try:
+            bound = dict(zip(bind_joint_paths(robot, chain_paths), chain_paths))
+        except ValueError as exc:
+            partial.message = f"Ambiguous or missing articulation DOF binding for {context}: {exc}"
             return partial
-
-        indices = sorted({dof_index_by_name[name] for name in chain})
-        if len(indices) != len(chain):
-            partial.message = (
-                f"Chain joint names are ambiguous for {context}; {len(chain)} chain joints "
-                f"resolve to {len(indices)} DOFs. Chain joints: {chain}. Articulation DOFs: {dof_names}."
-            )
-            return partial
-
         if arm.explicit_num_arm_dofs is not None and arm.explicit_num_arm_dofs != len(chain):
             partial.message = (
                 f"Configured arm DOF count {arm.explicit_num_arm_dofs} does not match the "
@@ -1070,13 +1086,17 @@ class RobotIKController:
             )
             return partial
 
+        indices = sorted(bound)
         arm.arm_dof_indices = indices
+        arm.arm_dof_paths = [bound[index] for index in indices]
+        arm.runtime_binding_checked = False
         arm.arm_dof_names = [dof_names[index] for index in indices]
 
         partial.valid = True
         partial.arm_dofs = len(indices)
         partial.arm_dof_names = list(arm.arm_dof_names)
         partial.arm_dof_indices = list(indices)
+        partial.arm_dof_paths = list(arm.arm_dof_paths)
         partial.message = f"EE: {arm.ee_link_name}, DOFs: {len(indices)}/{num_dofs}"
         return partial
 
@@ -1127,7 +1147,13 @@ class RobotIKController:
             return False
 
         robot = Articulation(arm.resolved_path)
-        ee_link_index = robot.get_link_indices(arm.ee_link_name).numpy().item()
+        if app_utils.is_playing():
+            robot.get_dof_positions()
+        ee_link_index = (
+            [str(path) for path in robot.link_paths[0]].index(arm.ee_link_name)
+            if arm.ee_link_name.startswith("/")
+            else robot.get_link_indices(arm.ee_link_name).numpy().item()
+        )
         ee_link_path = robot.link_paths[0][ee_link_index]
 
         arm.robot = robot
@@ -1160,6 +1186,7 @@ class RobotIKController:
             if not self.configure(side):
                 return False
         arm.running = True
+        arm.enabled = True
         arm.prev_reachable = True
         return True
 
@@ -1172,9 +1199,32 @@ class RobotIKController:
         Args:
             side: Value for side.
         """
+        self.suspend(side)
+        self._arm(side).enabled = False
+
+    def suspend(self, side: Literal["left", "right"]) -> None:
+        """Pause IK tracking while keeping the side enabled.
+
+        Timeline Stop uses this so the next Play resumes every side that was
+        enabled, and only those.
+
+        Args:
+            side: Controller side.
+        """
         arm = self._arm(side)
+        self._stop_velocity_targets(arm)
         arm.running = False
+        arm.runtime_binding_checked = False
         arm.prev_reachable = True
+
+    def reset_configuration(self, side: Literal["left", "right"]) -> None:
+        """Release one side and restore all its configuration defaults.
+
+        Args:
+            side: Controller side to reset.
+        """
+        self.destroy(side)
+        self._arms[side] = _ArmState()
 
     def destroy(self, side: Literal["left", "right"]) -> None:
         """Tears down the solver and articulation wrapper for a side.
@@ -1185,15 +1235,33 @@ class RobotIKController:
             side: Value for side.
         """
         arm = self._arm(side)
+        self._stop_velocity_targets(arm)
         if arm.ctrl is not None:
             arm.ctrl.reset()
         arm.running = False
+        arm.enabled = False
         arm.ctrl = None
         arm.ee_link = None
         arm.ee_link_index = -1
         arm.robot = None
         arm.arm_dof_names = []
         arm.arm_dof_indices = []
+        arm.arm_dof_paths = []
+        arm.runtime_binding_checked = False
+
+    def stop_motion(self) -> None:
+        """Clear velocity feedforward while retaining controller configuration."""
+        for side in ("left", "right"):
+            self._stop_velocity_targets(self._arm(side))
+
+    @staticmethod
+    def _stop_velocity_targets(arm: _ArmState) -> None:
+        if arm.robot is not None and arm.velocity_targets_active:
+            try:
+                arm.robot.set_dof_velocity_targets(np.zeros(len(arm.arm_dof_indices)), dof_indices=arm.arm_dof_indices)
+            except (AssertionError, RuntimeError):
+                pass
+        arm.velocity_targets_active = False
 
     def is_configured(self, side: Literal["left", "right"]) -> bool:
         """True if the solver has been created (via configure or auto-start).
@@ -1217,8 +1285,27 @@ class RobotIKController:
         """
         return self._arm(side).running
 
+    def is_enabled(self, side: Literal["left", "right"]) -> bool:
+        """Return whether tracking was requested, including while stopped.
+
+        Args:
+            side: Controller side.
+
+        Returns:
+            Whether timeline Play should resume tracking for this side.
+        """
+        return self._arm(side).enabled
+
+    def is_solution_valid(self, side: Literal["left", "right"]) -> bool:
+        """Whether this side's last IK call produced a valid joint command.
+
+        A missing solver or missing target is not a valid solution. This flag
+        does not establish that the target is reachable or the robot arrived.
+        """
+        return self.is_reachable(side)
+
     def is_reachable(self, side: Literal["left", "right"]) -> bool:
-        """True if the last IK step for this side produced a valid solution.
+        """Legacy command-validity flag; prefer is_solution_valid for new callers.
 
         Args:
             side: Value for side.
@@ -1227,11 +1314,36 @@ class RobotIKController:
             The requested value.
         """
         ctrl = self._arm(side).ctrl
-        return ctrl.reachable if ctrl is not None else True
+        return bool(ctrl.reachable) if ctrl is not None else False
 
     # ------------------------------------------------------------------
     # Per-frame update
     # ------------------------------------------------------------------
+
+    def set_target_position_offset(self, side: str, translation: tuple[float, float, float]) -> None:
+        """Set a controller-local target translation in stage units.
+
+        Args:
+            side: Left or right arm.
+            translation: Three finite distances in the incoming aim frame.
+
+        Raises:
+            ValueError: If the side or translation is invalid.
+        """
+        if side not in ("left", "right") or len(translation) != 3 or not np.isfinite(translation).all():
+            raise ValueError("Choose left or right and three finite position offsets.")
+        self._arm(side).target_position_offset = tuple(float(value) for value in translation)
+
+    def get_target_position_offset(self, side: Literal["left", "right"]) -> tuple[float, float, float]:
+        """Get the controller-local target translation in stage units.
+
+        Args:
+            side: Left or right arm.
+
+        Returns:
+            Translation applied in the incoming aim frame.
+        """
+        return self._arm(side).target_position_offset
 
     def update_targets(
         self,
@@ -1239,8 +1351,10 @@ class RobotIKController:
         left_orient: tuple[float, float, float, float] | None,
         right_pos: tuple[float, float, float] | None,
         right_orient: tuple[float, float, float, float] | None,
+        *,
+        dt: float | None = None,
     ) -> None:
-        """Called each frame with VR wrist poses.
+        """Apply one physics step with the latest world-space controller poses.
 
         Skips compute/apply when the timeline is not playing - the physics
         tensor is invalid in that state.  Targets are still stored so IK
@@ -1251,48 +1365,95 @@ class RobotIKController:
             left_orient: Value for left orient.
             right_pos: Value for right pos.
             right_orient: Value for right orient.
+            dt: Physics timestep in seconds; omitted values use the active physics scene.
         """
         timeline_playing = app_utils.is_playing()
+        if timeline_playing:
+            dt = resolve_control_dt(dt)
         poses = {"left": (left_pos, left_orient), "right": (right_pos, right_orient)}
 
         for side, (pos, orient) in poses.items():
             arm = self._arm(side)
-            if not arm.running or arm.ctrl is None or pos is None:
+            if not arm.running or arm.ctrl is None:
                 continue
+            if pos is None:
+                self._stop_velocity_targets(arm)
+                continue
+            if timeline_playing and not arm.runtime_binding_checked and arm.arm_dof_paths:
+                try:
+                    indices = bind_joint_paths(arm.robot, arm.arm_dof_paths)
+                except ValueError as exc:
+                    self.suspend(side)
+                    carb.log_error(f"[Teleop][IK] Live joint binding failed: {exc}")
+                    continue
+                if indices != arm.arm_dof_indices:
+                    self._stop_velocity_targets(arm)
+                    previous = arm.arm_dof_indices, arm.arm_dof_names
+                    arm.arm_dof_indices = indices
+                    arm.arm_dof_names = [arm.robot.dof_names[index] for index in indices]
+                    try:
+                        new_ctrl = self._create_solver(arm)
+                    except (ImportError, RuntimeError) as exc:
+                        # Keep the old binding so the next Play retries instead of reusing a mismatched solver.
+                        arm.arm_dof_indices, arm.arm_dof_names = previous
+                        self.suspend(side)
+                        carb.log_error(f"[Teleop][IK] Solver rebinding failed ({arm.solver_type.value}): {exc}")
+                        continue
+                    arm.ctrl.reset()
+                    arm.ctrl = new_ctrl
+                arm.runtime_binding_checked = True
             t_pos, t_orient = transform_pose(pos, orient, self._target_coordinate_system)
+            t_pos = offset_target_position(t_pos, t_orient, arm.target_position_offset)
             if t_orient is not None:
                 rotation_offset = rotation_offset_quat_xyzw(arm.ee_rot_x_deg, arm.ee_rot_y_deg, arm.ee_rot_z_deg)
                 t_orient = quat_mul_xyzw(t_orient, rotation_offset)
-            arm.ctrl.set_target(t_pos, t_orient)
+            arm.ctrl.set_target(t_pos, t_orient, dt=dt)
             if timeline_playing:
-                self._apply_ik_result(arm)
+                self._apply_ik_result(arm, dt=dt)
                 reachable = arm.ctrl.reachable
                 if reachable != arm.prev_reachable:
                     arm.prev_reachable = reachable
                     if self._on_status_changed is not None:
                         self._on_status_changed(side, reachable)
 
-    def _apply_ik_result(self, arm: _ArmState) -> None:
+    def _apply_ik_result(self, arm: _ArmState, *, dt: float | None = None) -> None:
         """Compute IK and applies joint positions to the articulation.
 
         Args:
             arm: Value for arm.
+            dt: Physics timestep in seconds.
         """
         if arm.robot is None or arm.ctrl is None:
             return
 
-        joint_positions = arm.ctrl.compute()
-        if joint_positions is None:
+        dt = resolve_control_dt(dt)
+        joint_positions = arm.ctrl.compute(dt=dt)
+        if joint_positions is None or not np.all(np.isfinite(joint_positions)):
+            self._stop_velocity_targets(arm)
             return
 
         try:
+            if arm.solver_type in (IKSolverType.VELOCITY_BASED, IKSolverType.PINK):
+                # Position drives alone see a shrinking position error as dt
+                # decreases. Match the integrated step with velocity feedforward
+                # so damping tracks the requested motion at any physics rate.
+                current = arm.robot.get_dof_positions().numpy()[0, arm.arm_dof_indices]
+                velocity = (joint_positions - current) / dt
+                if not np.all(np.isfinite(velocity)):
+                    self._stop_velocity_targets(arm)
+                    return
+                arm.robot.set_dof_velocity_targets(velocity, dof_indices=arm.arm_dof_indices)
+                arm.velocity_targets_active = True
+            else:
+                self._stop_velocity_targets(arm)
             arm.robot.set_dof_position_targets(joint_positions, dof_indices=arm.arm_dof_indices)
         except (AssertionError, RuntimeError):
+            self._stop_velocity_targets(arm)
             return
 
 
-_METHOD_VALUE_MAP: dict[str, IKMethod] = {m.value: m for m in IKMethod}
-_METHOD_VALUE_MAP.update(
+IK_METHOD_VALUE_MAP: dict[str, IKMethod] = {m.value: m for m in IKMethod}
+IK_METHOD_VALUE_MAP.update(
     {
         "dls": IKMethod.DAMPED_LEAST_SQUARES,
         "svd": IKMethod.SVD,

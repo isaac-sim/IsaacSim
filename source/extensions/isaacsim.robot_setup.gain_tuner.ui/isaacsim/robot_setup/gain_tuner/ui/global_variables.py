@@ -97,20 +97,12 @@ GT_NATURAL_FREQUENCY_NEEDS_INERTIA = (
 GT_WARN_INACTIVE_GAINS = "These gain values are not used by the active controller."
 
 # ---------------------------------------------------------------------------
-# Advanced Actuator Parameters: per-backend joint parameter values
-# ---------------------------------------------------------------------------
-# Armature, joint friction, and the joint velocity limit are authored per
-# backend, and an edit writes only the active backend's schema.  Two different
-# values are a legitimate authoring choice -- the PhysX and Newton formulations
-# need different tuning -- so the per-parameter text built by
-# ``gain_display.joint_param_info_text`` is informational: it states each
-# backend's value and which one is in effect.  These are the fixed strings
-# around it.
+# Advanced Actuator Parameters: shared single-axis settings and D6 axis values.
 GT_JOINT_PARAM_PER_BACKEND_NOTE = (
-    "Armature, Joint Friction, and Max Joint Velocity are authored per backend. "
-    "An edit here writes only the active backend's schema and leaves the other "
-    "backend's value unchanged."
+    "Armature, Joint Friction, and Max Joint Velocity are shared between PhysX and Newton for single-axis joints. "
+    "Editing them changes the shared joint settings. Joint Friction is an effort, not a legacy friction coefficient."
 )
+
 GT_JOINT_PARAM_WRITE_FAILED = (
     "Could not write that value to the active backend's joint schema. The field has "
     "been put back to what the stage holds. Check that the running engine is PhysX "
@@ -126,26 +118,6 @@ GT_JOINT_PARAM_BACKEND_UNSUPPORTED = (
     "so these values cannot be read or edited. An edit would have to guess which "
     "schema the engine reads, and a wrong guess authors a value nothing uses. "
     "Switch to PhysX or Newton to tune them."
-)
-
-# Copy-button labels name the backend written rather than "the other backend":
-# which backend that is depends on the engine running right now, and a label that
-# does not say leaves the direction of the copy to be guessed.  Formatted at build
-# time from the live inactive backend, so an engine switch relabels the button.
-# ASCII only -- omni.ui renders non-ASCII as "?".
-GT_COPY_JOINT_PARAMS_BUTTON = "Copy To {backend}"
-GT_COPY_ALL_JOINT_PARAMS_BUTTON = "Copy All To {backend}"
-GT_COPY_JOINT_PARAMS_TOOLTIP = (
-    "Copy the values shown above to {backend}'s joint schema for this joint, "
-    "without changing them here. This changes what {backend} simulates. Use it to "
-    "seed {backend} when it has nothing authored, or to start its tuning from "
-    "these values; the two backends are otherwise tuned independently. Values "
-    "{backend} already holds are left untouched."
-)
-GT_COPY_ALL_JOINT_PARAMS_TOOLTIP = (
-    "Do the same for every tunable joint, as a single undoable edit. This changes "
-    "what {backend} simulates on every joint it writes. Joints whose values "
-    "{backend} already holds are left untouched."
 )
 
 # ---------------------------------------------------------------------------

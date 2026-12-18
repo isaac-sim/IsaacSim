@@ -75,6 +75,7 @@ class TestURDFImportFromROS2NodeCommand(ROS2TestCase):
         import rclpy
         from rclpy.context import Context
         from rclpy.executors import MultiThreadedExecutor
+        from rclpy.utilities import get_default_context
 
         self._server_stop_event = threading.Event()
         server_ready = threading.Event()
@@ -83,9 +84,8 @@ class TestURDFImportFromROS2NodeCommand(ROS2TestCase):
             self._server_context = Context()
             rclpy.init(context=self._server_context)
             self._server_node = rclpy.create_node("robot_state_publisher", context=self._server_context)
-            self._server_node.declare_parameter(
-                "robot_description", "<robot name='test'><link name='base_link'/></robot>"
-            )
+            self._expected_urdf = "<robot name='test'><link name='base_link'/></robot>"
+            self._server_node.declare_parameter("robot_description", self._expected_urdf)
             self._executor = MultiThreadedExecutor(context=self._server_context)
             self._executor.add_node(self._server_node)
             server_ready.set()
@@ -97,6 +97,32 @@ class TestURDFImportFromROS2NodeCommand(ROS2TestCase):
         self.assertTrue(server_ready.wait(timeout=5.0), "ROS 2 node failed to start")
         await omni.kit.app.get_app().next_update_async()
 
+        default_context = get_default_context()
+        self.assertTrue(default_context.ok(), "Shared default ROS 2 context was not initialized")
+
+        reader = RobotDefinitionReader()
+        reader.start_get_robot_description("isaacsim_missing_robot_description_server")
+        missing_request_thread = reader._request_thread
+        private_context = reader._request_context
+        self.assertIsNotNone(missing_request_thread, "Missing-node robot description request did not start")
+        self.assertTrue(missing_request_thread.is_alive(), "Missing-node request stopped before it could be cancelled")
+        self.assertIsNotNone(private_context, "Robot description request did not create a private ROS 2 context")
+        self.assertIsNot(
+            private_context, default_context, "Robot description request reused the shared default context"
+        )
+        self.assertIs(reader.node.context, private_context, "Robot description node did not use its private context")
+
+        reader.cancel()
+        self.assertFalse(missing_request_thread.is_alive(), "Cancelled robot description request did not stop")
+        self.assertFalse(private_context.ok(), "Cancelled request left its private ROS 2 context initialized")
+        self.assertIsNone(reader._request_thread, "Cancelled request retained its worker thread")
+        self.assertIsNone(reader._request_context, "Cancelled request retained its private context")
+        self.assertIsNone(reader.node, "Cancelled request retained its ROS 2 node")
+        self.assertIsNone(reader.future, "Cancelled request retained its service future")
+        self.assertIs(get_default_context(), default_context, "Cancelling replaced the shared default ROS 2 context")
+        self.assertTrue(default_context.ok(), "Cancelling a robot-description request shut down the shared context")
+
+        reader.urdf_doc = ""
         status, result = omni.kit.commands.execute(
             "URDFImportFromROS2Node",
             ros2_node_name="robot_state_publisher",
@@ -107,9 +133,22 @@ class TestURDFImportFromROS2NodeCommand(ROS2TestCase):
         # `execute()` returns before the asynchronous parameter request completes.
         # Let the client receive the response before teardown destroys it; otherwise
         # the service logs a failed-to-send-response error that fails the test process.
-        request_thread = RobotDefinitionReader()._request_thread
-        self.assertIsNotNone(request_thread, "Robot description request did not start")
-        await asyncio.to_thread(request_thread.join, 5.0)
-        self.assertFalse(request_thread.is_alive(), "Robot description request did not finish")
+        request_thread = reader._request_thread
+        if request_thread is not None:
+            await asyncio.to_thread(request_thread.join, 5.0)
+            self.assertFalse(request_thread.is_alive(), "Robot description request did not finish")
         await omni.kit.app.get_app().next_update_async()
+
+        self.assertEqual(reader.urdf_doc, self._expected_urdf, "Robot description was not retrieved")
+        self.assertIsNone(reader._request_thread, "Completed request retained its worker thread")
+        self.assertIsNone(reader._request_context, "Completed request retained its private context")
+        self.assertIsNone(reader.node, "Completed request retained its ROS 2 node")
+        self.assertIsNone(reader.future, "Completed request retained its service future")
+        self.assertIs(get_default_context(), default_context, "Retrieval replaced the shared default ROS 2 context")
+        self.assertTrue(default_context.ok(), "Robot-description retrieval shut down the shared default context")
+        self.assertTrue(rclpy.ok(), "Robot-description retrieval shut down rclpy")
+
+        reader.cancel()
+        self.assertIs(get_default_context(), default_context, "Cancelling replaced the shared default ROS 2 context")
+        self.assertTrue(default_context.ok(), "Cancelling a completed request shut down the shared context")
         self._success = True

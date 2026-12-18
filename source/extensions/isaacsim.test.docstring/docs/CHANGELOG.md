@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.4.0] - 2026-12-01
+### Added
+- `AsyncDocTestCase.assertDocTestAsync` and `assertDocTests` support top-level await in docstring examples.
+
 ## [1.3.2] - 2026-06-09
 ### Fixed
 - Fix linter errors and missing or incomplete docstrings, and update `python_api.md`.

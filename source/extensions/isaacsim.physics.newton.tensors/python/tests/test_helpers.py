@@ -197,6 +197,7 @@ class NewtonTensorTestBase(omni.kit.test.AsyncTestCase):
     NUM_ENVS = 4
     SIM_DEVICE = "cpu"
     DEVICE = "cpu"
+    SOLVER = "mujoco"
 
     async def setUp(self) -> None:
         """Create a fresh z-up stage with a default gravity physics scene."""
@@ -210,8 +211,10 @@ class NewtonTensorTestBase(omni.kit.test.AsyncTestCase):
         scene = UsdPhysics.Scene.Define(self.stage, "/physicsScene")
         scene.CreateGravityDirectionAttr(Gf.Vec3f(0, 0, -1))
         scene.CreateGravityMagnitudeAttr(9.81)
+        switch_newton_solver(self.SOLVER, scene.GetPrim())
 
         self._sim = None
+        self._requested_solver = self.SOLVER
 
     async def tearDown(self) -> None:
         """Reset tensor state and close the test stage."""
@@ -239,6 +242,8 @@ class NewtonTensorTestBase(omni.kit.test.AsyncTestCase):
         newton_stage = acquire_newton_stage()
         if newton_stage is not None:
             newton_stage.initialize_newton(self.SIM_DEVICE)
+            self.assertTrue(newton_stage.initialized, "Newton solver failed to initialize")
+            self.assertEqual(newton_stage.cfg.solver_cfg.solver_type, self._requested_solver)
 
         self._sim = tensors.create_simulation_view("warp", backend="newton", stage_id=self._stage_id)
         self.assertIsNotNone(self._sim, "Failed to create Newton simulation view")
@@ -582,11 +587,17 @@ def create_rigid_box(
     return prim
 
 
-def run_on_device_configs(configs: tuple[DeviceParams, ...] = ALL_DEVICE_CONFIGS) -> Any:
-    """Class decorator that generates a test class variant per :class:`DeviceParams`.
+def run_on_device_configs(
+    configs: tuple[DeviceParams, ...] = ALL_DEVICE_CONFIGS,
+    *,
+    solvers: Sequence[Literal["mujoco", "xpbd", "kamino", "vbd"]] = ("mujoco", "xpbd", "kamino", "vbd"),
+) -> Any:
+    """Generate test class variants for each solver and device configuration.
 
-    For each config a new class is created with ``SIM_DEVICE`` and ``DEVICE``
-    set accordingly and injected into the caller's module.
+    By default every test is generated for both MuJoCo Warp and Kamino, each
+    on CPU simulation/CPU tensors, CUDA simulation/CPU tensors, and CUDA
+    simulation/CUDA tensors. For each case a class with ``SIM_DEVICE``,
+    ``DEVICE``, and ``SOLVER`` is injected into the caller's module.
 
     Usage::
 
@@ -594,10 +605,12 @@ def run_on_device_configs(configs: tuple[DeviceParams, ...] = ALL_DEVICE_CONFIGS
         class TestFoo(NewtonTensorTestBase):
             ...
 
-    This produces ``TestFooCC``, ``TestFooGC``, and ``TestFooGG``.
+    MuJoCo retains ``TestFooCC``, ``TestFooGC``, and ``TestFooGG`` names.
+    Kamino variants use ``TestFooKaminoCC``, ``TestFooKaminoGC``, and ``TestFooKaminoGG``.
 
     Args:
         configs: Device configurations to generate variants for.
+        solvers: Newton solvers to exercise with each device configuration.
 
     Returns:
         Decorator that replaces the original class with the first generated variant.
@@ -607,55 +620,24 @@ def run_on_device_configs(configs: tuple[DeviceParams, ...] = ALL_DEVICE_CONFIGS
     def decorator(cls: Any) -> Any:
         module = sys.modules[cls.__module__]
         first = None
-        for cfg in configs:
-            name = cls.__name__ + cfg.suffix
-            variant = type(
-                name,
-                (cls,),
-                {
-                    "SIM_DEVICE": cfg.sim_device,
-                    "DEVICE": cfg.view_device,
-                },
-            )
-            variant.__module__ = cls.__module__
-            if first is None:
-                first = variant
-            else:
-                setattr(module, name, variant)
+        for solver in solvers:
+            for cfg in configs:
+                solver_suffix = "" if solver == "mujoco" else solver.title()
+                name = cls.__name__ + solver_suffix + cfg.suffix
+                variant = type(
+                    name,
+                    (cls,),
+                    {
+                        "SIM_DEVICE": cfg.sim_device,
+                        "DEVICE": cfg.view_device,
+                        "SOLVER": solver,
+                    },
+                )
+                variant.__module__ = cls.__module__
+                if first is None:
+                    first = variant
+                else:
+                    setattr(module, name, variant)
         return first
-
-    return decorator
-
-
-def parameterize(
-    *,
-    solvers: Sequence[Literal["mujoco", "xpbd"]] = ("mujoco", "xpbd"),
-) -> Callable:
-    """Parameterize.
-
-    Args:
-        solvers: different newton solvers for testing
-
-    Returns:
-        Decorator that runs a test over the requested configurations.
-    """
-
-    def decorator(func: Callable) -> Callable:
-        async def wrapper(self: Any) -> None:
-            if SimulationManager.get_active_physics_engine() != "newton":
-                success = SimulationManager.switch_physics_engine("newton")
-                assert success, "Failed to switch to newton engine"
-                await omni.kit.app.get_app().next_update_async()
-            for solver in solvers:
-                # find the physics scene and set the solver
-                for physics_scene in SimulationManager.get_physics_scenes():
-                    assert physics_scene
-                    prim = physics_scene.prim
-                    assert prim
-                    switch_newton_solver(solver, prim)
-                await omni.kit.app.get_app().next_update_async()
-                await func(self, solver=solver)
-
-        return wrapper
 
     return decorator

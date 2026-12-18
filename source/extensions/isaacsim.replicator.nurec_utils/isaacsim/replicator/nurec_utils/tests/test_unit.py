@@ -209,7 +209,8 @@ class TestLoadConfig(omni.kit.test.AsyncTestCase):
         """Default SPG config enables gaussian accumulation quality overrides."""
         cfg = load_config(None)
         spg = cfg["spg_pre_hydra_sync_overrides"]
-        self.assertTrue(spg["/rtx/rtpt/gaussian/accumulatedDepth/allHits/enabled"])
+        self.assertTrue(spg["/rtx/rtpt/gaussian/accumulatedDepth/enabled"])
+        self.assertNotIn("/rtx/rtpt/gaussian/accumulatedDepth/allHits/enabled", spg)
         self.assertTrue(spg["/rtx/rtpt/gaussian/accumulatedAlbedo/enabled"])
         self.assertEqual(spg["/rtx/rtpt/gaussian/maxGaussiansToAccumulate"], 360)
         no_spg = cfg["no_spg_pre_hydra_sync_overrides"]

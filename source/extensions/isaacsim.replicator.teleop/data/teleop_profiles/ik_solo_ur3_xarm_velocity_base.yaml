@@ -13,6 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+schema_version: 2
+
 session:
   coordinate_system: isaac_sim
   tracking_space_enabled: false
@@ -32,10 +34,10 @@ ik:
       ee_link: wrist_3_link
       solver: pink
       gain: 5.0
-      vr_target_filter: 0.0
-      max_joint_step: 0.0
+      target_smoothing_time: 0.0
+      max_joint_speed: 0.0
       pink_qp_solver: daqp
-      pink_task_gain: 0.5
+      pink_response_rate: 40.0
       pink_posture_cost: 0.001
       pink_lm_damping: 1.0
       ee_rot_x_deg: 180
@@ -51,7 +53,15 @@ locomotion:
   settings:
     prim_path: /World/VelocityBase
     drive_mode: velocity
-    linear_step: 0.003333333333333333
-    angular_step: 0.003333333333333333
     linear_speed: 0.2
     angular_speed: 0.2
+visual_cues:
+  reference_z: 0.0
+  opacity: 0.5
+  size: 0.025
+  left:
+    enabled: false
+    prim_path: ''
+  right:
+    enabled: true
+    prim_path: /World/teleop_solo_ur3_xarm/solo_arm/xarm_gripper/xarm_gripper_base_link/link_tcp

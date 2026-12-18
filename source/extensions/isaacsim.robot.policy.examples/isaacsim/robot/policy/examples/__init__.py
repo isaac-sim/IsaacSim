@@ -23,17 +23,21 @@ Extension version 7.0.0 removed ``PolicyController`` and the per-robot policy cl
 import paths resolve to migration shims that raise actionable errors when constructed.
 """
 
+from isaacsim.robot.policy.examples.graph import create_policy_graph as create_policy_graph
+
 from . import robots as robots
 from ._legacy import AnymalFlatTerrainPolicy as AnymalFlatTerrainPolicy
 from ._legacy import FrankaOpenDrawerPolicy as FrankaOpenDrawerPolicy
 from ._legacy import Go2FlatTerrainPolicy as Go2FlatTerrainPolicy
 from ._legacy import H1FlatTerrainPolicy as H1FlatTerrainPolicy
 from ._legacy import SpotFlatTerrainPolicy as SpotFlatTerrainPolicy
+from .bundled import disable_usd_actuators as disable_usd_actuators
 from .bundled import get_anymal_spec as get_anymal_spec
 from .bundled import get_cartpole_spec as get_cartpole_spec
 from .bundled import get_franka_spec as get_franka_spec
 from .bundled import get_go2_spec as get_go2_spec
 from .bundled import get_h1_spec as get_h1_spec
+from .bundled import get_microduck_spec as get_microduck_spec
 from .bundled import get_spot_spec as get_spot_spec
 from .bundled import make_franka_task_state_provider as make_franka_task_state_provider
 from .controller import IsaacLabPolicyController as IsaacLabPolicyController
@@ -53,11 +57,14 @@ __all__ = [
     "RobotPolicyRunner",
     "PolicySpec",
     "SpotFlatTerrainPolicy",
+    "create_policy_graph",
+    "disable_usd_actuators",
     "get_anymal_spec",
     "get_cartpole_spec",
     "get_franka_spec",
     "get_go2_spec",
     "get_h1_spec",
+    "get_microduck_spec",
     "get_spot_spec",
     "make_franka_task_state_provider",
 ]

@@ -17,7 +17,7 @@ local ext = get_current_extension_info()
 
 project_ext(ext)
 
-local ros_distributions = { "jazzy", "humble" }
+local ros_distributions = { "jazzy", "lyrical" }
 
 for _, ros_distro in ipairs(ros_distributions) do
     local ros_root = "%{root}/_build/target-deps/nv_ros2_" .. ros_distro
@@ -39,9 +39,8 @@ for _, ros_distro in ipairs(ros_distributions) do
     add_files("impl", "library/backend")
     add_files("iface", "include")
 
-    -- Linux nv_ros2 packages flatten ROS headers to include/<pkg>/header.hpp.
-    -- Do not add package-specific include directories on Linux: headers such as
-    -- rcl/time.h and rosidl_runtime_c/string.h would shadow libc headers.
+    -- Keep the package root first. Jazzy exposes flat headers; Lyrical's
+    -- standard nested package include directories are added below.
     local include_list = {
         "%{root}/source/extensions/isaacsim.core.includes/include",
         "%{root}/source/extensions/isaacsim.ros2.core/include",
@@ -53,7 +52,6 @@ for _, ros_distro in ipairs(ros_distributions) do
         ros_root .. "/include/console_bridge_vendor",
         ros_root .. "/opt/console_bridge_vendor/include",
         ros_root .. "/opt/spdlog_vendor/include",
-        ros_root .. "/opt/spdlog_vendor/include/spdlog",
         "%{root}/_build/target-deps/tinyxml2/include",
         "%{root}/_build/target-deps/nlohmann_json/include",
         -- TensorApi (DOF read/write) + omni::usd::UsdContext (stage id lookup).
@@ -115,6 +113,14 @@ for _, ros_distro in ipairs(ros_distributions) do
         end
     filter {}
     includedirs(include_list)
+    if ros_distro == "lyrical" then
+        -- Lyrical uses the standard nested include/<package>/<package> layout.
+        for _, include_dir in ipairs(os.matchdirs(root .. "/_build/target-deps/nv_ros2_" .. ros_distro .. "/include/*")) do
+            if os.isdir(include_dir .. "/" .. path.getname(include_dir)) then
+                includedirs { include_dir }
+            end
+        end
+    end
 
     libdirs {
         "%{root}/_build/target-deps/nv_ros2_" .. ros_distro .. "/lib",
@@ -126,6 +132,7 @@ for _, ros_distro in ipairs(ros_distributions) do
         "hardware_interface", "controller_manager", "controller_interface",
         "class_loader",
         "console_bridge",
+        "fmt",
         "rosidl_typesupport_cpp",
         "rosgraph_msgs__rosidl_typesupport_cpp",
         "std_msgs__rosidl_typesupport_cpp",
@@ -135,9 +142,7 @@ for _, ros_distro in ipairs(ros_distributions) do
         "omni.usd", -- UsdContext::getContext() in IsaacSimSystem::on_configure
         -- TensorApi is header-only via getCachedInterface; no link needed.
     }
-    if ros_distro == "jazzy" then
-        links { "pal_statistics" }
-    end
+    links { "pal_statistics" }
     -- Note: pluginlib is header-only; do NOT add it to links{}.
 
     extra_usd_libs = { "usdPhysics", "usdUtils" }

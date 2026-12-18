@@ -37,6 +37,7 @@ from .headless_job import (
 )
 from .run_spec_paths import (
     RUN_SPEC_LOCAL_PATH_KEYS,
+    default_provenance_path,
     is_run_spec_non_local_path,
     resolve_run_spec_local_path,
     resolve_run_spec_local_paths,
@@ -474,8 +475,15 @@ class SysIdJobService:
         record.message = "Loading run specification"
         record.started_at = _timestamp()
         self._active_job_id = record.job_id
+        # Set when this service loaded a spec that leaves the provenance sidecar path to the run.
+        defaulted_sidecar_outputs: Any = None
 
         def on_prepared(prepared: Any, _preflight: Any, _quality: Any, _schema_issues: Any) -> None:
+            """Record the prepared run, refuse a derived provenance path outside the allowed roots and honor cancel."""
+            if defaulted_sidecar_outputs is not None and defaulted_sidecar_outputs.provenance_path:
+                # The run derived the path from the stage it opened. Nothing is written before
+                # the solve, so a path outside the roots is refused here like an explicit one.
+                _jail_default_provenance_path(Path(defaulted_sidecar_outputs.provenance_path), self._allowed_roots)
             self._active_prepared = prepared
             record.backend = str(getattr(prepared, "backend_label", ""))
             record.message = "Running optimization"
@@ -483,10 +491,12 @@ class SysIdJobService:
                 raise SysIdJobCancelled("Cancelled before optimization started")
 
         def on_progress(message: str, fraction: float) -> None:
+            """Store the progress message and keep the job's progress fraction monotonic within [0, 1]."""
             record.message = str(message)
             record.progress_fraction = max(record.progress_fraction, max(0.0, min(1.0, float(fraction))))
 
         def on_iteration(status: Any) -> None:
+            """Copy the optimizer iteration index and cost onto the job record."""
             record.iteration = int(status.iteration)
             record.cost = float(status.cost)
 
@@ -501,6 +511,8 @@ class SysIdJobService:
             else:
                 spec = loaded_spec
                 raw_spec_payload = None
+            if self._spec_loader is None and _provenance_path_is_defaulted(spec):
+                defaulted_sidecar_outputs = spec.outputs
             stage_path = record.request.stage_path
             if stage_path:
                 stage_path = str(
@@ -525,10 +537,19 @@ class SysIdJobService:
             )
             summary = summarize_headless_sysid_job(outcome)
             record.result = summary
-            # Completion wins over a cancellation request arriving after the
-            # runner has already returned a successful solve/write outcome.
-            record.state = SysIdJobState.SUCCEEDED
-            record.message = "Completed"
+            # A completed solve is successful only when its requested output
+            # operations succeeded too. Preserve the summary for failure diagnostics.
+            if summary.get("cancelled", False):
+                record.state = SysIdJobState.CANCELLED
+                record.message = "Cancelled before the result was written"
+            elif summary.get("ok", False):
+                # Completion wins over a cancellation requested after the result was written.
+                record.state = SysIdJobState.SUCCEEDED
+                record.message = "Completed"
+            else:
+                record.state = SysIdJobState.FAILED
+                record.message = "Requested stage save failed"
+                record.error = {"type": "RuntimeError", "message": record.message}
             record.progress_fraction = 1.0
         except SysIdJobCancelled:
             record.state = SysIdJobState.CANCELLED
@@ -804,7 +825,29 @@ def _load_service_spec(
     spec = SysIdRunSpec.from_dict(payload)
     resolve_run_spec_local_paths(spec, base_directory)
     _validate_spec_payload_paths(spec.to_dict(), allowed_roots)
+    if _provenance_path_is_defaulted(spec):
+        # The run derives this path itself, so it is in no payload field the check above reads.
+        stage_path = resolve_run_spec_local_path(request.stage_path, Path.cwd()) or spec.stage.input_path
+        sidecar = default_provenance_path(spec, stage_path)
+        # A relative default depends on the stage the run opens; it is jailed once that is known.
+        if sidecar.is_absolute():
+            _jail_default_provenance_path(sidecar, allowed_roots)
     return spec, payload
+
+
+def _provenance_path_is_defaulted(spec: Any) -> bool:
+    """Return whether a run writes a provenance sidecar whose path its specification does not name."""
+    return bool(spec.outputs.export_provenance_sidecar) and not spec.outputs.provenance_path
+
+
+def _jail_default_provenance_path(path: Path, allowed_roots: tuple[Path, ...]) -> None:
+    """Reject a derived provenance sidecar path outside the jail, as a named output path is rejected."""
+    try:
+        _resolve_jailed_path(path, allowed_roots, field_name="The default outputs.provenance_path")
+    except ValueError as exc:
+        raise ValueError(
+            f"{exc}. Set outputs.provenance_path beneath an allowed root, or disable outputs.export_provenance_sidecar."
+        ) from exc
 
 
 def _normalize_allowed_roots(

@@ -43,11 +43,17 @@ inventory.includes.all = [
     "LICENSE.txt",
     # apps
     "apps",
-    # agent skills (SKILL.md workflow guides); the build output stages a public-only tree
-    "skills",
+    # Include each skill's entries separately so the inventory can exclude evaluation directories.
+    "skills/SKILLS.md",
+    "skills/*/*",
     # agent pointer guides that auto-load the skills (public versions)
     "AGENTS.md",
     "CLAUDE.md",
+]
+inventory.excludes.all = [
+    "skills/*/evals",
+    "skills/evals/*",
+    "skills/_internal/*",
 ]
 
 [isaacsim-kernel]
@@ -57,22 +63,22 @@ pyproject.keywords = ["nvidia", "omniverse", "isaacsim", "kernel"]
 pyproject.dependencies.all = [
     # archives (omni.kit.pip_archive)
     # 1.
-    "aiohttp==3.14.3",
+    "aiohttp==3.14.5",
     # 2.
-    "pycares==5.0.1",
+    "pycares==5.2.1",
     "aiodns==3.1.1",
-    "Pillow>=12.1.1,<13",
+    "Pillow>=12.1.1,<14",
     "toml==0.10.2",
-    "numpy==2.3.1",
+    "numpy==2.4.6",
     "click==8.3.3",
-    "websockets>=12.0,<15",
+    "websockets>=12.0,<18",
     "fastapi==0.139.2",
     "anyio==4.14.2",
-    "attrs==25.1.0",
-    "multidict==6.1.0",
+    "attrs==26.1.0",
+    "multidict==6.7.0",
     "async_timeout==5.0.1",
-    "yarl==1.18.3",
-    "idna==3.10",
+    "yarl==1.25.1",
+    "idna==3.20",
     "idna-ssl==1.1.0",
     "typing_extensions>=4.12.2,<5",
     "aiofiles==23.2.1",
@@ -81,23 +87,23 @@ pyproject.dependencies.all = [
     "httptools==0.6.1",
     "asteval==1.0.6",
     "python-multipart==0.0.32",
-    "wrapt==1.16.0",
+    "wrapt==1.17.2",
     "aioitertools==0.11.0",
     "coverage>=7.4.4,<8",
-    "watchdog==4.0.0",
+    "watchdog==6.0.0",
     "sentry-sdk==2.42.1",
-    "charset_normalizer==3.3.2",
-    "frozenlist==1.5.0",
+    "charset_normalizer==3.5.2",
+    "frozenlist==1.8.0",
     "pytz==2024.1",
     "qrcode==7.4.2",
     "Jinja2==3.1.6",
-    "aiohappyeyeballs==2.6.1",
+    "aiohappyeyeballs==2.7.1",
     "aiobotocore==2.26.0",
     "boto3==1.41.5",
-    "propcache==0.2.1",
-    "urllib3==2.7.0",
+    "propcache==0.5.4",
+    "urllib3==2.8.0",
     # 3.
-    "psutil==5.9.8",
+    "psutil==7.1.1",
     # 4.
     "requests==2.32.3",
 ]
@@ -201,7 +207,7 @@ inventory.includes.all = [
     "VERSION",
     # compatibility check
     [ "apps/isaacsim.exp.compatibility_check.kit", "apps" ],
-    [ "extscache/isaacsim.app.compatibility_check*", "exts" ],
+    [ "extscache/isaacsim.app.compatibility_check-1.1.9+110.4.2.*.r.cp312", "exts" ],
 ]
 
 [isaacsim-asset]
@@ -229,11 +235,20 @@ inventory.includes.all = [
     "exts/isaacsim.asset.importer.urdf.ui",
     "exts/isaacsim.asset.importer.mjcf",
     "exts/isaacsim.asset.importer.mjcf.ui",
+    "exts/isaacsim.asset.thumbnail",
+    "exts/isaacsim.asset.thumbnail.ui",
     "exts/isaacsim.asset.transformer",
     "exts/isaacsim.asset.transformer.rules",
     "exts/isaacsim.asset.transformer.ui",
     "exts/isaacsim.asset.validation",
     "exts/isaacsim.asset.validation.ui",
+]
+
+inventory.includes.linux-x86_64 = [
+    "exts/isaacsim.asset.retrieve",
+]
+inventory.includes.windows-x86_64 = [
+    "exts/isaacsim.asset.retrieve",
 ]
 
 [isaacsim-benchmark]
@@ -293,9 +308,9 @@ pyproject.dependencies.all = [
     "six==1.17.0",
     # archives (omni.pip.compute)
     "imageio==2.37.2",
-    "scipy==1.17.0",
+    "scipy==1.18.0",
     "pyyaml==6.0.3",
-    "opencv-python-headless-noffmpeg==4.14.0.94rc3",
+    "opencv-python-headless-noffmpeg==4.14.0.94rc4",
     "trimesh==4.11.1",
     "rtree==1.4.1",
     # archives (omni.pip.cloud)
@@ -305,35 +320,38 @@ pyproject.dependencies.all = [
     "s3transfer==0.15.0",
     "azure-storage-blob==12.17.0",
     "azure-identity==1.13.0",
-    "oauthlib==3.2.2",
+    "oauthlib==4.0.1",
     "requests-oauthlib==1.3.1",
     "isodate==0.6.1",
     "cryptography==50.0.1",
     "azure-core==1.38.0",
     "msal==1.38.0",
+    "PyJWT[crypto]>=2.15.1,<3",
     "msal-extensions==1.3.1",
     "portalocker==2.7.0",
     "jmespath==1.0.1",
     "python-dateutil==2.9.0.post0",
     "six==1.17.0",
     # archives (isaacsim.pip.newton)
-    "mujoco==3.12.0",
-    "mujoco-warp==3.12.0",
-    "newton[sim]==1.6.1",
-    "newton-usd-schemas==0.5.0",
-    "mujoco-usd-converter==0.6.1",
-    "cbor2==5.9.0",
-    "imgui-bundle==1.92.601",
+    "mujoco-core==4.1.0",
+    "mujoco-warp==4.1.0",
+    "newton[sim]==1.9.0",
+    "newton-usd-schemas==0.9.0",
+    "mujoco-usd-converter==0.11.0",
+    "cbor2==6.3.0",
+    "imgui-bundle==1.93.101",
     "PyOpenGL-accelerate==3.1.10",
-    "glfw==2.10.0",
-    "absl-py==2.4.0",
-    "etils[epath]==1.13.0",
-    "numpy-stl",
-    "python-utils",
+    "glfw==2.11.1",
+    "websockets==17.4",
+    "absl-py==2.5.1",
+    "etils[epath]==1.15.0",
+    "numpy-stl==4.1.4",
+    "python-utils==5.0.0",
+    # Both robot converters require ObjReader, which tinyobjloader 2.0 stable removes.
     "tinyobjloader==2.0.0rc13",
-    "coacd==1.0.7",
+    "coacd==1.0.14",
     # archives (isaacsim.asset.importer.urdf)
-    "urdf-usd-converter==0.3.2",
+    "urdf-usd-converter==0.4.0",
     "pycollada==0.9.3",
 ]
 pyproject.dependencies.linux-x86_64 = [
@@ -342,8 +360,8 @@ pyproject.dependencies.linux-x86_64 = [
     "torch==2.11.0",
     "torchvision==0.26.0",
     "torchaudio==2.11.0",
-    "filelock==3.25.2",
-    "fsspec==2026.2.0",
+    "filelock==4.2.10",
+    "fsspec==2026.9.0",
     "mpmath==1.3.0",
     "networkx==3.6.1",
     "sympy==1.14.0",
@@ -354,8 +372,8 @@ pyproject.dependencies.linux-aarch64 = [
     "torch==2.11.0",
     "torchvision==0.26.0",
     "torchaudio==2.11.0",
-    "filelock==3.25.2",
-    "fsspec==2026.2.0",
+    "filelock==4.2.10",
+    "fsspec==2026.9.0",
     "mpmath==1.3.0",
     "networkx==3.6.1",
     "sympy==1.14.0",
@@ -366,8 +384,8 @@ pyproject.dependencies.windows-x86_64 = [
     "torch==2.11.0",
     "torchvision==0.26.0",
     "torchaudio==2.11.0",
-    "filelock==3.25.2",
-    "fsspec==2026.2.0",
+    "filelock==4.2.10",
+    "fsspec==2026.9.0",
     "mpmath==1.3.0",
     "networkx==3.6.1",
     "sympy==1.14.0",
@@ -446,7 +464,9 @@ inventory.includes.all = [
     "exts/isaacsim.gui.menu",
     "exts/isaacsim.gui.property",
     "exts/isaacsim.gui.sensors.icon",
+    "exts/isaacsim.gui.stage_variables",
     "exts/isaacsim.gui.content_browser",
+    "exts/omni.kit.render.outputs",
 ]
 
 [isaacsim-replicator]
@@ -561,6 +581,9 @@ inventory.includes.all = [
     "exts/isaacsim.robot_motion.cumotion.examples",
     "exts/isaacsim.robot_motion.examples",
     "exts/isaacsim.robot_motion.experimental.motion_generation",
+    "exts/isaacsim.robot_motion.leapp_deploy",
+    "exts/isaacsim.robot_motion.nodes",
+    "exts/isaacsim.robot_motion.nodes.ui",
     "exts/isaacsim.robot_motion.pink",
     "exts/isaacsim.robot_motion.pink.examples",
     "exts/isaacsim.robot_motion.schema",
@@ -627,6 +650,14 @@ inventory.includes.all = [
     "exts/isaacsim.ros2.sim_control",
     "exts/isaacsim.ros2.tf_viewer",
     "exts/isaacsim.ros2.urdf",
+]
+
+# OpenSSL attribution for the Jazzy and Lyrical native libraries in the Linux ROS wheel.
+inventory.includes.linux-x86_64 = [
+    "PACKAGE-LICENSES/ros-native-openssl-3.5.10.txt",
+]
+inventory.includes.linux-aarch64 = [
+    "PACKAGE-LICENSES/ros-native-openssl-3.5.10.txt",
 ]
 
 [isaacsim-sensor]

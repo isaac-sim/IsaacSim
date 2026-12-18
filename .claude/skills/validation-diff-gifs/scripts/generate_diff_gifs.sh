@@ -3,13 +3,13 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
-# generate_diff_gifs.sh — nested Robots/ benchmark layout. Full Apache-2.0 grant text:
+# generate_diff_gifs.sh — per-camera rgb/ directory layout. Full Apache-2.0 grant text:
 # skills/validation-diff-gifs/scripts/diff_gif_common.inc
 
 # Generate per-camera difference GIFs between captured and golden images.
 # Usage: ./generate_diff_gifs.sh <captured_dir> <golden_dir> [amplify] [fps]
-#   captured_dir  Root of a capture run (contains Robots/Robot_*/...)
-#   golden_dir    Root of golden data  (contains Robots/Robot_*/...)
+#   captured_dir  Root of a capture run (one rgb/ directory per camera, e.g. Robots/Robot_*/.../rgb)
+#   golden_dir    Root of golden data with the same layout
 #   amplify       Multiply difference pixel values by this factor (default: 10)
 #   fps           Frames per second for the output GIF (default: 5)
 #

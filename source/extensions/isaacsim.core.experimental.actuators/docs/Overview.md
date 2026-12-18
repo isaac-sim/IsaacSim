@@ -26,7 +26,7 @@ discovers `NewtonActuator` prims under the articulation root in USD, or
 accepts a list of Python-built configs via
 {meth}`from_actuators <isaacsim.core.experimental.actuators.ArticulationActuators.from_actuators>`.
 On each physics tick its pre-physics callback reads joint state and target,
-evaluates each actuator's `delay → controller → clamping` pipeline, and
+evaluates each actuator group's `delay → drive → clamping` pipeline, and
 writes the resulting effort back to the articulation.  USD `DriveAPI` gains
 on actuated DOFs are zeroed automatically so the implicit drive does not
 fight the actuator output.
@@ -34,12 +34,12 @@ fight the actuator output.
 ### {class}`ActuatorConfig <isaacsim.core.experimental.actuators.ActuatorConfig>`
 
 The {class}`ActuatorConfig <isaacsim.core.experimental.actuators.ActuatorConfig>`
-dataclass bundles the three components of a single actuator's pipeline: a
-required Newton `DriveBase`, an ordered list of optional `ClampingBase`
-stages, and an optional `Delay`.  Used together with
+dataclass bundles the three components of an actuator group's pipeline: a
+required Newton `ActuatorControlBase`, an ordered list of optional `ClampingBase`
+stages, and an optional `CommandInterfaceDelay`.  Used together with
 {meth}`from_actuators <isaacsim.core.experimental.actuators.ArticulationActuators.from_actuators>`
 to attach actuators to an articulation without touching USD.  Subclasses of
-`newton.actuators.DriveBase`, `ClampingBase`, or `Delay` are accepted, so
+`newton.actuators.ActuatorControlBase`, `ClampingBase`, or `CommandInterfaceDelay` are accepted, so
 custom control laws can be plugged in by user code without modifying the
 Newton library.
 
@@ -71,6 +71,11 @@ def Scope "Actuators" {
 }
 ```
 
+> **Note:** The Python runtime `ArticulationActuators` can model many physical actuators,
+> and a Newton `Actuator` can batch multiple physical actuators. Each USD
+> `NewtonActuator` prim represents one physical actuator with one target joint
+> and scalar PD/PID gains. Author a separate prim for each joint.
+
 The schema names live in the shared Newton USD schema, so any Newton-aware
 application — including Isaac Lab — can parse the same prim and recover
 the same actuator model.
@@ -93,18 +98,25 @@ actuators.
 - **Discover from USD** — pass an articulation root to
   {class}`ArticulationActuators <isaacsim.core.experimental.actuators.ArticulationActuators>`
   and the constructor walks the USD subtree, parses every `NewtonActuator`
-  prim, and rebuilds the pipeline.
+  prim, and batches compatible ones into Newton actuators.
 - **Build in Python** — call
   {meth}`from_actuators <isaacsim.core.experimental.actuators.ArticulationActuators.from_actuators>`
-  with a list of `(ActuatorConfig, dof_name)` pairs.  Useful when iterating
-  on parameters or attaching custom controller subclasses that have no USD
-  schema equivalent.
+  with a list of `(ActuatorConfig, dof_names)` pairs. Each pair creates one
+  Newton actuator group. `dof_names` can be a single name or a list of names.
+  Useful when iterating on parameters or attaching custom drive
+  subclasses that have no USD schema equivalent.
 
 ### Composable Per-Actuator Pipeline
 
-Every actuator is a `delay → controller → clamping` pipeline applied to a
-single DOF.  Built-in components from `newton.actuators` cover the common
-cases (PD / PID / neural-MLP / neural-LSTM controllers; symmetric, DC-motor,
+Each actuator group evaluates a `delay → drive → clamping` pipeline for its
+actuators across the matched robot instances. Joints in a group can have
+different per-actuator gains, effort limits, and delay steps. Each per-actuator
+array contains `n_robots * n_target_dofs` entries: all named joints for the
+first robot, then all named joints for the next robot, in the supplied name
+order. Shared component parameters apply to the entire group. Grouping
+compatible joints reduces actuator step calls and kernel launches.
+
+Built-in components from `newton.actuators` cover the common cases (PD / PID / neural-MLP / neural-LSTM drives; symmetric, torque-speed,
 and position-based clampings; per-step input delay), and any subclass of the
 corresponding base class can be substituted from user code.
 
@@ -120,7 +132,7 @@ manually — useful for tests that need deterministic single-step control.
 ### Feedforward Effort
 
 {meth}`set_dof_feedforward_effort_targets <isaacsim.core.experimental.actuators.ArticulationActuators.set_dof_feedforward_effort_targets>`
-adds a per-DOF effort that is summed with the controller output every tick.
+adds a per-DOF effort that is summed with the drive output every tick.
 With `kp` and `kd` zeroed this reduces to a pure open-loop torque drive,
 making it a convenient hook for gravity-compensation, learned residual
 policies, or any feed-forward torque component.  Feedforward only affects
@@ -147,7 +159,7 @@ Hands-on tutorials covering each construction path live under
 `docs/isaacsim/newton_actuators_tutorials/`:
 
 - *Set Up Actuators from Python* — building an actuator entirely in Python
-  with `from_actuators`.
+  with `from_actuators`, including one config for multiple joints.
 - *Author and Parse Actuators from USD* — using `add_actuator` to bake
   actuators onto an asset and re-loading the saved file.
 - *Drive an Actuated Robot from OmniGraph* — wiring the `Articulation

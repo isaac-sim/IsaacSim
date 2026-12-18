@@ -47,6 +47,7 @@ from isaacsim.robot_setup import gain_tuner
 from .gain_table_model import (
     GainColumnSpec,
     GainTableRow,
+    edit_selection_indices,
     selection_edit_row_indices,
     source_cell_model,
 )
@@ -241,7 +242,7 @@ class GainTableView:
     def _build(self) -> None:
         widths, mins = self._column_widths()
         with ui.ScrollingFrame(
-            horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
+            horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_AS_NEEDED,
             vertical_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_AS_NEEDED,
             style_type_name_override="TreeView",
             style={"ScrollingFrame": {"background_color": TREEVIEW_BG_COLOR}},
@@ -297,6 +298,20 @@ class GainTableView:
         """Return the row indices currently selected (for rebuild preservation)."""
         return self._selected_indices()
 
+    def _select_only(self, item: _GainRowItem) -> None:
+        """Make ``item`` the sole selected row (no-op when it already is).
+
+        Clicking a value field does not change the TreeView selection, so a cell
+        edit in an unselected row moves the selection here.  The detail panel
+        follows through the normal selection-changed callback.
+        """
+        if self.tree_view is None:
+            return
+        current = [s for s in (self.tree_view.selection or []) if isinstance(s, _GainRowItem)]
+        if current == [item]:
+            return
+        self.tree_view.selection = [item]
+
     def _on_source_changed(self, item: _GainRowItem, new_source: gain_tuner.GainSource) -> None:
         """Report an inline "Source" dropdown change to the caller.
 
@@ -325,11 +340,12 @@ class GainTableView:
         if self._selection_changed_fn is not None:
             self._selection_changed_fn(focused, count)
 
-    def _item_for_joint(self, joint_path: str) -> "_GainRowItem | None":
-        """Return the row item whose joint matches ``joint_path`` (or None)."""
+    def _item_for_joint(self, joint_path: str, drive_axis: str | None = None) -> _GainRowItem | None:
+        """Return the row for the joint path and drive axis, or None."""
         for item in self._items:
             try:
-                if item.row.entry.joint.GetPath().pathString == joint_path:
+                entry = item.row.entry
+                if entry.joint.GetPath().pathString == joint_path and entry.drive_axis == drive_axis:
                     return item
             except Exception:
                 continue
@@ -342,6 +358,8 @@ class GainTableView:
         advanced_cells: dict,
         param_infos: dict | None = None,
         param_displays: dict | None = None,
+        *,
+        drive_axis: str | None = None,
     ) -> None:
         """Update one row's cached gains + live cell value models in place.
 
@@ -372,8 +390,10 @@ class GainTableView:
                 them or the cell keeps saying ``"(default)"`` over it, and a cell
                 the delegate rebuilds later shows the pre-edit number.  Pass None
                 for a row with no advanced columns.
+            drive_axis: Selected D6 axis token, or None for a single-axis joint.
+                The path and axis together identify the row to refresh.
         """
-        item = self._item_for_joint(joint_path)
+        item = self._item_for_joint(joint_path, drive_axis)
         if item is None:
             return
         item.row.resolved = resolved
@@ -434,15 +454,17 @@ class GainTableView:
     def _on_cell_edited(self, item: _GainRowItem, column_key: str, model: ui.SimpleFloatModel) -> None:
         """Apply an edit to every selected, editable row for this column.
 
-        The edited row is always included, so a single-row edit (nothing multi-
-        selected) still works.  Read-only / blank cells are skipped by
-        :func:`selection_edit_row_indices`.
+        Editing a cell in a row outside the current selection first moves the
+        selection to that row (:func:`edit_selection_indices`), so the edit never
+        also writes the previously selected joint.  Read-only / blank cells are
+        skipped by :func:`selection_edit_row_indices`.
         """
         if self._suspend_writes:
             return
         value = model.get_value_as_float()
-        selected = self._selected_indices()
-        selected.add(item.row.index)
+        selected = edit_selection_indices(self._selected_indices(), item.row.index)
+        if selected == {item.row.index}:
+            self._select_only(item)
         targets = set(selection_edit_row_indices(self._rows, selected, column_key))
         self._suspend_writes = True
         written = []
@@ -756,7 +778,7 @@ class _GainTableDelegate(ui.AbstractItemDelegate):
                 return
             self._build_value_field(item, spec.key, value, editable=True, info=item.row.param_info(spec.key))
             return
-        if attr is None or not display.editable or display.blank:
+        if not display.editable or display.blank:
             self._blank_cell(tooltip=display.note)
             return
         self._build_value_field(

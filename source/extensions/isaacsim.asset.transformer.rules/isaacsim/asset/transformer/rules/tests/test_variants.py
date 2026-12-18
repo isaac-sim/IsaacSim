@@ -155,12 +155,14 @@ class TestVariantRoutingRule(omni.kit.test.AsyncTestCase):
 
         params = rule.get_configuration_parameters()
 
-        self.assertEqual(len(params), 4)
+        self.assertEqual(len(params), 5)
         param_names = [p.name for p in params]
         self.assertIn("variant_sets", param_names)
         self.assertIn("case_insensitive", param_names)
         self.assertIn("collect_dependencies", param_names)
         self.assertIn("excluded_variants", param_names)
+        self.assertIn("repair_mimic_joints", param_names)
+        self.assertFalse(next(param.default_value for param in params if param.name == "repair_mimic_joints"))
         self._success = True
 
     async def test_synthetic_empty_none_variant_is_not_exported(self) -> None:

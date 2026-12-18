@@ -17,6 +17,7 @@
 
 from typing import Any
 
+import isaacsim.robot_motion.experimental.motion_generation as mg
 import numpy as np
 import omni.kit.app
 from isaacsim.core.experimental.objects import Cone, Cube, Cylinder, Mesh
@@ -323,7 +324,7 @@ class FrankaGraphPlannerExample:
         return path.to_minimal_time_joint_trajectory(
             max_velocities=max_velocities,
             max_accelerations=max_accelerations,
-            robot_joint_space=self._articulation.dof_names,
+            robot_spec=mg.RobotSpec(joint_space=self._articulation.dof_names),
             active_joints=robot_config.controlled_joint_names,
         )
 

@@ -50,6 +50,7 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
         # Get robot joint space and site space
         self.robot_joint_space = self.cumotion_robot.controlled_joint_names
         self.robot_site_space = self.cumotion_robot.robot_description.tool_frame_names()
+        self.robot_spec = mg.RobotSpec(joint_space=self.robot_joint_space, site_space=self.robot_site_space)
 
     async def tearDown(self) -> None:
         """Clean up after each test."""
@@ -63,13 +64,22 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
     # Test initialization
     # ============================================================================
 
+    async def test_missing_estimate_on_reset(self) -> None:
+        """Require joint feedback to initialize RMPflow."""
+        controller = cu_mg.RmpFlowController(
+            cumotion_robot=self.cumotion_robot,
+            cumotion_world_interface=self.world_binding.get_world_interface(),
+            robot_spec=self.robot_spec,
+        )
+        self.assertFalse(controller.reset(t=0.0))
+        self.assertIsNone(controller.forward(t=0.0))
+
     async def test_rmp_flow_controller_initialization(self) -> None:
         """Test that RmpFlowController initializes correctly."""
         controller = cu_mg.RmpFlowController(
             cumotion_robot=self.cumotion_robot,
             cumotion_world_interface=self.world_binding.get_world_interface(),
-            robot_joint_space=self.robot_joint_space,
-            robot_site_space=self.robot_site_space,
+            robot_spec=self.robot_spec,
         )
 
         self.assertIsNotNone(controller)
@@ -83,8 +93,7 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
         controller = cu_mg.RmpFlowController(
             cumotion_robot=self.cumotion_robot,
             cumotion_world_interface=self.world_binding.get_world_interface(),
-            robot_joint_space=self.robot_joint_space,
-            robot_site_space=self.robot_site_space,
+            robot_spec=self.robot_spec,
             tool_frame=tool_frames[0],
         )
 
@@ -95,8 +104,7 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
         controller = cu_mg.RmpFlowController(
             cumotion_robot=self.cumotion_robot,
             cumotion_world_interface=self.world_binding.get_world_interface(),
-            robot_joint_space=self.robot_joint_space,
-            robot_site_space=self.robot_site_space,
+            robot_spec=self.robot_spec,
             tool_frame=None,
         )
 
@@ -111,8 +119,7 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
             cu_mg.RmpFlowController(
                 cumotion_robot=self.cumotion_robot,
                 cumotion_world_interface=self.world_binding.get_world_interface(),
-                robot_joint_space=invalid_joint_space,
-                robot_site_space=self.robot_site_space,
+                robot_spec=mg.RobotSpec(joint_space=invalid_joint_space, site_space=self.robot_site_space),
             )
 
     async def test_rmp_flow_controller_invalid_tool_frame(self) -> None:
@@ -123,8 +130,7 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
             cu_mg.RmpFlowController(
                 cumotion_robot=self.cumotion_robot,
                 cumotion_world_interface=self.world_binding.get_world_interface(),
-                robot_joint_space=self.robot_joint_space,
-                robot_site_space=self.robot_site_space,
+                robot_spec=self.robot_spec,
                 tool_frame=invalid_tool_frame,
             )
 
@@ -134,8 +140,7 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
             cu_mg.RmpFlowController(
                 cumotion_robot=self.cumotion_robot,
                 cumotion_world_interface=self.world_binding.get_world_interface(),
-                robot_joint_space=self.robot_joint_space,
-                robot_site_space=self.robot_site_space,
+                robot_spec=self.robot_spec,
                 maximum_substep_size=0.0,
             )
 
@@ -145,8 +150,7 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
             cu_mg.RmpFlowController(
                 cumotion_robot=self.cumotion_robot,
                 cumotion_world_interface=self.world_binding.get_world_interface(),
-                robot_joint_space=self.robot_joint_space,
-                robot_site_space=self.robot_site_space,
+                robot_spec=self.robot_spec,
                 maximum_substep_size=-0.01,
             )
 
@@ -156,8 +160,7 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
         controller = cu_mg.RmpFlowController(
             cumotion_robot=self.cumotion_robot,
             cumotion_world_interface=self.world_binding.get_world_interface(),
-            robot_joint_space=self.robot_joint_space,
-            robot_site_space=self.robot_site_space,
+            robot_spec=self.robot_spec,
             rmp_flow_configuration_filename="rmp_flow.yaml",
         )
 
@@ -172,13 +175,13 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
         controller = cu_mg.RmpFlowController(
             cumotion_robot=self.cumotion_robot,
             cumotion_world_interface=self.world_binding.get_world_interface(),
-            robot_joint_space=self.robot_joint_space,
-            robot_site_space=self.robot_site_space,
+            robot_spec=self.robot_spec,
         )
 
         # Create estimated state with joint positions
         q_default = self.cumotion_robot.robot_description.default_cspace_configuration()
         estimated_state = mg.RobotState(
+            robot_spec=self.robot_spec,
             joints=mg.JointState.from_name(
                 robot_joint_space=self.robot_joint_space,
                 positions=(self.cumotion_robot.controlled_joint_names, wp.from_numpy(q_default)),
@@ -187,24 +190,24 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
                     wp.zeros(len(self.cumotion_robot.controlled_joint_names)),
                 ),
                 efforts=None,
-            )
+            ),
         )
 
         success = controller.reset(estimated_state=estimated_state, setpoint_state=None, t=0.0)
 
         self.assertTrue(success)
+        self.assertIsNotNone(controller.forward(t=0.01))
 
     async def test_reset_with_missing_joint_state(self) -> None:
         """Test reset with missing joint state returns False."""
         controller = cu_mg.RmpFlowController(
             cumotion_robot=self.cumotion_robot,
             cumotion_world_interface=self.world_binding.get_world_interface(),
-            robot_joint_space=self.robot_joint_space,
-            robot_site_space=self.robot_site_space,
+            robot_spec=self.robot_spec,
         )
 
         # Create estimated state without joints
-        estimated_state = mg.RobotState()
+        estimated_state = mg.RobotState(robot_spec=self.robot_spec)
 
         success = controller.reset(estimated_state=estimated_state, setpoint_state=None, t=0.0)
 
@@ -215,20 +218,20 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
         controller = cu_mg.RmpFlowController(
             cumotion_robot=self.cumotion_robot,
             cumotion_world_interface=self.world_binding.get_world_interface(),
-            robot_joint_space=self.robot_joint_space,
-            robot_site_space=self.robot_site_space,
+            robot_spec=self.robot_spec,
         )
 
         # Create estimated state with only some joints
         partial_joint_names = self.cumotion_robot.controlled_joint_names[:3]
         partial_positions = np.zeros(len(partial_joint_names))
         estimated_state = mg.RobotState(
+            robot_spec=self.robot_spec,
             joints=mg.JointState.from_name(
                 robot_joint_space=self.robot_joint_space,
                 positions=(partial_joint_names, wp.from_numpy(partial_positions)),
                 velocities=(partial_joint_names, wp.zeros(len(partial_joint_names))),
                 efforts=None,
-            )
+            ),
         )
 
         success = controller.reset(estimated_state=estimated_state, setpoint_state=None, t=0.0)
@@ -244,12 +247,12 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
         controller = cu_mg.RmpFlowController(
             cumotion_robot=self.cumotion_robot,
             cumotion_world_interface=self.world_binding.get_world_interface(),
-            robot_joint_space=self.robot_joint_space,
-            robot_site_space=self.robot_site_space,
+            robot_spec=self.robot_spec,
         )
 
         q_default = self.cumotion_robot.robot_description.default_cspace_configuration()
         estimated_state = mg.RobotState(
+            robot_spec=self.robot_spec,
             joints=mg.JointState.from_name(
                 robot_joint_space=self.robot_joint_space,
                 positions=(self.cumotion_robot.controlled_joint_names, wp.from_numpy(q_default)),
@@ -258,7 +261,7 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
                     wp.zeros(len(self.cumotion_robot.controlled_joint_names)),
                 ),
                 efforts=None,
-            )
+            ),
         )
 
         desired_state = controller.forward(estimated_state=estimated_state, setpoint_state=None, t=0.1)
@@ -270,12 +273,12 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
         controller = cu_mg.RmpFlowController(
             cumotion_robot=self.cumotion_robot,
             cumotion_world_interface=self.world_binding.get_world_interface(),
-            robot_joint_space=self.robot_joint_space,
-            robot_site_space=self.robot_site_space,
+            robot_spec=self.robot_spec,
         )
 
         q_default = self.cumotion_robot.robot_description.default_cspace_configuration()
         estimated_state = mg.RobotState(
+            robot_spec=self.robot_spec,
             joints=mg.JointState.from_name(
                 robot_joint_space=self.robot_joint_space,
                 positions=(self.cumotion_robot.controlled_joint_names, wp.from_numpy(q_default)),
@@ -284,7 +287,7 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
                     wp.zeros(len(self.cumotion_robot.controlled_joint_names)),
                 ),
                 efforts=None,
-            )
+            ),
         )
 
         # Reset first
@@ -305,12 +308,12 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
         controller = cu_mg.RmpFlowController(
             cumotion_robot=self.cumotion_robot,
             cumotion_world_interface=self.world_binding.get_world_interface(),
-            robot_joint_space=self.robot_joint_space,
-            robot_site_space=self.robot_site_space,
+            robot_spec=self.robot_spec,
         )
 
         q_default = self.cumotion_robot.robot_description.default_cspace_configuration()
         estimated_state = mg.RobotState(
+            robot_spec=self.robot_spec,
             joints=mg.JointState.from_name(
                 robot_joint_space=self.robot_joint_space,
                 positions=(self.cumotion_robot.controlled_joint_names, wp.from_numpy(q_default)),
@@ -319,13 +322,14 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
                     wp.zeros(len(self.cumotion_robot.controlled_joint_names)),
                 ),
                 efforts=None,
-            )
+            ),
         )
 
         # Create setpoint with different joint positions
         q_target = q_default.copy()
         q_target[1] = np.pi / 4
         setpoint_state = mg.RobotState(
+            robot_spec=self.robot_spec,
             joints=mg.JointState.from_name(
                 robot_joint_space=self.robot_joint_space,
                 positions=(self.cumotion_robot.controlled_joint_names, wp.from_numpy(q_target)),
@@ -334,7 +338,7 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
                     wp.zeros(len(self.cumotion_robot.controlled_joint_names)),
                 ),
                 efforts=None,
-            )
+            ),
         )
 
         # Reset first
@@ -350,12 +354,12 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
         controller = cu_mg.RmpFlowController(
             cumotion_robot=self.cumotion_robot,
             cumotion_world_interface=self.world_binding.get_world_interface(),
-            robot_joint_space=self.robot_joint_space,
-            robot_site_space=self.robot_site_space,
+            robot_spec=self.robot_spec,
         )
 
         q_default = self.cumotion_robot.robot_description.default_cspace_configuration()
         estimated_state = mg.RobotState(
+            robot_spec=self.robot_spec,
             joints=mg.JointState.from_name(
                 robot_joint_space=self.robot_joint_space,
                 positions=(self.cumotion_robot.controlled_joint_names, wp.from_numpy(q_default)),
@@ -364,7 +368,7 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
                     wp.zeros(len(self.cumotion_robot.controlled_joint_names)),
                 ),
                 efforts=None,
-            )
+            ),
         )
 
         # Get tool frame name
@@ -373,13 +377,14 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
         # Create setpoint with tool frame position
         target_position = np.array([0.5, 0.0, 0.5])
         setpoint_state = mg.RobotState(
+            robot_spec=self.robot_spec,
             sites=mg.SpatialState.from_name(
-                spatial_space=[tool_frame_name],
+                spatial_space=self.robot_spec.site_space,
                 positions=([tool_frame_name], wp.array([target_position])),
                 orientations=([tool_frame_name], wp.array([[1.0, 0.0, 0.0, 0.0]])),
                 linear_velocities=([tool_frame_name], wp.array([[0.0, 0.0, 0.0]])),
                 angular_velocities=([tool_frame_name], wp.array([[0.0, 0.0, 0.0]])),
-            )
+            ),
         )
 
         # Reset first
@@ -395,12 +400,12 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
         controller = cu_mg.RmpFlowController(
             cumotion_robot=self.cumotion_robot,
             cumotion_world_interface=self.world_binding.get_world_interface(),
-            robot_joint_space=self.robot_joint_space,
-            robot_site_space=self.robot_site_space,
+            robot_spec=self.robot_spec,
         )
 
         q_default = self.cumotion_robot.robot_description.default_cspace_configuration()
         estimated_state = mg.RobotState(
+            robot_spec=self.robot_spec,
             joints=mg.JointState.from_name(
                 robot_joint_space=self.robot_joint_space,
                 positions=(self.cumotion_robot.controlled_joint_names, wp.from_numpy(q_default)),
@@ -409,7 +414,7 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
                     wp.zeros(len(self.cumotion_robot.controlled_joint_names)),
                 ),
                 efforts=None,
-            )
+            ),
         )
 
         # Get tool frame name
@@ -418,13 +423,14 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
         # Create setpoint with tool frame orientation
         target_orientation = np.array([1.0, 0.0, 0.0, 0.0])  # Identity quaternion
         setpoint_state = mg.RobotState(
+            robot_spec=self.robot_spec,
             sites=mg.SpatialState.from_name(
-                spatial_space=[tool_frame_name],
+                spatial_space=self.robot_spec.site_space,
                 positions=([tool_frame_name], wp.array([[0.5, 0.0, 0.5]])),
                 orientations=([tool_frame_name], wp.array([target_orientation])),
                 linear_velocities=([tool_frame_name], wp.array([[0.0, 0.0, 0.0]])),
                 angular_velocities=([tool_frame_name], wp.array([[0.0, 0.0, 0.0]])),
-            )
+            ),
         )
 
         # Reset first
@@ -440,12 +446,12 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
         controller = cu_mg.RmpFlowController(
             cumotion_robot=self.cumotion_robot,
             cumotion_world_interface=self.world_binding.get_world_interface(),
-            robot_joint_space=self.robot_joint_space,
-            robot_site_space=self.robot_site_space,
+            robot_spec=self.robot_spec,
         )
 
         q_default = self.cumotion_robot.robot_description.default_cspace_configuration()
         estimated_state = mg.RobotState(
+            robot_spec=self.robot_spec,
             joints=mg.JointState.from_name(
                 robot_joint_space=self.robot_joint_space,
                 positions=(self.cumotion_robot.controlled_joint_names, wp.from_numpy(q_default)),
@@ -454,7 +460,7 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
                     wp.zeros(len(self.cumotion_robot.controlled_joint_names)),
                 ),
                 efforts=None,
-            )
+            ),
         )
 
         tool_frame_name = self.cumotion_robot.robot_description.tool_frame_names()[0]
@@ -463,6 +469,7 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
         q_target = q_default.copy()
         q_target[1] = np.pi / 4
         setpoint_state = mg.RobotState(
+            robot_spec=self.robot_spec,
             joints=mg.JointState.from_name(
                 robot_joint_space=self.robot_joint_space,
                 positions=(self.cumotion_robot.controlled_joint_names, wp.from_numpy(q_target)),
@@ -473,7 +480,7 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
                 efforts=None,
             ),
             sites=mg.SpatialState.from_name(
-                spatial_space=[tool_frame_name],
+                spatial_space=self.robot_spec.site_space,
                 positions=([tool_frame_name], wp.array([[0.5, 0.0, 0.5]])),
                 orientations=([tool_frame_name], wp.array([[1.0, 0.0, 0.0, 0.0]])),
                 linear_velocities=([tool_frame_name], wp.array([[0.0, 0.0, 0.0]])),
@@ -494,12 +501,12 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
         controller = cu_mg.RmpFlowController(
             cumotion_robot=self.cumotion_robot,
             cumotion_world_interface=self.world_binding.get_world_interface(),
-            robot_joint_space=self.robot_joint_space,
-            robot_site_space=self.robot_site_space,
+            robot_spec=self.robot_spec,
         )
 
         q_default = self.cumotion_robot.robot_description.default_cspace_configuration()
         estimated_state = mg.RobotState(
+            robot_spec=self.robot_spec,
             joints=mg.JointState.from_name(
                 robot_joint_space=self.robot_joint_space,
                 positions=(self.cumotion_robot.controlled_joint_names, wp.from_numpy(q_default)),
@@ -508,7 +515,7 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
                     wp.zeros(len(self.cumotion_robot.controlled_joint_names)),
                 ),
                 efforts=None,
-            )
+            ),
         )
 
         # Reset
@@ -539,12 +546,12 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
         controller = cu_mg.RmpFlowController(
             cumotion_robot=self.cumotion_robot,
             cumotion_world_interface=self.world_binding.get_world_interface(),
-            robot_joint_space=self.robot_joint_space,
-            robot_site_space=self.robot_site_space,
+            robot_spec=self.robot_spec,
         )
 
         q_default = self.cumotion_robot.robot_description.default_cspace_configuration()
         estimated_state = mg.RobotState(
+            robot_spec=self.robot_spec,
             joints=mg.JointState.from_name(
                 robot_joint_space=self.robot_joint_space,
                 positions=(self.cumotion_robot.controlled_joint_names, wp.from_numpy(q_default)),
@@ -553,7 +560,7 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
                     wp.zeros(len(self.cumotion_robot.controlled_joint_names)),
                 ),
                 efforts=None,
-            )
+            ),
         )
 
         # Reset
@@ -573,8 +580,7 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
         controller = cu_mg.RmpFlowController(
             cumotion_robot=self.cumotion_robot,
             cumotion_world_interface=self.world_binding.get_world_interface(),
-            robot_joint_space=self.robot_joint_space,
-            robot_site_space=self.robot_site_space,
+            robot_spec=self.robot_spec,
         )
 
         config = controller.get_rmp_flow_config()
@@ -586,8 +592,7 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
         controller = cu_mg.RmpFlowController(
             cumotion_robot=self.cumotion_robot,
             cumotion_world_interface=self.world_binding.get_world_interface(),
-            robot_joint_space=self.robot_joint_space,
-            robot_site_space=self.robot_site_space,
+            robot_spec=self.robot_spec,
         )
 
         config = controller.get_rmp_flow_config()
@@ -613,12 +618,12 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
         controller = cu_mg.RmpFlowController(
             cumotion_robot=self.cumotion_robot,
             cumotion_world_interface=self.world_binding.get_world_interface(),
-            robot_joint_space=self.robot_joint_space,
-            robot_site_space=self.robot_site_space,
+            robot_spec=self.robot_spec,
         )
 
         q_default = self.cumotion_robot.robot_description.default_cspace_configuration()
         estimated_state = mg.RobotState(
+            robot_spec=self.robot_spec,
             joints=mg.JointState.from_name(
                 robot_joint_space=self.robot_joint_space,
                 positions=(self.cumotion_robot.controlled_joint_names, wp.from_numpy(q_default)),
@@ -627,7 +632,7 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
                     wp.zeros(len(self.cumotion_robot.controlled_joint_names)),
                 ),
                 efforts=None,
-            )
+            ),
         )
 
         # Reset
@@ -644,12 +649,12 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
         controller = cu_mg.RmpFlowController(
             cumotion_robot=self.cumotion_robot,
             cumotion_world_interface=self.world_binding.get_world_interface(),
-            robot_joint_space=self.robot_joint_space,
-            robot_site_space=self.robot_site_space,
+            robot_spec=self.robot_spec,
         )
 
         q_default = self.cumotion_robot.robot_description.default_cspace_configuration()
         estimated_state = mg.RobotState(
+            robot_spec=self.robot_spec,
             joints=mg.JointState.from_name(
                 robot_joint_space=self.robot_joint_space,
                 positions=(self.cumotion_robot.controlled_joint_names, wp.from_numpy(q_default)),
@@ -658,7 +663,7 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
                     wp.zeros(len(self.cumotion_robot.controlled_joint_names)),
                 ),
                 efforts=None,
-            )
+            ),
         )
 
         # Reset
@@ -674,12 +679,12 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
         controller = cu_mg.RmpFlowController(
             cumotion_robot=self.cumotion_robot,
             cumotion_world_interface=self.world_binding.get_world_interface(),
-            robot_joint_space=self.robot_joint_space,
-            robot_site_space=self.robot_site_space,
+            robot_spec=self.robot_spec,
         )
 
         q_default = self.cumotion_robot.robot_description.default_cspace_configuration()
         estimated_state = mg.RobotState(
+            robot_spec=self.robot_spec,
             joints=mg.JointState.from_name(
                 robot_joint_space=self.robot_joint_space,
                 positions=(self.cumotion_robot.controlled_joint_names, wp.from_numpy(q_default)),
@@ -688,7 +693,7 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
                     wp.zeros(len(self.cumotion_robot.controlled_joint_names)),
                 ),
                 efforts=None,
-            )
+            ),
         )
 
         # Reset
@@ -704,12 +709,12 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
         controller = cu_mg.RmpFlowController(
             cumotion_robot=self.cumotion_robot,
             cumotion_world_interface=self.world_binding.get_world_interface(),
-            robot_joint_space=self.robot_joint_space,
-            robot_site_space=self.robot_site_space,
+            robot_spec=self.robot_spec,
         )
 
         q_default = self.cumotion_robot.robot_description.default_cspace_configuration()
         estimated_state = mg.RobotState(
+            robot_spec=self.robot_spec,
             joints=mg.JointState.from_name(
                 robot_joint_space=self.robot_joint_space,
                 positions=(self.cumotion_robot.controlled_joint_names, wp.from_numpy(q_default)),
@@ -718,7 +723,7 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
                     wp.zeros(len(self.cumotion_robot.controlled_joint_names)),
                 ),
                 efforts=None,
-            )
+            ),
         )
 
         # First reset
@@ -734,12 +739,12 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
         controller = cu_mg.RmpFlowController(
             cumotion_robot=self.cumotion_robot,
             cumotion_world_interface=self.world_binding.get_world_interface(),
-            robot_joint_space=self.robot_joint_space,
-            robot_site_space=self.robot_site_space,
+            robot_spec=self.robot_spec,
         )
 
         q_default = self.cumotion_robot.robot_description.default_cspace_configuration()
         estimated_state = mg.RobotState(
+            robot_spec=self.robot_spec,
             joints=mg.JointState.from_name(
                 robot_joint_space=self.robot_joint_space,
                 positions=(self.cumotion_robot.controlled_joint_names, wp.from_numpy(q_default)),
@@ -748,7 +753,7 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
                     wp.zeros(len(self.cumotion_robot.controlled_joint_names)),
                 ),
                 efforts=None,
-            )
+            ),
         )
 
         tool_frame_name = self.cumotion_robot.robot_description.tool_frame_names()[0]
@@ -760,13 +765,14 @@ class TestRmpFlowControllerFranka(omni.kit.test.AsyncTestCase):
         for i in range(3):
             target_position = np.array([0.4 + i * 0.1, 0.0, 0.5])
             setpoint_state = mg.RobotState(
+                robot_spec=self.robot_spec,
                 sites=mg.SpatialState.from_name(
-                    spatial_space=[tool_frame_name],
+                    spatial_space=self.robot_spec.site_space,
                     positions=([tool_frame_name], wp.array([target_position])),
                     orientations=([tool_frame_name], wp.array([[1.0, 0.0, 0.0, 0.0]])),
                     linear_velocities=([tool_frame_name], wp.array([[0.0, 0.0, 0.0]])),
                     angular_velocities=([tool_frame_name], wp.array([[0.0, 0.0, 0.0]])),
-                )
+                ),
             )
 
             desired_state = controller.forward(

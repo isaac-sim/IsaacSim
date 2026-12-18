@@ -1,5 +1,16 @@
 # Changelog
 
+## [3.15.0] - 2026-12-08
+### Changed
+- Ship the implementation in this extension instead of loading it from the published `isaacsim-asset` wheel.
+- Log through `carb.log_*` instead of Isaac Sim common logging. Records keep their module source names; per-channel `/log/channels/<name>` thresholds no longer apply to them.
+- Profile with `carb.profiler.profile`. Zones are recorded only when Kit's profiler is enabled before the extension loads.
+
+## [3.14.0] - 2026-11-06
+### Changed
+- Use MuJoCo USD Converter 0.9.0 with MuJoCo 3.17 and USD Exchange 3.x.
+- Imported visual materials include OpenPBR shaders and use `color` and `ColorTexture` material inputs.
+
 ## [3.13.0] - 2026-09-24
 ### Changed
 - Updated MuJoCo to 3.12.0, mujoco-usd-converter to 0.6.1, and newton-usd-schemas to 0.5.0.

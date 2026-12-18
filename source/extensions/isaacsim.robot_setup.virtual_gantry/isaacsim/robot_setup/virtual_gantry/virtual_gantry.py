@@ -185,9 +185,8 @@ class VirtualGantry:
         self._rope_dist_dot: float = 0.0
         self._spawn_pos_captured: bool = False
 
-        # Cached debug-draw interface for the rope/anchor overlay (ephemeral,
-        # nothing is authored into the stage). _UNSET until first draw, None
-        # when the debug_draw extension isn't available (headless / unit tests).
+        # Optional owned viewport overlay. Never created by disabled gantries,
+        # and nothing is authored into the USD stage.
         self._draw: Any = _UNSET
 
         if cfg.enabled:
@@ -255,10 +254,8 @@ class VirtualGantry:
     def disable(self, clear_drawing: bool = True) -> None:
         """Turn the gantry off; no force is applied on subsequent steps.
 
-                ``clear_drawing`` must be False when disabling during a stage close /
-                extension shutdown: touching the debug_draw interface while the stage
-                and renderer are tearing down segfaults (a native crash the caller
-                cannot trap). The overlay goes away with the stage anyway.
+        During stage close/shutdown, ``clear_drawing=False`` skips scene clearing
+        and only detaches the owned viewport overlay.
 
         Args:
             clear_drawing: Whether to erase the debug overlay as well.
@@ -277,8 +274,7 @@ class VirtualGantry:
         self._spawn_pos_captured = False
         self._anchor = (0.0, 0.0, 0.0)
         self._rope_length = float("nan")
-        if clear_drawing:
-            self._clear_gantry_drawing()
+        self._clear_gantry_drawing(clear_scene=clear_drawing)
 
     def is_enabled(self) -> bool:
         """Return True if the gantry is currently applying forces.
@@ -294,7 +290,7 @@ class VirtualGantry:
         Returns:
             ``True`` when the condition holds.
         """
-        return self._visualize
+        return self._enabled and self._visualize
 
     def attach_world_position(self) -> Optional[tuple[float, float, float]]:
         """Return the attach point's current world position, or None if unavailable.
@@ -417,6 +413,8 @@ class VirtualGantry:
             self._body_offset = (float(body_offset[0]), float(body_offset[1]), float(body_offset[2]))
         if visualize is not None:
             self._visualize = bool(visualize)
+            if not self._visualize:
+                self._clear_gantry_drawing()
 
     def step(self, dt: float) -> _StepCommand:
         """Run one tick of the rope force law and push the wrench to the body.
@@ -757,59 +755,45 @@ class VirtualGantry:
             return "cpu"
 
     # ------------------------------------------------------------------
-    # Visualization (self-contained USD decor; no-op without a stage)
+    # Visualization owns a scene overlay; it never clears shared debug drawing.
     # ------------------------------------------------------------------
-    def _debug_draw(self) -> Any:
-        """Acquire and cache the debug-draw interface (``None`` when unavailable).
-
-        Returns:
-            The requested value.
-        """
-        if self._draw is not _UNSET:
-            return self._draw
-        self._draw = None
-        try:
-            from isaacsim.util.debug_draw import _debug_draw
-
-            self._draw = _debug_draw.acquire_debug_draw_interface()
-        except Exception:  # noqa: BLE001 — visualization is best-effort only.
-            self._draw = None
-        return self._draw
-
     def _draw_gantry(self, attach_world: tuple[float, float, float], taut: bool) -> None:
-        """Overlay the rope line + anchor marker for the current step.
-
-                Mirrors the MuJoCo plugin's decor: a line from anchor to attach and a
-                marker at the anchor, green when carrying load and grey when slack.
-                Drawn with debug_draw (ephemeral overlay, nothing authored into the
-                stage); the manager clears the overlay once per frame, so several
-                gantries coexist without colliding on a shared prim.
+        """Update an owned viewport overlay, lazily and without USD writes.
 
         Args:
             attach_world: Attach point in world space.
             taut: Whether the rope is currently taut.
         """
-        if not self._visualize:
+        if not self.wants_visualization():
             return
-        draw = self._debug_draw()
-        if draw is None:
-            return
-        anchor = [float(c) for c in self._anchor]
-        attach = [float(c) for c in attach_world]
-        color = (0.1, 0.95, 0.2, 1.0) if taut else (0.6, 0.6, 0.6, 1.0)
-        draw.draw_lines([anchor], [attach], [color], [2.0])
-        draw.draw_points([anchor], [(1.0, 0.0, 0.0, 1.0)], [12.0])
+        if self._draw is _UNSET:
+            self._draw = None
+            try:
+                from ._drawing import GantryDrawing
 
-    def _clear_gantry_drawing(self) -> None:
-        """Clear the rope/anchor overlay; a no-op when debug_draw is unavailable."""
-        draw = self._debug_draw()
-        if draw is None:
+                self._draw = GantryDrawing.create()
+            except Exception:  # noqa: BLE001 — optional viewport, including headless.
+                pass
+        if self._draw is not None:
+            try:
+                self._draw.update(self._anchor, attach_world, taut)
+            except Exception:  # noqa: BLE001 — viewport teardown must not stop physics.
+                self._clear_gantry_drawing(clear_scene=False)
+                self._draw = None
+
+    def _clear_gantry_drawing(self, clear_scene: bool = True) -> None:
+        """Release only this gantry's drawing, without acquiring any interface.
+
+        Args:
+            clear_scene: Skip scene clearing during stage/extension teardown.
+        """
+        if self._draw is _UNSET or self._draw is None:
             return
         try:
-            draw.clear_lines()
-            draw.clear_points()
-        except Exception:  # noqa: BLE001
+            self._draw.destroy(clear_scene=clear_scene)
+        except Exception:  # noqa: BLE001 — viewport may already be gone.
             pass
+        self._draw = _UNSET
 
 
 _UNSET = object()

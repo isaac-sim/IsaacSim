@@ -196,7 +196,7 @@ class TestSceneBasedSDG(omni.kit.test.AsyncTestCase):
                 rng: Random number generator for placement values, or None to create one.
             """
             if rng is None:
-                rng = np.random.default_rng()
+                rng = np.random.default_rng(42)
 
             forklift_transform = omni.usd.get_world_transform_matrix(forklift_prim)
             sim_pallet_offset = Gf.Matrix4d().SetTranslate(Gf.Vec3d(rng.uniform(-1, 1), rng.uniform(-4, -3.6), 0))

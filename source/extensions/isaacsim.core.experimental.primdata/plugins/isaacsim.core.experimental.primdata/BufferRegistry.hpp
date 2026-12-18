@@ -16,6 +16,8 @@
 #pragma once
 
 #include <isaacsim/core/includes/Buffer.hpp>
+#include <omni/physics/tensors/IArticulationView.h>
+#include <omni/physics/tensors/IRigidBodyView.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -25,19 +27,6 @@
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
-
-namespace omni
-{
-namespace physics
-{
-namespace tensors
-{
-struct ISimulationView;
-struct IArticulationView;
-struct IRigidBodyView;
-} // namespace tensors
-} // namespace physics
-} // namespace omni
 
 namespace isaacsim
 {
@@ -73,6 +62,49 @@ using FieldEntryFloat = FieldEntry<float>;
 using FieldEntryU8 = FieldEntry<uint8_t>;
 
 /**
+ * @brief True when the field's buffer is actually backed by memory.
+ * @details Buffer allocation reports CUDA failures (for example, no usable CUDA device) by logging and leaving
+ * the pointer null, so fill callbacks must not run against an unbacked buffer. A zero-count field has nothing to
+ * allocate and counts as backed.
+ * @tparam T Element type of the field.
+ * @param[in] field Field to check.
+ * @return True if the field has a buffer whose memory is allocated, or that needs none.
+ */
+template <typename T>
+bool hasStorage(const FieldEntry<T>& field)
+{
+    return field.buffer && (field.count == 0 || field.buffer->data() != nullptr);
+}
+
+/**
+ * @class TensorViewReleaser
+ * @brief Deleter that returns a tensor view to the tensor API.
+ */
+class TensorViewReleaser
+{
+public:
+    /**
+     * @brief Release a tensor view.
+     * @tparam View Tensor view interface, for example @c omni::physics::tensors::IRigidBodyView.
+     * @param[in] view View to release.
+     */
+    template <typename View>
+    void operator()(View* view) const
+    {
+        view->release();
+    }
+};
+
+/**
+ * @brief Owning handle of a tensor view, which is released when the handle is reset or destroyed.
+ * @details A tensor view must be released before the simulation view that created it, because releasing the
+ * simulation view destroys the tensor views it still has.
+ * @tparam View Tensor view interface.
+ */
+template <typename View>
+using TensorViewHandle = std::unique_ptr<View, TensorViewReleaser>;
+
+/**
  * @enum EngineType
  * @brief Physics engine backend type.
  */
@@ -97,8 +129,8 @@ enum class ViewType
  * @class ViewData
  * @brief Internal storage for one named view: engine type, device, prim paths, and field buffers.
  * @details Owned by the @c PrimDataReaderImpl and shared by pointer with the concrete
- * view objects. For PhysX views, this also stores the native PhysX tensor API handles
- * so that C++ lambdas can call TensorApi directly without Python involvement.
+ * view objects. It also owns the tensor views that the fill callbacks read, so that C++ lambdas
+ * can call TensorApi directly without Python involvement.
  */
 class ViewData
 {
@@ -114,10 +146,16 @@ public:
     std::vector<std::string> dofNames;
     std::vector<const char*> dofNamePtrs;
 
-    /// Physics tensor view handles (created via the engine-agnostic tensor API).
-    omni::physics::tensors::IArticulationView* articulationView = nullptr;
-    omni::physics::tensors::IRigidBodyView* rigidBodyView = nullptr;
+    /// USD paths of the DOF prims for articulation views (in DOF index order), as the tensor view reported them
+    /// when the view was created. An entry is empty when the path is unknown.
+    std::vector<std::string> dofPaths;
 
+    /// Tensor views (created via the engine-agnostic tensor API). Fill callbacks reach them through these
+    /// handles each time they run and never keep a pointer of their own.
+    TensorViewHandle<omni::physics::tensors::IArticulationView> articulationView;
+    TensorViewHandle<omni::physics::tensors::IRigidBodyView> rigidBodyView;
+    /// Rigid body view over the physics prims of the view, which world transforms are read from.
+    TensorViewHandle<omni::physics::tensors::IRigidBodyView> transformView;
 
     /**
      * @brief Get an existing field or create a new one with the given buffer size.

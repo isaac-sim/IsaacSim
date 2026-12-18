@@ -548,6 +548,11 @@ private:
         {
             return false;
         }
+        if (!state.m_factory)
+        {
+            db.logError("Cannot configure the publisher message because the ROS 2 bridge failed to initialize.");
+            return false;
+        }
         // Create message
         CARB_LOG_INFO("OgnROS2Publisher: create message for %s", messageType.c_str());
         state.m_message = state.m_factory->createDynamicMessage(messagePackage, messageSubfolder, messageName);

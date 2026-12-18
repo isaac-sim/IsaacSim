@@ -21,7 +21,7 @@ The window handles both creating new graphs and extending existing ones, allowin
 
 ### Menu Integration
 
-The extension integrates with Isaac Sim's menu system by adding a "Differential Controller" entry under "Tools/Robotics/OmniGraph Controllers". This provides users with easy access to the differential drive configuration tools from the main application interface.
+The extension integrates with Isaac Sim's menu system by adding a **Differential Controller** entry directly under **Tools > Robotics**, in the **OmniGraph Controllers** section. This provides users with easy access to the differential drive configuration tools from the main application interface.
 
 ### Controller Configuration
 

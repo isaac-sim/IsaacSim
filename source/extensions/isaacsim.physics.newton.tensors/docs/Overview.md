@@ -176,7 +176,9 @@ host-side output tensors after kernel completion.
 ## Testing
 
 Tests are located in `python/tests/` and use the standard extension test framework. Each test class
-runs in three device configurations (CC, GC, GG) via parameterized base classes.
+runs with MuJoCo Warp and Kamino in three device configurations (CC, GC, GG) via parameterized base classes.
+The runtime PD, effort, and velocity gain-update regression runs with both solvers on all three configurations.
+The Go2 actuator bridge tests run both solvers on CPU. XPBD retains its rigid-body free-fall smoke coverage.
 
 ### Running Tests
 
@@ -190,12 +192,40 @@ Run a specific test class:
 ./repo.sh test --ext-folder source/extensions/isaacsim.physics.newton.tensors --filter TestArticulationViewBasic
 ```
 
+Run the Kamino variants using staged Kit test scripts and the public 6.3 asset root.
+For a local asset pack, replace the URL below with the versioned directory that contains `Isaac/`.
+
+```bash
+export ISAACSIM_ASSET_ROOT="https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.3"
+_build/linux-x86_64/release/tests/tests-isaacsim.physics.newton.tensors.sh -f '*Kamino*'
+```
+
+With the same asset root, run the high-level prim tests for both MuJoCo Warp and Kamino:
+
+```bash
+_build/linux-x86_64/release/tests/tests-isaacsim.core.experimental.prims.sh -n newton
+```
+
+The property-query tests in `isaacsim.physics.newton` also discover both solver variants automatically.
+Solver selection is fixed in the tests; no environment override is needed.
+The Franka and xArm7 property-query tests are skipped for Kamino because their assets require unsupported
+mimic constraints; their MuJoCo Warp cases remain enabled. Other runtime fixtures containing mimic constraints
+remain incompatible with bundled Kamino.
+
 ### Test Coverage
 
 - **`test_articulation.py`**: Articulation view creation, DOF position/velocity get/set, root transform/velocity, link transforms, metatype properties, simulation view gravity
 - **`test_rigid_body.py`**: Rigid body transforms, velocities, masses, COMs, inertias, force application
 - **`test_rigid_contact.py`**: Net contact forces, contact force matrix, contact data, raw contact data
 - **`test_object_type.py`**: `getObjectType` correctness for articulation roots, links, free bodies
+
+The regression matrix checks physical acceleration after gravity and mass edits, queued forces across indexed state
+writes and constraint rebuilds, and graph replay after those edits. Solver hooks use articulation selections so a
+Kamino closed loop cannot disable dynamics queries on an independent tree.
+
+The experimental contact-sensor and IMU suites also generate separate MuJoCo Warp and Kamino cases under their
+Newton test configuration. The automatic default-scene test runs with MuJoCo only because solver selection requires
+an explicit physics scene. Their PhysX cases retain the existing configuration.
 
 ## Dependencies
 

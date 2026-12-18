@@ -26,14 +26,14 @@ import json
 import sys
 import unittest
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import carb
+import isaacsim.core.experimental.utils.app as app_utils
 import omni.graph.core as og
 import omni.kit.app
 import omni.kit.test
 import omni.replicator.core as rep
-import omni.timeline
 import omni.usd
 from isaacsim.core.nodes import BaseWriterNode
 from isaacsim.streaming.rtsp.impl.rtsp_writer import WRITER_NAME, RTSPStreamWriter
@@ -98,7 +98,8 @@ class TestRTSPCameraHelperEncoding(omni.kit.test.AsyncTestCase):
         self._clear_srtx_settings()
 
     async def tearDown(self) -> None:
-        """Restore SRTX settings modified by the sensor-set routing tests."""
+        """Stop the timeline and restore SRTX settings modified by the sensor-set routing tests."""
+        app_utils.stop()
         for setting_name, value in self._saved_settings.items():
             if setting_name == self.SRTX_ENABLED_SETTING:
                 self._settings.set_bool(setting_name, bool(value) if value is not None else False)
@@ -156,10 +157,9 @@ class TestRTSPCameraHelperEncoding(omni.kit.test.AsyncTestCase):
         Returns:
             None.
         """
-        timeline = omni.timeline.get_timeline_interface()
-        timeline.play()
+        app_utils.play()
         await omni.kit.app.get_app().next_update_async()
-        timeline.stop()
+        app_utils.stop()
         await omni.kit.app.get_app().next_update_async()
 
     def _capture_writer_init(self) -> Any:
@@ -324,6 +324,36 @@ class TestRTSPCameraHelperEncoding(omni.kit.test.AsyncTestCase):
 
         self.assertEqual(len(init_calls), 0)
 
+    async def test_release_instance_detaches_writers(self) -> None:
+        """Verify removing the helper graph while playing detaches its writer before the timeline stops."""
+        self._create_rtsp_graph(use_raw_encoding=True)
+        init_calls, spy_ctx = self._capture_writer_init()
+        writer = MagicMock()
+
+        def append_writer(state: BaseWriterNode, _writer: Any) -> None:
+            state._writers.append(writer)
+
+        with (
+            spy_ctx,
+            patch.object(BaseWriterNode, "append_writer", append_writer),
+            patch.object(BaseWriterNode, "attach_writers"),
+        ):
+            app_utils.play()
+            for _ in range(5):
+                await omni.kit.app.get_app().next_update_async()
+        self.assertEqual(len(init_calls), 1)
+        writer.detach.assert_not_called()
+
+        omni.usd.get_context().get_stage().RemovePrim("/TestGraph")
+        for _ in range(5):
+            await omni.kit.app.get_app().next_update_async()
+        writer.detach.assert_called_once()
+
+        app_utils.stop()
+        for _ in range(5):
+            await omni.kit.app.get_app().next_update_async()
+        writer.detach.assert_called_once()
+
 
 class TestRTSPCameraHelperRenderVarSetup(omni.kit.test.AsyncTestCase):
     """Verify the OGN node materialises the SRTX-required RenderVar child prim.
@@ -418,10 +448,9 @@ class TestRTSPCameraHelperRenderVarSetup(omni.kit.test.AsyncTestCase):
         Returns:
             None.
         """
-        timeline = omni.timeline.get_timeline_interface()
-        timeline.play()
+        app_utils.play()
         await omni.kit.app.get_app().next_update_async()
-        timeline.stop()
+        app_utils.stop()
         await omni.kit.app.get_app().next_update_async()
 
     async def _run_helper(self, use_raw_encoding: bool) -> Any:

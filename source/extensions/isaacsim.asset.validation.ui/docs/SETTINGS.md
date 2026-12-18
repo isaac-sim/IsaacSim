@@ -10,20 +10,25 @@
 
 ### exts."isaacsim.asset.validation.ui".profileFilter
 - **Default Value**: [
+  "Assembly",
+  "Material",
+  "NuRec",
+  "Open-Taxonomy-ADE20K",
+  "Open-Taxonomy-COCO",
+  "Open-Taxonomy-Cityscapes",
+  "Open-Taxonomy-ImageNet1K",
+  "Open-Taxonomy-PascalVOC",
+  "Open-Taxonomy-SUNRGBD",
   "Package",
   "Package-Candidate",
-  "Package-NoBOM",
-  "Prop-Robotics-Neutral",
-  "Prop-Robotics-Physx",
-  "Robot-Body-Neutral",
-  "Robot-Body-Runnable"
+  "Package-NoBOM"
 ]
-- **Description**: Profile IDs excluded from the profile selector. Set to [] to show every bundled profile.
+- **Description**: Profile IDs excluded from the searchable profile picker. Set to [] to make every bundled profile available in the attached search results.
 
-## exts."isaacsim.asset.validation.ui".profileNames."Robot-Body-Isaac"
+## exts."isaacsim.asset.validation.ui".profileNames."Robot-Body"
 - **Default Value**: "Robot Assets"
 - **Description**: Optional display-name overrides keyed by profile ID. Unlisted IDs use the generated pretty name.
 
-## exts."isaacsim.asset.validation.ui".profileNames."Prop-Robotics-Isaac"
+## exts."isaacsim.asset.validation.ui".profileNames."Robotics-Prop"
 - **Default Value**: "Props"
-- **Description**: Display-name override for the Isaac robotics prop profile.
+- **Description**: Display-name override for the robotics prop profile.

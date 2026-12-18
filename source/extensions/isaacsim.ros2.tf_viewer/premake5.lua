@@ -16,9 +16,10 @@
 local ext = get_current_extension_info()
 project_ext(ext)
 
-local ros_distributions = { "humble", "jazzy" }
+local ros_distributions = { "jazzy", "lyrical" }
 
 for _, ros_distro in ipairs(ros_distributions) do
+    local ros_prefix = root .. "/_build/target-deps/nv_ros2_" .. ros_distro
     project_with_location("isaacsim.ros2.tf_viewer." .. ros_distro)
     targetdir(ext.bin_dir)
     kind("SharedLib")
@@ -29,26 +30,29 @@ for _, ros_distro in ipairs(ros_distributions) do
     defines { "ROS2_BACKEND_" .. string.upper(ros_distro) }
     add_files("impl", "library/backend")
     add_files("iface", "include")
-    add_files("source", "%{root}/_build/target-deps/nv_ros2_" .. ros_distro .. "/src/geometry2/tf2/src")
+    links { "tf2" }
     includedirs {
-        "%{root}/_build/target-deps/nv_ros2_" .. ros_distro .. "/include",
-        "%{root}/_build/target-deps/nv_ros2_" .. ros_distro .. "/include/rosidl_runtime_cpp",
-        "%{root}/_build/target-deps/nv_ros2_" .. ros_distro .. "/include/console_bridge_vendor",
+        ros_prefix .. "/include",
+        ros_prefix .. "/include/rosidl_runtime_cpp",
+        ros_prefix .. "/include/console_bridge_vendor",
         "%{root}/source/extensions/isaacsim.ros2.tf_viewer/include",
         "%{root}/source/extensions/isaacsim.ros2.core/include",
     }
+
+    if ros_distro == "lyrical" then
+        for _, include_dir in ipairs(os.matchdirs(ros_prefix .. "/include/*")) do
+            if os.isdir(include_dir .. "/" .. path.getname(include_dir)) then
+                includedirs { include_dir }
+            end
+        end
+    end
+
     libdirs {
-        "%{root}/_build/target-deps/nv_ros2_" .. ros_distro .. "/lib",
+        ros_prefix .. "/lib",
     }
     links {
         "rcutils",
     }
-
-    if ros_distro == "humble" then
-        links {
-            "console_bridge",
-        }
-    end
 
     filter { "system:linux" }
     disablewarnings { "error=pragmas" }

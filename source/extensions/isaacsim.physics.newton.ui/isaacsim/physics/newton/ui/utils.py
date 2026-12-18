@@ -16,6 +16,7 @@
 """Utility classes and functions for Newton physics UI property builders."""
 
 import re
+from collections import Counter
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -28,9 +29,11 @@ from omni.kit.property.physics import database
 from omni.kit.property.usd import PrimPathWidget
 from omni.kit.property.usd.prim_selection_payload import PrimSelectionPayload
 from omni.kit.property.usd.usd_attribute_model import UsdAttributeModel
-from omni.kit.property.usd.usd_property_widget import UsdPropertiesWidget
+from omni.kit.property.usd.usd_property_widget import UsdPropertiesWidget, UsdPropertyUiEntry
 from omni.kit.property.usd.usd_property_widget_builder import UsdPropertiesWidgetBuilder
-from pxr import Sdf, Usd
+from omni.kit.property.usd.widgets import ICON_PATH
+from omni.kit.window.property.templates import HORIZONTAL_SPACING, LABEL_HEIGHT
+from pxr import Sdf, Tf, Usd
 
 from .array_widget import build_number_array_editor, supports_array_editing
 
@@ -262,6 +265,27 @@ def apply_codeless_api_with_dependencies(prim: Usd.Prim, dependencies: Sequence[
         execute("ApplyCodelessAPISchemaCommand", api=api, prim=prim)
 
 
+def unapply_codeless_api_with_dependents(prim: Usd.Prim, api: str) -> None:
+    """Remove an API and every applied schema that transitively supplies it in one undoable edit.
+
+    Args:
+        prim: Prim whose API schemas are modified.
+        api: API schema to remove, including its derived providers.
+    """
+    execute("RemoveNewtonSchemaCommand", prim=prim, api=api)
+
+
+def switch_solver(prim: Usd.Prim, solver: str, dynamics_solver: str | None = None) -> None:
+    """Select a Newton solver and optional Kamino dynamics in one undoable edit.
+
+    Args:
+        prim: Physics scene to configure.
+        solver: Newton solver identifier.
+        dynamics_solver: Optional Kamino dynamics identifier.
+    """
+    execute("SwitchNewtonSolverCommand", prim=prim, solver=solver, dynamics_solver=dynamics_solver)
+
+
 def request_property_window_refresh() -> None:
     """Rebuild the property window without touching USD selection."""
     property_window = omni.kit.window.property.get_window()
@@ -324,12 +348,269 @@ def build_remove_schema_frame_header(
             )
 
 
-def _usd_peroperty_name_to_display_name(name: str) -> str:
+def _usd_peroperty_name_to_display_name(name: str, segments: int = 1) -> str:
     # usd name are like "newton:selfCollisionEnabled"
-    # we want to take the last part after :
+    # we want to take the last part after : (or the last `segments` parts, to tell equal names apart)
     # then Capitalize the first entry and split where the capital letters are
-    display_name = name.split(":")[-1]
+    display_name = " ".join(name.split(":")[-segments:])
     return re.sub(r"((?<=[a-z])[A-Z]|(?<!\A)[A-Z](?=[a-z]))", r" \1", display_name).title()
+
+
+def _distinct_display_names(attributes: Sequence[Sdf.AttributeSpec]) -> dict[str, str]:
+    """Label the attributes of one property section, keeping the labels distinct.
+
+    An attribute uses its schema display name, or else its last name segment. Attributes that would
+    share a label get their parent namespace in front, one segment at a time, while they have one left.
+    Schema display names are used as they are.
+
+    Args:
+        attributes: Attribute specs shown in the section.
+
+    Returns:
+        The label of each attribute, by attribute name.
+    """
+    labels = {attr.name: attr.displayName for attr in attributes if attr.displayName}
+    segments = {attr.name: 1 for attr in attributes if not attr.displayName}
+    while True:
+        labels.update({name: _usd_peroperty_name_to_display_name(name, count) for name, count in segments.items()})
+        used = Counter(labels.values())
+        repeated = [name for name, count in segments.items() if used[labels[name]] > 1 and count <= name.count(":")]
+        if not repeated:
+            return labels
+        for name in repeated:
+            segments[name] += 1
+
+
+REMOVE_BUTTON_STYLE = style = {"image_url": str(ICON_PATH.joinpath("remove.svg")), "margin": 0, "padding": 0}
+ADD_BUTTON_STYLE = style = {"image_url": str(ICON_PATH.joinpath("plus.svg")), "margin": 1, "padding": 0}
+
+
+class _CustomTokenField:
+    """A single-token input field widget for USD ``token[]`` array editing.
+
+    This field will only list the available tokens from a given the allowed tokens for the attribute
+    Args:
+        model: The USD array attribute model that manages the underlying data.
+        index: The index of the array item being edited, or ``None`` for new items.
+        frame: The UI frame that contains this widget and handles rebuilding.
+        button_style: The style dictionary for the add/remove button appearance.
+        callback: The callback method name to execute when the button is clicked
+            (``"remove"`` or ``"append"``).
+        default: Default value used when creating new items. Defaults to ``""``.
+    """
+
+    def __init__(
+        self,
+        model: object,
+        index: object,
+        frame: object,
+        button_style: dict,
+        callback: str,
+        default: str = "",
+    ) -> None:
+        self._model = model
+        self._index = index
+        self._frame = frame
+
+        initial = self._model.get_item(self._index) if index is not None else default
+        self._field = ui.StringField().model
+        self._field.set_value("" if initial is None else str(initial))
+
+        ui.Spacer(width=2)
+        ui.Button(style=button_style, width=16, clicked_fn=getattr(self, callback))
+
+        if self._index is not None:
+            self._field.add_value_changed_fn(
+                lambda m, list_model=self._model, index=self._index: list_model.set_item(index, m.get_value_as_string())
+            )
+
+    def get_value(self) -> str:
+        """Return the current token value of the field.
+
+        Returns:
+            The current field value.
+        """
+        return self._field.get_value_as_string()
+
+    def remove(self) -> None:
+        """Remove this item from the model and rebuild the frame."""
+        self._model.remove_item(self._index)
+        self._frame.rebuild()
+
+    def append(self) -> None:
+        """Append the current field value as a new item to the model and rebuild the frame."""
+        self._model.add_item(self.get_value())
+        self._frame.rebuild()
+
+
+class _ArrayBaseItem:
+    """Base item class for creating UI elements for array attribute values.
+
+    Args:
+        type_name: The USD type information specifying the array element type.
+        model: The data model that manages the array values and provides access to individual elements.
+        index: The position of this item within the array. If None, creates a template item for adding
+            new elements.
+        frame: The UI frame container that holds this item and manages rebuilding when the array
+            structure changes.
+    """
+
+    def __init__(self, type_name: object, model: object, index: object = None, frame: object = None) -> None:
+        self._value = None
+        self._type_name = type_name
+        self._model = model
+        self._index = index
+        self._frame = frame
+
+    def create_list_item(self, button_style: dict, callback: str) -> None:
+        """Create a list item UI element based on the array type.
+
+        Create an appropriate input field (int, float, or string, single or multi-field) with an action button
+        based on the array type name. The UI is built within a horizontal stack and includes the appropriate field
+        type for editing array elements.
+
+        Args:
+            button_style: Style configuration for the action button.
+            callback: Callback method name to invoke when the button is clicked.
+        """
+        with ui.HStack(height=0):
+            if self._type_name == Tf.Type.FindByName("VtArray<TfToken>"):
+                _CustomTokenField(self._model, self._index, self._frame, button_style, callback)
+
+
+class _TokenArrayWidgetBuilder:
+    """A widget builder for editing USD array attributes in the property panel.
+
+    Creates a UI widget that displays array attribute information including the attribute name, type,
+    and current length, along with an "Edit" button that opens a dedicated editing window. The editing
+    window allows users to modify, add, and remove individual array elements with appropriate input
+    fields based on the array's data type.
+
+    Supports various USD array types for token[]. Other array items should use the _ArrayWidgetBuilder from isaac.gui.property.array_widget
+
+    Args:
+        stage: The USD stage containing the attribute.
+        attr_name: Name of the array attribute to edit.
+        display_name: Name for displaying the attribute.
+        type_name: USD type information for the array attribute.
+        model: The UsdArrayAttributeModel that manages the attribute data.
+    """
+
+    def __init__(self, stage: object, attr_name: str, display_name: str, type_name: object, model: object) -> None:
+        self._model = model
+        self._stage = stage
+        self._display_name = display_name
+        self._attr_name = attr_name
+        self._type_name = type_name
+        label_kwargs = {"name": "label", "word_wrap": True, "height": LABEL_HEIGHT}
+        ui.Label(display_name, **label_kwargs)
+        ui.Label(type_name.typeName, **label_kwargs)
+        self._length_label = ui.Label(str(self._model.get_length()), **label_kwargs)
+        ui.Button("Edit", clicked_fn=self._create_edit_window)
+
+    def _create_edit_window(self) -> None:
+        """Create and displays the array editing window.
+
+        Open a new window with controls for editing array elements, including scrollable list of
+        existing items with remove buttons and an interface for adding new items.
+        """
+        self._window = omni.ui.Window(
+            f"Editing: {self._attr_name} {self._type_name.typeName}", width=600, height=400, visible=True
+        )
+
+        with self._window.frame:
+            with ui.VStack():
+                frame = ui.Frame()
+
+                def rebuild() -> None:
+                    with ui.ScrollingFrame():
+                        with ui.VStack():
+                            for i in range(self._model.get_length()):
+                                mod = _ArrayBaseItem(self._type_name, self._model, i, frame)
+                                mod.create_list_item(REMOVE_BUTTON_STYLE, "remove")
+                    self._length_label.text = str(self._model.get_length())
+
+                frame.set_build_fn(rebuild)
+                ui.Spacer(height=1)
+                ui.Label("Add new item:", height=0)
+                ui.Spacer(height=2)
+                mod = _ArrayBaseItem(self._type_name, self._model, None, frame)
+                mod.create_list_item(ADD_BUTTON_STYLE, "append")
+                ui.Spacer(height=10)
+
+
+class _UsdArrayAttributeModel(UsdAttributeModel):
+    """A model for managing USD array attribute properties.
+
+    This class extends the base UsdAttributeModel to provide specialized functionality for handling array-type USD
+    attributes. It enables manipulation of array elements including retrieval, modification, addition, and removal
+    of items within USD array attributes. The model supports various array types including integer arrays, float
+    arrays, and vector arrays with different dimensions.
+
+    The model provides methods to access individual array elements, modify specific indices, and perform array
+    operations such as appending new items or removing existing ones. It maintains synchronization with the
+    underlying USD attribute data and automatically updates the attribute value when changes are made to the array
+    contents.
+    """
+
+    def get_length(self) -> int:
+        """Number of items in the USD array attribute.
+
+        Returns:
+            The number of items in the array.
+        """
+        self._update_value()
+        return len(self._value)
+
+    def get_value(self) -> object:
+        """Current value of the USD array attribute.
+
+        Returns:
+            The current value of the array attribute.
+        """
+        return self._value
+
+    def get_item(self, index: int) -> object:
+        """Retrieve an item from the USD array attribute at the specified index.
+
+        Args:
+            index: The index of the item to retrieve.
+
+        Returns:
+            The item at the specified index.
+        """
+        return self._value[index]
+
+    def set_item(self, index: int, item: object) -> None:
+        """Updates an item in the USD array attribute at the specified index.
+
+        Args:
+            index: The index of the item to update.
+            item: The new value to set at the specified index.
+        """
+        new_list = list(self._value)
+        new_list[index] = item
+        self.set_value(new_list)
+
+    def add_item(self, item: object) -> None:
+        """Appends a new item to the end of the USD array attribute.
+
+        Args:
+            item: The item to append to the array.
+        """
+        new_list = list(self._value)
+        new_list.append(item)
+        self.set_value(new_list)
+
+    def remove_item(self, index: int) -> None:
+        """Removes an item from the USD array attribute at the specified index.
+
+        Args:
+            index: The index of the item to remove.
+        """
+        new_list = list(self._value)
+        del new_list[index]
+        self.set_value(new_list)
 
 
 # This is a slightly modified class based on _RobotSchemaWidgetBase, maybe we should reconcile the two
@@ -374,7 +655,7 @@ class NewtonWidgetBase(UsdPropertiesWidget):
         self._apply_fn = apply_fn
         self._show_fn = show_fn
         self._menu_label = menu_label
-        self._attr_map = {attr.name: attr for attr in self._attributes}
+        self._display_names = _distinct_display_names(self._attributes)
         self._relationship_map = {rel.name: rel for rel in self._relationships}
         self._prim = None
         self._old_payload = None
@@ -520,10 +801,62 @@ class NewtonWidgetBase(UsdPropertiesWidget):
             return
 
         if prim.HasAPI(self._schema):
-            omni.kit.undo.begin_group()
-            execute("UnapplyCodelessAPISchemaCommand", api=self._schema, prim=prim)
-            omni.kit.undo.end_group()
+            unapply_codeless_api_with_dependents(prim, self._schema)
         self._request_refresh()
+
+    def build_property_item(self, stage: Usd.Stage, ui_prop: UsdPropertyUiEntry, prim_paths: list[Sdf.Path]) -> None:
+        """Build the UI for a single property. UsdPropertiesWidget is not building Token array properties correctly.
+
+        Args:
+            stage: The USD stage.
+            ui_prop: The property UI entry.
+            prim_paths: The prim paths being inspected.
+        """
+        type_name = UsdPropertiesWidgetBuilder._get_type_name(ui_prop.metadata)
+        if type_name == "token[]":
+            if ui_prop.prim_paths:
+                prim_paths = ui_prop.prim_paths
+
+            if ui_prop.property_type == Usd.Attribute:
+                tf_type = type_name.type
+                self._array_builder(stage, ui_prop.prop_name, tf_type, ui_prop.metadata, prim_paths)
+        else:
+            super().build_property_item(stage, ui_prop, prim_paths)
+
+    @classmethod
+    def _array_builder(
+        cls,
+        stage: object,
+        attr_name: str,
+        type_name: object,
+        metadata: dict,
+        prim_paths: list[Sdf.Path],
+        additional_label_kwargs: object = None,
+        additional_widget_kwargs: object = None,
+    ) -> _UsdArrayAttributeModel:
+        """Creates an array widget builder for USD array attributes.
+
+        Args:
+            stage: The USD stage containing the attributes.
+            attr_name: Name of the attribute to build.
+            type_name: Type information for the attribute.
+            metadata: Metadata associated with the attribute.
+            prim_paths: List of USD prim paths for the attributes.
+            additional_label_kwargs: Additional keyword arguments for label styling.
+            additional_widget_kwargs: Additional keyword arguments for widget styling.
+
+        Returns:
+            The UsdArrayAttributeModel instance created for the attribute.
+        """
+        with ui.HStack(spacing=HORIZONTAL_SPACING):
+            model = _UsdArrayAttributeModel(
+                stage, [path.AppendProperty(attr_name) for path in prim_paths], False, metadata
+            )
+            # The row label set in `_customize_props_layout` reaches this builder through the metadata.
+            display_name = UsdPropertiesWidgetBuilder.get_display_name(attr_name, metadata)
+            _TokenArrayWidgetBuilder(stage, attr_name, display_name, type_name, model)
+
+            return model
 
     def _filter_props_to_build(self, props: list) -> list:
         """Filters properties to build based on the schema's attributes and relationships.
@@ -532,22 +865,18 @@ class NewtonWidgetBase(UsdPropertiesWidget):
             props: List of properties to filter.
 
         Returns:
-            Filtered list of properties with display names set.
+            Filtered list of properties.
         """
         filtered = []
         for prop in props:
-            if isinstance(prop, Usd.Attribute) and prop.GetName() in self._attr_map:
-                attr = self._attr_map[prop.GetName()]
-                prop.SetDisplayName(attr.displayName or _usd_peroperty_name_to_display_name(prop.GetName()))
+            if isinstance(prop, Usd.Attribute) and prop.GetName() in self._display_names:
                 filtered.append(prop)
             elif isinstance(prop, Usd.Relationship) and prop.GetName() in self._relationship_map:
-                relationship = self._relationship_map[prop.GetName()]
-                prop.SetDisplayName(relationship.display_name)
                 filtered.append(prop)
         return filtered
 
     def _customize_props_layout(self, props: list) -> list:
-        """Apply physics property builders and ordering to the custom schema frame.
+        """Apply labels, physics property builders and ordering to the custom schema frame.
 
         This widget derives from ``UsdPropertiesWidget``, which builds properties itself and
         never consults the ``omni.kit.property.physics`` builder database. Ignored schemas
@@ -558,10 +887,15 @@ class NewtonWidgetBase(UsdPropertiesWidget):
             props: Property UI entries about to be built.
 
         Returns:
-            The ordered property UI entries with their registered builders attached.
+            The ordered property UI entries with their labels and registered builders attached.
         """
         props = super()._customize_props_layout(props)
         for prop in props:
+            # Labels are overrides on the UI entries, so showing the frame does not write to the stage.
+            if prop.prop_name in self._display_names:
+                prop.override_display_name(self._display_names[prop.prop_name])
+            elif prop.prop_name in self._relationship_map:
+                prop.override_display_name(self._relationship_map[prop.prop_name].display_name)
             available_builders = database.get_available_builders(prop.prop_name)
             if prop.build_fn is None and available_builders:
                 builder_data = available_builders[0]
@@ -633,11 +967,44 @@ class NewtonWidgetBase(UsdPropertiesWidget):
 from omni.kit.property.physics.builders import PrettyPrintTokenComboBuilder
 
 
-class ValueChangeByCallbackTokenBuilder(PrettyPrintTokenComboBuilder):
-    """Widget builder that triggers a callback when the property value changes."""
+class SolverTokenComboBuilder(PrettyPrintTokenComboBuilder):
+    """Keep solver selection and exclusive scene APIs in one undoable edit."""
 
-    def __init__(self, stage, prop, prim_paths, label_kwargs, widget_kwargs, pretty_names, additions, call_back):
-        super().__init__(stage, prop, prim_paths, label_kwargs, widget_kwargs, pretty_names, additions)
-        if not hasattr(self, "_newton_value_change_call_back"):
-            self._newton_value_change_call_back = []
-        self._newton_value_change_call_back.append(self.subscribe_item_changed_fn(call_back))
+    def set_value(self, value: str, comp: int = -1) -> bool:
+        """Update the solver token and reconcile scene APIs through an undoable command.
+
+        Args:
+            value: Newton solver identifier selected in the property panel.
+            comp: Component index forwarded to the USD attribute model.
+
+        Returns:
+            Whether the identifier was supported and the attribute model accepted the edit.
+        """
+        from isaacsim.physics.newton import newton_solver_to_api_schema
+
+        if value not in newton_solver_to_api_schema:
+            return False
+        with omni.kit.undo.group(remove_if_empty=True):
+            # Retain the USD model's checks for locked, animated and instance-proxy attributes.
+            if not super().set_value(value, comp):
+                return False
+            for path in self._object_paths:
+                stage = self.get_valid_stage_adapter_write(path)
+                if stage:
+                    api = newton_solver_to_api_schema[value]
+                    prim = stage.GetPrimAtPath(path.GetPrimPath())
+                    solver = next((name for name, schema in newton_solver_to_api_schema.items() if schema == api), None)
+                    if solver is not None:
+                        switch_solver(prim, solver)
+                        execute(
+                            "ChangePropertyCommand",
+                            prop_path=prim.GetPath().AppendProperty("newton:solver"),
+                            value=solver,
+                            prev=(
+                                prim.GetAttribute("newton:solver").Get() if prim.GetAttribute("newton:solver") else None
+                            ),
+                            type_to_create_if_not_exist=Sdf.ValueTypeNames.Token,
+                            usd_context_name=prim.GetStage(),
+                        )
+        omni.kit.property.physics.refresh()
+        return True

@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.5.2] - 2026-12-17
+### Fixed
+- Included the FlatBuffers license in the Linux ARM64 extension package.
+
+## [1.5.1] - 2026-12-01
+### Fixed
+- UCX no longer logs an "unused environment variable: UCX_MODULE_DIR" warning when the first listener is created.
+
 ## [1.5.0] - 2026-09-14
 ### Added
 - `UCXListener::tagReceiveWithRequest`: posts a tagged receive without waiting, returning its handle.

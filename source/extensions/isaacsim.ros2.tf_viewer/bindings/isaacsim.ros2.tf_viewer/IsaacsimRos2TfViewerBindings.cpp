@@ -48,7 +48,7 @@ PYBIND11_MODULE(_transform_listener, m)
              Initialize the transform listener with the specified ROS 2 distribution.
 
              Args:
-                 ros_distro (str): The ROS 2 distribution name to use (e.g., "humble", "foxy").
+                 ros_distro (str): The ROS 2 distribution name to use (e.g., "jazzy", "lyrical").
 
              Returns:
                  bool: True if initialization was successful, False otherwise.

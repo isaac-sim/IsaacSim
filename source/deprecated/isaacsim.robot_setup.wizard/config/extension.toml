@@ -1,5 +1,5 @@
 [package]
-version = "0.3.1"
+version = "0.3.2"
 category = "other"
 title = "Isaac Sim Robot Wizard [Deprecated]"
 description = "Wizard to guide through robot import and configuration"

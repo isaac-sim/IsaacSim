@@ -31,6 +31,12 @@ from pxr import Sdf, Usd
 # Nodes extension constants
 BRIDGE_NAME = "isaacsim.ros2.bridge"
 BRIDGE_PREFIX = "ROS2"
+COLOR_IMAGE_WRITER_SUFFIXES = {
+    "rgb": "PublishImage",
+    "nv12": "PublishNV12",
+    "nv21": "PublishNV21",
+    "nv24": "PublishNV24",
+}
 USE_SRTX_SETTING = "/exts/omni.replicator.srtx/enabled"
 
 # Carb setting that lets the host application (e.g. the Mega Isaac Sim bridge)
@@ -44,6 +50,25 @@ USE_SRTX_SETTING = "/exts/omni.replicator.srtx/enabled"
 SRTX_SENSOR_SET_NAME_SETTING = "/exts/omni.replicator.srtx/sensorSetName"
 SRTX_SENSOR_SET_NAME_BY_RENDER_PRODUCT_PATH_SETTING = "/exts/omni.replicator.srtx/sensorSetNameByRenderProductPath"
 SRTX_SENSOR_SET_RENDER_PRODUCT_PATHS_BY_NAME_SETTING = "/exts/omni.replicator.srtx/sensorSetRenderProductPathsByName"
+
+
+def set_writer_simulation_time_reset(writer: rep.writers.NodeWriter, render_product: str, reset_on_stop: bool) -> None:
+    """Configure the simulation clock that supplies the attached writer's timestamp.
+
+    Args:
+        writer: Attached ROS 2 writer.
+        render_product: Render product whose clock the writer reads.
+        reset_on_stop: Whether simulation time restarts when playback stops.
+    """
+    for source in writer.annotators:
+        if (
+            isinstance(source, omni.syntheticdata.SyntheticData.NodeConnectionTemplate)
+            and (source.attributes_mapping or {}).get("outputs:simulationTime") == "inputs:timeStamp"
+        ):
+            omni.syntheticdata.SyntheticData.Get().set_node_attributes(
+                source.node_template_id, {"inputs:resetOnStop": reset_on_stop}, render_product
+            )
+            return
 
 
 def is_srtx_supported_platform() -> bool:
@@ -262,15 +287,14 @@ class SrtxCaptureState:
 
     def __init__(self) -> None:
         self._stage_id: str = ""
-        self._output_paths: dict[str, list[str]] = {}
+        self._output_users: dict[str, dict[str, int]] = {}
 
     def _refresh_stage(self) -> None:
         """Clear stale state when the current stage changes."""
         stage = omni.usd.get_context().get_stage()
         current_stage_id = str(stage.GetRootLayer().identifier) if stage else ""
         if current_stage_id != self._stage_id:
-            self._output_paths.clear()
-            CompressedImageManager.reset()
+            self._output_users.clear()
             self._stage_id = current_stage_id
 
     def start_or_extend(self, srtx_instance: object, sensor_set_name: str, output_path: str) -> None:
@@ -289,15 +313,15 @@ class SrtxCaptureState:
         """
         self._refresh_stage()
 
-        paths = self._output_paths.setdefault(sensor_set_name, [])
-        if output_path in paths:
+        users = self._output_users.setdefault(sensor_set_name, {})
+        users[output_path] = users.get(output_path, 0) + 1
+        if users[output_path] > 1:
             return
-        paths.append(output_path)
         srtx_instance.stop_continuous_capture(sensor_set_name)
-        srtx_instance.start_continuous_capture(sensor_set_name, paths)
+        srtx_instance.start_continuous_capture(sensor_set_name, list(users))
 
     def stop_or_shrink(self, srtx_instance: object, sensor_set_name: str, output_paths_to_remove: list[str]) -> None:
-        """Remove *output_paths_to_remove* from the SRTX continuous capture for *sensor_set_name*.
+        """Release one capture user for each path in *output_paths_to_remove*.
 
         If other output paths remain active on the same sensor set the capture is
         restarted with only those paths.  If no paths remain, continuous capture is
@@ -309,22 +333,25 @@ class SrtxCaptureState:
             output_paths_to_remove: Output paths to remove from the capture.
 
         """
-        paths = self._output_paths.get(sensor_set_name)
-        if paths is None:
+        users = self._output_users.get(sensor_set_name)
+        if not users:
             return
 
-        for p in output_paths_to_remove:
-            try:
-                paths.remove(p)
-            except ValueError:
-                pass
+        previous_path_count = len(users)
+        for path in output_paths_to_remove:
+            if path in users:
+                users[path] -= 1
+                if users[path] == 0:
+                    del users[path]
 
+        if len(users) == previous_path_count:
+            return
         srtx_instance.stop_continuous_capture(sensor_set_name)
 
-        if paths:
-            srtx_instance.start_continuous_capture(sensor_set_name, paths)
+        if users:
+            srtx_instance.start_continuous_capture(sensor_set_name, list(users))
         else:
-            self._output_paths.pop(sensor_set_name, None)
+            del self._output_users[sensor_set_name]
 
 
 _srtx_capture_state = SrtxCaptureState()
@@ -456,12 +483,18 @@ class CompressedImageManager:
     _annotators: dict = {}
     #: Per-render-product and codec annotator instances.
 
+    _writer_names: set[str] = set()
+    #: Writer registrations that refer to the cached annotators.
+
     _supported_compression_types = {"h264", "hevc"}
     #: Supported compressed image codec identifiers.
 
     @classmethod
     def reset(cls) -> None:
-        """Clear all cached annotators (e.g. on stage change)."""
+        """Unregister stage-specific writers and clear their annotators."""
+        for name in cls._writer_names:
+            rep.writers.unregister_writer(name)
+        cls._writer_names.clear()
         cls._annotators.clear()
 
     @classmethod
@@ -499,15 +532,16 @@ class CompressedImageManager:
         """
         cls._validate_compression_type(compression_type)
         annotator_key = cls._get_annotator_key(render_product_path, compression_type)
+        annotator = cls._annotators.get(annotator_key)
         stage = omni.usd.get_context().get_stage()
-        with Usd.EditContext(stage, stage.GetSessionLayer()):
+        if annotator is None or stage is None:
+            return
 
-            annotator = cls._annotators.get(annotator_key)
-            if annotator is not None:
-                try:
-                    annotator.detach([render_product_path])
-                except Exception:
-                    pass
+        with Usd.EditContext(stage, stage.GetSessionLayer()):
+            try:
+                annotator.detach([render_product_path])
+            except Exception:
+                pass
 
     @classmethod
     def get_writer(
@@ -565,6 +599,7 @@ class CompressedImageManager:
                     input_format=compression_type,
                     category=BRIDGE_NAME,
                 )
+                cls._writer_names.add(writer_name)
 
             return rep.writers.get(writer_name)
 

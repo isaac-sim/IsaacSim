@@ -17,7 +17,7 @@
 
 import asyncio
 import os
-import shutil
+import tempfile
 
 import carb
 import isaacsim.core.experimental.utils.stage as stage_utils
@@ -97,6 +97,8 @@ class TestMJCFCommands(omni.kit.test.AsyncTestCase):
         self.assertIsNone(config.usd_path)
         self.assertTrue(config.import_scene)
         self.assertFalse(config.merge_mesh)
+        self.assertFalse(config.decimate_meshes)
+        self.assertEqual(config.mesh_decimation_max_mean_error_mm, 1.0)
         self.assertFalse(config.debug_mode)
 
     async def test_mjcf_create_asset(self) -> None:
@@ -118,32 +120,28 @@ class TestMJCFCommands(omni.kit.test.AsyncTestCase):
             >>> isinstance(path, str)
             True
         """
-        config = MJCFImporterConfig(mjcf_path=self._mjcf_path)
-        status, output_path = omni.kit.commands.execute(
-            "MJCFCreateAsset",
-            mjcf_path=self._mjcf_path,
-            import_config=config,
-            prim_path="/World/Robot",
-            dest_path="",
-        )
+        with tempfile.TemporaryDirectory(prefix="mjcf_cmd_test_") as output_dir:
+            try:
+                config = MJCFImporterConfig(mjcf_path=self._mjcf_path)
+                status, output_path = omni.kit.commands.execute(
+                    "MJCFCreateAsset",
+                    mjcf_path=self._mjcf_path,
+                    import_config=config,
+                    prim_path="/World/Robot",
+                    dest_path=output_dir,
+                )
 
-        self.assertTrue(status)
-        self.assertIsInstance(output_path, str)
-        self.assertTrue(os.path.exists(output_path))
-        self.assertTrue(output_path.endswith(".usda"))
+                self.assertTrue(status)
+                self.assertIsInstance(output_path, str)
+                self.assertTrue(os.path.exists(output_path))
+                self.assertTrue(output_path.endswith(".usda"))
 
-        # Verify stage was opened
-        status, stage = stage_utils.open_stage(output_path)
-        self.assertTrue(status)
-        self.assertIsNotNone(stage)
-
-        prim = stage.GetDefaultPrim()
-        self.assertIsNotNone(prim)
-        self.assertEqual(prim.GetName(), "ant")
-        stage = None
-
-        # Clean up
-        try:
-            shutil.rmtree(os.path.normpath(os.path.dirname(output_path)))
-        except OSError as e:
-            carb.log_error(f"Error cleaning up {os.path.normpath(os.path.dirname(output_path))}: {e.strerror}")
+                status, stage = stage_utils.open_stage(output_path)
+                self.assertTrue(status)
+                self.assertIsNotNone(stage)
+                prim = stage.GetDefaultPrim()
+                self.assertIsNotNone(prim)
+                self.assertEqual(prim.GetName(), "ant")
+            finally:
+                stage = None
+                await omni.usd.get_context().close_stage_async()

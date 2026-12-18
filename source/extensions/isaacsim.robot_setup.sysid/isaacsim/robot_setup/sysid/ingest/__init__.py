@@ -18,7 +18,7 @@
 
 from __future__ import annotations
 
-from ..trajectory_csv import TrajectoryDataset
+from ..contracts.trajectory import TrajectoryDataset
 from .config_types import (
     TrajectoryIngestError,
     TrajectoryLoadConfig,

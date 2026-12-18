@@ -44,4 +44,5 @@ The options panel is organized into three sections you can expand or collapse:
   - **Fixed** — Bolt the base to the world.
   - **Mobile** — Allow the base to move and rotate.
 - **Merge Mesh** — Combines meshes where possible for a lighter, faster asset.
+- **Decimate Meshes** — Simplifies visual meshes after the optional merge step. When enabled, **Max Mean Error (mm)** limits the allowed geometric change.
 - **Debug Mode** — Keeps extra output files and log detail for troubleshooting imports.

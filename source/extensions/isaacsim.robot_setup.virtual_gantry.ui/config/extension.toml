@@ -1,5 +1,5 @@
 [package]
-version = "1.0.0"
+version = "1.0.1"
 category = "Simulation"
 title = "Virtual Gantry UI"
 description = "UI components for the Virtual Gantry extension: Create menu, property panel and hotkeys."

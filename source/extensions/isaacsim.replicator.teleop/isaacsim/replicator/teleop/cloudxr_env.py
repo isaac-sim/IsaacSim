@@ -65,7 +65,7 @@ def cloudxr_runtime_ipc_socket(install_dir: Path | None = None) -> Path:
 def is_cloudxr_runtime_ready(install_dir: Path | None = None) -> bool:
     """Return whether a CloudXR runtime is ready and serving its IPC socket.
 
-    The sentinel can survive an unclean launcher exit. Isaac Teleop probes the
+    The sentinel can survive an unclean launcher exit. Isaac Capture probes the
     same socket before treating an existing runtime as live, so a stale file
     must not make Connect open an OpenXR provider against a process that is no
     longer there. Platforms without Unix domain sockets rely on the sentinel alone.

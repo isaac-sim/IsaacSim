@@ -11,7 +11,7 @@ Dependencies are automatically managed via packman XML files.
 ## Prerequisites
 
 ### System Requirements
-- **OS**: Ubuntu 22.04 (Linux) or Windows 10/11
+- **OS**: Ubuntu 24.04 or 26.04 (Linux) or Windows 10/11
 - **GPU**: NVIDIA RTX 4080+ or datacenter GPU (A40, L40S, etc.)
 - **Driver**: Latest NVIDIA drivers (see [Omniverse requirements](https://docs.omniverse.nvidia.com/dev-guide/latest/common/technical-requirements.html))
 - **Internet**: Required for downloading dependencies

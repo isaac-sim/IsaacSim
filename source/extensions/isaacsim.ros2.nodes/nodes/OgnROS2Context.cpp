@@ -29,68 +29,81 @@ public:
     {
         auto& state = OgnROS2ContextDatabase::sPerInstanceState<OgnROS2Context>(nodeObj, instanceId);
         state.m_ros2Bridge = carb::getCachedInterface<Ros2Bridge>();
-        Ros2Factory* factory = state.m_ros2Bridge->getFactory();
-        state.m_contextHandle = factory->createContextHandle();
+        state.m_contextHandleAddr = state.m_ros2Bridge->addHandle(&state.m_contextHandle);
     }
 
     static bool compute(OgnROS2ContextDatabase& db)
     {
         auto& state = db.perInstanceState<OgnROS2Context>();
 
-        // If the domain id has changed, reset the context
-        if (state.m_contextHandle->isValid() && state.m_cleanUp && db.inputs.domain_id() != state.m_domainId)
+        if (state.m_contextHandle && state.m_contextHandle->isValid() && !state.m_cleanUp)
         {
-            state.m_contextHandle->shutdown("Omnigraph ROS2 Context node resetting");
-            state.m_cleanUp = false;
+            return true;
         }
 
-        if (!state.m_contextHandle->isValid())
+        size_t domainId = db.inputs.domain_id();
+        const bool useDomainIDEnvVar = db.inputs.useDomainIDEnvVar();
+
+        if (useDomainIDEnvVar)
         {
-            // Set the Domain ID of the context
-            state.m_domainId = db.inputs.domain_id();
-            const bool useDomainIDEnvVar = db.inputs.useDomainIDEnvVar();
-
-            if (useDomainIDEnvVar)
-            {
-                char* domainIdStr = nullptr;
+            char* domainIdStr = nullptr;
 
 #ifdef _MSC_VER
 
-                size_t sz = 0;
-                _dupenv_s(&domainIdStr, &sz, "ROS_DOMAIN_ID");
+            size_t sz = 0;
+            _dupenv_s(&domainIdStr, &sz, "ROS_DOMAIN_ID");
 #else
-                domainIdStr = getenv("ROS_DOMAIN_ID");
+            domainIdStr = getenv("ROS_DOMAIN_ID");
 #endif
 
-                if (domainIdStr != nullptr)
+            if (domainIdStr != nullptr)
+            {
+                domainId = strtoul(domainIdStr, nullptr, 0);
+
+                if (domainId == (std::numeric_limits<uint32_t>::max)())
                 {
-                    state.m_domainId = strtoul(domainIdStr, nullptr, 0);
-
-                    if (state.m_domainId == (std::numeric_limits<uint32_t>::max)())
-                    {
-                        CARB_LOG_INFO("ROS_DOMAIN_ID: %s could not be interpreted as a legal number", domainIdStr);
-#ifdef _MSC_VER
-                        free(domainIdStr);
-#endif
-                        return false;
-                    }
+                    CARB_LOG_INFO("ROS_DOMAIN_ID: %s could not be interpreted as a legal number", domainIdStr);
 #ifdef _MSC_VER
                     free(domainIdStr);
 #endif
+                    return false;
                 }
-                else
-                {
-                    CARB_LOG_INFO("ROS_DOMAIN_ID not found. Using input value of %zd", state.m_domainId);
-                }
+#ifdef _MSC_VER
+                free(domainIdStr);
+#endif
             }
-
-            state.m_contextHandle->init(0, nullptr, true, state.m_domainId);
-            // We cast the shared ptr directly (and not the pointer inside of it)
-            // This allows us to keep track of the shared pointer properly.
-            state.m_contextHandleAddr = state.m_ros2Bridge->addHandle(&state.m_contextHandle);
-            db.outputs.context() = state.m_contextHandleAddr;
-            return true;
+            else
+            {
+                CARB_LOG_INFO("ROS_DOMAIN_ID not found. Using input value of %zd", domainId);
+            }
         }
+
+        const auto& globalContext =
+            *reinterpret_cast<std::shared_ptr<Ros2ContextHandle>*>(state.m_ros2Bridge->getDefaultContextHandleAddr());
+        const bool useGlobalContext =
+            db.inputs.useGlobalContext() && globalContext->isValid() && globalContext->getDomainId() == domainId;
+        if (!state.m_contextHandle || !state.m_contextHandle->isValid() || state.m_domainId != domainId ||
+            state.m_isGlobalContext != useGlobalContext)
+        {
+            if (state.m_contextHandle && !state.m_isGlobalContext)
+            {
+                state.m_contextHandle->shutdown("Omnigraph ROS2 Context node resetting");
+            }
+            state.m_contextHandle =
+                useGlobalContext ? globalContext : state.m_ros2Bridge->getFactory()->createContextHandle();
+            state.m_isGlobalContext = useGlobalContext;
+            state.m_domainId = domainId;
+            if (!useGlobalContext)
+            {
+                state.m_contextHandle->init(0, nullptr, true, domainId);
+            }
+        }
+        if (!state.m_contextHandle->isValid())
+        {
+            return false;
+        }
+        state.m_cleanUp = false;
+        db.outputs.context() = state.m_contextHandleAddr;
         return true;
     }
     static void releaseInstance(NodeObj const& nodeObj, GraphInstanceID instanceId)
@@ -128,6 +141,7 @@ public:
 private:
     std::shared_ptr<Ros2ContextHandle> m_contextHandle = nullptr;
     bool m_cleanUp = false;
+    bool m_isGlobalContext = false;
     size_t m_domainId = 0;
     uint64_t m_contextHandleAddr = 0;
     Ros2Bridge* m_ros2Bridge = nullptr;

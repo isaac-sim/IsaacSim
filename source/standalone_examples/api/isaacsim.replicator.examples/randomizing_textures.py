@@ -72,10 +72,10 @@ def run_randomizations(
     gen = rng.generator
     assets_root_path = get_assets_root_path()
     textures = [
-        assets_root_path + "/NVIDIA/Materials/vMaterials_2/Ground/textures/aggregate_exposed_diff.jpg",
-        assets_root_path + "/NVIDIA/Materials/vMaterials_2/Ground/textures/gravel_track_ballast_diff.jpg",
-        assets_root_path + "/NVIDIA/Materials/vMaterials_2/Ground/textures/gravel_track_ballast_multi_R_rough_G_ao.jpg",
-        assets_root_path + "/NVIDIA/Materials/vMaterials_2/Ground/textures/rough_gravel_rough.jpg",
+        assets_root_path + "/Isaac/Materials/vMaterials_2/Ground/textures/aggregate_exposed_diff.jpg",
+        assets_root_path + "/Isaac/Materials/vMaterials_2/Ground/textures/gravel_track_ballast_diff.jpg",
+        assets_root_path + "/Isaac/Materials/vMaterials_2/Ground/textures/gravel_track_ballast_multi_R_rough_G_ao.jpg",
+        assets_root_path + "/Isaac/Materials/vMaterials_2/Ground/textures/rough_gravel_rough.jpg",
     ]
 
     if write_data:

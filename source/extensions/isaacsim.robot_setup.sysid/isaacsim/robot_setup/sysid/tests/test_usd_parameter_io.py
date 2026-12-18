@@ -21,12 +21,10 @@ import math
 
 import numpy as np
 import omni.kit.test
-from isaacsim.robot_setup.sysid.usd_parameter_io import (
-    LinkUsdSnapshot,
-    read_link_usd_snapshot,
-    write_link_usd_snapshot,
-)
 from pxr import Sdf, Usd
+
+from ..contracts.articulation_properties import LinkUsdSnapshot
+from ..usd.parameter_io import read_link_usd_snapshot, write_link_usd_snapshot
 
 
 class UsdParameterIoTests(omni.kit.test.AsyncTestCase):

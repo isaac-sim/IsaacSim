@@ -25,12 +25,13 @@ import carb.input
 import omni.client
 import omni.kit.menu.utils
 import omni.usd
+from isaacsim.gui.menu.menu_delegate import MenuDelegate
 from omni.kit.helper.file_utils import (
     FILE_EVENT_QUEUE_UPDATED_GLOBAL_EVENT,
     asset_types,
     get_latest_urls_from_event_queue,
 )
-from omni.kit.menu.utils import IconMenuDelegate, MenuItemDescription, MenuLayout
+from omni.kit.menu.utils import MenuItemDescription, MenuLayout
 from omni.ui import color as cl
 
 from .file_actions import deregister_actions, register_actions
@@ -40,7 +41,7 @@ _extension_path: str | None = None
 INTERACTIVE_TEXT = cl.shade(cl("#1A91C5"))
 
 
-class FileMenuDelegate(IconMenuDelegate):
+class FileMenuDelegate(MenuDelegate):
     """Customize the File menu appearance."""
 
     # for recents menu
@@ -79,6 +80,7 @@ class FileMenuExtension:
         self._file_delegate: FileMenuDelegate | None = None
         self._file_menu_list: list[MenuItemDescription] | None = None
         self._recent_menu_list: list[MenuItemDescription] | None = None
+        self._sample_menu_list: list[MenuItemDescription] | None = None
         self._event_sub = None
         self._stage_event_subscription = None
         self._stage_sub = None
@@ -161,6 +163,7 @@ class FileMenuExtension:
         self._stage_sub = None
         omni.kit.menu.utils.remove_layout(self.__menu_layout)
         omni.kit.menu.utils.remove_menu_items(self._recent_menu_list, "File")
+        self._remove_sample_menu()
         omni.kit.menu.utils.remove_menu_items(self._file_menu_list, "File")
         deregister_actions(self._ext_name)
         self._recent_menu_list = None
@@ -179,7 +182,7 @@ class FileMenuExtension:
     def _build_file_menu(self) -> None:
         """Build the File menu items."""
         # setup menu
-        self._file_menu_list = [
+        file_menu_list = [
             MenuItemDescription(
                 name="New",
                 onclick_action=("omni.kit.window.file", "new"),
@@ -198,7 +201,7 @@ class FileMenuExtension:
             MenuItemDescription(
                 name="Save",
                 # enable_fn=FileMenuExtension.can_close,
-                onclick_action=("omni.kit.window.file", "save"),
+                onclick_action=(self._ext_name, "save"),
                 hotkey=(carb.input.KEYBOARD_MODIFIER_FLAG_CONTROL, carb.input.KeyboardInput.S),
             ),
             MenuItemDescription(
@@ -232,7 +235,7 @@ class FileMenuExtension:
             MenuItemDescription(name="Exit", onclick_action=("isaacsim.gui.menu.file_menu", "quit")),
         ]
         if not carb.settings.get_settings().get("/app/fastShutdown"):
-            self._file_menu_list.append(
+            file_menu_list.append(
                 MenuItemDescription(
                     name="Exit Fast (Experimental)",
                     onclick_action=("isaacsim.gui.menu.file_menu", "quit_fast"),
@@ -241,7 +244,12 @@ class FileMenuExtension:
 
         self._build_recent_menu()
         self._build_sample_menu()
-        omni.kit.menu.utils.add_menu_items(self._file_menu_list, "File", -10, delegate=self._file_delegate)
+        # This runs again on every stage CLOSED event, so remove the previously registered list instead of
+        # stacking a new one on top of it. Rebuild the menus once, after the new list is added.
+        if self._file_menu_list:
+            omni.kit.menu.utils.remove_menu_items(self._file_menu_list, "File", can_rebuild_menus=False)
+        omni.kit.menu.utils.add_menu_items(file_menu_list, "File", -10, delegate=self._file_delegate)
+        self._file_menu_list = file_menu_list
 
     def _build_recent_menu(self, event: carb.events.IEvent | None = None) -> None:
         """Build or refresh the Open Recent submenu.
@@ -296,10 +304,12 @@ class FileMenuExtension:
         """
         settings = carb.settings.get_settings()
         if settings.get("/exts/isaacsim.gui.menu/disableSampleMenu"):
+            self._remove_sample_menu()
             return
 
         samples = settings.get("/exts/isaacsim.gui.menu/sampleScenes")
         if not samples:
+            self._remove_sample_menu()
             return
 
         sub_menu = []
@@ -315,8 +325,17 @@ class FileMenuExtension:
             )
 
         sample_menu_list = [MenuItemDescription(name="Samples", appear_after="Open Recent", sub_menu=sub_menu)]
-        omni.kit.menu.utils.add_menu_items(sample_menu_list, "File")
-        return
+        if self._sample_menu_list:
+            omni.kit.menu.utils.replace_menu_items(sample_menu_list, self._sample_menu_list, "File")
+        else:
+            omni.kit.menu.utils.add_menu_items(sample_menu_list, "File")
+        self._sample_menu_list = sample_menu_list
+
+    def _remove_sample_menu(self) -> None:
+        """Remove the Samples submenu if it is registered."""
+        if self._sample_menu_list:
+            omni.kit.menu.utils.remove_menu_items(self._sample_menu_list, "File")
+            self._sample_menu_list = None
 
     @staticmethod
     def is_new_stage() -> bool:

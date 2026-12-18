@@ -43,6 +43,7 @@ import argparse
 import os
 import tempfile
 import time
+from pathlib import Path
 from typing import Any
 
 DEFAULT_OMAP_PATH = os.path.join(
@@ -100,6 +101,8 @@ parser.add_argument(
     default=None,
     help="Directory to write recorded data.  Defaults to a temporary directory.",
 )
+parser.add_argument("--seed", type=int, default=0, help="Seed of the spawn pose and the random actions.")
+parser.add_argument("--non-headless", action="store_false", help="Run with GUI - nonheadless mode")
 parser.add_argument(
     "--async-write",
     action=argparse.BooleanOptionalAction,
@@ -114,18 +117,20 @@ parser.add_argument(
 )
 
 args, _unknown = parser.parse_known_args()
+headless = args.non_headless
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Launch Isaac Sim
 # ─────────────────────────────────────────────────────────────────────────────
 from isaacsim import SimulationApp
 
-simulation_app = SimulationApp(launch_config={"headless": True})
+# Recording reads robot state and enables no camera rendering: the viewport is off when headless.
+simulation_app = SimulationApp(launch_config={"headless": headless, "disable_viewport_updates": True})
 
 import carb
 import isaacsim.core.experimental.utils.app as app_utils
 from isaacsim.core.experimental.objects import GroundPlane
-from isaacsim.core.experimental.utils.stage import get_current_stage, open_stage
+from isaacsim.core.experimental.utils.stage import get_current_stage
 from isaacsim.core.simulation_manager import SimulationManager
 from isaacsim.storage.native import get_assets_root_path
 from pxr import UsdGeom
@@ -136,13 +141,16 @@ app_utils.enable_extension("isaacsim.benchmark.services")
 
 simulation_app.update()
 
+from benchmark_workloads.robots import check_recording, measured_physics_steps
 from isaacsim.benchmark.services import BaseIsaacBenchmark
 from isaacsim.benchmark.services.datarecorders import (
     MeasurementData,
     MeasurementDataRecorder,
 )
 from isaacsim.benchmark.services.metrics import measurements
-from isaacsim.benchmark.services.utils import wait_until_stage_is_fully_loaded
+from isaacsim.benchmark.services.validation_capture import collect_articulation_endpoints
+from isaacsim.benchmark.services.validation_report import ValidationReport, finish_validation
+from isaacsim.benchmark.services.workload_setup import viewport_products
 from isaacsim.replicator.experimental.mobility_gen import (
     Config,
     MobilityGenWriter,
@@ -292,12 +300,9 @@ benchmark.set_phase("loading", start_recording_frametime=False, start_recording_
 # ─────────────────────────────────────────────────────────────────────────────
 # Load stage and build scenario
 # ─────────────────────────────────────────────────────────────────────────────
-open_stage(scene_url)
-# Pump the Kit update loop until frametimes stabilize so that async USD/material
-# loading completes before physics is initialized.  A single update() is not
-# sufficient for a complex scene like the warehouse and causes SimulationManager.step()
-# to hang on the first physics step.
-wait_until_stage_is_fully_loaded()
+# USD loading must complete before physics is initialized; otherwise SimulationManager.step()
+# can hang on the first physics step.
+benchmark.fully_load_stage(scene_url)
 
 occupancy_map = OccupancyMap.from_ros_yaml(omap_path)
 
@@ -314,6 +319,14 @@ scenario = ScenarioClass.from_robot_occupancy_map(robot, occupancy_map)
 SimulationManager.initialize_physics()
 simulation_app.update()
 
+# The spawn pose and the random actions come from the global generators: seed them so that every run
+# records the same trajectory and the end state can be compared with a reference.
+import random
+
+import numpy as np
+
+random.seed(args.seed)
+np.random.seed(args.seed)
 scenario.reset()
 
 config = Config(
@@ -338,14 +351,18 @@ for _ in range(args.warmup_steps):
     if not is_alive:
         scenario.reset()
 
-benchmark.store_measurements()
-
 # ─────────────────────────────────────────────────────────────────────────────
 # Benchmark loop — emit Tracy trigger then run timed steps
 # ─────────────────────────────────────────────────────────────────────────────
+# This workload steps physics explicitly and never plays the timeline. Readiness runs
+# with physics held; the profile declares no playing warmup.
+try:
+    benchmark.finish_loading(viewport_products(not headless))
+except Exception:
+    writer.close()
+    simulation_app.close(exit_code=1)
+    raise
 carb.log_warn("Starting phase: benchmark")
-
-benchmark.set_phase("benchmark")
 
 N = args.num_steps
 t_sim_step = 0.0
@@ -491,8 +508,45 @@ mobility_gen_recorder.set_results(
     }
 )
 
-benchmark.store_measurements()
-benchmark.stop()
 
-writer.close()
-simulation_app.close()
+def collect_validation(report: ValidationReport) -> None:
+    """Record the robot end state, then check that the closed recording holds one record per step.
+
+    Args:
+        report: Validation report.
+    """
+    articulation = robot.articulation
+    collect_articulation_endpoints(report, articulation, 1)
+    steps = measured_physics_steps(benchmark)
+    report.metrics["measured_physics_steps"] = steps
+    report.check("one_physics_step_per_record", steps == N, f"{steps} physics steps for {N} records")
+    positions, orientations = (value.numpy()[0] for value in articulation.get_world_poses())
+    live_state = {
+        "robot.position": positions,
+        "robot.orientation": orientations,
+        "robot.joint_positions": articulation.get_dof_positions().numpy()[0],
+    }
+    writer.close()
+    check_recording(report, Path(recording_path), N, live_state)
+
+
+validation_error = None
+try:
+    finish_validation(
+        benchmark,
+        {
+            "scene": scene_url.removeprefix(get_assets_root_path()),
+            "robot": args.robot,
+            "scenario": args.scenario,
+            "seed": args.seed,
+            "num_steps": N,
+            "warmup_steps": args.warmup_steps,
+        },
+        collect_validation,
+    )
+except Exception as error:  # noqa: BLE001
+    # finish_validation has written the metrics; any failure must fail the process.
+    validation_error = error
+if validation_error is not None:
+    print(validation_error)
+simulation_app.close(exit_code=int(validation_error is not None))

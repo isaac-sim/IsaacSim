@@ -50,6 +50,28 @@ TEST_SUITE("isaacsim.ros2.nodes.tests.laser_scan_utils")
         CHECK(getLaserScanOutputElementCount(360.0f, 0.3375f) == 1066);
     }
 
+    TEST_CASE("laser_scan_utils: solid-state inclusive samples retain every beam")
+    {
+        constexpr float angleMin = -137.5f;
+        constexpr float angleMax = 137.5f;
+        constexpr float fov = 275.0f;
+        constexpr float resolution = fov / 1650.0f;
+        const size_t count = getLaserScanOutputElementCount(fov, resolution, angleMin, angleMax);
+        REQUIRE(count == 1651);
+        CHECK(getLaserScanOutputAngleMax(angleMin, resolution, count) == doctest::Approx(angleMax));
+        for (size_t i = 0; i < count; ++i)
+        {
+            size_t outputIndex = count;
+            const float bearing = std::round((angleMin + static_cast<float>(i) * resolution) * 1000.0f) / 1000.0f;
+            CHECK(getLaserScanOutputIndex(bearing, angleMin, angleMax, fov, resolution, count, outputIndex));
+            CHECK(outputIndex == i);
+        }
+        CHECK(getLaserScanOutputElementCount(10.0f, 10.0f, -5.0f, 5.0f) == 2);
+        CHECK(getLaserScanOutputElementCount(360.0f, 1.0f, -180.0f, 180.0f) == 360);
+        CHECK(getLaserScanOutputElementCount(270.0f, 1.0f / 3.0f, -134.6666667f, 135.0f) == 810);
+        CHECK(getLaserScanOutputElementCount(0.1f, 1.0f / 3.0f, 0.0f, 0.0f) == 1);
+    }
+
     TEST_CASE("laser_scan_utils: inclusive angle max follows the allocated discrete samples")
     {
         CHECK(getLaserScanOutputAngleMax(-20.0f, 1.0f, 40) == doctest::Approx(19.0f));
@@ -108,7 +130,7 @@ TEST_SUITE("isaacsim.ros2.nodes.tests.laser_scan_utils")
         CHECK_FALSE(getLaserScanOutputIndex(-70.0f, angleMin, angleMax, fov, resolution, count, outputIndex));
     }
 
-    TEST_CASE("laser_scan_utils: non-grid bearings retain containing-bin behavior")
+    TEST_CASE("laser_scan_utils: solid-state bearings use nearest samples and rotary bearings retain containing bins")
     {
         constexpr float resolution = 1.0f;
         constexpr float angleMin = 0.0f;
@@ -118,9 +140,9 @@ TEST_SUITE("isaacsim.ros2.nodes.tests.laser_scan_utils")
         size_t outputIndex = 0;
 
         CHECK(getLaserScanOutputIndex(0.6f, angleMin, angleMax, fov, resolution, count, outputIndex));
-        CHECK(outputIndex == 0);
-        CHECK(getLaserScanOutputIndex(1.9999f, angleMin, angleMax, fov, resolution, count, outputIndex));
         CHECK(outputIndex == 1);
+        CHECK(getLaserScanOutputIndex(1.9999f, angleMin, angleMax, fov, resolution, count, outputIndex));
+        CHECK(outputIndex == 2);
 
         constexpr float rotaryAngleMax = angleMax - resolution;
         CHECK(getLaserScanOutputIndex(1.9999f, angleMin, rotaryAngleMax, fov, resolution, count, outputIndex));
@@ -146,7 +168,7 @@ TEST_SUITE("isaacsim.ros2.nodes.tests.laser_scan_utils")
         CHECK(getLaserScanOutputIndex(-180.0f, -180.0f, 180.0f, 360.0f, resolution, 360, outputIndex));
         CHECK(outputIndex == 0);
         CHECK(getLaserScanOutputIndex(180.0f, -180.0f, 180.0f, 360.0f, resolution, 360, outputIndex));
-        CHECK(outputIndex == 359);
+        CHECK(outputIndex == 0);
     }
 
     TEST_CASE("laser_scan_utils: non-integral field of view retains its final sampled tick")

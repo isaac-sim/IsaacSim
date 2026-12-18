@@ -1,0 +1,77 @@
+{
+    "isaacsim.sensors.physics.IsaacExtractRaycastSensorPointCloud": {
+        "version": 1,
+        "icon": "icons/isaac-sim.svg",
+        "description": "Expose physics raycast sensor hits as a host XYZ buffer for ROS2PublishPointCloud. Preserve ray order and zero-valued misses, convert stage units to meters, and use the sensor's outputFrameOfReference. Stage units are cached until simulation stops. The sensor backend discovers prims on play; stop and play after creating or configuring a sensor. Execute after the physics step and before the publisher.",
+        "language": "cpp",
+        "categoryDefinitions": "config/CategoryDefinition.json",
+        "categories": "isaacPhysicsSensor",
+        "metadata": {
+            "uiName": "Isaac Extract Physics Raycast Sensor Point Cloud"
+        },
+        "inputs": {
+            "execIn": {
+                "type": "execution",
+                "description": "Execute after the physics step that produces the sensor reading"
+            },
+            "raycastSensorPrim": {
+                "type": "target",
+                "description": "USD prim reference to the IsaacRaycastSensor prim",
+                "metadata": {
+                    "uiName": "Physics Raycast Sensor Prim"
+                }
+            },
+            "height": {
+                "type": "uint",
+                "description": "Number of rows in the ray pattern. Must be positive.",
+                "default": 1
+            },
+            "width": {
+                "type": "uint",
+                "description": "Number of rays per row. Zero infers numRays / height; height * width must equal numRays. Ray order is unchanged.",
+                "default": 0
+            }
+        },
+        "outputs": {
+            "execOut": {
+                "type": "execution",
+                "description": "Triggers when a valid point cloud is available"
+            },
+            "dataPtr": {
+                "type": "uint64",
+                "description": "Pointer to tightly packed float32 XYZ values in meters. The node owns the host buffer until its next execution or removal. Missed rays remain (0,0,0). Set the publisher frameId to match the sensor's outputFrameOfReference.",
+                "default": 0
+            },
+            "bufferSize": {
+                "type": "uint",
+                "description": "Size in bytes of the XYZ buffer",
+                "default": 0
+            },
+            "cudaDeviceIndex": {
+                "type": "int",
+                "description": "Memory location of dataPtr. Physics raycast sensor buffers reside on the host (-1).",
+                "default": -1
+            },
+            "height": {
+                "type": "uint",
+                "description": "Point-cloud row count",
+                "default": 1
+            },
+            "width": {
+                "type": "uint",
+                "description": "Point-cloud column count, including missed rays",
+                "default": 0
+            },
+            "isDense": {
+                "type": "bool",
+                "description": "False because missed rays are preserved as zero-valued points",
+                "default": false
+            },
+            "sensorTime": {
+                "type": "double",
+                "description": "Sensor reading timestamp in simulation seconds; connect to ROS2PublishPointCloud timeStamp",
+                "default": 0.0
+            }
+        }
+    }
+}

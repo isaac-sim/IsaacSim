@@ -1,0 +1,24 @@
+# LEAPP dependencies delivered by isaacsim.robot_motion.leapp_deploy.
+# Torch, NumPy, PyYAML, and ONNX Runtime come from its Kit dependency extensions.
+
+# Include ONNX export tooling; graph visualization dependencies are intentionally omitted.
+
+[[dependency]]
+python = "../_build/target-deps/python"
+packages = [
+    "leapp==0.8.1",
+    "onnx==1.22.0",
+    "onnxscript==0.7.1",  # Exact requirement of LEAPP 0.8.1.
+    "onnx_ir==0.2.1",  # Match Isaac Lab 3.0.0 uv.lock.
+    "safetensors==0.8.0",
+    "ml_dtypes==0.5.4",
+    # Match the versions already bundled by Isaac Sim / Kit.
+    "packaging==26.0",
+    "protobuf==7.34.1",
+    "typing_extensions==4.16.0",
+]
+target = "../_build/target-deps/isaac_leapp_prebundle"
+download_only = false
+install_dependencies = false
+append_to_install_folder = true
+gather_licenses_path = "../_build/PACKAGE-LICENSES/PIP-prebundled-LICENSES.txt"

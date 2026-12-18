@@ -68,6 +68,18 @@ parser.add_argument(
     help="Merge meshes after conversion.",
 )
 parser.add_argument(
+    "--decimate-meshes",
+    action=argparse.BooleanOptionalAction,
+    default=None,
+    help="Decimate visual meshes after optional mesh merging.",
+)
+parser.add_argument(
+    "--mesh-decimation-max-mean-error-mm",
+    type=float,
+    default=None,
+    help="Maximum allowed mean geometric error for mesh decimation in millimeters (0.01 through 10.0). (default: 1.0)",
+)
+parser.add_argument(
     "--debug-mode",
     action=argparse.BooleanOptionalAction,
     default=None,
@@ -225,6 +237,10 @@ def _apply_cli_overrides(import_config: MJCFImporterConfig, usd_path_override: s
         import_config.import_scene = args.import_scene
     if args.merge_mesh is not None:
         import_config.merge_mesh = args.merge_mesh
+    if args.decimate_meshes is not None:
+        import_config.decimate_meshes = args.decimate_meshes
+    if args.mesh_decimation_max_mean_error_mm is not None:
+        import_config.mesh_decimation_max_mean_error_mm = args.mesh_decimation_max_mean_error_mm
     if args.debug_mode is not None:
         import_config.debug_mode = args.debug_mode
     if args.collision_from_visuals is not None:

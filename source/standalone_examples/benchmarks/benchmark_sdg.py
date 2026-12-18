@@ -147,13 +147,19 @@ from isaacsim.core.utils.extensions import enable_extension
 from omni.replicator.core import Writer
 
 enable_extension("isaacsim.benchmark.services")
+from benchmark_workloads.sdg import check_basic_writer_dataset, check_writer_frames
 from isaacsim.benchmark.services import DEFAULT_RECORDERS, BaseIsaacBenchmark
 from isaacsim.benchmark.services.datarecorders import (
     MeasurementData,
     MeasurementDataRecorder,
     MeasurementDataRecorderRegistry,
 )
+from isaacsim.benchmark.services.fixed_step_start import play_fixed_updates
 from isaacsim.benchmark.services.metrics import measurements
+from isaacsim.benchmark.services.validation_report import ValidationReport, finish_validation
+from isaacsim.benchmark.services.workload_setup import viewport_products
+from isaacsim.core.rendering_manager import RenderingManager
+from isaacsim.core.simulation_manager import SimulationManager
 
 
 class FPSWriter(Writer):
@@ -167,6 +173,7 @@ class FPSWriter(Writer):
     def __init__(self, annotators: list[str] | None = None) -> None:
         self._last_frame_time = None
         self._times_per_frame = []
+        self.callbacks = 0
         self.annotators = annotators if annotators else ["rgb"]
 
     def write(self, data: dict[str, Any]) -> None:
@@ -175,6 +182,7 @@ class FPSWriter(Writer):
         Args:
             data: Annotator outputs for the current frame. The contents are ignored.
         """
+        self.callbacks += 1
         if self._last_frame_time is None:
             self._last_frame_time = time.time()
             return
@@ -301,6 +309,9 @@ else:
     rep.functional.create.distant_light(intensity=2000, parent="/World", name="DistantLight")
     rep.functional.create.dome_light(intensity=400, parent="/World", name="DomeLight")
 
+# The fixed warmup plays the timeline; capture only on explicit orchestrator steps so warmup updates write nothing.
+rep.orchestrator.set_capture_on_play(False)
+
 carb.settings.get_settings().set("/exts/omni.replicator.core/enableWriteToFabric", replicator_write_to_fabric)
 rep.set_global_seed(REPLICATOR_GLOBAL_SEED)
 rng = rep.rng.ReplicatorRNG(seed=REPLICATOR_GLOBAL_SEED)
@@ -345,10 +356,20 @@ if not skip_write:
         + f"/_out_sdg_benchmark_{num_frames}_frames_{num_cameras}_cameras_{asset_count}_asset_count_{len(annotators_kwargs)}_annotators"
     )
     print(f"[SDG Benchmark] Output directory: {output_directory}")
+    # Start from an empty folder, so files of an earlier run cannot stand in for missed writes.
+    shutil.rmtree(output_directory, ignore_errors=True)
     # Remove _fast postfixes from annotators_kwargs for BasicWriter arguments (BasicWriter uses _fast internally)
     annotators_kwargs = {k.replace("_fast", ""): v for k, v in annotators_kwargs.items()}
     writer.initialize(output_dir=output_directory, **annotators_kwargs)
     writer.attach(render_products)
+
+# Initialize physics and apply the timeline's first update before authoring Fabric-only camera poses:
+# that update can replace their randomized Fabric transforms with the USD defaults, and readiness must
+# see the same initial views as the first measured capture.
+physics_dt = 1.0 / 60.0
+SimulationManager.setup_simulation(dt=physics_dt)
+RenderingManager.set_dt(physics_dt)
+play_fixed_updates(1)
 
 # Run one randomization and run a few frames to ensure everything is loaded
 if with_functional_randomization:
@@ -382,12 +403,19 @@ else:
             )
     rep.orchestrator.preview()
 
-for _ in range(10):
-    omni.kit.app.get_app().update()
-benchmark.store_measurements()
+# Replay this initial randomization for the first measured capture.
+if with_functional_randomization:
+    rng.reset()
+try:
+    benchmark.finish_loading(
+        [product.path for product in render_products] + viewport_products(not (headless and viewport_updates))
+    )
+except Exception:
+    simulation_app.close(exit_code=1)
+    raise
 
 print("[SDG Benchmark] Starting SDG..")
-benchmark.set_phase("benchmark")
+writer_callbacks_at_start = fps_writer_instance.callbacks if replicator_fps_recorder else None
 start_time = time.time()
 for i in range(num_frames):
     # Functional-api-based randomization
@@ -406,16 +434,51 @@ for i in range(num_frames):
     # Capture the frame
     # NOTE: in omnigraph-based randomization this will also trigger the randomization beforehand
     rep.orchestrator.step(rt_subframes=rt_subframes, wait_for_render=wait_for_render)
+# Writers receive each frame's data a frame or two after its step. Wait for the last frames inside the measured
+# phase, so its frame count and runtime cover every requested frame.
+print("[SDG Benchmark] Waiting for the writers to complete..")
+rep.orchestrator.wait_until_complete()
+print("[SDG Benchmark] Writers complete..")
 end_time = time.time()
-benchmark.store_measurements()
-omni.kit.app.get_app().update()
+
+
+def collect_validation(report: ValidationReport) -> None:
+    """Check that every measured frame reached the writers, then the written dataset.
+
+    Args:
+        report: Validation report.
+    """
+    # The measured phase ended after the writers drained, with or without a dataset.
+    if writer_callbacks_at_start is not None:
+        check_writer_frames(report, fps_writer_instance.callbacks - writer_callbacks_at_start, num_frames)
+    if not skip_write:
+        check_basic_writer_dataset(report, output_directory, num_frames, num_cameras, list(annotators_kwargs))
+
+
+validation_error = None
+try:
+    finish_validation(
+        benchmark,
+        {
+            # A full omniverse:// URL names a server; only its asset path identifies the scene.
+            "env_url": env_url.split("://", 1)[-1].partition("/")[2] if env_url and "://" in env_url else env_url,
+            "num_frames": num_frames,
+            "num_cameras": num_cameras,
+            "resolution": [width, height],
+            "asset_count": asset_count,
+            "annotators": sorted(annotators_kwargs),
+            "skip_write": skip_write,
+            "rt_subframes": rt_subframes,
+            "with_functional_randomization": with_functional_randomization,
+        },
+        collect_validation,
+    )
+except Exception as error:  # noqa: BLE001
+    # finish_validation has written the metrics; any failure must fail the process.
+    validation_error = error
 
 duration = end_time - start_time
 avg_frametime = duration / num_frames
-if not skip_write:
-    print("[SDG Benchmark] Waiting for the data to be written to disk..")
-    rep.orchestrator.wait_until_complete()
-    print("[SDG Benchmark] Data written to disk..")
 if delete_data_when_done and not skip_write:
     print(f"[SDG Benchmark] Deleting data: {output_directory}")
     shutil.rmtree(output_directory)
@@ -426,6 +489,6 @@ if print_results:
     results_csv = f"{num_frames}, {num_cameras}, {width}, {height}, {asset_count}, {duration:.4f}, {avg_frametime:.4f}, {1 / avg_frametime:.2f}"
     print(f"num_frames, num_cameras, width, height, asset_count, duration, avg_frametime, avg_fps\n{results_csv}\n")
 
-benchmark.stop()
-
-simulation_app.close()
+if validation_error is not None:
+    print(validation_error)
+simulation_app.close(exit_code=int(validation_error is not None))

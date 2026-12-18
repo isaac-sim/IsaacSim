@@ -1,0 +1,50 @@
+{
+  "benchmark_id": "benchmark_robots_evobot",
+  "expectations": {
+    "robot_0_joint_position_native": {
+      "expected": [
+        -0.00755025866,
+        0.665079713,
+        -0.699220121,
+        -0.00108315446,
+        0.00384292123,
+        -3.43444117e-05,
+        -0.475977004,
+        -0.445531219,
+        -0.0258128531,
+        -0.44349122,
+        -0.0223290417,
+        -0.478456378
+      ],
+      "kind": "vector",
+      "limits": {
+        "max_abs": 0.0001
+      }
+    },
+    "robot_0_orientation_wxyz": {
+      "expected": [
+        0.996208627,
+        -0.00205606459,
+        -0.0240840618,
+        -0.0835709438
+      ],
+      "kind": "quaternion",
+      "limits": {
+        "angle_rad": 0.0001
+      }
+    },
+    "robot_0_position_m": {
+      "expected": [
+        -0.0266170353,
+        0.00653137825,
+        0.788633943
+      ],
+      "kind": "position",
+      "limits": {
+        "distance_m": 0.0001
+      }
+    }
+  },
+  "schema_version": 2,
+  "variant": "population_0"
+}

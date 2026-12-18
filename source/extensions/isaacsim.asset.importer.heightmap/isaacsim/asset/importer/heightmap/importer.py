@@ -17,13 +17,17 @@
 
 from __future__ import annotations
 
+import math
+from pathlib import Path
+
 import carb
 import isaacsim.core.experimental.utils.stage as stage_utils
 import numpy as np
 import omni.usd
+import yaml
 from isaacsim.core.experimental.objects import GroundPlane
 from PIL import Image
-from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdPhysics
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdPhysics, Vt
 
 __all__ = [
     "HeightmapImporter",
@@ -408,6 +412,133 @@ class HeightmapImporter:
         self._terrain_path: str | None = None
         self._muted_index: list[tuple[str, set[str] | None, Usd.Stage | None]] = []
 
+    @staticmethod
+    def load_yaml(yaml_path: str) -> tuple[Image.Image, float, tuple[float, float, float]]:
+        """Load a local ROS trinary map for the Kit heightmap importer.
+
+        Args:
+            yaml_path: YAML file whose image path is absolute or relative to its directory.
+
+        Returns:
+            An RGBA obstacle preview (black occupied, white otherwise), resolution in
+            meters per pixel, and lower-left origin (x meters, y meters, yaw radians).
+            The returned image is fully loaded and owns no open file handle.
+
+        Raises:
+            ValueError: If metadata is invalid, the mode is unsupported, or a file cannot
+                be read. No stage is accessed or modified by loading.
+
+        Example:
+
+        .. code-block:: python
+
+            >>> image, resolution, origin = HeightmapImporter.load_yaml("map.yaml")  # doctest: +SKIP
+        """
+        path = Path(yaml_path)
+        try:
+            metadata = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, yaml.YAMLError) as error:
+            raise ValueError(f"Cannot read map YAML '{path}': {error}") from error
+        if not isinstance(metadata, dict):
+            raise ValueError(f"Map YAML '{path}' must contain a mapping")  # noqa: TRY004 - invalid file content
+
+        def number(value: object, field: str) -> float:
+            """Validate a finite numeric metadata value and identify its field on failure."""
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"Map YAML '{path}': {field} must be a finite number")  # noqa: TRY004
+            try:
+                result = float(value)
+            except OverflowError as error:
+                raise ValueError(f"Map YAML '{path}': {field} is out of range") from error
+            if not math.isfinite(result):
+                raise ValueError(f"Map YAML '{path}': {field} must be a finite number")
+            return result
+
+        image_name = metadata.get("image")
+        if not isinstance(image_name, str) or not image_name.strip():
+            raise ValueError(f"Map YAML '{path}': image must be a nonempty local file path")
+        if "://" in image_name:
+            raise ValueError(f"Map YAML '{path}': image URLs are not supported")
+        resolution = number(metadata.get("resolution"), "resolution")
+        if resolution <= 0:
+            raise ValueError(f"Map YAML '{path}': resolution must be positive")
+        origin_values = metadata.get("origin")
+        if not isinstance(origin_values, list) or len(origin_values) != 3:
+            raise ValueError(f"Map YAML '{path}': origin must be [x, y, yaw]")
+        origin = tuple(number(value, "origin") for value in origin_values)
+        negate = metadata.get("negate")
+        if not isinstance(negate, (int, bool)) or negate not in (0, 1):
+            raise ValueError(f"Map YAML '{path}': negate must be 0 or 1")
+        occupied = number(metadata.get("occupied_thresh"), "occupied_thresh")
+        free = number(metadata.get("free_thresh"), "free_thresh")
+        if not 0 <= free < occupied <= 1:
+            raise ValueError(f"Map YAML '{path}': require 0 <= free_thresh < occupied_thresh <= 1")
+        if metadata.get("mode", "trinary") != "trinary":
+            raise ValueError(f"Map YAML '{path}': only mode 'trinary' is supported")
+
+        image_path = Path(image_name)
+        if not image_path.is_absolute():
+            image_path = path.parent / image_path
+        try:
+            with Image.open(image_path) as source:
+                if max(source.size) > 10000:
+                    raise ValueError(f"Map image '{image_path}' exceeds the maximum dimension of 10000 pixels")
+                rgba = np.asarray(source.convert("RGBA"))
+                intensity = np.asarray(source.convert("L"), dtype=np.float64) / 255.0
+        except (OSError, ValueError, Image.DecompressionBombError) as error:
+            raise ValueError(f"Cannot read map image '{image_path}' from '{path}': {error}") from error
+        probability = intensity if negate else 1.0 - intensity
+        mask = (probability > occupied) & (rgba[:, :, 3] == 255)
+        image = Image.fromarray(np.where(mask, 0, 255).astype(np.uint8)).convert("RGBA")
+        return image, resolution, origin
+
+    def create_heightmap_from_yaml(
+        self,
+        yaml_path: str,
+        create_ground_plane: bool = True,
+        create_lighting: bool = True,
+        configure_stage_metadata: bool = True,
+        overwrite_existing: bool = True,
+    ) -> int:
+        """Create terrain using a ROS YAML map's image, resolution and origin.
+
+        Args:
+            yaml_path: Local ROS occupancy-map YAML file. See :meth:`load_yaml`.
+            create_ground_plane: Whether to add a floor under the transformed terrain.
+            create_lighting: Whether to create lighting.
+            configure_stage_metadata: Whether to set meters and Z-up on the stage.
+            overwrite_existing: Whether to replace content at the generated paths.
+
+        Returns:
+            The number of occupied cells created.
+
+        Raises:
+            ValueError: If the YAML or its referenced image is invalid.
+            RuntimeError: If terrain cannot be authored; see :meth:`create_heightmap`.
+
+        Example:
+
+        .. code-block:: python
+
+            >>> importer = HeightmapImporter()
+            >>> count = importer.create_heightmap_from_yaml(  # doctest: +SKIP
+            ...     "map.yaml", configure_stage_metadata=False, overwrite_existing=False
+            ... )
+        """
+        image, resolution, origin = self.load_yaml(yaml_path)
+        try:
+            return self.create_heightmap(
+                image,
+                resolution,
+                create_ground_plane,
+                create_lighting,
+                configure_stage_metadata,
+                overwrite_existing,
+                origin=origin,
+            )
+        finally:
+            image.close()
+
     @property
     def terrain_path(self) -> str | None:
         """Report where the last fully successful run put the terrain.
@@ -431,6 +562,8 @@ class HeightmapImporter:
         create_lighting: bool = True,
         configure_stage_metadata: bool = True,
         overwrite_existing: bool = True,
+        *,
+        origin: tuple[float, float, float] | None = None,
     ) -> int:
         """Create a 3D heightmap terrain from a heightmap image.
 
@@ -453,6 +586,8 @@ class HeightmapImporter:
                 Terrain built by a previous run is left alone too, so each call adds one.
                 This governs prims only; stage metadata is still written unless
                 ``configure_stage_metadata`` is disabled as well.
+            origin: Optional ROS lower-left origin (x meters, y meters, yaw radians).
+                None preserves the legacy image placement at the top-left corner.
 
         Returns:
             The number of cells created in the heightmap. Where the terrain was built is
@@ -473,18 +608,17 @@ class HeightmapImporter:
         .. code-block:: python
 
             >>> from PIL import Image
-            >>> import omni.usd
-            >>>
-            >>> importer = HeightmapImporter()
-            >>> image = Image.open("heightmap.png")
-            >>>
+            >>> from pxr import Usd
+            >>> from isaacsim.asset.importer.heightmap import HeightmapImporter
+
+            >>> stage = Usd.Stage.CreateInMemory()
+            >>> importer = HeightmapImporter(stage)
+            >>> image = Image.new("L", (2, 2), color=0)
             >>> num_cells = importer.create_heightmap(
-            ...     image,
-            ...     cell_scale=0.05,
+            ...     image, cell_scale=0.05, create_ground_plane=False, create_lighting=False
             ... )
-            ...
             >>> print(f"Created {num_cells} cells")
-            Created 1234 cells
+            Created 4 cells
         """
         # Validate inputs
         if image is None:
@@ -492,6 +626,13 @@ class HeightmapImporter:
 
         if not isinstance(image, Image.Image):
             raise ValueError(f"Image must be a PIL Image, got {type(image).__name__}")
+
+        if origin is not None and (
+            not isinstance(origin, (tuple, list))
+            or len(origin) != 3
+            or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in origin)
+        ):
+            raise ValueError("Origin must contain three finite numbers: x, y, yaw")
 
         if cell_scale <= 0:
             raise ValueError(f"Cell scale must be positive, got {cell_scale}")
@@ -545,6 +686,20 @@ class HeightmapImporter:
             # Generate heightmap instances
             carb.log_info("Generating heightmap instances...")
             num_cells = self._create_heightmap_instances(image, cell_scale, terrain_path)
+            if origin is not None:
+                # Legacy positions descend from the image's top-left. Lift them by the
+                # full image height, then rotate about the ROS lower-left origin.
+                x, y, yaw = origin
+                height = image.height * cell_scale
+                transform = UsdGeom.Xform(self._stage.GetPrimAtPath(terrain_path))
+                transform.GetOrderedXformOps()[0].Set(
+                    Gf.Vec3d(
+                        (x - math.sin(yaw) * height) * self._units_per_meter,
+                        (y + math.cos(yaw) * height) * self._units_per_meter,
+                        cell_scale * self._units_per_meter / 2.0,
+                    )
+                )
+                transform.AddRotateZOp().Set(math.degrees(yaw))
             self._mark_subtree_as_generated(terrain_path)
             if terrain_path != OCCUPANCY_MAP_PATH:
                 carb.log_warn(
@@ -978,14 +1133,14 @@ class HeightmapImporter:
         return point_instancer
 
     def _configure_point_instancer(
-        self, point_instancer: UsdGeom.PointInstancer, cube_prototype: UsdGeom.Cube, positions: list[Gf.Vec3f]
+        self, point_instancer: UsdGeom.PointInstancer, cube_prototype: UsdGeom.Cube, positions: Vt.Vec3fArray
     ) -> None:
         """Configure the point instancer with positions and prototype.
 
         Args:
             point_instancer: The point instancer to configure.
             cube_prototype: The cube prototype to instance.
-            positions: List of positions for each instance.
+            positions: Positions for each instance.
         """
         if not positions:
             carb.log_warn("No occupied positions found. Heightmap will be empty.")
@@ -993,7 +1148,7 @@ class HeightmapImporter:
 
         point_instancer.CreatePositionsAttr().Set(positions)
         point_instancer.CreatePrototypesRel().SetTargets([cube_prototype.GetPath()])
-        point_instancer.CreateProtoIndicesAttr().Set([0] * len(positions))
+        point_instancer.CreateProtoIndicesAttr().Set(Vt.IntArray.FromNumpy(np.zeros(len(positions), dtype=np.int32)))
 
     def _create_cube_prototype(self, cell_size: float, terrain_path: str) -> UsdGeom.Cube:
         """Create the cube prototype that will be instanced for each occupied cell.
@@ -1017,7 +1172,7 @@ class HeightmapImporter:
 
         return cube
 
-    def _generate_occupied_positions(self, image: Image.Image, cell_size: float, cell_offset: float) -> list[Gf.Vec3f]:
+    def _generate_occupied_positions(self, image: Image.Image, cell_size: float, cell_offset: float) -> Vt.Vec3fArray:
         """Generate 3D positions for all occupied cells in the image.
 
         Uses NumPy for efficient vectorized processing of large images.
@@ -1028,7 +1183,7 @@ class HeightmapImporter:
             cell_offset: The offset to center cells at their grid positions.
 
         Returns:
-            List of Gf.Vec3f positions for each occupied cell.
+            Vec3f array of positions for each occupied cell.
         """
         try:
             # Convert PIL Image to numpy array for fast processing
@@ -1054,8 +1209,10 @@ class HeightmapImporter:
             world_x = (x_coords * cell_size) + cell_offset
             world_y = -((y_coords * cell_size) + cell_offset)
 
-            # Create list of Vec3f positions
-            occupied_positions = [Gf.Vec3f(float(x), float(y), 0.0) for x, y in zip(world_x, world_y)]
+            # Create Vec3f positions
+            occupied_positions = Vt.Vec3fArray.FromNumpy(
+                np.stack((world_x, world_y, np.zeros_like(world_x)), axis=1).astype(np.float32)
+            )
 
             return occupied_positions
         except IndexError as e:

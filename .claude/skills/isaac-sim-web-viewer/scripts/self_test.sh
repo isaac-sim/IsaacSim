@@ -189,9 +189,15 @@ URL="$("${LAUNCH}" --image "${OFFLINE_IMAGE}" --signal-port "${LOCAL_SIGNAL_PORT
 [[ "${URL}" == "http://127.0.0.1:8210" ]] || fail "local dry-run URL should be http://127.0.0.1:8210 (got: ${URL})"
 pass "dry-run URL ${URL} (this machine)"
 
-AUTO_URL="$("${LAUNCH}" --image "${OFFLINE_IMAGE}" --host auto --signal-port "${LOCAL_SIGNAL_PORT}" --dry-run)"
-[[ "${AUTO_URL}" == http://* ]] || fail "auto dry-run did not print an HTTP URL (got: ${AUTO_URL})"
-pass "dry-run --host auto URL ${AUTO_URL}"
+REMOTE_ST=0
+"${LAUNCH}" --image "${OFFLINE_IMAGE}" --host 10.0.0.8 --signal-port "${LOCAL_SIGNAL_PORT}" --dry-run >/tmp/isaac-sim-web-viewer-reject-remote-http.out 2>/tmp/isaac-sim-web-viewer-reject-remote-http.err || REMOTE_ST=$?
+[[ "${REMOTE_ST}" -eq 2 ]] || fail "remote dry-run without TLS URL should exit 2 (got: ${REMOTE_ST})"
+grep -q ASK_USER_TLS_URL /tmp/isaac-sim-web-viewer-reject-remote-http.err || fail "remote TLS requirement missing ASK_USER_TLS_URL"
+pass "remote mode requires an HTTPS URL"
+
+AUTO_URL="$("${LAUNCH}" --image "${OFFLINE_IMAGE}" --host 10.0.0.8 --public-url https://viewer.example.com --signal-port "${LOCAL_SIGNAL_PORT}" --dry-run)"
+[[ "${AUTO_URL}" == https://viewer.example.com ]] || fail "remote dry-run did not print HTTPS URL (got: ${AUTO_URL})"
+pass "remote dry-run URL ${AUTO_URL}"
 
 if "${PREFLIGHT}" --signal-port "${LOCAL_SIGNAL_PORT}"; then
   pass "preflight"

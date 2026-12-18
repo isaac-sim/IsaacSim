@@ -1,14 +1,17 @@
 # Pip prebundle for isaacsim.replicator.teleop
 #
-# NOTE: this prebundle remains Linux x86_64-only because its DAQP backend has
-# no aarch64 wheel, even though Isaac Teleop 1.4 itself publishes one.
+# NOTE: this prebundle is Linux x86_64-only because its DAQP backend has no
+# aarch64 wheel, even though isaaccapture itself publishes one.
 
 # Linux x86_64
 [[dependency]]
 python = "../_build/target-deps/python"
 packages = [
     # -- Direct dependencies ------------------------------------------------
-    "isaacteleop==1.4.145",              # SWIPAT filed under: N/A (NVIDIA-authored) # Used by: isaacsim.replicator.teleop
+    # isaaccapture ships the `isaacteleop` import alias inside its own wheel. Its empty
+    # `isaacteleop` transition distribution is omitted: its epoch version (1!1.7.135)
+    # cannot be tracked under licenses/, and install_dependencies is false.
+    "isaaccapture==1.7.135",             # SWIPAT filed under: N/A (NVIDIA-authored) # Used by: isaacsim.replicator.teleop
     # -- QP solver backend for pink -----------------------------------------
     "daqp==0.8.5",                         # SWIPAT filed under: https://nvbugs/6047066 # Used by: isaacsim.replicator.teleop
 ]

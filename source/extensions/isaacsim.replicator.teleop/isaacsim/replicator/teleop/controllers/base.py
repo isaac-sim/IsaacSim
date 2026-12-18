@@ -22,10 +22,7 @@ Provides shared functionality used by all controller types:
 
 from __future__ import annotations
 
-import isaacsim.core.experimental.utils.prim as prim_utils
-import isaacsim.core.experimental.utils.stage as stage_utils
-from isaacsim.core.experimental.prims import Articulation
-from pxr import Sdf, UsdPhysics
+from ..stage_assessment import assess_teleop_target
 
 
 class EndEffectorValidationResult:
@@ -82,21 +79,5 @@ def find_owning_articulation_root(prim_path: str) -> str | None:
     Returns:
         The requested value.
     """
-    try:
-        art_paths = Articulation.fetch_articulation_root_api_prim_paths(prim_path)
-        if art_paths:
-            return art_paths[0]
-    except Exception:
-        pass
-
-    stage = stage_utils.get_current_stage()
-    if not stage:
-        return None
-
-    path = Sdf.Path(prim_path)
-    while path != Sdf.Path.absoluteRootPath:
-        prim = stage.GetPrimAtPath(path)
-        if prim and prim_utils.has_api(prim, UsdPhysics.ArticulationRootAPI):
-            return str(path)
-        path = path.GetParentPath()
-    return None
+    report = assess_teleop_target(prim_path, "articulation", search_children=True)
+    return report.target_path

@@ -24,11 +24,13 @@ from isaacsim.robot_setup.sysid.run_spec import (
     ParameterRunSpec,
     ParametersRunSpec,
     SimulationRunSpec,
+    SolverRunSpec,
     SysIdRunSpec,
     TelemetryRunSpec,
     TimeWindowRunSpec,
 )
-from isaacsim.robot_setup.sysid.trajectory_segments import TelemetryChunkRunSpec
+
+from ..ingest.trajectory_segments import TelemetryChunkRunSpec
 
 
 class RunSpecSerializationTests(omni.kit.test.AsyncTestCase):
@@ -39,6 +41,7 @@ class RunSpecSerializationTests(omni.kit.test.AsyncTestCase):
         spec = SysIdRunSpec(
             telemetry=TelemetryRunSpec(
                 source_path="run.csv",
+                command_alignment_seconds=0.125,
                 time_window=TimeWindowRunSpec(start=1.0, end=2.0),
                 chunks=[
                     TelemetryChunkRunSpec(
@@ -70,6 +73,22 @@ class RunSpecSerializationTests(omni.kit.test.AsyncTestCase):
                 validation_relative_change_threshold=0.05,
                 validation_absolute_change_threshold=1.0e-6,
             ),
+            solver=SolverRunSpec(
+                optimizer="bayesian",
+                cma_population_size=12,
+                cma_sigma=0.2,
+                cma_batch_size=4,
+                cma_seed=7,
+                bo_initial_samples=8,
+                bo_candidate_count=32,
+                bo_batch_size=2,
+                bo_seed=11,
+                gd_learning_rate=0.02,
+                gd_num_restarts=3,
+                gd_seed=13,
+                use_analytical_jacobian=True,
+                use_analytical_presolve=True,
+            ),
         )
         canonical_payload = spec.to_dict()
 
@@ -78,13 +97,26 @@ class RunSpecSerializationTests(omni.kit.test.AsyncTestCase):
         self.assertEqual(restored.to_dict(), canonical_payload)
         self.assertEqual(restored.outputs.validation_relative_change_threshold, 0.05)
         self.assertEqual(restored.outputs.validation_absolute_change_threshold, 1.0e-6)
-
-    async def test_command_alignment_round_trips(self) -> None:
-        """Preserve telemetry command alignment across serialization."""
-        restored = SysIdRunSpec.from_dict({"telemetry": {"command_alignment_seconds": 0.125}})
-
-        self.assertEqual(restored.telemetry.command_alignment_seconds, 0.125)
-        self.assertEqual(restored.telemetry.resolved_command_alignment_seconds(), 0.125)
+        self.assertEqual(
+            restored.solver.to_backend_config().to_dict(),
+            {
+                "backend": "bayesian",
+                "cma_population_size": 12,
+                "cma_sigma": 0.2,
+                "cma_batch_size": 4,
+                "cma_seed": 7,
+                "bo_initial_samples": 8,
+                "bo_candidate_count": 32,
+                "bo_batch_size": 2,
+                "bo_seed": 11,
+                "gd_learning_rate": 0.02,
+                "gd_num_restarts": 3,
+                "gd_seed": 13,
+                "use_analytical_jacobian": True,
+                "use_analytical_presolve": True,
+                "differentiable_bridge": False,
+            },
+        )
 
     async def test_rejects_non_mapping_nested_sections(self) -> None:
         """Reject malformed nested sections instead of replacing them with defaults."""

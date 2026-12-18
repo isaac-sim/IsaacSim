@@ -338,9 +338,18 @@ def compare_images_within_tolerances(
 
     .. code-block:: python
 
+        >>> from pathlib import Path
+        >>> from tempfile import TemporaryDirectory
+        >>> from PIL import Image
         >>> from isaacsim.test.utils.image_comparison import compare_images_within_tolerances
-        >>> res = compare_images_within_tolerances("golden.png", "test.png", mean_tolerance=1.0)
-        >>> isinstance(res["passed"], bool)
+
+        >>> with TemporaryDirectory() as directory:
+        ...     golden = Path(directory) / "golden.png"
+        ...     test = Path(directory) / "test.png"
+        ...     Image.new("RGB", (2, 2), (10, 20, 30)).save(golden)
+        ...     Image.new("RGB", (2, 2), (10, 20, 30)).save(test)
+        ...     result = compare_images_within_tolerances(str(golden), str(test), mean_tolerance=1.0)
+        >>> result["passed"]
         True
     """
     if not os.path.exists(golden_file_path):
@@ -444,22 +453,22 @@ def compare_images_in_directories(
 
     .. code-block:: python
 
-        >>> import os
+        >>> from pathlib import Path
+        >>> from tempfile import TemporaryDirectory
+        >>> from PIL import Image
         >>> from isaacsim.test.utils.image_comparison import compare_images_in_directories
-        >>>
-        >>> result = compare_images_in_directories(
-        ...     golden_dir="/path/to/golden",
-        ...     test_dir="/path/to/test",
-        ...     path_pattern=r"^rgb.*\.png$",
-        ...     mean_tolerance=10.0,
-        ... )
-        ...
-        >>> result["all_passed"]
-        True
-        >>> result["golden_only_files"]
-        []
-        >>> result["test_only_files"]
-        []
+
+        >>> with TemporaryDirectory() as directory:
+        ...     golden = Path(directory) / "golden"
+        ...     test = Path(directory) / "test"
+        ...     golden.mkdir()
+        ...     test.mkdir()
+        ...     image = Image.new("RGB", (2, 2))
+        ...     image.save(golden / "rgb.png")
+        ...     image.save(test / "rgb.png")
+        ...     result = compare_images_in_directories(str(golden), str(test), print_per_file_results=False)
+        >>> result["all_passed"], result["golden_only_files"], result["test_only_files"]
+        (True, [], [])
     """
     if not os.path.exists(golden_dir):
         raise FileNotFoundError(f"Golden directory not found: {golden_dir}")

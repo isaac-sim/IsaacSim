@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.2] - 2026-11-13
+
+### Fixed
+- Open Content Browser from the robot inspection step.
+
 ## [0.3.1] - 2026-08-18
 ### Changed
 - Help button now opens the Robot Wizard migration guide

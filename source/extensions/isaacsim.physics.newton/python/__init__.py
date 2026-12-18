@@ -26,6 +26,7 @@ Submodules:
 from .impl.collision_config import CollisionConfig, HydroelasticConfig
 from .impl.extension import NewtonSimExtension as NewtonSimExtension
 from .impl.extension import (
+    acquire_interaction,
     acquire_physics_interface,
     acquire_stage,
     configure_newton,
@@ -33,15 +34,22 @@ from .impl.extension import (
     get_available_physics_engines,
     get_newton_config,
 )
+from .impl.interaction_functions import NewtonInteraction
+from .impl.mpm_authoring import create_mpm_domain
 from .impl.newton_config import NewtonConfig, NewtonSolverOutputConfig
 from .impl.newton_stage import NewtonStage
 from .impl.solver_config import (
+    KaminoSolverConfig,
+    MPMSolverConfig,
     MuJoCoSolverConfig,
-    VBDSolverConfig,
+)
+from .impl.solver_config import VBDSolverConfig as VBDSolverConfig
+from .impl.solver_config import (
     XPBDSolverConfig,
 )
 from .impl.utils import (
     get_newton_solver,
+    get_newton_solver_from_api_schema,
     get_newton_solver_to_physics_scene_object,
     newton_solver_to_api_schema,
     switch_newton_solver,
@@ -49,6 +57,7 @@ from .impl.utils import (
 
 __all__ = [
     # Public API
+    "acquire_interaction",
     "acquire_physics_interface",
     "acquire_stage",
     "configure_newton",
@@ -61,11 +70,16 @@ __all__ = [
     "CollisionConfig",
     "HydroelasticConfig",
     "NewtonStage",
+    "NewtonInteraction",
     "XPBDSolverConfig",
     "MuJoCoSolverConfig",
+    "KaminoSolverConfig",
+    "MPMSolverConfig",
     # utilities
     "newton_solver_to_api_schema",
     "get_newton_solver_to_physics_scene_object",
     "switch_newton_solver",
     "get_newton_solver",
+    "get_newton_solver_from_api_schema",
+    "create_mpm_domain",
 ]

@@ -17,14 +17,21 @@
 
 from __future__ import annotations
 
+import importlib
+import io
+import json
 import math
 import tempfile
 import unittest
+import warnings
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import omni.kit.test
+import torch
+import warp as wp
 from isaacsim.robot.policy.examples.env_config import PolicyEnvConfig
 from isaacsim.robot.policy.examples.runtime import initialize_articulation
 from isaacsim.robot.policy.examples.usd_props import apply_newton_robot_defaults
@@ -146,6 +153,63 @@ def _make_config() -> dict[str, Any]:
 
 class TestPolicyEnvConfigConstruction(omni.kit.test.AsyncTestCase):
     """Validate construction, timing, spawn, and root-pose views."""
+
+    def test_current_lab_inherits_gains_and_preserves_passive_drive(self) -> None:
+        """Read modern limits and distinguish inherited gains from an explicit zero drive."""
+        data = _make_config()
+        actuator = data["scene"]["robot"]["actuators"]["legs"]
+        actuator.update(
+            stiffness={"joint_a": None, "joint_b": 0.0}, damping=None, joint_effort_limit=12.0, joint_velocity_limit=0.3
+        )
+        data["scene"]["robot"]["spawn"]["variants"] = {"Physics": "mujoco", "Colliders": "primitives"}
+        config = PolicyEnvConfig(data)
+        props = config.joint_properties(_JOINT_NAMES)
+        self.assertEqual(props.stiffness, (None, 0.0))
+        self.assertEqual(props.damping, (None, None))
+        self.assertEqual(props.effort_limits, (12.0, 12.0))
+        self.assertEqual(props.velocity_limits, (0.3, 0.3))
+        self.assertEqual(config.spawn.variants["Colliders"], "primitives")
+
+    def test_exported_action_and_scene_setting_views(self) -> None:
+        """The action, soft-limit, and scene-setting views read their exported keys and their absence."""
+        config = PolicyEnvConfig(_make_config())
+        self.assertEqual(config.actions["joint_pos"]["scale"], 0.5)
+        config.actions["joint_pos"]["scale"] = 9.0
+        self.assertEqual(config.actions["joint_pos"]["scale"], 0.5, "The view must not expose the parsed data")
+        self.assertEqual(config.soft_joint_pos_limit_factor, 1.0)
+        self.assertIsNone(config.physx_external_forces_every_iteration)
+        self.assertEqual(config.newton_solver_options, {})
+
+        data = _make_config()
+        data["scene"]["robot"]["soft_joint_pos_limit_factor"] = 0.9
+        data["sim"]["physics"] = {
+            "enable_external_forces_every_iteration": False,
+            "solver_cfg": {
+                "solver_type": "mujoco_warp",
+                "njmax": 90,
+                "use_mujoco_contacts": True,
+                "integrator": "implicitfast",
+                "tolerance": 1e-6,
+                "cone": None,
+                "save_to_mjcf": "unsupported.xml",
+            },
+        }
+        config = PolicyEnvConfig(data)
+        self.assertEqual(config.soft_joint_pos_limit_factor, 0.9)
+        self.assertIs(config.physx_external_forces_every_iteration, False)
+        self.assertEqual(
+            config.newton_solver_options,
+            {"njmax": 90, "use_mujoco_contacts": True, "integrator": "implicitfast", "tolerance": 1e-6},
+        )
+
+        # Options of another Newton solver are not MuJoCo options.
+        data["sim"]["physics"] = {"solver_cfg": {"solver_type": "xpbd", "iterations": 4}}
+        self.assertEqual(PolicyEnvConfig(data).newton_solver_options, {})
+
+        # Exports that predate ``sim.physics`` keep the PhysX scene settings under ``sim.physx``.
+        del data["sim"]["physics"]
+        data["sim"]["physx"] = {"enable_external_forces_every_iteration": True}
+        self.assertIs(PolicyEnvConfig(data).physx_external_forces_every_iteration, True)
 
     def test_timing_and_spawn_views(self) -> None:
         """The timing and spawn views expose their exported configuration."""
@@ -392,6 +456,42 @@ class TestJointProperties(omni.kit.test.AsyncTestCase):
 class TestActuatorModelSpecs(omni.kit.test.AsyncTestCase):
     """Validate strict actuator model spec resolution."""
 
+    def test_runtime_without_deprecated_newton_aliases(self) -> None:
+        """Import policy actuator components without deprecated Newton symbols."""
+        from isaacsim.robot.policy.examples.utils import newton_actuators
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            importlib.reload(newton_actuators)
+
+    def test_current_limit_names_keep_model_and_solver_limits_separate(self) -> None:
+        """Read renamed model limits without overwriting the independently configured solver limits."""
+        data = _make_config()
+        actuator = data["scene"]["robot"]["actuators"]["legs"]
+        actuator.update(
+            class_type="isaaclab.actuators:DCMotor",
+            actuator_effort_limit={"joint_a": 20.0, "joint_b": 25.0},
+            actuator_velocity_limit=7.5,
+            joint_effort_limit=90.0,
+            joint_velocity_limit=12.0,
+        )
+        config = PolicyEnvConfig(data)
+        spec = config.actuator_model_specs(_JOINT_NAMES)[0]
+        self.assertEqual(spec.effort_limit, (20.0, 25.0))
+        self.assertEqual(spec.velocity_limit, (7.5, 7.5))
+        self.assertEqual(config.joint_properties(_JOINT_NAMES).effort_limits, (90.0, 90.0))
+        self.assertEqual(config.joint_properties(_JOINT_NAMES).velocity_limits, (12.0, 12.0))
+
+        actuator.update(actuator_effort_limit=None, actuator_velocity_limit=None)
+        spec = PolicyEnvConfig(data).actuator_model_specs(_JOINT_NAMES)[0]
+        self.assertEqual(spec.effort_limit, (90.0, 90.0))
+        self.assertEqual(spec.velocity_limit, (12.0, 12.0))
+
+        actuator.update(joint_effort_limit=None, joint_velocity_limit=None, actuator_effort_limit=20.0)
+        properties = PolicyEnvConfig(data).joint_properties(_JOINT_NAMES)
+        self.assertEqual(properties.effort_limits, (None, None))
+        self.assertEqual(properties.velocity_limits, (None, None))
+
     def test_implicit_groups_produce_no_specs(self) -> None:
         """Implicit and classless actuator groups produce no actuator models."""
         config = PolicyEnvConfig(_make_config())
@@ -424,7 +524,7 @@ class TestActuatorModelSpecs(omni.kit.test.AsyncTestCase):
     def test_delayed_dc_motor_resolves_dc_clamping_and_delay(self) -> None:
         """Compose an exported delayed DC motor from PD control, DC clamping, and delay."""
         from isaacsim.robot.policy.examples.utils.newton_actuators import build_newton_actuator_configs
-        from newton.actuators import ClampingDCMotor, Delay, DrivePD
+        from newton.actuators import ActuatorControlPD, ClampingEffortSpeed, CommandInterfaceDelay
 
         data = _make_config()
         data["scene"]["robot"]["actuators"] = {
@@ -458,10 +558,10 @@ class TestActuatorModelSpecs(omni.kit.test.AsyncTestCase):
         self.assertEqual([joint_names for _, joint_names in actuator_pairs], [_JOINT_NAMES])
         self.assertEqual(len(actuator_pairs), 1)
         actuator, _ = actuator_pairs[0]
-        self.assertIsInstance(actuator.controller, DrivePD)
+        self.assertIsInstance(actuator.controller, ActuatorControlPD)
         self.assertEqual(len(actuator.clamping), 1)
-        self.assertIsInstance(actuator.clamping[0], ClampingDCMotor)
-        self.assertIsInstance(actuator.delay, Delay)
+        self.assertIsInstance(actuator.clamping[0], ClampingEffortSpeed)
+        self.assertIsInstance(actuator.delay, CommandInterfaceDelay)
 
     def test_actuator_specs_ignore_groups_outside_policy_joint_subset(self) -> None:
         """Ignore explicit actuator groups that own none of the requested joints."""
@@ -488,6 +588,103 @@ class TestActuatorModelSpecs(omni.kit.test.AsyncTestCase):
         self.assertEqual(len(specs), 1)
         self.assertEqual(specs[0].class_name, "DelayedDCMotor")
         self.assertEqual(specs[0].joints, ("joint_a", "joint_b"))
+
+
+class _ActuatorLSTM(torch.nn.Module):
+    """Small recurrent fixture with internal scaling, like the bundled ANYmal actuator."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.lstm = torch.nn.LSTM(2, 4, 2, batch_first=True)
+        self.linear = torch.nn.Linear(4, 1)
+        self.register_buffer("input_scale", torch.tensor([1.5, 2.5]))
+
+    def forward(
+        self, inputs: torch.Tensor, state: tuple[torch.Tensor, torch.Tensor]
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
+        """Return effort and recurrent state, including the single-motor scalar case."""
+        output, state = self.lstm(inputs * self.input_scale, state)
+        return self.linear(output).squeeze(), state
+
+
+class TestNeuralActuatorCheckpoints(omni.kit.test.AsyncTestCase):
+    """Preserve legacy and pt2 actuator inference on CPU and CUDA."""
+
+    def test_neural_checkpoint_inference(self) -> None:
+        """Keep LSTM state, MLP history metadata and device transfer across checkpoint formats."""
+        from isaacsim.robot.policy.examples.env_config import NewtonActuatorSpec
+        from isaacsim.robot.policy.examples.utils.newton_actuators import build_newton_actuator_configs
+
+        devices = ["cpu"] + (["cuda:0"] if wp.is_cuda_available() and torch.cuda.is_available() else [])
+        for is_lstm in (False, True):
+            for motor_count in (1, 4):
+                network = _ActuatorLSTM().eval() if is_lstm else torch.nn.Sequential(torch.nn.Linear(4, 1)).eval()
+                example = (
+                    (torch.zeros(motor_count, 1, 2), (torch.zeros(2, motor_count, 4), torch.zeros(2, motor_count, 4)))
+                    if is_lstm
+                    else (torch.zeros(motor_count, 4),)
+                )
+                metadata = {"pos_scale": 1.2, "vel_scale": 0.8, "effort_scale": 2.0}
+                if not is_lstm:
+                    metadata.update(input_idx=[0, 2], input_order="vel_pos")
+                scripted = torch.jit.script(network)
+                spec = NewtonActuatorSpec(
+                    class_name="ActuatorNetLSTM" if is_lstm else "ActuatorNetMLP",
+                    joints=("joint_a",),
+                    network_file="actuator.pt",
+                    stiffness=(0.0,),
+                    damping=(0.0,),
+                    effort_limit=(80.0,),
+                    velocity_limit=(10.0,),
+                    saturation_effort=(100.0,),
+                )
+                for checkpoint_format in ("torchscript", "pt2"):
+                    checkpoint = io.BytesIO()
+                    extra = dict(metadata)
+                    if checkpoint_format == "torchscript":
+                        # Missing LSTM dimensions must be recovered from the legacy network.
+                        torch.jit.save(scripted, checkpoint, _extra_files={"metadata.json": json.dumps(extra)})
+                    else:
+                        if is_lstm:
+                            extra.update(num_layers=2, hidden_size=4)
+                        # PyTorch refreshes the LSTM's cached weight list while exporting this fixture.
+                        with warnings.catch_warnings():
+                            warnings.filterwarnings(
+                                "ignore",
+                                message=r"The tensor attributes self\.lstm\._flat_weights.*",
+                                category=UserWarning,
+                            )
+                            torch.export.save(
+                                torch.export.export(network, example),
+                                checkpoint,
+                                extra_files={"metadata.json": json.dumps(extra)},
+                            )
+                    for device in devices:
+                        with self.subTest(lstm=is_lstm, count=motor_count, format=checkpoint_format, device=device):
+                            configs = build_newton_actuator_configs(
+                                spec, checkpoint.getvalue(), num_robots=motor_count, device=device
+                            )
+                            controller = configs[0][0].controller
+                            controller.finalize(wp.get_device(device), motor_count)
+                            self.assertFalse(Path(controller.model_path).exists())
+                            for key, value in metadata.items():
+                                self.assertEqual(getattr(controller, key), value)
+                            reference = deepcopy(network).to(device)
+                            expected_state = (torch.zeros(2, motor_count, 4, device=device),) * 2
+                            actual_state = tuple(value.clone() for value in expected_state)
+                            with torch.inference_mode():
+                                for _ in range(3):
+                                    inputs = torch.randn(
+                                        *((motor_count, 1, 2) if is_lstm else (motor_count, 4)), device=device
+                                    )
+                                    if is_lstm:
+                                        expected, expected_state = reference(inputs, expected_state)
+                                        actual, actual_state = controller.network(inputs, actual_state)
+                                        torch.testing.assert_close(actual_state, expected_state)
+                                    else:
+                                        expected = reference(inputs)
+                                        actual = controller.network(inputs)
+                                    torch.testing.assert_close(actual, expected)
 
 
 class TestNewtonRobotDefaults(omni.kit.test.AsyncTestCase):

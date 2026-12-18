@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.6.14] - 2026-11-30
+### Fixed
+
+- Cancel pending ROS 2 simulation-control requests before waiting for executor workers during shutdown.
+
+## [1.6.13] - 2026-10-09
+### Fixed
+
+- Support the nested resource fields used by Lyrical simulation interfaces while retaining compatibility with earlier flat URI fields.
+
 ## [1.6.12] - 2026-10-01
 ### Fixed
 

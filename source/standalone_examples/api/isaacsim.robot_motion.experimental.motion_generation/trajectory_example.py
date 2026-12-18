@@ -61,20 +61,27 @@ class LinearTrajectory(mg.Trajectory):
 
     Args:
         waypoints: Joint positions arranged as N waypoint rows by M joint columns.
-        robot_joint_space: Ordered joint names represented by generated robot states.
+        robot_spec: Shared robot interface used by generated states.
         active_joints: Joint names controlled by the waypoint columns.
         time_per_segment: Duration in seconds assigned to each waypoint segment.
 
     Raises:
+        ValueError: If robot_spec is not a RobotSpec.
         ValueError: If waypoints are not a two-dimensional array with at least two rows, or if their columns do
             not match ``active_joints``.
+
+    Example:
+
+        .. code-block:: python
+
+            >>> trajectory = LinearTrajectory(waypoints, robot_spec=spec, active_joints=["joint1"])
     """
 
     # <start-linear-trajectory-init-snippet>
     def __init__(
         self,
         waypoints: np.ndarray,
-        robot_joint_space: list[str],
+        robot_spec: mg.RobotSpec,
         active_joints: list[str],
         time_per_segment: float = 1.0,
     ) -> None:
@@ -86,7 +93,10 @@ class LinearTrajectory(mg.Trajectory):
             raise ValueError("Number of active joints must match waypoint columns")
 
         self._waypoints = waypoints
-        self._robot_joint_space = robot_joint_space
+        if not isinstance(robot_spec, mg.RobotSpec):
+            raise ValueError("robot_spec must be a RobotSpec.")
+        self._robot_spec: mg.RobotSpec = robot_spec
+        self._robot_joint_space = robot_spec.joint_space
         self._active_joints = active_joints
         self._time_per_segment = time_per_segment
 
@@ -97,6 +107,22 @@ class LinearTrajectory(mg.Trajectory):
     # <end-linear-trajectory-init-snippet>
 
     # <start-linear-trajectory-duration-snippet>
+    @property
+    def robot_spec(self) -> mg.RobotSpec:
+        """Return the robot interface shared by trajectory states.
+
+        Returns:
+            The shared RobotSpec object.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> trajectory.robot_spec is spec
+                True
+        """
+        return self._robot_spec
+
     @property
     def duration(self) -> float:
         """Return the duration of the trajectory."""
@@ -134,11 +160,8 @@ class LinearTrajectory(mg.Trajectory):
         target_positions = start_waypoint + alpha * (end_waypoint - start_waypoint)
 
         # Return RobotState with joint positions
-        return mg.RobotState(
-            joints=mg.JointState.from_name(
-                robot_joint_space=self._robot_joint_space,
-                positions=(self._active_joints, wp.from_numpy(target_positions)),
-            )
+        return self.robot_spec.joint_state(
+            names=self._active_joints, positions=wp.from_numpy(target_positions), as_robot_state=True
         )
 
     # <end-linear-trajectory-get-target-state-snippet>
@@ -150,27 +173,6 @@ class LinearTrajectory(mg.Trajectory):
 # ============================================================================
 # 3. Helper Functions
 # ============================================================================
-
-
-def get_estimated_state_from_robot(robot: Articulation, robot_joint_space: list[str]) -> mg.RobotState:
-    """Get the current estimated state of the robot.
-
-    Args:
-        robot: The robot articulation
-        robot_joint_space: The full joint space of the robot
-
-    Returns:
-        RobotState with current joint positions, velocities, and efforts
-    """
-    # Get current joint positions, velocities, and efforts
-    return mg.RobotState(
-        joints=mg.JointState.from_name(
-            robot_joint_space=robot_joint_space,
-            positions=(robot_joint_space, robot.get_dof_positions()),
-            velocities=(robot_joint_space, robot.get_dof_velocities()),
-            efforts=(robot_joint_space, robot.get_dof_efforts()),
-        )
-    )
 
 
 def apply_desired_state_to_robot(robot: Articulation, desired_state: mg.RobotState) -> None:
@@ -285,6 +287,13 @@ def run_trajectory_following_example(
         print("Trajectory Following Example: Minimal-Time Trajectory")
     print("=" * 60)
 
+    # <start-snippet-trajectory-follower-setup>
+    # Declare a boolean output signal and include it in the shared robot spec.
+    completed = mg.SignalKey("trajectory_completed", wp.bool)
+    robot_spec = mg.RobotSpec(joint_space=robot_joint_space, signals=[completed])
+    follower = mg.TrajectoryFollower(robot_spec, completion_signal=completed)
+    # <end-snippet-trajectory-follower-setup>
+
     # Identify arm joints (excluding gripper)
     arm_joints = [name for name in robot_joint_space if "panda_joint" in name]
     print(f"  Arm joints ({len(arm_joints)}): {arm_joints}")
@@ -311,7 +320,7 @@ def run_trajectory_following_example(
         time_per_segment = 2.0  # seconds per segment
         trajectory = LinearTrajectory(
             waypoints=waypoints,
-            robot_joint_space=robot_joint_space,
+            robot_spec=robot_spec,
             active_joints=arm_joints,
             time_per_segment=time_per_segment,
         )
@@ -331,7 +340,7 @@ def run_trajectory_following_example(
         trajectory = path.to_minimal_time_joint_trajectory(
             max_velocities=max_velocities,
             max_accelerations=max_accelerations,
-            robot_joint_space=robot_joint_space,
+            robot_spec=robot_spec,
             active_joints=arm_joints,
         )
         # <end-create-minimal-time-trajectory-snippet>
@@ -339,23 +348,15 @@ def run_trajectory_following_example(
         print(f"  Trajectory duration: {trajectory.duration:.3f} seconds")
 
     # <start-trajectory-follower-cycle-snippet>
-    # Create TrajectoryFollower controller
-    # The TrajectoryFollower has no opinion about which trajectory type it follows -
-    # it works with any object that implements the Trajectory interface
-    follower = mg.TrajectoryFollower()
-
     # Step 1: Set the trajectory
     # This sets the trajectory and clears the start time
     follower.set_trajectory(trajectory)
-
-    # Get initial estimated state
-    estimated_state = get_estimated_state_from_robot(robot, robot_joint_space)
 
     # Step 2: Reset the controller to set the start time
     # This MUST be called immediately before starting to follow the trajectory
     # The reset() method sets the start time to the current simulation time
     simulation_time = 0.0
-    if not follower.reset(estimated_state, None, simulation_time):
+    if not follower.reset(t=simulation_time):
         print("  ERROR: Failed to reset trajectory follower!")
         return
     # <end-trajectory-follower-cycle-snippet>
@@ -374,16 +375,15 @@ def run_trajectory_following_example(
         simulation_app.update()
         simulation_time += dt
 
-        # Get current estimated state
-        estimated_state = get_estimated_state_from_robot(robot, robot_joint_space)
-
         # Call forward() to get desired state from trajectory
         # The TrajectoryFollower queries the trajectory at the current time
         # (relative to when reset() was called)
-        desired_state = follower.forward(estimated_state, None, simulation_time)
+        desired_state = follower.forward(t=simulation_time)
 
         if desired_state is None:
-            # Trajectory has ended or is out of bounds
+            raise RuntimeError("TrajectoryFollower failed.")
+        if desired_state.signals[completed].numpy()[0]:
+            # Trajectory has ended.
             if step % 60 == 0:  # Print once per second
                 print(f"  Trajectory ended at t={simulation_time:.3f}s")
             break

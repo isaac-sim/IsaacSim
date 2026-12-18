@@ -10,6 +10,28 @@
 Isaac Sim Common extension API
 ===============================
 
-The extension provides :mod:`isaacsim.common.logging` and :mod:`isaacsim.common.profiling` to dependent extensions.
-Use :class:`isaacsim.common.logging.Logger` for application logging and
-:func:`isaacsim.common.profiling.zone` for profiler-visible regions of work.
+The extension is deprecated and kept only for downstream compatibility. New code uses ``carb.log_*`` and
+``carb.profiler.profile`` instead.
+
+Logging
+=======
+
+.. automodule:: isaacsim.common.logging
+    :members:
+    :undoc-members:
+    :show-inheritance:
+
+Profiling
+=========
+
+.. automodule:: isaacsim.common.profiling.ovpc
+    :members:
+    :undoc-members:
+    :show-inheritance:
+
+Exceptions
+==========
+
+.. automodule:: isaacsim.common.exceptions
+    :members:
+    :show-inheritance:

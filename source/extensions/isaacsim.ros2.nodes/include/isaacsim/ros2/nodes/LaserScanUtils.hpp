@@ -85,7 +85,19 @@ inline bool isLaserScanFovEndpointInclusive(
     }
     const float intervalSpan = angleMax - angleMin;
     const float sampledSpan = static_cast<float>(numOutputElements - 1) * horizontalResolution;
-    return std::abs(intervalSpan - horizontalFov) < std::abs(intervalSpan - sampledSpan);
+    return horizontalFov < kFullCircleDegrees - kLaserScanTickRoundingTolerance &&
+           std::abs(intervalSpan - horizontalFov) <= std::abs(intervalSpan - sampledSpan);
+}
+
+/// Count inclusive solid-state samples while retaining rotary clipped-tick semantics.
+inline size_t getLaserScanOutputElementCount(float horizontalFov, float horizontalResolution, float angleMin, float angleMax)
+{
+    const size_t rotaryCount = getLaserScanOutputElementCount(horizontalFov, horizontalResolution);
+    if (isLaserScanFovEndpointInclusive(angleMin, angleMax, horizontalFov, horizontalResolution, rotaryCount))
+    {
+        return static_cast<size_t>(std::round(horizontalFov / horizontalResolution)) + 1;
+    }
+    return rotaryCount;
 }
 
 /// Map a signed GMO azimuth into an ascending LaserScan interval.
@@ -149,18 +161,18 @@ inline bool getLaserScanOutputIndex(float azimuth,
         return false;
     }
 
-    // Solid-state sensors can have non-uniform bearings and retain the
-    // established containing-bin (truncation) behavior.
     const float rawOutputIndex = relativeAzimuth / horizontalResolution;
     if (includeFovEndpoint)
     {
-        outputIndex = static_cast<size_t>(std::floor(rawOutputIndex));
+        // Solid-state profiles can round authored emitter angles more coarsely
+        // than float32 precision. Use the nearest sample, not the containing
+        // interval, so adjacent emitters do not collide and leave holes.
+        outputIndex = static_cast<size_t>(std::round(rawOutputIndex));
         return outputIndex < numOutputElements;
     }
 
-    // Rotary GMO bearings are generated from a discrete tick grid, but
-    // coordinate conversion and atan2 can put a value a few ulps below its
-    // ideal integer index. Snap values close to that grid.
+    // Rotary bearings use a tick grid. Snap float32 round-off near that grid,
+    // retaining containing-bin behavior for bearings between ticks.
     const float nearestOutputIndex = std::round(rawOutputIndex);
     outputIndex = static_cast<size_t>(std::abs(rawOutputIndex - nearestOutputIndex) <= kLaserScanTickRoundingTolerance ?
                                           nearestOutputIndex :

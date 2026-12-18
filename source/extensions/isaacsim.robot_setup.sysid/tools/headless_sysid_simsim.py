@@ -38,9 +38,8 @@ roughly 30x faster than high-substep Featherstone) while identification stays
 on the differentiable Featherstone bridge. Generating and identifying with
 different solver families breaks the same-family "inverse crime" of the
 default mode: integrator- or solver-specific artifacts can no longer cancel
-between generator and estimator. The MuJoCo bridge rolls only joint-level
-parameters (friction/stiffness/damping/armature); inertial truth
-perturbations are skipped (kept at nominal) and marked in the truth table.
+between generator and estimator. Parameters outside the MuJoCo bridge's
+supported families stay at nominal and are marked in the truth table.
 
 Example:
     python tools/headless_sysid_simsim.py \
@@ -90,6 +89,7 @@ _ID_FF_GATES = {
 
 
 def _parse_args() -> argparse.Namespace:
+    """Parse the command-line arguments of the sim-to-sim recovery tool."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-spec", required=True, help="Base SysIdRunSpec JSON (robot, stage, commands source).")
     parser.add_argument("--output-dir", required=True, help="Directory for synthetic telemetry + reports.")
@@ -201,12 +201,9 @@ async def _generate(
     """  # noqa: DOC107
     import numpy as np
     import torch
-    from isaacsim.robot_setup.sysid.run_controller import (
-        SysIdRunController,
-        build_parameter_space,
-        optimizer_vectors,
-    )
-    from isaacsim.robot_setup.sysid.trajectory_segments import build_trajectory_chunks
+    from isaacsim.robot_setup.sysid.host.controller import SysIdRunController
+    from isaacsim.robot_setup.sysid.host.preparation import build_parameter_space, optimizer_vectors
+    from isaacsim.robot_setup.sysid.ingest.trajectory_segments import build_trajectory_chunks
 
     parameter_space, link_paths, joint_paths = build_parameter_space(spec, stage, trajectory)
     entries, theta_initial, theta_min, theta_max = optimizer_vectors(spec)
@@ -218,14 +215,12 @@ async def _generate(
     generation_bridge = str(getattr(args, "generation_bridge", "featherstone_diff") or "featherstone_diff")
     rollout_entries = entries
     if generation_bridge == "mujoco":
-        from isaacsim.robot_setup.sysid.newton_sysid_bridge import (
+        from isaacsim.robot_setup.sysid.contracts.actuator_compatibility import NEWTON_SOLVER_MUJOCO
+        from isaacsim.robot_setup.sysid.runtimes.newton_mujoco import (
             _NEWTON_SUPPORTED_PARAMETERS,
         )
-        from isaacsim.robot_setup.sysid.run_spec import NEWTON_SOLVER_MUJOCO
 
-        # The MuJoCo bridge rolls only joint-level parameters; inertial truth
-        # perturbations cannot be applied, so their truth IS the nominal initial
-        # (recorded in the table so scoring stays honest).
+        # Keep unsupported parameters nominal in both generation and scoring.
         kept = [i for i, entry in enumerate(entries) if entry.param_type in _NEWTON_SUPPORTED_PARAMETERS]
         for index in range(len(entries)):
             if index not in kept:
@@ -247,7 +242,7 @@ async def _generate(
             feedforward=generator_mode,
         )
     else:
-        from isaacsim.robot_setup.sysid.run_spec import NEWTON_SOLVER_FEATHERSTONE_DIFF
+        from isaacsim.robot_setup.sysid.contracts.actuator_compatibility import NEWTON_SOLVER_FEATHERSTONE_DIFF
 
         rollout_truth = truth
         generator_config = replace(
@@ -276,7 +271,7 @@ async def _generate(
     num_dof = int(trajectory.num_joints)
     frames: list[dict[str, np.ndarray]] = []
     truth_tensor = torch.tensor([rollout_truth], dtype=torch.float32)
-    from isaacsim.robot_setup.sysid.trajectory_csv import TrajectoryDataset
+    from isaacsim.robot_setup.sysid.contracts.trajectory import TrajectoryDataset
 
     for chunk in chunks:
         chunk_traj = chunk.trajectory
@@ -419,7 +414,6 @@ def _synthesize_identify_spec(spec, generated: dict[str, Any], args, out_dir: Pa
     payload["sampling"]["mode"] = "off"
     payload["outputs"]["apply_parameters_to_usd"] = False
     payload["outputs"]["write_usd_provenance"] = False
-    payload["outputs"]["render_validation_animation"] = False
     if args.identify_feedforward.strip():
         payload["simulation"]["newton"]["feedforward"] = args.identify_feedforward.strip()
     if int(args.iterations) > 0:
@@ -443,7 +437,7 @@ async def _identify(identify_spec, stage, args) -> dict[str, Any]:  # noqa: ANN0
         Identification result and report payload.
     """  # noqa: DOC106, DOC107
     from isaacsim.robot_setup.sysid.execution import run_sysid
-    from isaacsim.robot_setup.sysid.run_controller import SysIdRunController
+    from isaacsim.robot_setup.sysid.host.controller import SysIdRunController
 
     controller = SysIdRunController(identify_spec)
     trajectory = controller.load_trajectory()
@@ -460,6 +454,7 @@ async def _identify(identify_spec, stage, args) -> dict[str, Any]:  # noqa: ANN0
         stage,
         trajectory=trajectory,
         timeline_playing=(None if args.skip_timeline_start else True),
+        preflight=preflight,
     )
     check_report = getattr(prepared, "check_report", None)
     if check_report is not None:
@@ -467,6 +462,7 @@ async def _identify(identify_spec, stage, args) -> dict[str, Any]:  # noqa: ANN0
             print(f"[check] {line}", flush=True)
 
     def on_iteration(status) -> None:  # noqa: ANN001
+        """Print the iteration index, cost and whether the step was accepted."""
         accepted = "accepted" if status.accepted else "rejected"
         print(f"[iter {status.iteration}] cost={status.cost:.6e} {accepted}", flush=True)
 
@@ -475,6 +471,19 @@ async def _identify(identify_spec, stage, args) -> dict[str, Any]:  # noqa: ANN0
 
 
 def _score(identified: dict[str, Any], truth_table: list[dict[str, Any]], gates: dict[str, float]) -> dict[str, Any]:
+    """Compare the identified parameters with the truth table and apply the per-family error gates.
+
+    Center-of-mass offsets are gated on absolute error, every other gated family on relative error. A per-family
+    summary and the gate failures are printed.
+
+    Args:
+        identified: Identification output whose "result" holds the selected status and parameter confidence.
+        truth_table: Rows with the "index", "param_type" and "truth" value of each generated parameter.
+        gates: Maximum allowed error per parameter family. Families without a gate are reported only.
+
+    Returns:
+        Score report with "ok", "gates", "rows", "verdict_summary", "noise_floor", "failures" and "final_cost" keys.
+    """
     result = identified["result"]
     recovered = [float(v) for v in result.selected_status.theta]
     confidence = getattr(result, "parameter_confidence", {}) or {}
@@ -568,6 +577,14 @@ def _score(identified: dict[str, Any], truth_table: list[dict[str, Any]], gates:
 
 
 async def _run(args: argparse.Namespace) -> dict[str, Any]:
+    """Generate synthetic telemetry from known parameters, identify them again and score the recovery.
+
+    Args:
+        args: Parsed command-line arguments.
+
+    Returns:
+        The score report with the generation manifest. It is also written to the result JSON path.
+    """
     out_dir = Path(args.output_dir).expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -575,15 +592,16 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
         await _solve_tool._enable_extension()
     _solve_tool._ensure_extension_package_visible()
 
-    from isaacsim.robot_setup.sysid.run_controller import SysIdRunController
+    from isaacsim.robot_setup.sysid.headless_job import resolve_stage, start_timeline
+    from isaacsim.robot_setup.sysid.host.controller import SysIdRunController
 
     spec = _solve_tool._load_spec(Path(args.run_spec))
-    stage = await _solve_tool._open_stage(spec.stage.input_path)
+    stage = await resolve_stage(spec.stage.input_path)
     controller = SysIdRunController(spec)
     trajectory = controller.load_trajectory()
     print(f"[simsim] base trajectory: {int(trajectory.times.shape[0])} samples", flush=True)
     if not args.skip_timeline_start:
-        await _solve_tool._start_timeline(args.timeline_warmup_updates)
+        await start_timeline(args.timeline_warmup_updates)
 
     generation_bridges: list[Any] = []
     try:
@@ -619,6 +637,15 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def main() -> int:  # noqa: D103
+    """Start a headless Isaac Sim app and run the sim-to-sim recovery check.
+
+    When ``isaacsim`` cannot be imported, the script is re-run with the bundled Isaac Sim Python launcher if one is
+    found.
+
+    Returns:
+        Process exit code. 0 when every gate passes, 3 when a gate fails, 1 on an error, 2 when Isaac Sim is
+        unavailable, or the exit code of the re-run.
+    """
     args = _parse_args()
     try:
         from isaacsim import SimulationApp

@@ -16,6 +16,7 @@
 """Tests for synthetic recorder output file validation."""
 
 import os
+import tempfile
 
 import isaacsim.core.experimental.utils.app as app_utils
 import isaacsim.core.experimental.utils.stage as stage_utils
@@ -154,17 +155,19 @@ class TestRecorderBasic(omni.kit.test.AsyncTestCase):
     """Test the basic functionality of the recorder."""
 
     async def setUp(self) -> None:
-        """Create a clean stage before each test."""
+        """Create a clean stage and a temporary output directory before each test."""
+        self._tmp_dir = tempfile.TemporaryDirectory(prefix="sdrec_outputs_")
         await app_utils.update_app_async()
         await stage_utils.create_new_stage_async()
         await app_utils.update_app_async()
 
     async def tearDown(self) -> None:
-        """Close the test stage and wait for assets to finish loading."""
+        """Close the test stage, wait for assets to finish loading, and remove the output directory."""
         stage_utils.close_stage()
         await app_utils.update_app_async()
         while stage_utils.is_stage_loading():
             await app_utils.update_app_async()
+        self._tmp_dir.cleanup()
 
     async def setup_stage_with_no_semantics(self) -> None:
         """Create a stage with primitives but no semantic labels."""
@@ -178,7 +181,7 @@ class TestRecorderBasic(omni.kit.test.AsyncTestCase):
 
     async def setup_stage_with_skeleton_data(self) -> None:
         """Create a stage with a skeletal character asset."""
-        SKELETAL_ASSET_PATH = "/NVIDIA/Assets/Characters/Reallusion/Worker/Worker.usd"
+        SKELETAL_ASSET_PATH = "/Isaac/People/Characters/Reallusion/Worker/Worker.usd"
         assets_root_path = await get_assets_root_path_async()
         asset_path = assets_root_path + SKELETAL_ASSET_PATH
         rep.functional.create.reference(asset_path, scale=(0.01, 0.01, 0.01), semantics={"class": "worker"})
@@ -212,7 +215,7 @@ class TestRecorderBasic(omni.kit.test.AsyncTestCase):
         # Configure backend for each iteration
         for i in range(num_iterations):
             test_out_dir = f"{out_dir}_{i}"
-            out_dir_path = os.path.join(os.getcwd(), test_out_dir)
+            out_dir_path = os.path.join(self._tmp_dir.name, test_out_dir)
             recorder.backend_type = "DiskBackend"
             recorder.backend_params = {"output_dir": out_dir_path}
             print(f"Starting recorder {i}; writing data to {out_dir_path}")
@@ -236,7 +239,7 @@ class TestRecorderBasic(omni.kit.test.AsyncTestCase):
             num_iterations=num_iterations, num_frames=num_frames, out_dir=out_dir, rp_data=rp_data
         )
         for i in range(num_iterations):
-            test_out_dir = os.path.join(os.getcwd(), f"{out_dir}_{i}")
+            test_out_dir = os.path.join(self._tmp_dir.name, f"{out_dir}_{i}")
             # Empty stage should not have semantics related annotators nor skeleton data
             expected_counts = compute_expected_file_counts(
                 num_frames=num_frames, include_semantics=False, include_skeleton=False
@@ -261,7 +264,7 @@ class TestRecorderBasic(omni.kit.test.AsyncTestCase):
             num_iterations=num_iterations, num_frames=num_frames, out_dir=out_dir, rp_data=rp_data
         )
         for i in range(num_iterations):
-            test_out_dir = os.path.join(os.getcwd(), f"{out_dir}_{i}")
+            test_out_dir = os.path.join(self._tmp_dir.name, f"{out_dir}_{i}")
             # No semantics should not have semantics related annotators
             expected_counts = compute_expected_file_counts(
                 num_frames=num_frames, include_semantics=False, include_skeleton=False
@@ -286,7 +289,7 @@ class TestRecorderBasic(omni.kit.test.AsyncTestCase):
             num_iterations=num_iterations, num_frames=num_frames, out_dir=out_dir, rp_data=rp_data
         )
         for i in range(num_iterations):
-            test_out_dir = os.path.join(os.getcwd(), f"{out_dir}_{i}")
+            test_out_dir = os.path.join(self._tmp_dir.name, f"{out_dir}_{i}")
             # With semantics should have semantics related annotators
             expected_counts = compute_expected_file_counts(
                 num_frames=num_frames, include_semantics=True, include_skeleton=False
@@ -311,7 +314,7 @@ class TestRecorderBasic(omni.kit.test.AsyncTestCase):
             num_iterations=num_iterations, num_frames=num_frames, out_dir=out_dir, rp_data=rp_data
         )
         for i in range(num_iterations):
-            test_out_dir = os.path.join(os.getcwd(), f"{out_dir}_{i}")
+            test_out_dir = os.path.join(self._tmp_dir.name, f"{out_dir}_{i}")
             # With skeleton data should have skeleton data annotator
             expected_counts = compute_expected_file_counts(
                 num_frames=num_frames, include_semantics=True, include_skeleton=True
@@ -336,7 +339,7 @@ class TestRecorderBasic(omni.kit.test.AsyncTestCase):
             num_iterations=num_iterations, num_frames=num_frames, out_dir=out_dir, rp_data=rp_data
         )
         for i in range(num_iterations):
-            base_out_dir = os.path.join(os.getcwd(), f"{out_dir}_{i}")
+            base_out_dir = os.path.join(self._tmp_dir.name, f"{out_dir}_{i}")
             subfolders = ["my_rp_name", "my_cam_rp_name"]
             for subfolder in subfolders:
                 test_subfolder_dir = os.path.join(base_out_dir, subfolder)
@@ -366,7 +369,7 @@ class TestRecorderBasic(omni.kit.test.AsyncTestCase):
             num_iterations=num_iterations, num_frames=num_frames, out_dir=out_dir, rp_data=rp_data
         )
         for i in range(num_iterations):
-            base_out_dir = os.path.join(os.getcwd(), f"{out_dir}_{i}")
+            base_out_dir = os.path.join(self._tmp_dir.name, f"{out_dir}_{i}")
             # Multiple annotators are split into subfolders, unnamed render products are in the form "Replicator_{i}"
             subfolders = ["my_rp_name", "my_cam_rp_name", "Replicator", "Replicator_01"]
             for subfolder in subfolders:

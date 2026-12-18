@@ -25,15 +25,21 @@ import omni.timeline
 import omni.usd
 import usdrt
 import warp as wp
-from pxr import Usd, UsdGeom, UsdPhysics
+from pxr import Usd, UsdGeom
 
 from . import carb_config
 from ._warning_logging import _log_python_warnings
+from .callbacks import NewtonCallbacks
 from .fabric import FabricManager
+from .interaction_functions import NewtonInteraction
 from .newton_config import NewtonConfig
-from .solver_config import MuJoCoSolverConfig, NewtonSolverConfig, XPBDSolverConfig
+from .solvers import SolverAdapter
 from .usd import UsdManager, _get_world_scale
-from .utils import newton_solver_to_api_schema, newton_solver_to_solver_config, newton_solver_to_solver_object
+from .utils import (
+    create_solver_adapter,
+    newton_solver_to_api_schema,
+    newton_solver_to_solver_config,
+)
 
 
 class NewtonStage:
@@ -53,9 +59,9 @@ class NewtonStage:
             "/exts/isaacsim.physics.newton/capture_graph_physics_step", self.cfg.use_cuda_graph
         )
 
+        self.interaction = NewtonInteraction(self)
         self.init()
-        timeline_events = omni.timeline.get_timeline_interface().get_timeline_event_stream()
-        self.timeline_event_sub = timeline_events.create_subscription_to_pop(self.on_timeline_event)
+        self.timeline_event_sub: carb.events.ISubscription | None = None
 
         # Use provided device or fall back to warp's current device
         # Store both device string and device object
@@ -68,28 +74,37 @@ class NewtonStage:
 
         self.playing = False
         self.sim_time = 0
-        self.sim_dt = 1.0 / self.cfg.physics_frequency
         self.time_code_per_second = 24
         self.physics_callbacks: list = []
+        self.callbacks = NewtonCallbacks(self)
 
         # Simulation tracking for unified physics interface
         self.simulation_timestamp = 0
         self.simulation_step_count = 0
         self.stage_id = None
         self.physics_scene_prim = None
+        self.solver_adapter = None
 
     def init(self) -> None:
         """Reset simulation state to initial values."""
+        self.interaction.reset()
+        # Fabric must be restored before releasing the particle-path mapping. Reset
+        # callbacks and timeline STOP can arrive in either order.
+        if getattr(self, "fabric_manager", None) is not None:
+            self.fabric_manager.restore_particles()
+        self.fabric_manager = None
         self.initialized = False
+        self.solver_adapter: SolverAdapter | None = None
+        self.solver = None
         self._initializing = False  # Reentrant guard
         self._init_failed = False
         self.builder = None
         self.model = None
-        self.collision_pipeline = None
-        self.contacts = None
         self.state_0 = None
         self.state_1 = None
         self.state_temp = None
+        # Set when a query enables joint wrenches, so reinitializing the same stage keeps them.
+        self._joint_force_output_requested = False
         self.graph = None
         self._graph_capture_dt = None
         self._graph_capture_substeps = None
@@ -104,6 +119,20 @@ class NewtonStage:
         self.simulation_timestamp = 0
         self.simulation_step_count = 0
         self.physics_scene_prim = None
+
+    @property
+    def contacts(self) -> newton.Contacts | None:
+        """Wrap function for returning contacts object."""
+        if self.solver_adapter:
+            return self.solver_adapter.contacts
+        return None
+
+    @property
+    def collision_pipeline(self) -> newton.CollisionPipeline | None:
+        """Wrap function for returning colllision_pipeline object."""
+        if self.solver_adapter:
+            return self.solver_adapter.collision_pipeline
+        return None
 
     def _get_physics_scene(self) -> None:
         """Select the first physics scene declaring one Newton solver API."""
@@ -140,14 +169,23 @@ class NewtonStage:
         Args:
             e: Timeline event.
         """
+        if getattr(self, "_in_stage_transition", False):
+            return
         if e.type == int(omni.timeline.TimelineEventType.PLAY):
             self.time_code_per_second = omni.timeline.get_timeline_interface().get_time_codes_per_seconds()
             self.playing = True
+        if e.type in (int(omni.timeline.TimelineEventType.STOP), int(omni.timeline.TimelineEventType.PAUSE)):
+            self.interaction.cancel()
         if e.type == int(omni.timeline.TimelineEventType.STOP):
             self.playing = False
             self.graph = None
             self._init_failed = False
-            if carb_config.reset_on_stop():
+            if self.solver_adapter and not self.solver_adapter.supports_simulation_resume:
+                if not carb_config.reset_on_stop():
+                    solver_type = str(self.cfg.solver_cfg.solver_type)
+                    carb.log_warn(f"[Newton] {solver_type} always resets particles and material history on Stop")
+                self.init()
+            elif carb_config.reset_on_stop():
                 self._restore_fabric_transforms()
             else:
                 self._write_usd_state_on_stop()
@@ -158,16 +196,8 @@ class NewtonStage:
             pass
 
     def _write_usd_state_on_stop(self) -> None:
-        """Preserve the final MuJoCo pose when reset-on-stop is disabled."""
+        """Preserve the final solver pose when reset-on-stop is disabled."""
         try:
-            solver_type = str(self.cfg.solver_cfg.solver_type)
-            if solver_type != "mujoco":
-                carb.log_warn(
-                    "[Newton] Preserving the simulated pose when Reset Simulation on Stop is disabled is supported "
-                    f"only by the MuJoCo solver. The USD stage was not updated for the {solver_type.upper()} solver."
-                )
-                return
-
             current_stage = omni.usd.get_context().get_stage()
             current_stage_id = omni.usd.get_context().get_stage_id()
             if (
@@ -177,9 +207,17 @@ class NewtonStage:
                 or self.stage_id != current_stage_id
                 or self.model is None
                 or self.state_0 is None
+                or self.solver_adapter is None
             ):
                 carb.log_warn(
                     "[Newton] Final simulation pose was not written because the initialized USD stage is stale."
+                )
+                return
+
+            if not self.solver_adapter.supports_pose_writeback:
+                carb.log_warn(
+                    "[Newton] Preserving the simulated pose when Reset Simulation on Stop is disabled is supported "
+                    f"unavailable for the {self.cfg.solver_cfg.solver_type.upper()} solver. The USD stage was not updated."
                 )
                 return
 
@@ -187,92 +225,6 @@ class NewtonStage:
         except Exception as exception:
             # Timeline callbacks must not propagate USD authoring failures into Kit's event dispatcher.
             carb.log_warn(f"[Newton] Final simulation pose was not written to USD: {exception}")
-
-    @classmethod
-    def _create_solver(
-        cls, model: newton.Model, solver_cfg: "NewtonConfig.Solver"  # type: ignore[name-defined]
-    ) -> newton.solvers.SolverXPBD | newton.solvers.SolverVBD | newton.solvers.SolverMuJoCo:
-        """Get solver instance from configuration.
-
-        Args:
-            model: Newton model instance.
-            solver_cfg: Solver configuration object.
-
-        Returns:
-            Configured solver instance.
-
-        Raises:
-            ValueError: If an invalid solver type is specified.
-        """
-        # Convert dataclass to dict for **kwargs expansion
-        if hasattr(solver_cfg, "__dict__"):
-            solver_dict = solver_cfg.__dict__.copy()
-        else:
-            solver_dict = dict(solver_cfg)
-
-        solver_type = solver_dict.pop("solver_type")
-        # Remove simulation-level parameters that are not solver parameters
-        solver_dict.pop("num_substeps", None)
-        if solver_type in newton_solver_to_solver_object:
-            return newton_solver_to_solver_object[solver_type](model, **solver_dict)
-        else:
-            raise ValueError(f"Invalid solver type: {solver_type}")
-
-    def _build_collision_pipeline(self, model: newton.Model) -> newton.CollisionPipeline:
-        """Build the collision pipeline from runtime configuration.
-
-        Args:
-            model: Finalized Newton model.
-
-        Returns:
-            Configured collision pipeline instance.
-        """
-        from newton.geometry import HydroelasticSDF
-
-        cc = self.cfg.collision_cfg
-        flags = model.shape_flags.numpy()
-        has_hydro = bool((flags & int(newton.ShapeFlags.HYDROELASTIC)).any())
-
-        sdf_cfg = None
-        if has_hydro and cc.hydroelastic.enabled:
-            h = cc.hydroelastic
-            sdf_cfg = HydroelasticSDF.Config(
-                reduce_contacts=h.reduce_contacts,
-                buffer_fraction=h.buffer_fraction,
-                buffer_mult_broad=h.buffer_mult_broad,
-                buffer_mult_iso=h.buffer_mult_iso,
-                buffer_mult_contact=h.buffer_mult_contact,
-                normal_matching=h.normal_matching,
-                anchor_contact=h.anchor_contact,
-                margin_contact_area=h.margin_contact_area,
-                output_contact_surface=h.output_contact_surface,
-                mc_edge_clamp_min=h.mc_edge_clamp_min,
-            )
-
-        # CollisionPipeline builds the hydroelastic narrow phase whenever any
-        # shape carries the HYDROELASTIC flag, independent of
-        # sdf_hydroelastic_config. Honor a runtime opt-out by masking the flag
-        # for construction only, then restoring it so the parsed model is unchanged.
-        saved_flags = None
-        if has_hydro and not cc.hydroelastic.enabled:
-            saved_flags = model.shape_flags
-            hydro_bit = flags.dtype.type(int(newton.ShapeFlags.HYDROELASTIC))
-            model.shape_flags = wp.array(
-                flags & ~hydro_bit,
-                dtype=saved_flags.dtype,
-                device=saved_flags.device,
-            )
-
-        try:
-            return newton.CollisionPipeline(
-                model,
-                rigid_contact_max=cc.rigid_contact_max,
-                broad_phase=cc.broad_phase,
-                sdf_hydroelastic_config=sdf_cfg,
-            )
-        finally:
-            if saved_flags is not None:
-                model.shape_flags = saved_flags
 
     @carb.profiler.profile
     def on_update(self, event: "carb.events.IEvent", dt: float) -> None:
@@ -290,6 +242,13 @@ class NewtonStage:
             pass
 
         if not self.playing:
+            return
+
+        # if newton not initialized, initialize it to get dt
+        if not self.initialized:
+            self.initialize_newton(self.device)  # type: ignore[arg-type]
+
+        if not self.initialized:
             return
 
         final_time = self.sim_time + dt
@@ -324,6 +283,12 @@ class NewtonStage:
         if not self.initialized:
             self.initialize_newton(self.device)  # type: ignore[arg-type]
 
+        if not self.initialized:
+            # Advance the app clock even on a failed scene so on_update's
+            # fixed-step loop terminates; do not count a failed physics step.
+            self.sim_time += dt
+            return
+
         self.sim_time += dt  # type: ignore[assignment]
         self.simulation_timestamp += 1  # type: ignore[assignment]
         self.simulation_step_count += 1
@@ -333,6 +298,8 @@ class NewtonStage:
             if hasattr(self.device, "is_cuda")
             else "cuda" in str(self.device)
         )
+
+        use_cuda_graph = use_cuda_graph and self.solver_adapter is not None and self.solver_adapter.supports_cuda_graph
 
         if use_cuda_graph and self.initialized:
             # The timestep and the substep count are baked into the captured graph, so the
@@ -348,16 +315,19 @@ class NewtonStage:
                 # tile_cholesky with model-specific tile sizes) are
                 # compiled with full LTO retry support.  Capturing
                 # this step would record a graph with failed kernels.
-                self._kernels_compiled = True
                 self.simulate(num_substeps=num_substeps, dt=dt)
+                self._kernels_compiled = True
             elif self.graph is None or graph_stale:
                 self._graph_capture_dt = dt
                 self._graph_capture_substeps = num_substeps
+                self.graph = None
                 wp.capture_begin()
                 try:
                     self.simulate(num_substeps=num_substeps, dt=dt)
                 finally:
-                    self.graph = wp.capture_end()  # type: ignore[assignment]
+                    graph = wp.capture_end()
+                # A callback exception must not leave a partial graph available for replay.
+                self.graph = graph
                 wp.capture_launch(self.graph)  # type: ignore[arg-type]
             else:
                 wp.capture_launch(self.graph)
@@ -384,6 +354,10 @@ class NewtonStage:
     def on_detach(self) -> None:
         """Handle stage detach event."""
         self._in_stage_transition = True
+        if self.timeline_event_sub is not None:
+            self.timeline_event_sub.unsubscribe()
+            self.timeline_event_sub = None
+        self.playing = False
         self.init()
 
     def on_attach(self, stage_id: int, meters_per_unit: float) -> None:
@@ -402,11 +376,15 @@ class NewtonStage:
             except Exception:
                 self.device = wp.get_device()
                 self.device_str = str(self.device)
+        self.interaction.reset()
         self.initialized = False
         self._in_stage_transition = False
         self.simulation_timestamp = 0
         self.simulation_step_count = 0
         self.sim_time = 0.0  # type: ignore[assignment]
+        if self.timeline_event_sub is None:
+            timeline_events = omni.timeline.get_timeline_interface().get_timeline_event_stream()
+            self.timeline_event_sub = timeline_events.create_subscription_to_pop(self.on_timeline_event)
 
     def on_resume(self, currentTime: float) -> None:
         """Handle simulation resume event.
@@ -421,7 +399,9 @@ class NewtonStage:
         Args:
             path: Path of the changed prim.
         """
+        self.interaction.reset()
         self.initialized = False
+        self._init_failed = False
 
     def update_fabric_attrs(self) -> None:
         """Update Fabric attributes from Newton state."""
@@ -454,8 +434,12 @@ class NewtonStage:
             xformable = usdrt.Rt.Xformable(prim)
             xformable.SetWorldXformFromUsd()
 
-    def _initialize_joint_state_from_body_poses(self) -> None:
-        """Derive the initial joint state from the parsed body poses."""
+    def _initialize_joint_state_from_body_poses(self, apply_fk: bool = True) -> None:
+        """Derive the initial joint state from the parsed body poses.
+
+        Args:
+            apply_fk: Reconstruct tree body poses after IK. Disable to preserve imported loop closures.
+        """
         if self.model is None or self.state_0 is None or self.state_0.joint_q is None or self.state_0.joint_qd is None:
             return
 
@@ -468,7 +452,9 @@ class NewtonStage:
             if joint_type == newton.JointType.REVOLUTE:
                 joint_q[q_start] += round((reference_joint_q[q_start] - joint_q[q_start]) / math.tau) * math.tau
         self.state_0.joint_q.assign(joint_q)
-        newton.eval_fk(self.model, self.state_0.joint_q, self.state_0.joint_qd, self.state_0, None)
+        # Preserve imported loop-closure poses when requested; tree FK does not enforce those constraints.
+        if apply_fk:
+            newton.eval_fk(self.model, self.state_0.joint_q, self.state_0.joint_qd, self.state_0, None)
 
         # Keep future states and solver initialization consistent with the pose selected from USD.
         self.model.body_q.assign(self.state_0.body_q)
@@ -519,12 +505,18 @@ class NewtonStage:
         try:
             self._initialize_newton_impl()
         except Exception as e:
-            carb.log_error(f"[Newton] Initialization failed: {e}")
+            # A model with no rigid body or particle describes missing scene content rather than a
+            # broken simulation, so report it as a warning.
+            if self.model is not None and self.model.body_count == 0 and self.model.particle_count == 0:
+                carb.log_warn(f"[Newton] {e} No simulation will run until the scene is populated.")
+            else:
+                carb.log_error(f"[Newton] Initialization failed: {e}")
             self.init()
             self._init_failed = True
 
     def _initialize_newton_impl(self) -> None:
         """Internal implementation of Newton initialization."""
+        self.interaction.reset()
         self._initializing = True
         wp.set_device(self.device)
 
@@ -550,12 +542,16 @@ class NewtonStage:
             if not isinstance(self.cfg.solver_cfg, config_type):
                 self.cfg.solver_cfg = config_type()
         self.cfg.solver_cfg.solver_type = solver_type
+        self.solver_adapter = create_solver_adapter(self.cfg)
+        import_stage = self.solver_adapter.prepare_stage(current_stage, self.physics_scene_prim)
 
         if self.stage_id is None or self.stage_id < 0:
             carb.log_warn(f"[Newton] Invalid stage ID ({self.stage_id}), skipping initialization")
             self._initializing = False
             return
         usdrt_stage = usdrt.Usd.Stage.Attach(self.stage_id)
+        if self.fabric_manager is not None:
+            self.fabric_manager.restore_particles()
         self.fabric_manager = FabricManager(usdrt_stage)
 
         if self.cfg.disable_physx_fabric_tracker:
@@ -588,41 +584,31 @@ class NewtonStage:
         self.builder.default_joint_cfg.limit_kd = self.cfg.joint_limit_kd
         self.builder.default_joint_cfg.armature = self.cfg.armature
 
-        # register solver specific attributes from USD (parsed in builder)
-        newton_solver_to_solver_object[solver_type].register_custom_attributes(self.builder)
+        self.solver_adapter.register_custom_attributes(self.builder)
 
         # Parse USD using Newton API
         add_usd_kwargs = {
+            # Fabric, USD writeback, and tensor clients all use stage world coordinates.
+            "apply_up_axis_from_stage": True,
             "verbose": False,
             "collapse_fixed_joints": self.cfg.collapse_fixed_joints,
             "joint_drive_gains_scaling": self.cfg.pd_scale,
             "only_load_enabled_rigid_bodies": True,
             "force_position_velocity_actuation": True,
         }
-        from newton.usd import (
-            SchemaResolverMjc,
-            SchemaResolverNewton,
-            SchemaResolverPhysx,
-        )
-
-        if solver_type == "mujoco":
-            add_usd_kwargs["schema_resolvers"] = [SchemaResolverNewton(), SchemaResolverMjc(), SchemaResolverPhysx()]
-        elif solver_type == "xpbd" or solver_type == "vbd":
-            # having Mjc resolver will cause issues if it is not mujoco solver
-            add_usd_kwargs["schema_resolvers"] = [SchemaResolverNewton(), SchemaResolverPhysx()]
+        add_usd_kwargs["schema_resolvers"] = self.solver_adapter.schema_resolvers()
         try:
             with _log_python_warnings():
-                self.parsing_results = self.builder.add_usd(source=current_stage, **add_usd_kwargs)
+                self.parsing_results = self.builder.add_usd(source=import_stage, **add_usd_kwargs)
         except RuntimeError as e:
             if "Cycle detected" in str(e):
                 carb.log_warn("[Newton] USD stage has composition cycles; retrying with flattened stage")
                 flat_stage = Usd.Stage.CreateInMemory()
-                flat_stage.GetRootLayer().TransferContent(current_stage.Flatten())
+                flat_stage.GetRootLayer().TransferContent(import_stage.Flatten())
                 with _log_python_warnings():
                     self.parsing_results = self.builder.add_usd(source=flat_stage, **add_usd_kwargs)
             else:
                 raise
-
         linear_unit = self.parsing_results["linear_unit"]
         self.scene_scale = 1.0 / linear_unit
         if not math.isclose(linear_unit, 1.0):
@@ -632,17 +618,17 @@ class NewtonStage:
             )
 
         # Get physics timestep from parser results, fall back to config
+        # This uses the newton schema resolver that will most of the time returns newton:timeStepsPerSecond
+        # However, when Simulation Manager calls the simulator, it will always use newton:timeStepsPerSecond
+        # We have removed mjc:option:timestep from the UI, as it is deprecated. So user should only use newton:timeStepsPerSecond
         physics_dt = self.parsing_results.get("physics_dt")
         if physics_dt is not None and physics_dt > 0:
             self.sim_dt = physics_dt
+            # compute physics frequency for simulation api
             self.physics_frequency = 1.0 / physics_dt
             carb.log_info(f"[Newton] Using physics timestep from USD: {self.physics_frequency} Hz (dt={self.sim_dt})")
         else:
-            self.physics_frequency = self.cfg.physics_frequency
-            self.sim_dt = 1.0 / self.physics_frequency
-            carb.log_info(
-                f"[Newton] Using physics timestep from config: {self.physics_frequency} Hz (dt={self.sim_dt})"
-            )
+            raise ValueError("No valid timestep authored in the USD stage")
 
         if self.builder.body_count == 0 and self.builder.shape_count == 0 and self.builder.particle_count == 0:
             self.init()
@@ -650,53 +636,28 @@ class NewtonStage:
             self._initializing = False
             return
 
-        # For VBD
-        if solver_type == "vbd":
-            self.builder.color()
+        self.solver_adapter.prepare_builder(self.builder)
+        self.solver_adapter.validate_parsing_result(self.parsing_results, self.physics_scene_prim, self.builder)
 
         with _log_python_warnings():
             self.model = self.builder.finalize(self.device_str)
-
-        # MuJoCo conversion requires at least one joint. Floating dynamic bodies normally
-        # receive free joints, but zero-mass bodies are skipped, which leaves joint_count
-        # at 0 when RigidBodyAPI is applied without MassAPI or collision geometry/density.
-        if self.cfg.solver_cfg.solver_type == "mujoco" and self.model.joint_count == 0:
-            raise RuntimeError(
-                "Newton model has rigid bodies but no joints. Dynamic bodies need non-zero "
-                "mass (UsdPhysics MassAPI, or CollisionAPI with density) so Newton can attach "
-                "free joints for the MuJoCo solver. RigidBodyAPI alone is not sufficient."
-            )
+        self.solver_adapter.bind_model(self.model)
 
         self.control = self.model.control()
         self.model.ground = True
-        if self.cfg.solver_outputs.contact_forces:
-            self.model.request_contact_attributes("force")
-
-        if self.cfg.solver_outputs.link_incoming_joint_force:
-            if solver_type == "vbd":
-                carb.log_warn(
-                    "[Newton] Link incoming joint force reporting is not supported by the VBD solver; "
-                    "the output will remain unavailable."
-                )
-            elif solver_type == "mujoco" and getattr(self.cfg.solver_cfg, "use_mujoco_cpu", False):
-                carb.log_warn(
-                    "[Newton] Link incoming joint force reporting is not supported by native MuJoCo CPU; "
-                    "use MuJoCo Warp or XPBD."
-                )
-            else:
-                self.model.request_state_attributes("body_parent_f")
 
         # `state_0` is retained only when reset-on-stop is disabled.
-        if not carb_config.reset_on_stop() and self.state_0:
+        if self.solver_adapter.supports_simulation_resume and not carb_config.reset_on_stop() and self.state_0:
             restart_state = self.state_0
             self.state_0 = self.model.state()
             self.state_0.assign(restart_state)
         else:
             self.state_0 = self.model.state()
-        self._initialize_joint_state_from_body_poses()
+        self._initialize_joint_state_from_body_poses(apply_fk=self.solver_adapter.align_initial_joint_state)
 
         self.state_1 = self.model.state()
         self.state_1.assign(self.state_0)
+        self.solver_adapter.prepare_states(self.state_0, self.state_1)
 
         valid_body_paths = set(self.model.body_label)
         self.fabric_manager.cleanup_stale_newton_index(valid_body_paths, self.device)
@@ -719,8 +680,9 @@ class NewtonStage:
             if not xformable_prim.HasWorldXform():
                 xformable_prim.SetWorldXformFromUsd()
         self.fabric_manager.set_body_scales(body_scales, self.device_str)
+        self.solver_adapter.bind_fabric(self.fabric_manager, current_stage, self.parsing_results)
 
-        # use simulation state to set fabirc data
+        # use simulation state to set fabric data
         self.fabric_manager.update_fabric(
             self.model,
             self.state_0,
@@ -728,10 +690,6 @@ class NewtonStage:
             self.device,
         )
         # Copy over initial states after body_q has been synced with the usd stage
-        self.collision_pipeline = self._build_collision_pipeline(self.model)
-        self.contacts = self.collision_pipeline.contacts()
-        self.collision_pipeline.collide(self.state_0, self.contacts)
-
         if self.state_0.body_q:
             self.initial_body_q = self.state_0.body_q.numpy().copy()
         if self.state_0.body_qd:
@@ -740,13 +698,48 @@ class NewtonStage:
         self.q_ik = self.model.joint_q
         self.qd_ik = self.model.joint_qd
         self.joint_torques = wp.zeros(self.model.joint_dof_count, dtype=wp.float32)
-        self.solver = self._create_solver(self.model, self.cfg.solver_cfg)
+        self.solver = self.solver_adapter.initialize_solver()
+        if self._joint_force_output_requested and not self.ensure_joint_force_output():
+            carb.log_warn("[Newton] Incoming joint forces are unavailable with the active solver.")
+        self.solver_adapter.prepare_contacts(self.state_0)
 
         self.stage = usdrt_stage
         self.sim_time = 0.0
         self.graph = None
         self.initialized = True
         self._initializing = False
+
+    def ensure_joint_force_output(self) -> bool:
+        """Compute incoming joint wrenches from the next step on, allocating them on first use.
+
+        Tensor views call this when they are queried for joint forces, so consumers need no configuration. The
+        allocated wrenches read zero until the next step. Reinitializing the same stage keeps them enabled.
+
+        Returns:
+            Whether the active solver reports incoming joint wrenches.
+
+        Example:
+
+        .. code-block:: python
+
+            >>> enabled = stage.ensure_joint_force_output()
+        """
+        if (
+            self.model is None
+            or self.state_0 is None
+            or self.state_1 is None
+            or self.solver_adapter is None
+            or self.solver_adapter.solver is None
+        ):
+            return False
+        if self.solver_adapter.body_parent_f is not None:
+            return True
+        if not self.solver_adapter.prepare_joint_force_output():
+            return False
+        self._joint_force_output_requested = True
+        # A captured graph replays the steps recorded without the new output.
+        self.graph = None
+        return True
 
     def simulate(self, num_substeps: int | None = None, dt: float | None = None) -> None:
         """Simulate the world with the given number of substeps.
@@ -755,9 +748,13 @@ class NewtonStage:
             num_substeps: Number of substeps.
             dt: Physics timestep.
         """
+        if not self.initialized:
+            return
+
         if num_substeps is None:
             num_substeps = getattr(self.cfg, "num_substeps", 1)
 
+        # It can lead to issues, as the input parameter is overriding the parsed dt value from USD
         step_dt = dt if dt is not None else self.sim_dt
 
         if self.model is None or self.state_0 is None or self.state_1 is None:
@@ -766,19 +763,11 @@ class NewtonStage:
         if not hasattr(self, "solver") or self.solver is None:  # type: ignore[has-type]
             return
 
-        if self.collision_pipeline is None:
+        if self.solver_adapter is None:
             return
-
-        solver_type = self.cfg.solver_cfg.solver_type
-
-        if solver_type == "mujoco":
-            use_mujoco_native_contacts = getattr(self.cfg.solver_cfg, "use_mujoco_contacts", False)
-            if not use_mujoco_native_contacts:
-                self.collision_pipeline.collide(self.state_0, self.contacts)  # type: ignore[arg-type]
-            contacts = self.contacts  # type: ignore[has-type]
-        else:
-            self.collision_pipeline.collide(self.state_0, self.contacts)  # type: ignore[arg-type]
-            contacts = self.contacts  # type: ignore[has-type]
+        if num_substeps < 1:
+            raise ValueError("num_substeps must be positive")
+        contacts = self.solver_adapter.prepare_contacts(self.state_0)
 
         # ``state_0`` must name the same buffer at the end of every step, for any substep count and
         # with or without graph capture: a captured CUDA graph replays on the buffers that were live
@@ -786,16 +775,29 @@ class NewtonStage:
         # substeps ping-pong the two buffers; after an odd number of swaps the newest state is copied
         # back into the pinned buffer (the ``need_state_copy`` pattern of the Newton examples).
         pinned_state = self.state_0
-        for _ in range(num_substeps):
-            self.solver.step(self.state_0, self.state_1, self.control, contacts, step_dt / float(num_substeps))  # type: ignore[has-type]
-            self.state_0, self.state_1 = self.state_1, self.state_0
-            self.state_0.clear_forces()
-        if self.state_0 is not pinned_state:
-            pinned_state.assign(self.state_0)
-            self.state_0, self.state_1 = pinned_state, self.state_0
-
-        if solver_type == "mujoco" and self.contacts is not None and not getattr(self.solver, "use_mujoco_cpu", False):  # type: ignore[has-type]
-            self.solver.update_contacts(self.contacts, self.state_0)  # type: ignore[has-type]
+        substep_dt = step_dt / float(num_substeps)
+        try:
+            for substep in range(num_substeps):
+                self.interaction.apply_forces(self.state_0)
+                self.callbacks.notify_pre_solver(self.state_0, contacts, substep_dt)
+                self.solver.step(
+                    self.state_0,
+                    self.state_1,
+                    self.control,
+                    contacts,
+                    substep_dt,
+                    observables=self.solver_adapter.observables,
+                )
+                if substep == num_substeps - 1:
+                    self.solver_adapter.export_step_outputs(self.state_0, self.state_1, substep_dt)
+                self.solver_adapter.after_step(self.state_1, step_dt / float(num_substeps))
+                self.state_0, self.state_1 = self.state_1, self.state_0
+                self.state_0.clear_forces()
+        finally:
+            # Preserve buffer identity even when a callback aborts a later substep.
+            if self.solver_adapter.pin_state_buffers and self.state_0 is not pinned_state:
+                pinned_state.assign(self.state_0)
+                self.state_0, self.state_1 = pinned_state, self.state_0
 
         self.q_ik = self.model.joint_q
         self.qd_ik = self.model.joint_qd

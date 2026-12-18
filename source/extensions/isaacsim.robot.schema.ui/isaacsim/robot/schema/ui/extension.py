@@ -33,6 +33,7 @@ from omni.kit.widget.stage import StageColumnDelegateRegistry
 from .anchor_column import AnchorColumnDelegate
 from .bypass_column import BypassColumnDelegate
 from .deactivate_column import DeactivateColumnDelegate
+from .link_selection_outline import LinkSelectionOutline
 from .masking_ops import MaskingOperations
 from .masking_state import MaskingState, is_joint_type, is_maskable_type
 from .robot_inspector_window import RobotInspectorWindow
@@ -68,6 +69,7 @@ class SchemaUIExtension(omni.ext.IExt, MenuHelperExtension):
         self._anchor_column_delegate_sub: Any | None = None
         self._icon_override_sub: Any | None = None
         self._masking_ops: MaskingOperations | None = None
+        self._link_selection_outline: LinkSelectionOutline | None = None
         self._stage_event_subs: list[Any] = []
         self._icons_dir = self._get_icons_dir(extension_id)
 
@@ -77,6 +79,9 @@ class SchemaUIExtension(omni.ext.IExt, MenuHelperExtension):
 
         # Clear masking layer on stage open or close
         self._stage_event_subs = self._create_stage_event_subs()
+
+        # Two-tone viewport outline for selected rigid body links (OMPE-100493)
+        self._link_selection_outline = LinkSelectionOutline()
 
         self._joint_disabled_icon = str(Path(self._icons_dir) / "icoJointDisabled.svg") if self._icons_dir else ""
         self._xform_disabled_icon = str(Path(self._icons_dir) / "icoXformDisabled.svg") if self._icons_dir else ""
@@ -114,6 +119,8 @@ class SchemaUIExtension(omni.ext.IExt, MenuHelperExtension):
         if self._masking_ops:
             self._masking_ops.clear_all()
         MaskingState.get_instance().clear()
+        if self._link_selection_outline:
+            self._link_selection_outline.clear()
 
     def _get_icons_dir(self, extension_id: str) -> str:
         """Get the path to the extension's icons directory.
@@ -200,6 +207,9 @@ class SchemaUIExtension(omni.ext.IExt, MenuHelperExtension):
         (and its USD listener), column delegate, and deactivated icons.
         """
         self.menu_shutdown()
+        if self._link_selection_outline:
+            self._link_selection_outline.destroy()
+            self._link_selection_outline = None
         if self._window:
             self._window.destroy()
             self._window = None

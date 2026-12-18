@@ -23,7 +23,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <optional>
 #include <string>
 
@@ -39,10 +38,10 @@ namespace isaacsim::ros2::core
  */
 enum class Ros2Distro
 {
-    /** @brief ROS 2 Humble Hawksbill distribution */
-    eHumble,
     /** @brief ROS 2 Jazzy Jalisco distribution */
     eJazzy,
+    /** @brief ROS 2 Lyrical Luth distribution */
+    eLyrical,
     // Add new distros here
     /** @brief Count of supported distributions, keep this last */
     eCount // Keep this last
@@ -73,25 +72,8 @@ struct Ros2DistroInfo
  * Constant array of mappings between distribution names and their
  * corresponding enum values for lookup operations.
  */
-constexpr std::array<Ros2DistroInfo, 2> g_kDistroMapping{ { { "humble", Ros2Distro::eHumble },
-                                                            { "jazzy", Ros2Distro::eJazzy } } };
-
-/**
- * @brief Converts a string to lowercase
- * @details
- * Utility function to convert a string to lowercase for case-insensitive
- * comparison of ROS 2 distribution names.
- *
- * @param[in] input The string to convert to lowercase
- * @return std::string The lowercase version of the input string
- */
-inline std::string toLower(const std::string& input)
-{
-    std::string result{ input };
-    std::transform(result.begin(), result.end(), result.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return result;
-}
+constexpr std::array<Ros2DistroInfo, 2> g_kDistroMapping{ { { "jazzy", Ros2Distro::eJazzy },
+                                                            { "lyrical", Ros2Distro::eLyrical } } };
 
 /**
  * @brief Converts a string to a Ros2Distro enum value
@@ -119,17 +101,14 @@ inline std::optional<Ros2Distro> stringToRos2Distro(const std::string& lowerDist
 /// @endcond
 
 /**
- * @brief Checks if a ROS 2 distribution name is valid
- * @details
- * Accepts any non-empty distribution name. This allows user-sourced
- * ROS 2 workspaces of any distro to be used with the bridge.
+ * @brief Checks if a ROS 2 distribution is supported
  *
  * @param[in] distro The name of the ROS 2 distribution to check
- * @return bool True if the distribution name is non-empty, false otherwise
+ * @return bool True for Jazzy or Lyrical, false otherwise
  */
 inline bool isRos2DistroSupported(const std::string& distro)
 {
-    return !distro.empty();
+    return stringToRos2Distro(distro).has_value();
 }
 
 } // namespace isaacsim::ros2::core

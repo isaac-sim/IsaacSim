@@ -1,0 +1,84 @@
+{
+  "benchmark_id": "benchmark_robot_motion_cumotion_rmpflow",
+  "expectations": {
+    "controller_steps": {
+      "expected": 10.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.001
+      }
+    },
+    "measured_physics_steps": {
+      "expected": 10.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.001
+      }
+    },
+    "robot_0_joint_position_native": {
+      "expected": [
+        -0.00544308499,
+        -0.0282866191,
+        -0.00494501134,
+        -0.0841445699,
+        -0.00650168955,
+        0.109904319,
+        0.10384386,
+        1.32913938e-05,
+        1.19829583e-05
+      ],
+      "kind": "vector",
+      "limits": {
+        "max_abs": 0.0001
+      }
+    },
+    "robot_0_orientation_wxyz": {
+      "expected": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "kind": "quaternion",
+      "limits": {
+        "angle_rad": 0.0001
+      }
+    },
+    "robot_0_position_m": {
+      "expected": [
+        -2.38418574e-09,
+        2.98023217e-10,
+        2.38418565e-08
+      ],
+      "kind": "position",
+      "limits": {
+        "distance_m": 0.0001
+      }
+    },
+    "tool_orientation_wxyz": {
+      "expected": [
+        0.025350843,
+        -0.326138317,
+        0.944935824,
+        -0.00934996074
+      ],
+      "kind": "quaternion",
+      "limits": {
+        "angle_rad": 0.0001
+      }
+    },
+    "tool_position_m": {
+      "expected": [
+        0.111825585,
+        -0.00196052416,
+        0.833874818
+      ],
+      "kind": "position",
+      "limits": {
+        "distance_m": 0.0001
+      }
+    }
+  },
+  "schema_version": 2,
+  "variant": "default"
+}

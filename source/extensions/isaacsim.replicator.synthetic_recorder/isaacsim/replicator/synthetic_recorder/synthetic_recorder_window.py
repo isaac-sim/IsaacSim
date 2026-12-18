@@ -18,9 +18,11 @@
 import asyncio
 import json
 import os
+from pathlib import Path
 
 import carb
 import carb.eventdispatcher
+import carb.tokens
 import isaacsim.core.experimental.utils.prim as prim_utils
 import omni.kit.app
 import omni.ui as ui
@@ -134,6 +136,23 @@ PARAM_TOOLTIPS = {
 }
 
 
+def _select_startup_config(last_config: Path, legacy_config: Path, default_config: Path) -> Path:
+    """Select the available recorder configuration by precedence.
+
+    Args:
+        last_config: Path to the saved per-user configuration.
+        legacy_config: Path to the saved configuration in the extension directory.
+        default_config: Path to the packaged default configuration.
+
+    Returns:
+        The first existing saved configuration path, or the default path.
+    """
+    for path in (last_config, legacy_config):
+        if path.is_file():
+            return path
+    return default_config
+
+
 class SyntheticRecorderWindow(MenuHelperWindow):
     """Synthetic Recorder UI window.
 
@@ -212,24 +231,27 @@ class SyntheticRecorderWindow(MenuHelperWindow):
             "skeleton_data": False,
         }
 
-        # Overwrite parmaters with custom config files if available
-        self._config_dir = os.path.abspath(
-            os.path.join(
-                omni.kit.app.get_app().get_extension_manager().get_extension_path(self._ext_id),
-                "data",
-                "",
-            )
+        extension_data_dir = (
+            Path(omni.kit.app.get_app().get_extension_manager().get_extension_path(self._ext_id)) / "data"
         )
-        self._last_config_path = os.path.join(self._config_dir, "last_config.json")
+        self._default_config_dir = str(
+            Path(carb.tokens.get_tokens_interface().resolve("${data}")) / "IsaacSim" / "synthetic_recorder"
+        )
+        self._config_dir = self._default_config_dir
+        self._last_config_path = str(Path(self._config_dir) / "last_config.json")
         self._custom_params_path = ""
         self._custom_writer_name = "MyCustomWriter"
         self._config_file = "custom_config.json"
 
-        # Load the last config file if it exists, otherwise load the default config file
-        if os.path.isfile(self._last_config_path):
-            self._load_config(self._last_config_path)
-        else:
-            self._load_config(os.path.join(self._config_dir, "default_config.json"))
+        self._load_config(
+            str(
+                _select_startup_config(
+                    Path(self._last_config_path),
+                    extension_data_dir / "last_config.json",
+                    extension_data_dir / "default_config.json",
+                )
+            )
+        )
 
         # Listen to stage closed event to stop the recorder
         self._usd_context = omni.usd.get_context()
@@ -446,10 +468,10 @@ class SyntheticRecorderWindow(MenuHelperWindow):
         if not dir_name:
             carb.log_warn(f"Could not save config file to '{path}', missing directory path.")
             return
-        os.makedirs(dir_name, exist_ok=True)
-        if os.path.isfile(path):
-            carb.log_info(f"Overwriting config file '{path}'.")
         try:
+            os.makedirs(dir_name, exist_ok=True)
+            if os.path.isfile(path):
+                carb.log_info(f"Overwriting config file '{path}'.")
             with open(path, "w") as json_file:
                 # Recorder
                 config = {
@@ -516,18 +538,8 @@ class SyntheticRecorderWindow(MenuHelperWindow):
         return params
 
     def _reset_config_dir(self) -> None:
-        """Reset the configuration directory to the default extension data path.
-
-        Resets the config directory to the extension's data folder and rebuilds the config UI frame
-        to reflect the changes.
-        """
-        self._config_dir = os.path.abspath(
-            os.path.join(
-                omni.kit.app.get_app().get_extension_manager().get_extension_path(self._ext_id),
-                "data",
-                "",
-            )
-        )
+        """Reset the configuration directory to the per-user data path."""
+        self._config_dir = self._default_config_dir
         if self._config_frame:
             self._config_frame.rebuild()
 

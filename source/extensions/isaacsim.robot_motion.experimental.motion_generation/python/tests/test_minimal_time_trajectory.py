@@ -74,7 +74,7 @@ class TestMinimalTimeTrajectory(omni.kit.test.AsyncTestCase):
         trajectory = path.to_minimal_time_joint_trajectory(
             max_velocities=np.array([max_velocity]),
             max_accelerations=np.array([max_acceleration]),
-            robot_joint_space=["joint_0"],
+            robot_spec=mg.RobotSpec(joint_space=["joint_0"]),
             active_joints=["joint_0"],
         )
 
@@ -84,7 +84,7 @@ class TestMinimalTimeTrajectory(omni.kit.test.AsyncTestCase):
         trajectory = path.to_minimal_time_joint_trajectory(
             max_velocities=wp.array([max_velocity]),
             max_accelerations=wp.array([max_acceleration]),
-            robot_joint_space=["joint_0"],
+            robot_spec=mg.RobotSpec(joint_space=["joint_0"]),
             active_joints=["joint_0"],
         )
 
@@ -94,7 +94,7 @@ class TestMinimalTimeTrajectory(omni.kit.test.AsyncTestCase):
         trajectory = path.to_minimal_time_joint_trajectory(
             max_velocities=[max_velocity],
             max_accelerations=[max_acceleration],
-            robot_joint_space=["joint_0"],
+            robot_spec=mg.RobotSpec(joint_space=["joint_0"]),
             active_joints=["joint_0"],
         )
 
@@ -104,7 +104,7 @@ class TestMinimalTimeTrajectory(omni.kit.test.AsyncTestCase):
             path.to_minimal_time_joint_trajectory,
             max_velocities=[max_velocity],
             max_accelerations=[max_acceleration],
-            robot_joint_space=["joint_0", "joint_1"],
+            robot_spec=mg.RobotSpec(joint_space=["joint_0", "joint_1"]),
             active_joints=["joint_0", "joint_1"],
         )
 
@@ -124,7 +124,7 @@ class TestMinimalTimeTrajectory(omni.kit.test.AsyncTestCase):
         trajectory = path.to_minimal_time_joint_trajectory(
             max_velocities=np.array([max_velocity]),
             max_accelerations=np.array([max_acceleration]),
-            robot_joint_space=["joint_0"],
+            robot_spec=mg.RobotSpec(joint_space=["joint_0"]),
             active_joints=["joint_0"],
         )
 
@@ -198,7 +198,7 @@ class TestMinimalTimeTrajectory(omni.kit.test.AsyncTestCase):
         trajectory = path.to_minimal_time_joint_trajectory(
             max_velocities=np.array([max_velocity]),
             max_accelerations=np.array([max_acceleration]),
-            robot_joint_space=["joint_0"],
+            robot_spec=mg.RobotSpec(joint_space=["joint_0"]),
             active_joints=["joint_0"],
         )
 
@@ -274,7 +274,7 @@ class TestMinimalTimeTrajectory(omni.kit.test.AsyncTestCase):
         trajectory = path.to_minimal_time_joint_trajectory(
             max_velocities=np.array([max_velocity]),
             max_accelerations=np.array([max_acceleration]),
-            robot_joint_space=["joint_0"],
+            robot_spec=mg.RobotSpec(joint_space=["joint_0"]),
             active_joints=["joint_0"],
         )
 
@@ -362,7 +362,7 @@ class TestMinimalTimeTrajectory(omni.kit.test.AsyncTestCase):
         trajectory = path.to_minimal_time_joint_trajectory(
             max_velocities=max_velocities,
             max_accelerations=max_accelerations,
-            robot_joint_space=["joint_0", "joint_1"],
+            robot_spec=mg.RobotSpec(joint_space=["joint_0", "joint_1"]),
             active_joints=["joint_0", "joint_1"],
         )
 
@@ -436,7 +436,7 @@ class TestMinimalTimeTrajectory(omni.kit.test.AsyncTestCase):
         trajectory = path.to_minimal_time_joint_trajectory(
             max_velocities=max_velocities,
             max_accelerations=max_accelerations,
-            robot_joint_space=["joint_0", "joint_1"],
+            robot_spec=mg.RobotSpec(joint_space=["joint_0", "joint_1"]),
             active_joints=["joint_0", "joint_1"],
         )
 
@@ -470,7 +470,7 @@ class TestMinimalTimeTrajectory(omni.kit.test.AsyncTestCase):
         trajectory = path.to_minimal_time_joint_trajectory(
             max_velocities=max_velocities,
             max_accelerations=max_accelerations,
-            robot_joint_space=["joint_0", "joint_1"],
+            robot_spec=mg.RobotSpec(joint_space=["joint_0", "joint_1"]),
             active_joints=["joint_0", "joint_1"],
         )
 
@@ -552,7 +552,7 @@ class TestMinimalTimeTrajectory(omni.kit.test.AsyncTestCase):
         trajectory = path.to_minimal_time_joint_trajectory(
             max_velocities=max_velocities,
             max_accelerations=max_accelerations,
-            robot_joint_space=["joint_0", "joint_1"],
+            robot_spec=mg.RobotSpec(joint_space=["joint_0", "joint_1"]),
             active_joints=["joint_0", "joint_1"],
         )
 
@@ -627,7 +627,7 @@ class TestMinimalTimeTrajectory(omni.kit.test.AsyncTestCase):
             path.to_minimal_time_joint_trajectory(
                 max_velocities=max_velocities,
                 max_accelerations=max_accelerations,
-                robot_joint_space=joints,
+                robot_spec=mg.RobotSpec(joint_space=joints),
                 active_joints=joints,
             )
 
@@ -640,7 +640,7 @@ class TestMinimalTimeTrajectory(omni.kit.test.AsyncTestCase):
             path.to_minimal_time_joint_trajectory(
                 max_velocities=max_velocities,
                 max_accelerations=max_accelerations,
-                robot_joint_space=joints,
+                robot_spec=mg.RobotSpec(joint_space=joints),
                 active_joints=joints,
             )
         max_velocities = [1.0, -1.0, 1.0]
@@ -649,7 +649,7 @@ class TestMinimalTimeTrajectory(omni.kit.test.AsyncTestCase):
             path.to_minimal_time_joint_trajectory(
                 max_velocities=max_velocities,
                 max_accelerations=max_accelerations,
-                robot_joint_space=joints,
+                robot_spec=mg.RobotSpec(joint_space=joints),
                 active_joints=joints,
             )
         max_velocities = [1.0, 1.0, 1.0]
@@ -658,7 +658,7 @@ class TestMinimalTimeTrajectory(omni.kit.test.AsyncTestCase):
             path.to_minimal_time_joint_trajectory(
                 max_velocities=max_velocities,
                 max_accelerations=max_accelerations,
-                robot_joint_space=joints,
+                robot_spec=mg.RobotSpec(joint_space=joints),
                 active_joints=joints,
             )
         max_velocities = [1.0, 1.0, 1.0]
@@ -667,7 +667,7 @@ class TestMinimalTimeTrajectory(omni.kit.test.AsyncTestCase):
             path.to_minimal_time_joint_trajectory(
                 max_velocities=max_velocities,
                 max_accelerations=max_accelerations,
-                robot_joint_space=joints,
+                robot_spec=mg.RobotSpec(joint_space=joints),
                 active_joints=joints,
             )
 
@@ -683,7 +683,7 @@ class TestMinimalTimeTrajectory(omni.kit.test.AsyncTestCase):
             path.to_minimal_time_joint_trajectory(
                 max_velocities=max_velocities,
                 max_accelerations=max_accelerations,
-                robot_joint_space=joints,
+                robot_spec=mg.RobotSpec(joint_space=joints),
                 active_joints=joints,
             )
         max_velocities = [1.0, 1.0, 1.0]
@@ -692,7 +692,7 @@ class TestMinimalTimeTrajectory(omni.kit.test.AsyncTestCase):
             path.to_minimal_time_joint_trajectory(
                 max_velocities=max_velocities,
                 max_accelerations=max_accelerations,
-                robot_joint_space=joints,
+                robot_spec=mg.RobotSpec(joint_space=joints),
                 active_joints=joints,
             )
         max_velocities = np.array([[1.0, 1.0, 1.0]])
@@ -701,7 +701,7 @@ class TestMinimalTimeTrajectory(omni.kit.test.AsyncTestCase):
             path.to_minimal_time_joint_trajectory(
                 max_velocities=max_velocities,
                 max_accelerations=max_accelerations,
-                robot_joint_space=joints,
+                robot_spec=mg.RobotSpec(joint_space=joints),
                 active_joints=joints,
             )
         max_velocities = [1.0, 1.0, 1.0]
@@ -710,7 +710,7 @@ class TestMinimalTimeTrajectory(omni.kit.test.AsyncTestCase):
             path.to_minimal_time_joint_trajectory(
                 max_velocities=max_velocities,
                 max_accelerations=max_accelerations,
-                robot_joint_space=joints,
+                robot_spec=mg.RobotSpec(joint_space=joints),
                 active_joints=joints,
             )
 
@@ -722,7 +722,7 @@ class TestMinimalTimeTrajectory(omni.kit.test.AsyncTestCase):
             path.to_minimal_time_joint_trajectory(
                 max_velocities=max_velocities,
                 max_accelerations=max_accelerations,
-                robot_joint_space=joints,
+                robot_spec=mg.RobotSpec(joint_space=joints),
                 active_joints=joints,
             )
 
@@ -735,6 +735,6 @@ class TestMinimalTimeTrajectory(omni.kit.test.AsyncTestCase):
             path.to_minimal_time_joint_trajectory(
                 max_velocities=max_velocities,
                 max_accelerations=max_accelerations,
-                robot_joint_space=joints,
+                robot_spec=mg.RobotSpec(joint_space=joints),
                 active_joints=joints,
             )

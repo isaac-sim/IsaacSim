@@ -32,6 +32,7 @@ class TestDocstrings(StandaloneDocTestCase):
 **{class}`AsyncDocTestCase <isaacsim.test.docstring.AsyncDocTestCase>`** extends **omni.kit.test.AsyncTestCase** to provide docstring testing capabilities within Kit's async testing environment. This class is specifically designed for testing extension modules and async code examples that require Kit's application context.
 
 The async version includes an additional `await_update` parameter that allows Kit application updates between docstring tests, ensuring proper execution timing in async environments.
+Use `await self.assertDocTestAsync(member)` to check a single docstring with top-level `await`. The async `assertDocTests()` method also supports top-level `await` in its member examples.
 
 ```python
 from isaacsim.test.docstring import AsyncDocTestCase

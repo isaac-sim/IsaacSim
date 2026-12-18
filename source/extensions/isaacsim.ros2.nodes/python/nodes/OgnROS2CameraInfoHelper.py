@@ -30,9 +30,11 @@ from isaacsim.ros2.core import collect_namespace, compute_relative_pose, read_ca
 from isaacsim.ros2.nodes.impl.ros2_common import (
     USE_SRTX_SETTING,
     prepare_srtx_sensor_set,
+    set_writer_simulation_time_reset,
     validate_srtx_platform,
 )
-from pxr import Usd
+from isaacsim.ros2.nodes.ogn.OgnROS2CameraInfoHelperDatabase import OgnROS2CameraInfoHelperDatabase
+from pxr import Usd, UsdGeom
 
 SRTX_CAMERA_INFO_LEGACY_TRIGGER_NAME = "CameraInfoTrigger"
 SRTX_CAMERA_INFO_PREFERRED_SOURCES = ("LdrColorSD", "LdrColor", "DistanceToImagePlaneSD", "DistanceToCameraSD")
@@ -44,8 +46,6 @@ class OgnROS2CameraInfoHelperInternalState(BaseWriterNode):
     def __init__(self) -> None:
         self.viewport = None
         self.viewport_name = ""
-        self.rv = ""
-        self.rvRight = ""
         self.resetSimulationTimeOnStop = False
         self.publishStepSize = 1
         self._srtx_callback_handles = []
@@ -67,21 +67,10 @@ class OgnROS2CameraInfoHelperInternalState(BaseWriterNode):
             writer: Writer attached to the render product.
             render_product: Render product path or prim.
         """
-        try:
-            if self.rv != "":
-                omni.syntheticdata.SyntheticData.Get().set_node_attributes(
-                    self.rv + "IsaacSimulationGate", {"inputs:step": self.publishStepSize}, render_product
-                )
-            if self.rvRight != "":
-                omni.syntheticdata.SyntheticData.Get().set_node_attributes(
-                    self.rvRight + "IsaacSimulationGate", {"inputs:step": self.publishStepSize}, render_product
-                )
-
-            omni.syntheticdata.SyntheticData.Get().set_node_attributes(
-                "IsaacReadSimulationTime", {"inputs:resetOnStop": self.resetSimulationTimeOnStop}, render_product
-            )
-        except Exception:
-            pass
+        set_writer_simulation_time_reset(writer, render_product, self.resetSimulationTimeOnStop)
+        omni.syntheticdata.SyntheticData.Get().set_node_attributes(
+            "PostProcessDispatchIsaacSimulationGate", {"inputs:step": self.publishStepSize}, render_product
+        )
 
 
 def cleanup_srtx_camera_info_state(state: OgnROS2CameraInfoHelperInternalState) -> None:
@@ -365,6 +354,9 @@ class OgnROS2CameraInfoHelper:
                     left_camera_prim=camera_left, right_camera_prim=camera_right
                 )
 
+                # ROS CameraInfo encodes the stereo baseline in meters.
+                translation = translation * UsdGeom.GetStageMetersPerUnit(stage)
+
                 # Compute stereo rectification parameters.
                 import cv2 as cv
 
@@ -456,7 +448,6 @@ class OgnROS2CameraInfoHelper:
                     return True
 
                 # Create right-side writer
-                db.per_instance_state.rvRight = "PostProcessDispatchRight"
                 OgnROS2CameraInfoHelper.add_camera_info_writer(
                     db,
                     topicName=db.inputs.topicNameRight,
@@ -499,7 +490,6 @@ class OgnROS2CameraInfoHelper:
                 return True
 
             # Create left-side writer
-            db.per_instance_state.rv = "PostProcessDispatch"
             OgnROS2CameraInfoHelper.add_camera_info_writer(
                 db,
                 topicName=db.inputs.topicName,
@@ -521,10 +511,12 @@ class OgnROS2CameraInfoHelper:
             graph_instance_id: Graph instance identifier.
         """
         try:
-            state = OgnROS2CameraInfoHelperInternalState.per_instance_internal_state(node)
-        except Exception:
+            state = OgnROS2CameraInfoHelperDatabase.get_internal_state(node, graph_instance_id)
+        except Exception as e:
+            carb.log_warn(f"ROS2CameraInfoHelper: could not get the internal state to release: {e}")
             state = None
 
         if state is not None:
-            cleanup_srtx_camera_info_state(state)
+            # `custom_reset()` detaches the writers; `reset()` only drops the timeline-stop subscription.
+            state.custom_reset()
             state.reset()

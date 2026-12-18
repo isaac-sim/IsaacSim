@@ -379,7 +379,8 @@ def quaternion_to_rotation_matrix(
     """Convert quaternion to rotation matrix.
 
     Converts quaternions in [w, x, y, z] format to 3x3 rotation matrices
-    using the standard quaternion-to-matrix formula.
+    using the standard quaternion-to-matrix formula. Nonzero quaternions are
+    normalized; zero quaternions return identity matrices.
 
     Args:
         quaternion: Quaternion or batch of quaternions with shape (..., 4) in [w, x, y, z] format.
@@ -434,6 +435,137 @@ def quaternion_to_rotation_matrix(
         return output.reshape((3, 3))
     else:
         return output.reshape((*batch_shape, 3, 3))
+
+
+def rotation_vector_to_matrix(
+    rotation_vector: list | np.ndarray | wp.array,
+    *,
+    dtype: type | None = None,
+    device: str | wp.Device | None = None,
+) -> wp.array:
+    """Convert an axis-angle rotation vector to a 3x3 rotation matrix.
+
+    The vector direction is the rotation axis and its magnitude is the angle in
+    radians. A zero vector returns the identity matrix. Single vectors and
+    arbitrary batches are supported on CPU and CUDA devices.
+
+    Args:
+        rotation_vector: Three-element axis-angle vector, in radians.
+        dtype: Output dtype. Defaults to the input dtype, or float32 for integer inputs.
+        device: Output device. Defaults to the input Warp device or the default device.
+
+    Returns:
+        A 3x3 rotation matrix or batch with shape (..., 3, 3).
+    """
+    vectors = ops_utils.place(rotation_vector, dtype=dtype, device=device)
+    if vectors.dtype not in (wp.float32, wp.float64):
+        vectors = wp.array(vectors.numpy(), dtype=wp.float32, device=vectors.device)
+    if vectors.ndim < 1:
+        raise ValueError(f"Expected rotation vectors with final dimension 3, got shape {vectors.shape}")
+    if vectors.ndim == 1:
+        if vectors.shape[0] != 3:
+            raise ValueError(f"Expected 3-element rotation vectors, got shape {vectors.shape}")
+        batch_shape, squeeze_output = (), True
+    else:
+        if vectors.shape[-1] != 3:
+            raise ValueError(f"Expected rotation vectors with final dimension 3, got shape {vectors.shape}")
+        batch_shape, squeeze_output = vectors.shape[:-1], False
+    batch_size = int(np.prod(batch_shape)) if batch_shape else 1
+    flat_vectors = vectors.reshape((batch_size, 3))
+    output = wp.empty((batch_size, 3, 3), dtype=vectors.dtype, device=vectors.device)
+    wp.launch(_wk_rotation_vector_to_matrix, dim=batch_size, inputs=[flat_vectors, output], device=vectors.device)
+    return output.reshape((3, 3)) if squeeze_output else output.reshape((*batch_shape, 3, 3))
+
+
+def rotation_between_vectors(
+    source: list | np.ndarray | wp.array,
+    target: list | np.ndarray | wp.array,
+    *,
+    dtype: type | None = None,
+    device: str | wp.Device | None = None,
+) -> wp.array:
+    """Compute shortest-arc rotation matrices taking source directions to target directions.
+
+    Inputs must have matching shapes ``(3,)`` or ``(..., 3)``. Parallel vectors
+    produce identity. For antiparallel vectors, the function chooses a stable
+    perpendicular axis, since the shortest arc is not unique. Degenerate zero
+    vectors produce identity. Nearly antiparallel inputs use the same half-turn
+    fallback within a tolerance chosen for the input precision.
+
+    Args:
+        source: Source direction or batch of directions.
+        target: Target direction or batch of directions matching ``source``.
+        dtype: Output dtype. Defaults to the first input dtype, or float32 for integer inputs.
+        device: Output device. Defaults to the Warp input device or default device.
+
+    Returns:
+        Rotation matrices with shape ``(3, 3)`` or ``(..., 3, 3)``.
+    """
+    source_arr = ops_utils.place(source, dtype=dtype, device=device)
+    target_arr = ops_utils.place(target, dtype=dtype or source_arr.dtype, device=device or source_arr.device)
+    if source_arr.dtype not in (wp.float32, wp.float64):
+        source_arr = wp.array(source_arr.numpy(), dtype=wp.float32, device=source_arr.device)
+    if target_arr.dtype != source_arr.dtype:
+        target_arr = wp.array(target_arr.numpy(), dtype=source_arr.dtype, device=source_arr.device)
+    if source_arr.shape != target_arr.shape or source_arr.ndim < 1 or source_arr.shape[-1] != 3:
+        raise ValueError(f"Expected matching vector shapes (..., 3), got {source_arr.shape} and {target_arr.shape}")
+    batch_shape = source_arr.shape[:-1]
+    squeeze_output = source_arr.ndim == 1
+    batch_size = int(np.prod(batch_shape)) if batch_shape else 1
+    source_flat = source_arr.reshape((batch_size, 3))
+    target_flat = target_arr.reshape((batch_size, 3))
+    output = wp.empty((batch_size, 3, 3), dtype=source_arr.dtype, device=source_arr.device)
+    antiparallel_tolerance = 1.0e-7 if source_arr.dtype == wp.float32 else 1.0e-12
+    wp.launch(
+        _wk_rotation_between_vectors,
+        dim=batch_size,
+        inputs=[source_flat, target_flat, output, antiparallel_tolerance],
+        device=source_arr.device,
+    )
+    return output.reshape((3, 3)) if squeeze_output else output.reshape((*batch_shape, 3, 3))
+
+
+def rotation_matrix_distance(
+    first: list | np.ndarray | wp.array,
+    second: list | np.ndarray | wp.array,
+    *,
+    dtype: type | None = None,
+    device: str | wp.Device | None = None,
+) -> wp.array:
+    """Compute geodesic angular distance between rotation matrices, in radians.
+
+    Args:
+        first: Rotation matrix or batch with shape ``(..., 3, 3)``.
+        second: Matching rotation matrix or batch.
+        dtype: Output dtype. Defaults to the first input dtype, or float32 for integer inputs.
+        device: Output device. Defaults to the Warp input device or default device.
+
+    Returns:
+        One-element Warp array for a single pair, or an array with the batch shape.
+    """
+    first_arr = ops_utils.place(first, dtype=dtype, device=device)
+    second_arr = ops_utils.place(second, dtype=dtype or first_arr.dtype, device=device or first_arr.device)
+    if first_arr.dtype not in (wp.float32, wp.float64):
+        first_arr = wp.array(first_arr.numpy(), dtype=wp.float32, device=first_arr.device)
+    if second_arr.dtype != first_arr.dtype:
+        second_arr = wp.array(second_arr.numpy(), dtype=first_arr.dtype, device=first_arr.device)
+    if first_arr.shape != second_arr.shape or first_arr.ndim < 2 or first_arr.shape[-2:] != (3, 3):
+        raise ValueError(
+            f"Expected matching rotation matrix shapes (..., 3, 3), got {first_arr.shape} and {second_arr.shape}"
+        )
+    batch_shape = first_arr.shape[:-2]
+    squeeze_output = first_arr.ndim == 2
+    batch_size = int(np.prod(batch_shape)) if batch_shape else 1
+    first_flat = first_arr.reshape((batch_size, 3, 3))
+    second_flat = second_arr.reshape((batch_size, 3, 3))
+    output = wp.empty((batch_size,), dtype=first_arr.dtype, device=first_arr.device)
+    wp.launch(
+        _wk_rotation_matrix_distance,
+        dim=batch_size,
+        inputs=[first_flat, second_flat, output],
+        device=first_arr.device,
+    )
+    return output.reshape((1,)) if squeeze_output else output.reshape(batch_shape)
 
 
 def quaternion_to_euler_angles(
@@ -690,6 +822,117 @@ Custom Warp kernels for transform operations.
 
 
 @wp.kernel(enable_backward=False)
+def _wk_rotation_vector_to_matrix(rotation_vectors: wp.array(ndim=2), output: wp.array(ndim=3)) -> None:
+    """Convert axis-angle vectors to rotation matrices."""
+    i = wp.tid()
+    vx, vy, vz = rotation_vectors[i, 0], rotation_vectors[i, 1], rotation_vectors[i, 2]
+    angle = wp.sqrt(vx * vx + vy * vy + vz * vz)
+    zero = angle - angle
+    one = zero + output.dtype(1.0)
+    if angle <= output.dtype(1.0e-12):
+        output[i, 0, 0] = one
+        output[i, 1, 1] = one
+        output[i, 2, 2] = one
+        output[i, 0, 1] = zero
+        output[i, 0, 2] = zero
+        output[i, 1, 0] = zero
+        output[i, 1, 2] = zero
+        output[i, 2, 0] = zero
+        output[i, 2, 1] = zero
+    else:
+        x, y, z = vx / angle, vy / angle, vz / angle
+        cosine, sine = wp.cos(angle), wp.sin(angle)
+        residual = one - cosine
+        output[i, 0, 0] = cosine + x * x * residual
+        output[i, 0, 1] = x * y * residual - z * sine
+        output[i, 0, 2] = x * z * residual + y * sine
+        output[i, 1, 0] = y * x * residual + z * sine
+        output[i, 1, 1] = cosine + y * y * residual
+        output[i, 1, 2] = y * z * residual - x * sine
+        output[i, 2, 0] = z * x * residual - y * sine
+        output[i, 2, 1] = z * y * residual + x * sine
+        output[i, 2, 2] = cosine + z * z * residual
+
+
+@wp.kernel(enable_backward=False)
+def _wk_rotation_between_vectors(
+    source: wp.array(ndim=2), target: wp.array(ndim=2), output: wp.array(ndim=3), antiparallel_tolerance: float
+) -> None:
+    """Compute shortest-arc rotations between direction vectors."""
+    i = wp.tid()
+    source_x, source_y, source_z = source[i, 0], source[i, 1], source[i, 2]
+    target_x, target_y, target_z = target[i, 0], target[i, 1], target[i, 2]
+    source_length = wp.sqrt(source_x * source_x + source_y * source_y + source_z * source_z)
+    target_length = wp.sqrt(target_x * target_x + target_y * target_y + target_z * target_z)
+    zero = source_length - source_length
+    one = zero + output.dtype(1.0)
+    if source_length <= output.dtype(1.0e-12) or target_length <= output.dtype(1.0e-12):
+        output[i, 0, 0] = one
+        output[i, 1, 1] = one
+        output[i, 2, 2] = one
+        output[i, 0, 1] = zero
+        output[i, 0, 2] = zero
+        output[i, 1, 0] = zero
+        output[i, 1, 2] = zero
+        output[i, 2, 0] = zero
+        output[i, 2, 1] = zero
+        return
+    sx, sy, sz = source_x / source_length, source_y / source_length, source_z / source_length
+    tx, ty, tz = target_x / target_length, target_y / target_length, target_z / target_length
+    dot = wp.clamp(sx * tx + sy * ty + sz * tz, -one, one)
+    cx, cy, cz = sy * tz - sz * ty, sz * tx - sx * tz, sx * ty - sy * tx
+    cross_length = wp.sqrt(cx * cx + cy * cy + cz * cz)
+    if dot <= -one + output.dtype(antiparallel_tolerance):
+        if wp.abs(sx) < output.dtype(0.9):
+            cx, cy, cz = zero, sz, -sy
+        else:
+            cx, cy, cz = -sz, zero, sx
+        cross_length = wp.sqrt(cx * cx + cy * cy + cz * cz)
+        axis_x, axis_y, axis_z = cx / cross_length, cy / cross_length, cz / cross_length
+        cosine, sine = -one, zero
+    elif cross_length <= output.dtype(1.0e-12):
+        output[i, 0, 0] = one
+        output[i, 1, 1] = one
+        output[i, 2, 2] = one
+        output[i, 0, 1] = zero
+        output[i, 0, 2] = zero
+        output[i, 1, 0] = zero
+        output[i, 1, 2] = zero
+        output[i, 2, 0] = zero
+        output[i, 2, 1] = zero
+        return
+    else:
+        axis_x, axis_y, axis_z = cx / cross_length, cy / cross_length, cz / cross_length
+        cosine, sine = dot, cross_length
+    residual = one - cosine
+    output[i, 0, 0] = cosine + axis_x * axis_x * residual
+    output[i, 0, 1] = axis_x * axis_y * residual - axis_z * sine
+    output[i, 0, 2] = axis_x * axis_z * residual + axis_y * sine
+    output[i, 1, 0] = axis_y * axis_x * residual + axis_z * sine
+    output[i, 1, 1] = cosine + axis_y * axis_y * residual
+    output[i, 1, 2] = axis_y * axis_z * residual - axis_x * sine
+    output[i, 2, 0] = axis_z * axis_x * residual - axis_y * sine
+    output[i, 2, 1] = axis_z * axis_y * residual + axis_x * sine
+    output[i, 2, 2] = cosine + axis_z * axis_z * residual
+
+
+@wp.kernel(enable_backward=False)
+def _wk_rotation_matrix_distance(first: wp.array(ndim=3), second: wp.array(ndim=3), output: wp.array(ndim=1)) -> None:
+    """Compute geodesic angles between pairs of rotation matrices."""
+    i = wp.tid()
+    zero = first[i, 0, 0] - first[i, 0, 0]
+    one = zero + output.dtype(1.0)
+    two = one + one
+    trace = zero
+    for row in range(3):
+        for col in range(3):
+            trace += first[i, row, col] * second[i, row, col]
+    # trace(A.T @ B) equals the Frobenius inner product of A and B.
+    cosine = wp.clamp((trace - one) / two, -one, one)
+    output[i] = wp.acos(cosine)
+
+
+@wp.kernel(enable_backward=False)
 def _wk_rotation_matrix_to_quaternion(rotation_matrix: wp.array(ndim=3), output: wp.array(ndim=2)) -> None:
     """Convert rotation matrix to quaternion using Warp kernel.
 
@@ -905,7 +1148,19 @@ def _wk_quaternion_to_rotation_matrix(quaternion: wp.array(ndim=2), output: wp.a
     sqw = w * w
 
     # Normalization factor
-    s = one / (sqx + sqy + sqz + sqw)
+    norm_squared = sqx + sqy + sqz + sqw
+    if norm_squared <= zero:
+        output[i, 0, 0] = one
+        output[i, 0, 1] = zero
+        output[i, 0, 2] = zero
+        output[i, 1, 0] = zero
+        output[i, 1, 1] = one
+        output[i, 1, 2] = zero
+        output[i, 2, 0] = zero
+        output[i, 2, 1] = zero
+        output[i, 2, 2] = one
+        return
+    s = one / norm_squared
 
     # Standard quaternion to rotation matrix formula
     output[i, 0, 0] = one - two * s * (sqy + sqz)

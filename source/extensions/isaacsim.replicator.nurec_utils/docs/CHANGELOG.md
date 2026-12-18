@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.4] - 2026-11-13
+### Fixed
+- Default SPG render config now enables accumulated depth through `/rtx/rtpt/gaussian/accumulatedDepth/enabled`.
+
 ## [0.1.3] - 2026-08-18
 ### Changed
 - Default SPG render config enables gaussian accumulation quality overrides.

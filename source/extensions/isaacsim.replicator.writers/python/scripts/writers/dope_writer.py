@@ -21,10 +21,12 @@ from typing import Any
 
 import carb
 import numpy as np
+import omni.graph.core as og
 from omni.replicator.core import AnnotatorRegistry, BackendDispatch, Writer, WriterRegistry
 from omni.syntheticdata import SyntheticData
 
 NodeTemplate, NodeConnectionTemplate = SyntheticData.NodeTemplate, SyntheticData.NodeConnectionTemplate
+_ONCE_SYNC_GATE_NODE_TYPE = "omni.replicator.core.OgnRationalTimeSyncGateOnce"
 
 
 class _NumpyEncoder(json.JSONEncoder):
@@ -132,17 +134,28 @@ class DOPEWriter(Writer):
         # Pose Data
         self.annotators.append(AnnotatorRegistry.get_annotator("dope", init_params={"semanticTypes": semantic_types}))
 
+        # Object labels, keyed by the same semantic ids as the `bounding_box_3d` input of the `dope` annotator
+        self.annotators.append(AnnotatorRegistry.get_annotator("bounding_box_3d"))
+
     def register_pose_annotator(config_data: dict) -> None:
         """Register the DOPE pose annotator.
 
         Args:
             config_data: General writer configuration used to initialize annotator parameters.
         """  # noqa: DOC102,DOC103,DOC106
+        # The once-per-frame gate avoids re-firing at an unchanged sync time, which the action graph executor
+        # reports as illegal cycle connections; older Replicator versions only provide the stock gate
+        sync_gate_node_type = (
+            _ONCE_SYNC_GATE_NODE_TYPE
+            if og.get_node_type(_ONCE_SYNC_GATE_NODE_TYPE).is_valid()
+            else "omni.graph.action.RationalTimeSyncGate"
+        )
         AnnotatorRegistry.register_annotator_from_node(
             name="DopeSync",
             input_rendervars=[
                 NodeConnectionTemplate(
                     "PostProcessDispatcher",
+                    render_product_idxs=(),
                     attributes_mapping={
                         "outputs:referenceTimeNumerator": "inputs:rationalTimeNumerator",
                         "outputs:referenceTimeDenominator": "inputs:rationalTimeDenominator",
@@ -152,7 +165,7 @@ class DOPEWriter(Writer):
                 NodeConnectionTemplate("InstanceMapping", attributes_mapping={"outputs:exec": "inputs:execIn"}),
                 NodeConnectionTemplate("bounding_box_3d", attributes_mapping={"outputs:exec": "inputs:execIn"}),
             ],
-            node_type_id="omni.graph.action.RationalTimeSyncGate",
+            node_type_id=sync_gate_node_type,
         )
         # Register annotator for Replicator telemetry tracking
         (
@@ -240,7 +253,8 @@ class DOPEWriter(Writer):
                 self._write_rgb(data, render_product_path, annotator)
 
             if annotator.startswith("dope"):
-                self._write_dope(data, render_product_path, annotator)
+                bbox_annotator = annotator.replace("dope", "bounding_box_3d", 1)
+                self._write_dope(data, render_product_path, annotator, bbox_annotator)
 
         self._frame_id += 1
 
@@ -250,18 +264,19 @@ class DOPEWriter(Writer):
         file_path = f"{render_product_path}{image_id}.{self._image_output_format}"
         self._backend.write_image(file_path, data[annotator])
 
-    def _write_dope(self, data: dict, render_product_path: str, annotator: str) -> None:
+    def _write_dope(self, data: dict, render_product_path: str, annotator: str, bbox_annotator: str) -> None:
         image_id = f"{self._frame_id:06d}"
 
         dope_data = data[annotator]["data"]
-        id_to_labels = data[annotator]["info"]["idToLabels"]
+        id_to_labels = data[bbox_annotator]["info"]["idToLabels"]
 
         objects = []
 
         for object in dope_data:
-            semanticId = object["semanticId"]
-
-            class_name = id_to_labels[str(semanticId)]["class"]
+            labels = id_to_labels.get(str(object["semanticId"]), id_to_labels.get(int(object["semanticId"])))
+            class_name = self._class_name_from_labels(labels)
+            if class_name is None:
+                continue
             class_name = f"0{class_name.lstrip('_')}" if class_name[0] == "_" else class_name
 
             groundtruth = {
@@ -281,6 +296,24 @@ class DOPEWriter(Writer):
         buf.write(json.dumps(output, indent=2, cls=_NumpyEncoder).encode())
         self._backend.write_blob(file_path, buf.getvalue())
 
+    @staticmethod
+    def _class_name_from_labels(labels: dict | None) -> str | None:
+        """Return the class name from one bounding-box ``idToLabels`` entry.
+
+        Prefers the ``class`` semantic type and falls back to the first non-empty type.
+
+        Args:
+            labels: Mapping of semantic type to label for one object.
+
+        Returns:
+            Class name, or None when no usable label is present.
+        """
+        if not labels:
+            return None
+        if labels.get("class"):
+            return str(labels["class"])
+        return next((str(value) for value in labels.values() if value), None)
+
     def _check_frame_validity(self, data: dict) -> bool:
         """Check and flag frame as valid if training data is present in the frame.
 
@@ -290,13 +323,13 @@ class DOPEWriter(Writer):
         Returns:
             True if frame is valid, False otherwise.
         """
-        self._last_frame_is_valid = False
-        if "dope" in data and "data" in data["dope"]:
-            for val in data["dope"]["data"]:
-                if val["visibility"] > 0.0:
-                    self._last_frame_is_valid = True
-                    break
-
+        # Keys are suffixed with the render product name (`dope-<name>`) when multiple render products are attached
+        self._last_frame_is_valid = any(
+            val["visibility"] > 0.0
+            for annotator, annotator_data in data.items()
+            if annotator.startswith("dope") and isinstance(annotator_data, dict) and "data" in annotator_data
+            for val in annotator_data["data"]
+        )
         return self._last_frame_is_valid
 
     def is_last_frame_valid(self) -> bool:

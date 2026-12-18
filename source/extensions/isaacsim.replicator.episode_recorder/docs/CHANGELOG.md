@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.2.0] - 2026-10-30
+
+### Added
+- Add lightweight live recording-status summaries for contributed input tracks.
+
+### Changed
+- **Breaking:** Require positive integer sampling decimation; booleans, floats such as `2.0`, and nonfinite values are rejected before recording.
+
+### Fixed
+- Snapshot validated sampling settings so caller mutations cannot alter capture cadence or contradict the manifest.
+
+## [0.1.7] - 2026-10-16
+
+### Changed
+- Subscribe to sampling callbacks only during active capture, releasing them between episodes and while paused.
+
+### Fixed
+- Release replay bindings and restore the stage edit target when episode preparation fails.
+
 ## [0.1.6] - 2026-08-11
 ### Changed
 - Replay pose writes that fail on a singular transform now report the affected prims and the likely cause (zero scale or malformed xform ops) instead of a bare matrix-inversion error.

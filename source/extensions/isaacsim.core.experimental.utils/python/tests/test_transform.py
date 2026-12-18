@@ -76,6 +76,73 @@ class TestTransform(omni.kit.test.AsyncTestCase):
         expected_norms = np.ones(2)
         self.assertTrue(np.allclose(norms, expected_norms, atol=self.tolerance))
 
+    async def test_rotation_vector_to_matrix(self) -> None:
+        """Exercise both kernel precisions and devices, including zero and batched inputs."""
+        expected = np.asarray([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+        for device in wp.get_devices():
+            for dtype in (np.float32, np.float64):
+                with self.subTest(device=str(device), dtype=dtype):
+                    vector = np.asarray([0.0, 0.0, np.pi / 2.0], dtype=dtype)
+                    for value in (vector.tolist(), vector, wp.array(vector, device=device)):
+                        result = transform_utils.rotation_vector_to_matrix(value, device=device)
+                        self.assertIsInstance(result, wp.array)
+                        self.assertEqual(result.shape, (3, 3))
+                        self.assertEqual(result.device, device)
+                        np.testing.assert_allclose(result.numpy(), expected, atol=self.tolerance)
+                    batch = np.asarray([[vector, np.zeros(3)]], dtype=dtype)
+                    result = transform_utils.rotation_vector_to_matrix(batch, device=device)
+                    self.assertEqual(result.shape, (1, 2, 3, 3))
+                    np.testing.assert_allclose(result.numpy()[0, 0], expected, atol=self.tolerance)
+                    np.testing.assert_allclose(result.numpy()[0, 1], np.eye(3), atol=self.tolerance)
+        with self.assertRaises(ValueError):
+            transform_utils.rotation_vector_to_matrix([1.0, 2.0], device="cpu")
+
+    async def test_rotation_between_vectors(self) -> None:
+        """Test alignment and proper rotations near parallel and antiparallel directions."""
+        for device in wp.get_devices():
+            for dtype in (np.float32, np.float64):
+                with self.subTest(device=str(device), dtype=dtype):
+                    source = np.asarray([[1, 0, 0], [1, 0, 0], [1, 2, 3], [1, 2, 3], [1, 2, 3]], dtype=dtype)
+                    target = np.asarray(
+                        [[0, 1, 0], [-1, 0, 0], [-1, -2, -3], [-1, -2 + 1e-7, -3], [1, 2, 3]],
+                        dtype=dtype,
+                    )
+                    source /= np.linalg.norm(source, axis=-1, keepdims=True)
+                    target /= np.linalg.norm(target, axis=-1, keepdims=True)
+                    result_array = transform_utils.rotation_between_vectors(
+                        wp.array(source, device=device), target, device=device
+                    )
+                    self.assertIsInstance(result_array, wp.array)
+                    self.assertEqual(result_array.device, device)
+                    result = result_array.numpy()
+                    np.testing.assert_allclose(np.einsum("nij,nj->ni", result, source), target, atol=2e-6)
+                    np.testing.assert_allclose(
+                        result @ result.transpose(0, 2, 1), np.broadcast_to(np.eye(3), result.shape), atol=2e-6
+                    )
+                    np.testing.assert_allclose(np.linalg.det(result), 1.0, atol=2e-6)
+                    zero = transform_utils.rotation_between_vectors([0, 0, 0], [1, 0, 0], device=device)
+                    np.testing.assert_allclose(zero.numpy(), np.eye(3), atol=self.tolerance)
+        with self.assertRaises(ValueError):
+            transform_utils.rotation_between_vectors([[1, 0, 0]], [1, 0, 0], device="cpu")
+
+    async def test_rotation_matrix_distance(self) -> None:
+        """Exercise distance kernels in both precisions on CPU and available CUDA devices."""
+        for device in wp.get_devices():
+            for dtype in (np.float32, np.float64):
+                with self.subTest(device=str(device), dtype=dtype):
+                    identity = np.eye(3, dtype=dtype)
+                    quarter_turn = np.asarray([[0, -1, 0], [1, 0, 0], [0, 0, 1]], dtype=dtype)
+                    distances = transform_utils.rotation_matrix_distance(
+                        np.stack((identity, identity)), np.stack((identity, quarter_turn)), device=device
+                    )
+                    self.assertIsInstance(distances, wp.array)
+                    self.assertEqual(distances.shape, (2,))
+                    self.assertEqual(distances.device, device)
+                    np.testing.assert_allclose(distances.numpy(), [0.0, np.pi / 2.0], atol=self.tolerance)
+                    single = transform_utils.rotation_matrix_distance(identity, quarter_turn, device=device)
+                    self.assertEqual(single.shape, (1,))
+                    self.assertAlmostEqual(float(single.numpy()[0]), np.pi / 2.0, places=6)
+
     async def test_euler_angles_to_rotation_matrix(self) -> None:
         """Test euler_angles_to_rotation_matrix with single and batch inputs."""
         # Test zero rotation with different input types
@@ -104,6 +171,9 @@ class TestTransform(omni.kit.test.AsyncTestCase):
         # Check that result is a warp array with correct shape
         self.assertIsInstance(result_batch, wp.array)
         self.assertEqual(result_batch.shape, (2, 3, 3))
+
+        zero_quaternion = transform_utils.quaternion_to_rotation_matrix(np.zeros(4, dtype=np.float64))
+        np.testing.assert_allclose(zero_quaternion.numpy(), np.eye(3), atol=self.tolerance)
 
         # Check that all matrices are orthogonal (det = 1)
         result_batch_np = result_batch.numpy()

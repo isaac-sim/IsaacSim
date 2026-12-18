@@ -16,6 +16,7 @@
 """Unit tests for external dependencies and asset conversion functionality."""
 
 import os
+import tempfile
 
 import carb
 import omni.kit.app
@@ -59,10 +60,11 @@ class TestExternalDependencies(omni.kit.test.AsyncTestCase):
         instance = omni.kit.asset_converter.get_instance()
 
         input_obj = os.path.abspath(self._extension_path + "/data/tests/test_mtl/test_mtl.obj")
-        output_usd = os.path.abspath(self._extension_path + "/data/tests/test_mtl/test_mtl.usd")
-        task = instance.create_converter_task(input_obj, output_usd, progress_callback, converter_context)
-        success = await task.wait_until_finished()
-        if not success:
-            carb.log_error(f"{task.get_status()}, {task.get_error_message()}")
-        print("converting done")
-        self.assertTrue(os.path.isfile(output_usd))
+        with tempfile.TemporaryDirectory() as output_dir:
+            output_usd = os.path.join(output_dir, "test_mtl.usd")
+            task = instance.create_converter_task(input_obj, output_usd, progress_callback, converter_context)
+            success = await task.wait_until_finished()
+            if not success:
+                carb.log_error(f"{task.get_status()}, {task.get_error_message()}")
+            print("converting done")
+            self.assertTrue(os.path.isfile(output_usd))

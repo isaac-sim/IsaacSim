@@ -13,6 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+schema_version: 2
+
 session:
   coordinate_system: isaac_sim
   tracking_space_enabled: false
@@ -55,8 +57,8 @@ ik:
       solver: position-based
       method: singular-value-decomposition
       gain: 5.0
-      vr_target_filter: 0.0
-      max_joint_step: 0.0
+      target_smoothing_time: 0.0
+      max_joint_speed: 0.0
       ee_rot_x_deg: 0
       ee_rot_y_deg: 0
       ee_rot_z_deg: 0
@@ -67,8 +69,8 @@ ik:
       solver: position-based
       method: singular-value-decomposition
       gain: 5.0
-      vr_target_filter: 0.0
-      max_joint_step: 0.0
+      target_smoothing_time: 0.0
+      max_joint_speed: 0.0
       ee_rot_x_deg: 0
       ee_rot_y_deg: 0
       ee_rot_z_deg: 0
@@ -85,5 +87,16 @@ locomotion:
   enabled: true
   settings:
     prim_path: /Teleop/Markers/TrackingOrigin
-    linear_step: 0.003333333333333333
-    angular_step: 0.003333333333333333
+    linear_speed: 0.2
+    angular_speed: 0.2
+visual_cues:
+  reference_z: 0.0
+  opacity: 0.5
+  size: 0.025
+  left:
+    enabled: true
+    prim_path: /World/teleop_xarm_dex3/gripper_origin_xform/xarm_gripper_root_xform/xarm_gripper/xarm_gripper_base_link/link_tcp
+  right:
+    enabled: true
+    # Use the palm frame where this tutorial rig has no verified TCP frame.
+    prim_path: /World/teleop_xarm_dex3/gripper_origin_xform/dex3_1_r_root_xform/dex3_1_r/right_hand_palm_link

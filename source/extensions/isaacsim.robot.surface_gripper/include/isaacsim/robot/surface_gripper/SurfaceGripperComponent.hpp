@@ -64,11 +64,10 @@ struct PhysxAction
     /** @brief Action kind for this queued PhysX operation. */
     PhysxActionType type = PhysxActionType::Attach;
 
-    // Common
-    /** @brief Joint to attach or detach. */
-    physx::PxJoint* joint = nullptr;
-    /** @brief USD path for the joint, used for lookups and diagnostics. */
-    std::string jointPath;
+    /** @brief Joint prim accepted by the gripper when queuing the action. */
+    pxr::UsdPrim jointPrim;
+    /** @brief Type of the accepted joint prim, to detect in-place retyping. */
+    pxr::TfToken jointType;
 
     // For Attach
     /** @brief First rigid actor participating in the attachment. */
@@ -247,13 +246,19 @@ public:
      */
     virtual bool setGripperStatus(GripperStatus status);
 
+    /** @brief Request a close attempt on the next physics step. */
+    void requestClose()
+    {
+        m_closePending = m_status == GripperStatus::Open;
+    }
+
     /**
      * @brief Gets the current status of the gripper.
      * @return Current status.
      */
     GripperStatus getGripperStatus() const
     {
-        return m_status;
+        return m_closePending ? GripperStatus::Closing : m_status;
     }
 
     /**
@@ -361,14 +366,19 @@ private:
     void _queueReleaseAllObjectsActions();
 
     /**
-     * @brief Queue helper: detach joint (will enable constraints and collisions).
+     * @brief Queues a joint detach for the physics step.
+     * @param[in] attachmentIndex Index of the discovered joint to detach.
      */
-    void _queueDetachJoint(physx::PxJoint* joint);
+    void _queueDetachJoint(size_t attachmentIndex);
 
     /**
-     * @brief Queue helper: attach joint to actors and set pose/flags.
+     * @brief Queues an accepted attachment joint to connect its two actors.
+     * @param[in] attachmentIndex Index of the joint to attach.
+     * @param[in] actor0 First actor connected to the joint.
+     * @param[in] actor1 Second actor to connect.
+     * @param[in] localPose1 Joint pose in the second actor's local frame.
      */
-    void _queueAttachJoint(physx::PxJoint* joint,
+    void _queueAttachJoint(size_t attachmentIndex,
                            physx::PxRigidActor* actor0,
                            physx::PxRigidActor* actor1,
                            const physx::PxTransform& localPose1);
@@ -407,9 +417,32 @@ private:
     physx::PxVec3 _directionFromAxisAndWorld(Axis axis, const physx::PxTransform& worldTransform) const;
 
     /**
-     * @brief Resolves the current PhysX joint for an attachment index, or nullptr if unavailable.
+     * @brief Checks whether an accepted joint prim still represents the original joint type.
+     * @param[in] prim Joint prim to check.
+     * @param[in] type Joint type when accepted by the gripper.
+     * @return Whether the accepted prim is still usable for joint resolution.
      */
-    physx::PxJoint* _getCachedJoint(size_t attachmentIndex) const;
+    static bool _isCurrentJoint(const pxr::UsdPrim& prim, const pxr::TfToken& type);
+
+    /**
+     * @brief Resolves the accepted PhysX joint for an attachment index.
+     * @param[in] attachmentIndex Index of the joint to resolve.
+     * @return The accepted joint or nullptr if it is no longer available.
+     */
+    physx::PxJoint* _getAttachmentJoint(size_t attachmentIndex) const;
+
+    /**
+     * @brief Resolves an inactive attachment for gripping and accepts a valid replacement when needed.
+     * @param[in] attachmentIndex Index of the inactive attachment.
+     * @return The joint to use for gripping or nullptr if unavailable.
+     */
+    physx::PxJoint* _getJointForGrip(size_t attachmentIndex);
+
+    /**
+     * @brief Caches the authored axis and clearance for the current attachment joint.
+     * @param[in] attachmentIndex Index of the attachment to update.
+     */
+    void _cacheJointProperties(size_t attachmentIndex);
 
     /**
      * @brief Resolves the current PhysX actor for a prim path, or nullptr if unavailable.
@@ -427,7 +460,13 @@ private:
     float m_maxGripDistance = 0.0f; ///< Maximum distance the gripper can check to grab an object
 
 
-    std::vector<std::string> m_attachmentPaths; ///< Attachment joint paths indexed by attachment index
+    struct AttachmentJoint
+    {
+        pxr::SdfPath path;
+        pxr::UsdPrim prim;
+        pxr::TfToken type;
+    };
+    std::vector<AttachmentJoint> m_attachmentJoints; ///< Discovered joints indexed by attachment index
     std::unordered_set<size_t> m_activeAttachmentIndices; ///< Active attachment indices
     std::unordered_set<size_t> m_inactiveAttachmentIndices; ///< Inactive attachment indices
     mutable std::unordered_set<std::string> m_grippedObjects; ///< List of currently gripped objects (mutable for
@@ -440,6 +479,7 @@ private:
 
     bool m_isInitialized = false; ///< Whether the component is initialized
     bool m_isEnabled = true; ///< Whether the component is enabled
+    bool m_closePending = false; ///< A worker requested an initial close attempt.
     bool m_retryCloseActive = false; ///< Whether we're in retry mode for closing
 
     bool m_writeToUsd = false; ///< Whether to write to USD or keep state in memory only
@@ -455,7 +495,6 @@ private:
     std::string m_body0PathForFilterPairs; ///< Cached body0 path used for filtered pairs updates
 
     // Cached PhysX pointers
-    std::vector<physx::PxJoint*> m_attachmentJoints; ///< Cached PhysX joints aligned with m_attachmentPaths
     std::unordered_map<std::string, physx::PxRigidActor*> m_actorCache; ///< Cached actors by prim path
 
     // USD writes are handled via queued actions consumed by the manager

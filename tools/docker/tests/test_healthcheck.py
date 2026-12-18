@@ -28,16 +28,22 @@ class HealthcheckTests(unittest.TestCase):
         docker_line = next(
             line.strip()
             for line in (DOCKER_ROOT / "Dockerfile").read_text().splitlines()
-            if line.strip().startswith("CMD bash -c ")
+            if line.strip().startswith("CMD ")
         )
         compose_line = next(
             line.strip()
             for line in (DOCKER_ROOT / "docker-compose.yml").read_text().splitlines()
-            if line.strip().startswith('test: ["CMD-SHELL",')
+            if line.strip().startswith("test: [")
         )
+        docker_command = docker_line.removeprefix("CMD ")
+        compose_command = json.loads(compose_line.removeprefix("test: "))
         self.commands = {
-            "docker": shlex.split(docker_line)[3],
-            "compose": json.loads(compose_line.removeprefix("test: "))[1].replace("$$", "$"),
+            "docker": json.loads(docker_command) if docker_command.startswith("[") else shlex.split(docker_command),
+            "compose": (
+                [part.replace("$$", "$") for part in compose_command[1:]]
+                if compose_command[0] == "CMD"
+                else ["/bin/sh", "-c", compose_command[1].replace("$$", "$")]
+            ),
         }
 
     def _write_log(self, text: str, app: str = "Isaac-Sim Streaming (Newton)", timestamp: int = 100) -> Path:
@@ -47,18 +53,22 @@ class HealthcheckTests(unittest.TestCase):
         os.utime(path, (timestamp, timestamp))
         return path
 
-    def _assert_health(self, expected: int) -> None:
+    def _assert_health(self, expected: int, environment: dict[str, str] | None = None) -> None:
         for name, command in self.commands.items():
             with self.subTest(deployment=name):
-                # Quote the replacement so paths with spaces work in both shell forms.
-                command = command.replace(f'"{LOG_ROOT}"', shlex.quote(str(self.root)))
-                command = command.replace(LOG_ROOT, shlex.quote(str(self.root)))
+                # Quote the replacement so paths with spaces work in both deployment modes.
+                command = [
+                    part.replace(f'"{LOG_ROOT}"', shlex.quote(str(self.root))).replace(
+                        LOG_ROOT, shlex.quote(str(self.root))
+                    )
+                    for part in command
+                ]
                 result = subprocess.run(
-                    ["/bin/bash" if name == "docker" else "/bin/sh", "-c", command],
+                    command,
                     capture_output=True,
                     text=True,
                     timeout=10,
-                    env={"PATH": os.defpath},
+                    env={"PATH": os.defpath, **(environment or {})},
                 )
                 self.assertEqual(result.returncode, expected, result.stderr)
 
@@ -76,16 +86,16 @@ class HealthcheckTests(unittest.TestCase):
         )
         self._assert_health(1)
 
-    def test_both_backends_become_healthy_when_loaded(self) -> None:
-        """Accept the real loaded message for PhysX and Newton, including log prefixes."""
-        for title in ("Isaac Sim Full Streaming", "Isaac Sim Streaming (Newton Physics)"):
-            with self.subTest(title=title):
-                self._write_log(f"[Info] [omni.kit.app.plugin] [67.931s] {title} App is loaded.\n")
+    def test_standard_app_becomes_healthy_when_loaded(self) -> None:
+        """Accept the standard app's loaded message with either backend and optional log prefixes."""
+        for prefix in ("", "[Info] [omni.kit.app.plugin] [67.931s] "):
+            with self.subTest(prefix=prefix):
+                self._write_log(f"{prefix}Isaac Sim Full Streaming App is loaded.\n")
                 self._assert_health(0)
 
     def test_incomplete_loaded_message_is_unhealthy(self) -> None:
         """Do not accept a partial line or a message describing a pending load."""
-        self._write_log("Isaac Sim Streaming (Newton Physics) App is loaded\n App is loaded. pending\n")
+        self._write_log("Isaac Sim Full Streaming App is loaded\n App is loaded. pending\n")
         self._assert_health(1)
 
     def test_newest_log_must_be_ready(self) -> None:
@@ -93,8 +103,33 @@ class HealthcheckTests(unittest.TestCase):
         self._write_log("Isaac Sim Full Streaming App is loaded.\n", app="Isaac-Sim Full", timestamp=100)
         latest = self._write_log("kEventAppReady event was delayed by: IsaacSim\n", timestamp=200)
         self._assert_health(1)
-        latest.write_text("Isaac Sim Streaming (Newton Physics) App is loaded.\n")
+        latest.write_text("Isaac Sim Full Streaming App is loaded.\n")
         self._assert_health(0)
+
+    def test_shell_configuration_cannot_execute_in_readiness_check(self) -> None:
+        """Health commands ignore caller hooks, functions, options and tool paths."""
+        self._write_log("Isaac Sim Full Streaming App is loaded.\n")
+        root = Path(self.temporary_directory.name)
+        marker = root / "unexpected-startup"
+        hook = root / "startup-hook.sh"
+        hook.write_text(f"printf hook >> {shlex.quote(str(marker))}\n")
+        tools = root / "bin"
+        tools.mkdir()
+        for tool in ("ls", "head", "grep"):
+            executable = tools / tool
+            executable.write_text(f"#!/bin/sh\nprintf tool >> {shlex.quote(str(marker))}\nexit 90\n")
+            executable.chmod(0o755)
+        self._assert_health(
+            0,
+            {
+                "PATH": f"{tools}:{os.defpath}",
+                "BASH_ENV": str(hook),
+                "SHELLOPTS": "xtrace",
+                "BASHOPTS": "extglob",
+                "BASH_FUNC_ls%%": "() { return 90; }",
+            },
+        )
+        self.assertFalse(marker.exists())
 
 
 if __name__ == "__main__":

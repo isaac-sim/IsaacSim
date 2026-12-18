@@ -25,6 +25,7 @@ import omni.replicator.core as rep
 import omni.syntheticdata
 import omni.syntheticdata._syntheticdata as sd
 from isaacsim.core.nodes import BaseWriterNode
+from isaacsim.zmq.nodes.ogn.OgnZMQCameraHelperDatabase import OgnZMQCameraHelperDatabase
 
 # No isaacsim.core.experimental wrapper exists for Usd.EditContext; direct pxr usage is intentional.
 from pxr import Usd
@@ -149,9 +150,12 @@ class OgnZMQCameraHelper:
     @staticmethod
     def release_instance(node: Any, graph_instance_id: Any) -> None:
         try:
-            state = OgnZMQCameraHelperInternalState.per_instance_internal_state(node)
-        except Exception:
+            state = OgnZMQCameraHelperDatabase.get_internal_state(node, graph_instance_id)
+        except Exception as e:
+            carb.log_warn(f"ZMQCameraHelper: could not get the internal state to release: {e}")
             state = None
 
         if state is not None:
+            # `custom_reset()` detaches the writers; `reset()` only drops the timeline-stop subscription.
+            state.custom_reset()
             state.reset()

@@ -13,18 +13,21 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Resolve bundled SimReady profiles into registered validation requirements."""
+"""Resolve bundled SimReady profiles into registered validation requirements.
+
+Profile, feature, and capability parsing and selector expansion are delegated to
+:mod:`simready.foundation.contracts` so the UI resolves profiles exactly as the
+SimReady tiers define them. This module only maps resolved contracts onto
+registered Asset Validator requirements.
+"""
 
 from __future__ import annotations
 
-import json
-import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from omni.asset_validator.core import Requirement, RequirementsRegistry
-from simready.foundation import tier_core, tier_isaac
+from simready.foundation import contracts, tier_core, tier_isaac
 
 _SIMREADY_NAMESPACE = "com.nvidia.simready."
 
@@ -51,39 +54,20 @@ class ProfileResolutionError(RuntimeError):
 
 
 @dataclass(frozen=True)
-class FeatureReference:
-    """Reference to a versioned SimReady feature.
-
-    Args:
-        feature_id: Stable feature identifier.
-        version: Requested feature version.
-        optional: Whether users may exclude the feature from validation.
-    """
-
-    feature_id: str
-    version: str
-    optional: bool = False
-
-
-@dataclass(frozen=True)
 class FeatureDefinition:
-    """Resolved SimReady feature definition.
+    """SimReady feature or capability contract selected by a profile.
 
     Args:
-        feature_id: Stable feature identifier.
-        version: Feature version.
-        display_name: User-facing feature name.
-        path: Relative documentation path.
-        requirements: Requirement codes declared by the feature.
-        dependencies: Versioned feature dependencies.
+        feature_id: Canonical contract identifier, such as ``FET004_Multibody.PhysX.0-4-0``.
+        version: Contract version segment.
+        display_name: User-facing contract name.
+        requirements: Requirement codes declared by the contract.
     """
 
     feature_id: str
     version: str
     display_name: str
-    path: str
     requirements: tuple[str, ...]
-    dependencies: tuple[FeatureReference, ...]
 
 
 @dataclass(frozen=True)
@@ -93,22 +77,20 @@ class ProfileDefinition:
     Args:
         profile_id: Stable profile identifier.
         version: Profile version.
-        features: Features selected by the profile.
     """
 
     profile_id: str
     version: str
-    features: tuple[FeatureReference, ...]
 
 
 @dataclass(frozen=True)
 class ResolvedFeature:
-    """Feature with its resolved requirement objects.
+    """Contract with its resolved requirement objects.
 
     Args:
-        definition: Source feature definition.
-        optional: Whether users may exclude this feature.
-        requirements: Registered requirements implemented by the feature.
+        definition: Source contract definition.
+        optional: Whether users may exclude this contract.
+        requirements: Registered requirements implemented by the contract.
         missing_requirements: Requirement codes absent from the registry.
     """
 
@@ -120,11 +102,11 @@ class ResolvedFeature:
 
 @dataclass(frozen=True)
 class ResolvedProfile:
-    """Profile expanded into features and registered requirements.
+    """Profile expanded into contracts and registered requirements.
 
     Args:
         definition: Source profile definition.
-        features: Dependency-expanded profile features.
+        features: Dependency-expanded features followed by capabilities.
     """
 
     definition: ProfileDefinition
@@ -132,10 +114,10 @@ class ResolvedProfile:
 
     @property
     def requirements(self) -> tuple[Requirement, ...]:
-        """Get unique requirements across all resolved features.
+        """Get unique requirements across all resolved contracts.
 
         Returns:
-            Requirements in profile feature order.
+            Requirements in contract order.
         """
         resolved: dict[tuple[str, str | None], Requirement] = {}
         for feature in self.features:
@@ -159,44 +141,66 @@ def _parse_version(value: str) -> tuple[int, ...]:
         return (0,)
 
 
-def _parse_feature_reference(raw: dict[str, Any], inherited_optional: bool = False) -> FeatureReference:
-    """Parse one feature reference from profile or dependency data.
+def _contract_definition(
+    contract: contracts.FeatureDefinition | contracts.CapabilityDefinition,
+) -> FeatureDefinition:
+    """Convert a SimReady feature or capability contract into its UI definition.
 
     Args:
-        raw: Raw feature entry mapping a feature ID to its settings.
-        inherited_optional: Whether the parent context marks the feature optional.
+        contract: Loaded SimReady contract.
 
     Returns:
-        Parsed feature reference.
+        UI-facing contract definition.
     """
-    feature_items = [(key, value) for key, value in raw.items() if key != "optional"]
-    if len(feature_items) != 1:
-        raise ProfileResolutionError(f"Expected one feature per entry, got {raw!r}")
-    feature_id, settings = feature_items[0]
-    if not isinstance(settings, dict) or "version" not in settings:
-        raise ProfileResolutionError(f"Feature {feature_id!r} does not specify a version")
-    return FeatureReference(
-        feature_id=feature_id,
-        version=str(settings["version"]),
-        optional=inherited_optional or bool(settings.get("optional", False)) or bool(raw.get("optional", False)),
+    if isinstance(contract, contracts.FeatureDefinition):
+        requirements = contract.all_requirements
+    else:
+        requirements = contract.requirements
+    contract_id = str(contract.id)
+    return FeatureDefinition(
+        feature_id=contract_id,
+        version=contract.id.version,
+        display_name=str(contract.metadata.get("display_name", contract_id)),
+        requirements=requirements,
     )
 
 
 class ProfileResolver:
     """Discover and resolve profiles shipped by the SimReady tier wheels.
 
+    Profile versions whose required selectors need contracts from a tier that is not
+    installed, such as Newton runtime features, are not offered.
+
     Args:
         profile_paths: Profile directories to search. Defaults to bundled tier paths.
         feature_paths: Feature directories to search. Defaults to bundled tier paths.
+        capability_paths: Capability directories to search. Defaults to bundled tier paths.
+
+    Raises:
+        ProfileResolutionError: If the bundled contracts are invalid.
     """
 
     def __init__(
-        self, profile_paths: tuple[Path, ...] | None = None, feature_paths: tuple[Path, ...] | None = None
+        self,
+        profile_paths: tuple[Path, ...] | None = None,
+        feature_paths: tuple[Path, ...] | None = None,
+        capability_paths: tuple[Path, ...] | None = None,
     ) -> None:
-        self._profile_paths = profile_paths or _tier_content_paths("profiles")
-        self._feature_paths = feature_paths or _tier_content_paths("features")
-        self._profiles = self._load_profiles()
-        self._features = self._load_features()
+        try:
+            profiles = contracts.load_profile_definitions(profile_paths or _tier_content_paths("profiles"))
+            self._features = contracts.load_feature_definitions(feature_paths or _tier_content_paths("features"))
+            self._capabilities = contracts.load_capability_definitions(
+                capability_paths or _tier_content_paths("capabilities")
+            )
+        except contracts.ContractError as exc:
+            raise ProfileResolutionError(f"Invalid SimReady contracts: {exc}") from exc
+        self._profiles: dict[tuple[str, str], contracts.ResolvedProfile] = {}
+        self._unavailable: dict[tuple[str, str], str] = {}
+        for key, definition in profiles.items():
+            try:
+                self._profiles[key] = contracts.resolve_profile(definition, self._features, self._capabilities)
+            except contracts.ContractError as exc:
+                self._unavailable[key] = str(exc)
 
     @property
     def profile_ids(self) -> tuple[str, ...]:
@@ -237,7 +241,7 @@ class ProfileResolver:
         return versions[0]
 
     def resolve(self, profile_id: str, version: str | None = None) -> ResolvedProfile:
-        """Resolve a profile and all transitive feature dependencies.
+        """Resolve a profile and all transitive feature and capability dependencies.
 
         Args:
             profile_id: Profile identifier.
@@ -247,90 +251,41 @@ class ProfileResolver:
             Dependency-expanded profile with registered requirements.
 
         Raises:
-            ProfileResolutionError: If the profile, feature, or dependency cannot be resolved.
+            ProfileResolutionError: If the profile, a selector, or a dependency cannot be resolved.
         """
         selected_version = version or self.latest_version(profile_id)
-        definition = self._profiles.get((profile_id, selected_version))
-        if definition is None:
-            raise ProfileResolutionError(f"Unknown SimReady profile: {profile_id}@{selected_version}")
-
-        optional_by_feature: dict[tuple[str, str], bool] = {}
-        ordered_features: list[FeatureDefinition] = []
-
-        def add_feature(reference: FeatureReference, ancestry: tuple[str, ...] = ()) -> None:
-            key = (reference.feature_id, reference.version)
-            if reference.feature_id in ancestry:
-                cycle = " -> ".join((*ancestry, reference.feature_id))
-                raise ProfileResolutionError(f"Feature dependency cycle: {cycle}")
-            feature = self._features.get(key)
-            if feature is None:
-                raise ProfileResolutionError(f"Missing SimReady feature: {reference.feature_id}@{reference.version}")
-
-            previous_optional = optional_by_feature.get(key)
-            optional_by_feature[key] = (
-                reference.optional if previous_optional is None else previous_optional and reference.optional
+        key = (profile_id, selected_version)
+        if key in self._unavailable:
+            raise ProfileResolutionError(
+                f"Cannot resolve SimReady profile {profile_id}@{selected_version}: {self._unavailable[key]}"
             )
-            if previous_optional is None or (previous_optional and not reference.optional):
-                for dependency in feature.dependencies:
-                    add_feature(
-                        FeatureReference(dependency.feature_id, dependency.version, reference.optional),
-                        (*ancestry, reference.feature_id),
-                    )
-            if previous_optional is None:
-                ordered_features.append(feature)
-
-        for reference in definition.features:
-            add_feature(reference)
+        resolved = self._profiles.get(key)
+        if resolved is None:
+            raise ProfileResolutionError(f"Unknown SimReady profile: {profile_id}@{selected_version}")
 
         registry = RequirementsRegistry()
         resolved_features: list[ResolvedFeature] = []
-        for feature in ordered_features:
-            requirements: list[Requirement] = []
-            missing: list[str] = []
-            for code in feature.requirements:
-                requirement = registry.find_requirement(code) or registry.find_requirement(
-                    f"{_SIMREADY_NAMESPACE}{code}"
+        for items, catalog in ((resolved.features, self._features), (resolved.capabilities, self._capabilities)):
+            for item in items:
+                contract = _contract_definition(catalog[item.id])
+                requirements: list[Requirement] = []
+                missing: list[str] = []
+                for code in contract.requirements:
+                    requirement = registry.find_requirement(code) or registry.find_requirement(
+                        f"{_SIMREADY_NAMESPACE}{code}"
+                    )
+                    if requirement is None:
+                        missing.append(code)
+                    else:
+                        requirements.append(requirement)
+                resolved_features.append(
+                    ResolvedFeature(
+                        definition=contract,
+                        optional=item.optional,
+                        requirements=tuple(requirements),
+                        missing_requirements=tuple(missing),
+                    )
                 )
-                if requirement is None:
-                    missing.append(code)
-                else:
-                    requirements.append(requirement)
-            resolved_features.append(
-                ResolvedFeature(
-                    definition=feature,
-                    optional=optional_by_feature[(feature.feature_id, feature.version)],
-                    requirements=tuple(requirements),
-                    missing_requirements=tuple(missing),
-                )
-            )
-        return ResolvedProfile(definition=definition, features=tuple(resolved_features))
-
-    def _load_profiles(self) -> dict[tuple[str, str], ProfileDefinition]:
-        profiles: dict[tuple[str, str], ProfileDefinition] = {}
-        for directory in self._profile_paths:
-            for path in sorted(directory.glob("*.toml")):
-                with path.open("rb") as stream:
-                    document = tomllib.load(stream)
-                for profile_id, versions in document.items():
-                    for version, value in versions.items():
-                        features = tuple(_parse_feature_reference(raw) for raw in value.get("features", ()))
-                        profiles[(profile_id, version)] = ProfileDefinition(profile_id, version, features)
-        return profiles
-
-    def _load_features(self) -> dict[tuple[str, str], FeatureDefinition]:
-        features: dict[tuple[str, str], FeatureDefinition] = {}
-        for directory in self._feature_paths:
-            for path in sorted(directory.glob("*.json")):
-                with path.open(encoding="utf-8") as stream:
-                    document = json.load(stream)
-                dependencies = tuple(_parse_feature_reference(raw) for raw in document.get("dependencies", ()))
-                definition = FeatureDefinition(
-                    feature_id=document["id"],
-                    version=str(document["version"]),
-                    display_name=document.get("display_name", document["id"]),
-                    path=document.get("path", ""),
-                    requirements=tuple(document.get("requirements", ())),
-                    dependencies=dependencies,
-                )
-                features[(definition.feature_id, definition.version)] = definition
-        return features
+        return ResolvedProfile(
+            definition=ProfileDefinition(profile_id, selected_version), features=tuple(resolved_features)
+        )

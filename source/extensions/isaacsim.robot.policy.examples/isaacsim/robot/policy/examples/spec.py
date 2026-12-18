@@ -87,7 +87,8 @@ class PolicyArtifact:
         backend: Inference runtime, ``torchscript`` or ``onnx``.
         descriptor_path: Exported ``IO_descriptors.yaml``, the policy-interface source. None
             only for policies bound through an explicit spec ``binding`` hook (franka).
-        model_sha256: Full SHA-256 digest obtained from a trusted source. TorchScript artifacts
+        model_sha256: Full SHA-256 digest obtained from a trusted source. When set, the model
+            bytes are verified against it before loading on every backend. TorchScript artifacts
             require this digest because their deserializer can execute code.
 
     Raises:

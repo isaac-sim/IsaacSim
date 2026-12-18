@@ -1,6 +1,6 @@
 ---
 name: isaac-sim-rendering
-description: "Headless RT2/PathTracing production rendering with ACES tuning. Use when capturing frames or validating render quality."
+description: "Capture and validate headless RT2 or PathTracing frames with ACES tuning. Use usd-pipeline first when a specific USD or SimReady asset renders black and needs material repair."
 license: Apache-2.0
 metadata:
   author: Renato Gasoto <info@nvidia.com>

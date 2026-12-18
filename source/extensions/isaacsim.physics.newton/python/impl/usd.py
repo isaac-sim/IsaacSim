@@ -15,9 +15,8 @@
 
 """USD synchronization utilities for Newton physics simulation.
 
-Stop write-back intentionally supports only one existing, non-animated
-``xformOp:transform`` with uniform world scale. Other xform stacks are rejected
-before modification. This matches the supplied H1 asset.
+Stop write-back supports static xform stacks with uniform world scale. Compound
+stacks are baked to a matrix op while preserving the reset-xform-stack flag.
 """
 
 from __future__ import annotations
@@ -26,7 +25,7 @@ import math
 
 import carb
 import newton
-from pxr import Gf, PhysxSchema, Sdf, Usd, UsdGeom
+from pxr import Gf, PhysxSchema, Usd, UsdGeom
 
 
 class UsdManager:
@@ -145,6 +144,9 @@ class UsdManager:
     ) -> None:
         """Author a stopped Newton pose to USD after validating every target.
 
+        Static stacks that are not a single matrix operation are baked to one
+        matrix operation, retaining the reset-xform-stack flag.
+
         Args:
             world_transforms: Target world transform for each USD body prim.
             joint_positions: JointStateAPI instance name and position for each supported joint.
@@ -155,23 +157,44 @@ class UsdManager:
 
         body_writes = self._prepare_body_writes(world_transforms)
         self._validate_joint_targets(joint_positions)
-        with Sdf.ChangeBlock():
-            for matrix_op, local_transform in body_writes:
-                matrix_op.Set(local_transform, Usd.TimeCode.Default())
-            for joint_path, (instance_name, position) in joint_positions.items():
-                joint_state = PhysxSchema.JointStateAPI.Apply(self.stage.GetPrimAtPath(joint_path), instance_name)
-                joint_state.CreatePositionAttr().Set(position)
+        for xformable, matrix_op, local_transform in body_writes:
+            if matrix_op is None:
+                reset_xform_stack = xformable.GetResetXformStack()
+                # Exact stack baking and reset flags have no experimental xform wrapper.
+                matrix_op = xformable.MakeMatrixXform()
+                xformable.SetResetXformStack(reset_xform_stack)
+            matrix_op.Set(local_transform, Usd.TimeCode.Default())
+        for joint_path, (instance_name, position) in joint_positions.items():
+            joint_state = PhysxSchema.JointStateAPI.Apply(self.stage.GetPrimAtPath(joint_path), instance_name)
+            joint_state.CreatePositionAttr().Set(position)
 
     def write_newton_state(self, model: newton.Model, state: newton.State, scene_scale: float) -> None:
-        """Snapshot and author the current Newton simulation state."""
+        """Snapshot and author the current Newton simulation state.
+
+        Args:
+            model: Newton model defining the bodies and joints whose state is written.
+            state: Newton state for the current simulation interval.
+            scene_scale: Scale factor from Newton meters to USD units.
+        """
         world_transforms = self.snapshot_body_world_transforms(model, state, scene_scale)
         joint_positions = self.snapshot_joint_positions(model, state, scene_scale)
         self.write_simulation_state(world_transforms, joint_positions)
 
     def _prepare_body_writes(
         self, world_transforms: dict[str, Gf.Matrix4d]
-    ) -> list[tuple[UsdGeom.XformOp, Gf.Matrix4d]]:
-        """Calculate and validate all local transforms before authoring."""
+    ) -> list[tuple[UsdGeom.Xformable, UsdGeom.XformOp | None, Gf.Matrix4d]]:
+        """Calculate and validate all local transforms before authoring.
+
+        Args:
+            world_transforms: Target world transforms indexed by rigid-body prim path.
+
+        Returns:
+            Transformable prims, reusable matrix operations, and target local matrices.
+
+        Raises:
+            RuntimeError: A body prim is missing, is an instance proxy, is not transformable, or must be
+                updated through an animated xform-op stack.
+        """
         xformables = {
             body_path: UsdGeom.Xformable(self._get_writable_prim(body_path)) for body_path in world_transforms
         }
@@ -197,7 +220,7 @@ class UsdManager:
                 xformable.GetLocalTransformation(Usd.TimeCode.Default()),
             ):
                 continue
-            body_writes.append((self._get_matrix_op(xformable), local_transform))
+            body_writes.append((xformable, self._get_matrix_op(xformable), local_transform))
         return body_writes
 
     def _compute_future_world(
@@ -206,7 +229,16 @@ class UsdManager:
         body_worlds: dict[str, Gf.Matrix4d],
         cache: dict[str, Gf.Matrix4d],
     ) -> Gf.Matrix4d:
-        """Return a prim world transform after target body poses are applied."""
+        """Return a prim world transform after target body poses are applied.
+
+        Args:
+            prim: USD prim to inspect.
+            body_worlds: Target world transforms for rigid bodies indexed by prim path.
+            cache: Memoized future world transforms indexed by prim path.
+
+        Returns:
+            The composed world matrix after target rigid-body poses have been applied.
+        """
         if not prim or prim.IsPseudoRoot():
             return Gf.Matrix4d(1.0)
 
@@ -228,22 +260,39 @@ class UsdManager:
         return world
 
     @staticmethod
-    def _get_matrix_op(xformable: UsdGeom.Xformable) -> UsdGeom.XformOp:
-        """Return the existing writable matrix op."""
+    def _get_matrix_op(xformable: UsdGeom.Xformable) -> UsdGeom.XformOp | None:
+        """Validate a static stack and return its reusable matrix op, if any.
+
+        Args:
+            xformable: USD transformable prim whose stack is validated.
+
+        Returns:
+            The single matrix transform operation, or None when the stack must be baked.
+
+        Raises:
+            RuntimeError: The transform stack or destination matrix attribute has time samples.
+        """
         body_path = str(xformable.GetPrim().GetPath())
         ops = xformable.GetOrderedXformOps()
-        if not (
-            len(ops) == 1
-            and ops[0].GetOpType() == UsdGeom.XformOp.TypeTransform
-            and ops[0].GetName() == "xformOp:transform"
-            and not ops[0].IsInverseOp()
-            and ops[0].GetNumTimeSamples() == 0
-        ):
-            raise RuntimeError(f"Unsupported xform-op stack on {body_path}.")
-        return ops[0]
+        if xformable.GetXformOpOrderAttr().GetNumTimeSamples() or any(op.GetNumTimeSamples() for op in ops):
+            raise RuntimeError(f"Animated xform-op stack on {body_path} cannot preserve a stopped pose.")
+        if len(ops) == 1 and ops[0].GetOpType() == UsdGeom.XformOp.TypeTransform and not ops[0].IsInverseOp():
+            return ops[0]
+
+        matrix_attr = xformable.GetPrim().GetAttribute("xformOp:transform")
+        if matrix_attr and matrix_attr.GetNumTimeSamples():
+            raise RuntimeError(f"Animated matrix transform on {body_path} cannot preserve a stopped pose.")
+        return None
 
     def _validate_joint_targets(self, joint_positions: dict[str, tuple[str, float]]) -> None:
-        """Validate all joint targets before authoring."""
+        """Validate all joint targets before authoring.
+
+        Args:
+            joint_positions: Joint prim paths mapped to joint type and target position.
+
+        Raises:
+            RuntimeError: A joint prim is missing, is an instance proxy, or cannot receive JointStateAPI.
+        """
         for joint_path, (instance_name, _position) in joint_positions.items():
             prim = self._get_writable_prim(joint_path)
             joint_state = PhysxSchema.JointStateAPI(prim, instance_name)
@@ -251,7 +300,17 @@ class UsdManager:
                 raise RuntimeError(f"JointStateAPI cannot be applied to {joint_path}.")
 
     def _get_writable_prim(self, path: str) -> Usd.Prim:
-        """Return an existing non-instance prim."""
+        """Return an existing prim that is not an instance proxy.
+
+        Args:
+            path: USD prim path to resolve for writing.
+
+        Returns:
+            Existing prim at the requested path that is not an instance proxy.
+
+        Raises:
+            RuntimeError: The prim does not exist or is an instance proxy.
+        """
         prim = self.stage.GetPrimAtPath(path)
         if not prim.IsValid() or prim.IsInstanceProxy():
             raise RuntimeError(f"Newton cannot write to prim: {path}.")
@@ -259,13 +318,29 @@ class UsdManager:
 
 
 def _get_world_scale(prim: Usd.Prim, xform_cache: UsdGeom.XformCache) -> tuple[float, float, float]:
-    """Return the composed world scale of a USD prim."""
+    """Return the composed world scale of a USD prim.
+
+    Args:
+        prim: USD prim to inspect.
+        xform_cache: USD transform cache used to evaluate the composed transform.
+
+    Returns:
+        Scale components of the prim's composed world transform.
+    """
     scale = Gf.Transform(xform_cache.GetLocalToWorldTransform(prim)).GetScale()
     return float(scale[0]), float(scale[1]), float(scale[2])
 
 
 def _matrices_are_close(first: Gf.Matrix4d, second: Gf.Matrix4d) -> bool:
-    """Return whether two matrices are equal within the write tolerance."""
+    """Return whether two matrices are equal within the write tolerance.
+
+    Args:
+        first: First matrix to compare.
+        second: Second matrix to compare.
+
+    Returns:
+        Whether every element differs by at most the write tolerance.
+    """
     return all(
         abs(float(first[row][column]) - float(second[row][column])) <= UsdManager._matrix_tolerance
         for row in range(4)

@@ -57,7 +57,7 @@ public:
                                      stage->GetPrimAtPath(pxr::SdfPath(nodeObj.iNode->getPrimPath(nodeObj)))),
                     db.inputs.context()))
             {
-                db.logError("Unable to create ROS2 node, please check that namespace is valid");
+                db.logError("Unable to create the subscriber node. Check ROS 2 bridge startup and the node namespace.");
                 return false;
             }
         }
@@ -530,6 +530,11 @@ private:
         // Naive check on inputs
         if (messagePackage.empty() || messageSubfolder.empty() || messageName.empty())
         {
+            return false;
+        }
+        if (!state.m_factory)
+        {
+            db.logError("Cannot configure the subscriber message because the ROS 2 bridge failed to initialize.");
             return false;
         }
         // Create message

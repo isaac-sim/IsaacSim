@@ -377,32 +377,56 @@ class TestAssetUtils(omni.kit.test.AsyncTestCase):
         self.assertTrue(fix_joint_prim.IsA(UsdPhysics.FixedJoint))
         self.assertTrue(fix_joint_prim.HasAPI(UsdPhysics.ArticulationRootAPI))
 
-    async def test_fix_base_skips_when_already_fixed(self) -> None:
-        """Leave existing fixed-base articulation authoring unchanged."""
+    async def test_fix_base_reuses_existing_fixed_anchor(self) -> None:
+        """Move the root onto the existing world joint for either world representation."""
+        for world in (None, "/robot"):
+            with self.subTest(world=world):
+                stage = _make_stage()
+                link = _add_rigid_link(stage, "/robot/Geometry/base")
+                UsdPhysics.ArticulationRootAPI.Apply(link)
+                anchor = _add_fixed_joint(stage, "/robot/Physics/root_joint", world, "/robot/Geometry/base")
+
+                asset_utils.apply_fix_base(stage)
+                asset_utils.apply_fix_base(stage)
+
+                self.assertFalse(stage.GetPrimAtPath("/robot/fix_base_joint"))
+                self.assertFalse(link.HasAPI(UsdPhysics.ArticulationRootAPI))
+                self.assertTrue(anchor.HasAPI(UsdPhysics.ArticulationRootAPI))
+
+    async def test_fix_base_preserves_nonfixed_world_anchors(self) -> None:
+        """Preserve motion at revolute, prismatic, and D6 world joints."""
+        for joint_type in (
+            UsdPhysics.RevoluteJoint,
+            UsdPhysics.PrismaticJoint,
+            UsdPhysics.Joint,
+        ):
+            with self.subTest(joint_type=joint_type):
+                stage = _make_stage()
+                link = _add_rigid_link(stage, "/robot/base")
+                UsdPhysics.ArticulationRootAPI.Apply(link)
+                joint = joint_type.Define(stage, "/robot/world_joint")
+                joint.CreateBody1Rel().SetTargets([link.GetPath()])
+
+                asset_utils.apply_fix_base(stage)
+
+                self.assertFalse(stage.GetPrimAtPath("/robot/fix_base_joint"))
+                self.assertTrue(link.HasAPI(UsdPhysics.ArticulationRootAPI))
+                self.assertFalse(joint.GetPrim().HasAPI(UsdPhysics.ArticulationRootAPI))
+
+    async def test_fix_base_ignores_disabled_anchor(self) -> None:
+        """Preserve a disabled joint and create an enabled fixed anchor for the root."""
         stage = _make_stage()
-        geometry = UsdGeom.Xform.Define(stage, "/robot/Geometry").GetPrim()
-        link = _add_rigid_link(stage, "/robot/Geometry/base")
+        link = _add_rigid_link(stage, "/robot/base")
         UsdPhysics.ArticulationRootAPI.Apply(link)
-        _add_fixed_joint(stage, "/robot/Physics/root_joint", None, "/robot/Geometry/base")
+        disabled = _add_fixed_joint(stage, "/robot/fix_base_joint", None, "/robot/base")
+        UsdPhysics.Joint(disabled).CreateJointEnabledAttr(False)
 
         asset_utils.apply_fix_base(stage)
 
-        fix_joint_prim = stage.GetPrimAtPath("/robot/fix_base_joint")
-        self.assertFalse(fix_joint_prim.IsValid())
-        self.assertTrue(link.HasAPI(UsdPhysics.ArticulationRootAPI))
-        self.assertFalse(geometry.HasAPI(UsdPhysics.ArticulationRootAPI))
-        self.assertFalse(stage.GetPrimAtPath("/robot/Physics/root_joint").HasAPI(UsdPhysics.ArticulationRootAPI))
-
-    async def test_fix_base_skips_when_revolute_world_anchor(self) -> None:
-        """Do not add a FixedJoint when any joint type already anchors the robot."""
-        stage = _make_stage()
-        _add_rigid_link(stage, "/robot/base")
-        _add_revolute_joint(stage, "/robot/world_rj", None, "/robot/base")
-
-        asset_utils.apply_fix_base(stage)
-
-        self.assertFalse(stage.GetPrimAtPath("/robot/fix_base_joint").IsValid())
-        self.assertTrue(stage.GetPrimAtPath("/robot/world_rj").IsValid())
+        self.assertFalse(UsdPhysics.Joint(disabled).GetJointEnabledAttr().Get())
+        self.assertFalse(disabled.HasAPI(UsdPhysics.ArticulationRootAPI))
+        self.assertFalse(link.HasAPI(UsdPhysics.ArticulationRootAPI))
+        self.assertTrue(stage.GetPrimAtPath("/robot/fix_base_joint_1").HasAPI(UsdPhysics.ArticulationRootAPI))
 
     async def test_fix_base_no_default_prim(self) -> None:
         """apply_fix_base should not crash when no default prim exists."""

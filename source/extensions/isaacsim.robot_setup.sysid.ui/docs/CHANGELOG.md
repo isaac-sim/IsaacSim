@@ -1,5 +1,31 @@
 # Changelog
 
+## [3.0.0] - 2026-11-16
+
+### Added
+- Per-step validation, a readiness check before the solve, a cancellable solve with a cost chart, held-out validation results, and run report and run specification exports.
+
+### Changed
+- Breaking: replace the panel-based UI with a guided Robot, Parameters, Motion Data, Solve, and Results workflow, opened from **Tools > Robotics > Asset Editors > System Identification**. The previous UI modules are removed.
+- Newton - Featherstone (Differentiable) setups are exported for a headless run; they are not solved in the window.
+
+## [2.0.1] - 2026-10-30
+
+### Fixed
+- Toggle System Identification from its menu entry and reflect window visibility with a check mark.
+
+## [2.0.0] - 2026-10-07
+
+- Moved optimizer settings persistence from core into `ui.settings`, preserving the existing Carbonite settings keys.
+
+- Removed unused panel setters, parameter-vector accessors, and numeric-field mutators; configure fields through their constructors.
+- Removed the ignored numeric-field `step` and chart-reset joint-count arguments, stale optimizer hooks, and duplicate baseline loading.
+- Removed stale workflow state, unused widget references, and redundant numeric-input examples.
+- Reused the core USD joint representation for telemetry previews and removed the unused local joint-tree reader.
+- Preserve individual parameter selections when synchronizing section checkboxes.
+- Removed the fixed Results completion badge, which could appear after cancelled or failed runs.
+- Focused tests on telemetry, run readiness, results, cancellation, and transient previews; removed label, layout, and callback-only checks.
+
 ## [1.5.0] - 2026-10-02
 
 ### Added

@@ -16,17 +16,17 @@
 """Tests for simulation and actuator capability resolution."""
 
 import omni.kit.test
-from isaacsim.robot_setup.sysid.actuator_compatibility import (
+from isaacsim.robot_setup.sysid.run_spec import ParameterRunSpec, SimulationRunSpec
+
+from ..contracts.actuator_compatibility import (
     ACTUATOR_RUNTIME_EXPLICIT,
     ACTUATOR_RUNTIME_IMPLICIT,
     ACTUATOR_RUNTIME_MIXED,
     PHYSICS_BACKEND_NEWTON,
-    PHYSICS_BACKEND_PHYSX,
     resolve_actuator_dof_plan,
     resolve_simulation_compatibility,
 )
-from isaacsim.robot_setup.sysid.parameter_types import SysIdParameterType
-from isaacsim.robot_setup.sysid.run_spec import ParameterRunSpec, SimulationRunSpec
+from ..contracts.parameter_types import SysIdParameterType
 
 
 class ActuatorCompatibilityTests(omni.kit.test.AsyncTestCase):
@@ -47,23 +47,6 @@ class ActuatorCompatibilityTests(omni.kit.test.AsyncTestCase):
         self.assertEqual(resolved.physics_backend, PHYSICS_BACKEND_NEWTON)
         self.assertEqual(resolved.actuator_runtime, ACTUATOR_RUNTIME_MIXED)
         self.assertTrue(resolved.supports_delay)
-
-    async def test_isaac_sim_defaults_to_physx_implicit(self) -> None:
-        """Use PhysX implicit drives for the default Isaac Sim configuration."""
-        resolved = resolve_simulation_compatibility(SimulationRunSpec())
-
-        self.assertEqual(resolved.physics_backend, PHYSICS_BACKEND_PHYSX)
-        self.assertFalse(resolved.uses_explicit_actuators)
-
-    async def test_differentiable_newton_auto_resolves_to_explicit_pd(self) -> None:
-        """Resolve differentiable Newton rollouts to explicit PD actuation."""
-        simulation = SimulationRunSpec(engine="newton")
-        simulation.newton.solver = "featherstone_diff"
-
-        resolved = resolve_simulation_compatibility(simulation)
-
-        self.assertEqual(resolved.actuator_runtime, ACTUATOR_RUNTIME_EXPLICIT)
-        self.assertFalse(resolved.supports_delay)
 
     async def test_per_dof_ownership_is_total_and_unique_for_every_runtime(
         self,

@@ -10,8 +10,8 @@ The supported command-line arguments are as follows:
 
     --robot-name: Name of robot that maps to the stored RMPflow config.  Defaults to "Cobotta_Pro_900"
 
-    --usd-path: Path to robot USD asset on the Nucleus Server.  Defaults to "/Isaac/Robots/Denso/cobotta_pro_900.usd".  The typical location of a specific robot is under 
-                "/Isaac/Robots/{manufacturer_name}/{robot_name}/{robot_name}.usd"
+    --usd-path: Robot USD path relative to the configured asset root. Defaults to
+                "/Isaac/Robots/Denso/CobottaPro900/cobotta_pro_900.usd".
 
     --add-orientation-target: Add the orientation of the target cube to the RMPflow target. Defaults to False.
 
@@ -46,6 +46,6 @@ Multiple valid combinations of command line arguments are shown for different su
 
     python.sh supported_robot_follow_target_example.py --robot-name UR16e --usd-path "/Isaac/Robots/UniversalRobots/ur16e/ur16e.usd"
 
-    python.sh supported_robot_follow_target_example.py --robot-name FestoCobot --usd-path "/Isaac/Robots/Festo/FestoCobot/festo_cobot.usd"
+To use the existing `FestoCobot` configuration, supply a matching robot asset under your configured asset root.
 
 

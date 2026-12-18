@@ -17,9 +17,13 @@
 
 #include "Ros2SrtxPublisher.hpp"
 
+#include <isaacsim/core/nodes/SemiPlanarYuv.hpp>
+
 #if !defined(_WIN32)
 #    include <isaacsim/ros2/core/IpcBufferManager.hpp>
 #endif
+
+#include <optional>
 
 namespace isaacsim
 {
@@ -32,7 +36,9 @@ namespace nodes
 class Ros2SrtxImagePublisher : public Ros2SrtxPublisher
 {
 public:
-    Ros2SrtxImagePublisher() = default;
+    explicit Ros2SrtxImagePublisher(const std::string& outputEncoding) : m_outputEncoding(outputEncoding)
+    {
+    }
     ~Ros2SrtxImagePublisher() override = default;
 
     Ros2SrtxImagePublisher(const Ros2SrtxImagePublisher&) = delete;
@@ -66,6 +72,8 @@ public:
     static void destroy(void* userData);
 
 private:
+    const std::string m_outputEncoding;
+    std::optional<isaacsim::core::nodes::SemiPlanarYuvFormat> m_yuvFormat;
     std::shared_ptr<isaacsim::ros2::core::Ros2ImageMessage> m_message;
 
     bool m_nitrosBridgeEnabled = false;

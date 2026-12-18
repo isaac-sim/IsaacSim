@@ -22,7 +22,6 @@ over an in-memory stage). No simulation, GPU, or controller_manager required.
 from __future__ import annotations
 
 import os
-import shutil
 import tempfile
 from collections import deque
 from collections.abc import Callable
@@ -31,6 +30,7 @@ from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 
 import omni.kit.test
+from isaacsim.ros2.control._export_directory_cache import _ExportDirectoryCache
 from isaacsim.ros2.control.urdf_synth import (
     HARDWARE_PLUGIN_NAME,
     HardwareBlock,
@@ -48,7 +48,7 @@ from isaacsim.ros2.control.urdf_synth import (
     hardware_block_to_xml,
     synthesize_hardware_block,
 )
-from pxr import Gf, PhysxSchema, Usd, UsdGeom, UsdPhysics
+from pxr import Gf, PhysxSchema, Tf, Usd, UsdGeom, UsdPhysics
 
 
 def _postprocessed_export(
@@ -324,6 +324,43 @@ class TestPruneToControlTree(omni.kit.test.AsyncTestCase):
         self.assertEqual({l.get("name") for l in root.findall("link")}, {"base", "link1", "tool"})
         self.assertEqual({j.get("name") for j in root.findall("joint")}, {"joint1", "tool_fixed"})
 
+    async def test_preserves_fixed_mount_between_controlled_arm_and_gripper(self) -> None:
+        """Preserve the arm-to-gripper chain while pruning the exporter's floating anchor."""
+        root = _urdf(
+            ["world", "base_link", "wrist", "tool_flange", "robotiq_base_link", "finger"],
+            [
+                ("floating_base", "floating", "world", "wrist"),
+                ("arm_joint", "revolute", "base_link", "wrist"),
+                ("flange_joint", "fixed", "wrist", "tool_flange"),
+                ("gripper_mount", "fixed", "tool_flange", "robotiq_base_link"),
+                ("finger_joint", "prismatic", "robotiq_base_link", "finger"),
+            ],
+        )
+        _prune_to_control_tree(root, ["finger_joint", "arm_joint"])
+
+        links = {link.get("name") for link in root.findall("link")}
+        children = {child.get("link") for child in root.findall("joint/child")}
+        self.assertEqual(links - children, {"base_link"})
+        self.assertEqual(links, {"base_link", "wrist", "tool_flange", "robotiq_base_link", "finger"})
+        self.assertEqual(
+            {joint.get("name") for joint in root.findall("joint")},
+            {"arm_joint", "flange_joint", "gripper_mount", "finger_joint"},
+        )
+
+    async def test_skips_fixed_joint_back_to_the_same_control_root(self) -> None:
+        """Keep the tool mount and discard a fixed edge that would close the chain."""
+        root = _urdf(
+            ["base", "wrist", "tool"],
+            [
+                ("arm_joint", "revolute", "base", "wrist"),
+                ("tool_mount", "fixed", "wrist", "tool"),
+                ("back_to_base", "fixed", "tool", "base"),
+            ],
+        )
+        _prune_to_control_tree(root, ["arm_joint"])
+        self.assertEqual({link.get("name") for link in root.findall("link")}, {"base", "wrist", "tool"})
+        self.assertEqual({joint.get("name") for joint in root.findall("joint")}, {"arm_joint", "tool_mount"})
+
 
 class TestFixRootLinkInertia(omni.kit.test.AsyncTestCase):
     async def test_inserts_dummy_for_inertial_root(self):
@@ -418,16 +455,20 @@ class TestSpliceSensorOverlay(omni.kit.test.AsyncTestCase):
 
 
 class TestStableExportDir(omni.kit.test.AsyncTestCase):
-    async def setUp(self):
-        # Redirect the export root into a private temp dir so concurrent runs
-        # (and the real /tmp) cannot collide on the deterministic dir name.
-        self._tmp = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, self._tmp, ignore_errors=True)
-        patcher = mock.patch("isaacsim.ros2.control.urdf_synth.tempfile.gettempdir", return_value=self._tmp)
+    """Check stable export paths through the synthesis module's private cache."""
+
+    async def setUp(self) -> None:
+        """Isolate this test's cache and its owned temporary directories."""
+        parent = tempfile.TemporaryDirectory()
+        self.addCleanup(parent.cleanup)
+        cache = _ExportDirectoryCache(parent=parent.name)
+        self.addCleanup(cache.close)
+        patcher = mock.patch("isaacsim.ros2.control.urdf_synth._EXPORT_CACHE", cache)
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    async def test_deterministic_and_distinct(self):
+    async def test_deterministic_and_distinct(self) -> None:
+        """Keep one stable path per prim while separating different prims."""
         a1 = _stable_export_dir("/World/RobotA")
         a2 = _stable_export_dir("/World/RobotA")
         b = _stable_export_dir("/World/RobotB")
@@ -435,7 +476,8 @@ class TestStableExportDir(omni.kit.test.AsyncTestCase):
         self.assertNotEqual(a1, b)
         self.assertTrue(os.path.isdir(a1))
 
-    async def test_cleared_on_recreate(self):
+    async def test_cleared_on_recreate(self) -> None:
+        """Clear stale contents before the next export for the same prim."""
         d = _stable_export_dir("/World/RobotC")
         stale = os.path.join(d, "stale.txt")
         with open(stale, "w", encoding="utf-8") as f:
@@ -666,9 +708,30 @@ class TestBuildFullUrdfRealConverter(omni.kit.test.AsyncTestCase):
             self.assertTrue(_is_finite_float(limit.get("lower")))
             self.assertTrue(_is_finite_float(limit.get("upper")))
 
-    async def test_position_arm_emits_block_limits_and_tree(self):
-        root = ET.fromstring(build_full_urdf(self._build_arm(stiffness=2000.0, damping=200.0), "/World/Arm"))
+    async def test_export_preserves_source_stage(self) -> None:
+        """URDF export must not resync the stage backing the active physics scene."""
+        stage = self._build_arm()
+        source_text = stage.GetRootLayer().ExportToString()
+        session_text = stage.GetSessionLayer().ExportToString()
+        load_rules = stage.GetLoadRules()
+        changes = []
+        listener = Tf.Notice.Register(Usd.Notice.ObjectsChanged, lambda notice, sender: changes.append(notice), stage)
+        try:
+            root = ET.fromstring(build_full_urdf(stage, "/World/Arm"))
+        finally:
+            listener.Revoke()
 
+        self.assertIsNotNone(root.find("ros2_control/joint[@name='joint1']"))
+        self.assertEqual(changes, [], "export modified or resynced the source stage")
+        self.assertEqual(stage.GetRootLayer().ExportToString(), source_text)
+        self.assertEqual(stage.GetSessionLayer().ExportToString(), session_text)
+        self.assertEqual(stage.GetLoadRules(), load_rules)
+
+    async def test_position_arm_emits_block_limits_and_tree(self):
+        with mock.patch.dict(os.environ, {"ROS_DISTRO": "jazzy"}):
+            root = ET.fromstring(build_full_urdf(self._build_arm(stiffness=2000.0, damping=200.0), "/World/Arm"))
+
+        self.assertEqual(root.get("version"), "1.0")
         rc = root.find("ros2_control")
         self.assertIsNotNone(rc, "no <ros2_control> block emitted")
         self.assertEqual(rc.findtext("hardware/plugin"), HARDWARE_PLUGIN_NAME)
@@ -682,6 +745,12 @@ class TestBuildFullUrdfRealConverter(omni.kit.test.AsyncTestCase):
 
         self._assert_movable_joints_have_limits(root)
         self._assert_single_root_tree(root)
+
+    async def test_lyrical_arm_emits_latest_urdf_version(self) -> None:
+        with mock.patch.dict(os.environ, {"ROS_DISTRO": "lyrical"}):
+            root = ET.fromstring(build_full_urdf(self._build_arm(), "/World/Arm"))
+
+        self.assertEqual(root.get("version"), "1.2")
 
     async def test_velocity_drive_classified_as_velocity(self):
         root = ET.fromstring(build_full_urdf(self._build_arm(stiffness=0.0, damping=5.0), "/World/Arm"))

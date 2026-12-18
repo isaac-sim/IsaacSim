@@ -23,6 +23,8 @@ from typing import TYPE_CHECKING
 import carb
 import omni.timeline
 
+from .callbacks import PreSolverCallback
+
 if TYPE_CHECKING:
     from .newton_stage import NewtonStage
 
@@ -119,6 +121,29 @@ class NewtonPhysicsInterface:
             callback: Callback function to remove.
         """
         self.newtonStage.physics_callbacks.remove(callback)
+
+    def subscribe_pre_solver_events(self, callback: PreSolverCallback, order: int = 0) -> int:
+        """Subscribe after contact preparation and before each solver substep.
+
+        Change subscriptions only between physics steps. With CUDA graphs, callback
+        kernels replay while Python runs only during warm-up and capture.
+
+        Args:
+            callback: Function accepting ``(model, state, control, contacts, dt)``.
+            order: Execution priority, with lower values first and registration order for ties.
+
+        Returns:
+            Subscription ID for removal.
+        """
+        return self.newtonStage.callbacks.subscribe_pre_solver(callback, order)
+
+    def unsubscribe_pre_solver_events(self, subscription_id: int) -> None:
+        """Unsubscribe from solver substep events.
+
+        Args:
+            subscription_id: Subscription ID returned from subscribe.
+        """
+        self.newtonStage.callbacks.unsubscribe_pre_solver(subscription_id)
 
     def simulate(self, dt: float, currentTime: float) -> None:
         """Step the simulation by the given time delta.

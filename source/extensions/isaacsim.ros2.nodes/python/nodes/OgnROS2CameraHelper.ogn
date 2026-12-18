@@ -1,6 +1,6 @@
 {
     "isaacsim.ros2.bridge.ROS2CameraHelper": {
-        "version": 4,
+        "version": 5,
         "icon": "icons/isaac-sim.svg",
         "description": "This node handles automation of the camera sensor pipeline",
         "language": "Python",
@@ -55,10 +55,13 @@
             },
             "type": {
                 "type": "token",
-                "description": "type",
+                "description": "Camera output to publish. RGB also supports H.264 and HEVC compression.",
                 "metadata": {
                     "allowedTokens": {
                         "rgb": "rgb",
+                        "nv12": "nv12",
+                        "nv21": "nv21",
+                        "nv24": "nv24",
                         "rgb_h264": "rgb_h264",
                         "rgb_hevc": "rgb_hevc",
                         "depth": "depth",

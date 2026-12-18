@@ -1,0 +1,117 @@
+{
+  "benchmark_id": "benchmark_mobility_gen_recording",
+  "expectations": {
+    "measured_physics_steps": {
+      "expected": 10.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.001
+      }
+    },
+    "recorded_positions_m": {
+      "expected": [
+        [
+          5.82508135,
+          -11.0249653,
+          0.244826227
+        ],
+        [
+          5.82510805,
+          -11.024951,
+          0.243102685
+        ],
+        [
+          5.82513571,
+          -11.0249338,
+          0.241133228
+        ],
+        [
+          5.82516909,
+          -11.0249157,
+          0.238917843
+        ],
+        [
+          5.8252039,
+          -11.0248928,
+          0.236456394
+        ],
+        [
+          5.82524157,
+          -11.0248699,
+          0.233749032
+        ],
+        [
+          5.82528257,
+          -11.0248413,
+          0.230795801
+        ],
+        [
+          5.82532597,
+          -11.024807,
+          0.227596819
+        ],
+        [
+          5.82537079,
+          -11.0247698,
+          0.224151909
+        ],
+        [
+          5.82541847,
+          -11.0247326,
+          0.220461413
+        ]
+      ],
+      "kind": "position",
+      "limits": {
+        "distance_m": 0.0001
+      }
+    },
+    "recording_frame_count": {
+      "expected": 10.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.001
+      }
+    },
+    "robot_0_joint_position_native": {
+      "expected": [
+        -0.000107091197,
+        0.0275921207,
+        0.0319633484,
+        0.782687545,
+        0.78879571,
+        0.0136825191,
+        0.0136962738
+      ],
+      "kind": "vector",
+      "limits": {
+        "max_abs": 0.0001
+      }
+    },
+    "robot_0_orientation_wxyz": {
+      "expected": [
+        -0.127107045,
+        -0.000345840239,
+        -0.000390709175,
+        0.991888868
+      ],
+      "kind": "quaternion",
+      "limits": {
+        "angle_rad": 0.0001
+      }
+    },
+    "robot_0_position_m": {
+      "expected": [
+        5.82541847,
+        -11.0247326,
+        0.220461413
+      ],
+      "kind": "position",
+      "limits": {
+        "distance_m": 0.0001
+      }
+    }
+  },
+  "schema_version": 2,
+  "variant": "carter"
+}

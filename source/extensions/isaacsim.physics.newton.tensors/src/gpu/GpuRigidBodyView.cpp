@@ -289,6 +289,8 @@ bool GpuRigidBodyView::setMasses(const TensorDesc* srcTensor, const TensorDesc* 
     bool ok = launchFusedRootScatter(src, m_cachedBodyMass, idx.ptr, m_deviceBodyIndices, idx.count, 1);
     if (ok)
         _updateInverseMasses();
+    if (ok)
+        _notifyBodyInertialPropertiesChanged();
     return ok;
 }
 
@@ -309,6 +311,8 @@ bool GpuRigidBodyView::setCOMs(const TensorDesc* srcTensor, const TensorDesc* in
     {
         ok = launchScatterComOrientation(src, m_deviceComOrientation, idx.ptr, idx.count, 1, 7);
     }
+    if (ok)
+        _notifyBodyInertialPropertiesChanged();
     return ok;
 }
 
@@ -326,6 +330,8 @@ bool GpuRigidBodyView::setInertias(const TensorDesc* srcTensor, const TensorDesc
     bool ok = launchFusedLinkScatter(src, m_cachedBodyInertia, idx.ptr, m_deviceBodyIndices, idx.count, 1, 9, 9, 0, 9);
     if (ok)
         _updateInverseInertias();
+    if (ok)
+        _notifyBodyInertialPropertiesChanged();
     return ok;
 }
 

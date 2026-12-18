@@ -165,5 +165,5 @@ carb.log_warn(f"=== results (0=pass 1=fail 2=no-score): {results} ===")
 exit_code = 0 if all(v == 0 for v in results.values()) else 1
 
 ScopedTimer.print_table()
-simulation_app.close()
+simulation_app.close(exit_code=exit_code)
 sys.exit(exit_code)

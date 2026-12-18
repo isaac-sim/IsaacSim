@@ -24,7 +24,7 @@ language("C++")
 add_files("impl", "compatibility")
 
 includedirs {
-    "%{root}/_build/target-deps/nv_ros2_humble/include",
+    "%{root}/_build/target-deps/nv_ros2_jazzy/include",
     "%{root}/source/extensions/isaacsim.ros2.core/include",
     "%{root}/source/extensions/isaacsim.core.includes/include",
 }
@@ -34,19 +34,23 @@ links { "dl" }
 filter { "system:windows" }
 buildoptions("-D_CRT_SECURE_NO_WARNINGS")
 includedirs {
-    "%{root}/_build/target-deps/nv_ros2_humble/include/rosidl_runtime_c",
-    "%{root}/_build/target-deps/nv_ros2_humble/include/builtin_interfaces",
-    "%{root}/_build/target-deps/nv_ros2_humble/include/rosidl_typesupport_interface",
-    "%{root}/_build/target-deps/nv_ros2_humble/include/rosidl_typesupport_introspection_c",
-    "%{root}/_build/target-deps/nv_ros2_humble/include/rcl",
-    "%{root}/_build/target-deps/nv_ros2_humble/include/rcutils",
-    "%{root}/_build/target-deps/nv_ros2_humble/include/rmw",
-    "%{root}/_build/target-deps/nv_ros2_humble/include/rcl_yaml_param_parser",
+    "%{root}/_build/target-deps/nv_ros2_jazzy/include/rosidl_runtime_c",
+    "%{root}/_build/target-deps/nv_ros2_jazzy/include/builtin_interfaces",
+    "%{root}/_build/target-deps/nv_ros2_jazzy/include/rosidl_typesupport_interface",
+    "%{root}/_build/target-deps/nv_ros2_jazzy/include/rosidl_typesupport_introspection_c",
+    "%{root}/_build/target-deps/nv_ros2_jazzy/include/rcl",
+    "%{root}/_build/target-deps/nv_ros2_jazzy/include/rcutils",
+    "%{root}/_build/target-deps/nv_ros2_jazzy/include/rmw",
+    "%{root}/_build/target-deps/nv_ros2_jazzy/include/rcl_yaml_param_parser",
+    "%{root}/_build/target-deps/nv_ros2_jazzy/include/type_description_interfaces",
+    "%{root}/_build/target-deps/nv_ros2_jazzy/include/service_msgs",
+    "%{root}/_build/target-deps/nv_ros2_jazzy/include/rosidl_dynamic_typesupport",
 }
 filter {}
 
 -- Build the backend for each ROS distribution
-local ros_distributions = { "humble", "jazzy" }
+local ros_distributions = { "jazzy", "lyrical" }
+local lyrical_prefix = root .. "/_build/target-deps/nv_ros2_lyrical"
 
 for _, ros_distro in ipairs(ros_distributions) do
     project_with_location("isaacsim.ros2.core." .. ros_distro)
@@ -98,6 +102,18 @@ for _, ros_distro in ipairs(ros_distributions) do
         -- "vision_msgs__rosidl_typesupport_c", "vision_msgs__rosidl_generator_c"
         -- "ackermann_msgs__rosidl_typesupport_c", "ackermann_msgs__rosidl_generator_c"
     }
+    if ros_distro == "lyrical" then
+        -- Lyrical packages use the standard nested include/<package>/<package> layout.
+        for _, include_dir in ipairs(os.matchdirs(lyrical_prefix .. "/include/*")) do
+            if os.isdir(include_dir .. "/" .. path.getname(include_dir)) then
+                includedirs { include_dir }
+            end
+        end
+        links { "rosidl_buffer" }
+        filter { "system:linux" }
+        links { "rmw_implementation", "cuda_buffer", "rosidl_buffer_backend_registry" }
+        filter {}
+    end
 
     extra_usd_libs = { "usdPhysics", "ts" }
 
@@ -108,7 +124,7 @@ for _, ros_distro in ipairs(ros_distributions) do
     filter { "system:linux" }
     disablewarnings { "error=pragmas" }
     includedirs {
-        "%{root}/_build/target-deps/python/include/python3.11",
+        "%{root}/_build/target-deps/python/include/python3.12",
     }
     buildoptions("-fvisibility=default")
     linkoptions { "-Wl,--export-dynamic" }
@@ -161,13 +177,13 @@ includedirs {
     "%{root}/_build/target-deps/usd/%{cfg.buildcfg}/include",
     "%{root}/_build/target-deps/usd/%{cfg.buildcfg}/include/boost",
     "%{root}/_build/target-deps/usd_ext_physics/%{cfg.buildcfg}/include",
-    "%{root}/_build/target-deps/python/include/python3.11",
+    "%{root}/_build/target-deps/python/include/python3.12",
     "%{root}/_build/target-deps/python/include",
     "%{root}/_build/target-deps/omni_physics/%{config}/include",
     extsbuild_dir .. "/omni.syntheticdata/include",
     extsbuild_dir .. "/usdrt.scenegraph/include",
     "%{root}/_build/target-deps/omni_client_library/include",
-    "%{root}/_cmake_build/extension-wheel-stages/%{config}/isaacsim.robot.schema/sdk/include",
+    "%{root}/source/extensions/isaacsim.robot.schema/include",
     "%{root}/_build/target-deps/nlohmann_json/include",
     "%{root}/source/extensions/isaacsim.core.nodes/include",
     "%{kit_sdk_bin_dir}/dev/fabric/include/",
@@ -222,20 +238,10 @@ repo_build.prebuild_link {
 
 repo_build.prebuild_copy {
     { "python/*.py", ext.target_dir .. "/isaacsim/ros2/core" },
-    { "rclpy/*.py", ext.target_dir .. "/humble/rclpy" },
     { "rclpy/*.py", ext.target_dir .. "/jazzy/rclpy" },
 }
 
 if os.target() == "linux" then
-    repo_build.prebuild_copy {
-        { "%{root}/_build/target-deps/nv_ros2_humble/lib/lib**", ext.target_dir .. "/humble/lib" },
-        { "%{root}/_build/target-deps/nv_ros2_humble/share", ext.target_dir .. "/humble/share" },
-        { "%{root}/_build/target-deps/nv_ros2_humble/lib/python3.12/site-packages", ext.target_dir .. "/humble/rclpy" },
-        {
-            "%{root}/_build/target-deps/nv_ros2_humble/local/lib/python3.12/dist-packages",
-            ext.target_dir .. "/humble/rclpy",
-        },
-    }
     repo_build.prebuild_copy {
         { "%{root}/_build/target-deps/nv_ros2_jazzy/lib/lib**", ext.target_dir .. "/jazzy/lib" },
         { "%{root}/_build/target-deps/nv_ros2_jazzy/share", ext.target_dir .. "/jazzy/share" },
@@ -253,19 +259,32 @@ end
 
 if os.target() == "windows" then
     repo_build.prebuild_copy {
-        { "%{root}/_build/target-deps/nv_ros2_humble/bin/**.dll", ext.target_dir .. "/humble/lib" },
-        { "%{root}/_build/target-deps/nv_ros2_humble/share", ext.target_dir .. "/humble/share" },
-        { "%{root}/_build/target-deps/nv_ros2_humble/Lib/site-packages", ext.target_dir .. "/humble/rclpy" },
-        { "%{root}/_build/target-deps/tinyxml2/bin/**.dll", ext.target_dir .. "/humble/lib" },
-    }
-    repo_build.prebuild_copy {
         { "%{root}/_build/target-deps/nv_ros2_jazzy/bin/**.dll", ext.target_dir .. "/jazzy/lib" },
         { "%{root}/_build/target-deps/nv_ros2_jazzy/share", ext.target_dir .. "/jazzy/share" },
         { "%{root}/_build/target-deps/nv_ros2_jazzy/Lib/site-packages", ext.target_dir .. "/jazzy/rclpy" },
         { "%{root}/_build/target-deps/nv_ros2_jazzy/opt/libyaml_vendor/bin/**.dll", ext.target_dir .. "/jazzy/lib" },
         { "%{root}/_build/target-deps/nv_ros2_jazzy/opt/spdlog_vendor/bin/**.dll", ext.target_dir .. "/jazzy/lib" },
         { "%{root}/_build/target-deps/tinyxml2/bin/**.dll", ext.target_dir .. "/jazzy/lib" },
+        { "rclpy/*.py", ext.target_dir .. "/lyrical/rclpy" },
+        { lyrical_prefix .. "/bin/**.dll", ext.target_dir .. "/lyrical/lib" },
+        { lyrical_prefix .. "/share", ext.target_dir .. "/lyrical/share" },
+        { lyrical_prefix .. "/Lib/site-packages", ext.target_dir .. "/lyrical/rclpy" },
     }
+    for _, vendor_dir in ipairs(os.matchdirs(lyrical_prefix .. "/opt/*")) do
+        repo_build.prebuild_copy { { vendor_dir .. "/bin/**.dll", ext.target_dir .. "/lyrical/lib" } }
+    end
+end
+
+if os.target() == "linux" then
+    repo_build.prebuild_copy {
+        { "rclpy/*.py", ext.target_dir .. "/lyrical/rclpy" },
+        { lyrical_prefix .. "/lib/lib**", ext.target_dir .. "/lyrical/lib" },
+        { lyrical_prefix .. "/share", ext.target_dir .. "/lyrical/share" },
+        { lyrical_prefix .. "/lib/python3.12/site-packages", ext.target_dir .. "/lyrical/rclpy" },
+    }
+    for _, vendor_dir in ipairs(os.matchdirs(lyrical_prefix .. "/opt/*")) do
+        repo_build.prebuild_copy { { vendor_dir .. "/lib/**", ext.target_dir .. "/lyrical/lib" } }
+    end
 end
 
 -- Build the C++ plugin that will be loaded by the tests
@@ -281,7 +300,7 @@ includedirs {
     "%{root}/_build/target-deps/nlohmann_json/include",
     "%{root}/_build/target-deps/cuda/include",
     "%{root}/source/extensions/isaacsim.core.includes/include",
-    "%{root}/_build/target-deps/python/include/python3.11",
+    "%{root}/_build/target-deps/python/include/python3.12",
     "%{root}/_build/target-deps/python/include",
     "%{kit_sdk_bin_dir}/dev/fabric/include/",
 }

@@ -11,3 +11,20 @@ TF publishers aggregate compatible transform submissions by default so ROS 2 con
 ## Integration
 
 The extension depends on `isaacsim.ros2.core` for the ROS 2 backend, `isaacsim.ros2.control` for ControllerManager integration, `isaacsim.sensors.experimental.physics` for sensor data access, `isaacsim.sensors.physics.nodes` for physics sensor OmniGraph nodes, and `omni.graph` for the OmniGraph framework. It uses `isaacsim.core.experimental.utils` for stage and prim utilities, `isaacsim.core.experimental.objects` and `isaacsim.core.experimental.prims` for scene object creation in tests, and `isaacsim.core.rendering_manager` and `isaacsim.core.simulation_manager` for viewport and physics management. C++ publisher implementations for images and point clouds provide optimized data transfer for high-bandwidth sensor streams.
+
+## Image encodings
+
+In **Tools > Robotics > ROS 2 OmniGraphs > Camera**, enable **Color image** and select a **Pixel format** and **Compression**.
+
+- With **None**, RGB8, NV12, NV21, and NV24 publish `sensor_msgs/msg/Image` on `/rgb`, `/nv12`, `/nv21`, and `/nv24`, respectively. For the NV formats, the camera helper converts the render product to limited-range BT.601 and preserves its dimensions.
+- With **RGB8**, select **H.264** or **HEVC** to publish a `sensor_msgs/msg/CompressedImage` bitstream on `/rgb/compressed`. Both use the render product's `LdrColor` compression pipeline. For a manually authored graph, set the Camera Helper's `type` to `rgb_h264` or `rgb_hevc`. The ROS 2 decoder publishes RGB8 by default.
+
+To publish an existing tightly packed buffer, select its encoding in **ROS2 Publish Image**. The dropdown offers `rgb8` (default), `rgba8`, `32FC1`, `32SC1`, `nv12`, `nv21`, and `nv24`.
+
+All three NV encodings start with a full-resolution Y plane and use `step = width`. NV12 and NV21 use one chroma pair per 2×2 block, in UV and VU order respectively. Both require even dimensions and use `width * height * 3 / 2` bytes. NV24 stores one UV pair per pixel, accepts odd dimensions, and uses `width * height * 3` bytes.
+
+## Lyrical GPU sensor payloads
+
+With the Lyrical core backend, `rmw_fastrtps_cpp`, and the CUDA buffer plugin available, GPU Image and PointCloud2 publishers default to native buffers when their QoS uses volatile durability. Image data is copied device-to-device into transport-owned memory. Point clouds with auxiliary fields are packed directly into that memory. Each frame owns a fresh message and buffer through publication; CUDA access handles track completion and buffer reuse.
+
+CPU input, older ROS distributions, non-volatile durability, and unavailable native allocation use the existing CPU path. Topic names and message definitions remain unchanged. ROS negotiates native delivery with eligible subscribers and serializes for CPU subscribers, which can still require a device-to-host copy. The native sensor path itself avoids forced host payload staging. See the core extension overview for Lyrical runtime selection.

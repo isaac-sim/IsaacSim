@@ -16,5 +16,6 @@
 """Menu system for Isaac Sim GUI providing File, Edit, Create, Tools, Help, and other application menus."""
 
 from .extension import Extension as Extension
+from .save_dispatch import register_save_handler
 
-__all__ = []
+__all__ = ["register_save_handler"]

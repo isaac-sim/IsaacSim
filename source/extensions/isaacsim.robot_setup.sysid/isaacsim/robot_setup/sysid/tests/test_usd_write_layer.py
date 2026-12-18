@@ -24,20 +24,15 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
+import numpy as np
 import omni.kit.test
-from isaacsim.robot_setup.sysid.parameter_space import ParameterSpace
-from isaacsim.robot_setup.sysid.parameter_types import (
-    SysIdParameterEntry,
-    SysIdParameterType,
-)
-from isaacsim.robot_setup.sysid.run_controller import write_optimized_parameters_to_usd
-from isaacsim.robot_setup.sysid.usd_parameter_io import read_joint_usd_snapshot
-from isaacsim.robot_setup.sysid.usd_write_layer import (
-    create_physics_override_stage,
-    is_multiphysics_stage,
-    resolve_multiphysics_write_targets,
-)
 from pxr import Sdf, Usd, UsdPhysics
+
+from ..calibration.parameter_space import ParameterSpace
+from ..contracts.parameter_types import SysIdParameterEntry, SysIdParameterType
+from ..host.controller import write_optimized_parameters_to_usd
+from ..usd.parameter_io import read_joint_usd_snapshot
+from ..usd.write_layer import create_physics_override_stage, is_multiphysics_stage, resolve_multiphysics_write_targets
 
 
 class TestUsdWriteLayer(omni.kit.test.AsyncTestCase):
@@ -66,8 +61,8 @@ class TestUsdWriteLayer(omni.kit.test.AsyncTestCase):
             apply_spec.loader.exec_module(apply_module)
         return apply_module
 
-    async def test_copy_preserves_unselected_physics_variant_without_modifying_source(self) -> None:
-        """Use the configured solver for copying while leaving both assets unselected."""
+    async def test_copy_preserves_physics_variant_and_relative_payloads(self) -> None:
+        """Copy into another directory without changing source variants or controller gains."""
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             physics_dir = root / "payloads" / "Physics"
@@ -75,7 +70,7 @@ class TestUsdWriteLayer(omni.kit.test.AsyncTestCase):
             physics_path = physics_dir / "physics.usda"
             physx_path = physics_dir / "physx.usda"
             source_path = root / "robot.usda"
-            output_path = root / "identified.usda"
+            output_path = root / "runs" / "identified.usda"
 
             physics_stage = Usd.Stage.CreateNew(str(physics_path))
             robot = physics_stage.DefinePrim("/Robot", "Xform")
@@ -102,11 +97,14 @@ class TestUsdWriteLayer(omni.kit.test.AsyncTestCase):
             robot_spec.variantSetNameList.Append("Physics")
             physx_variant = Sdf.VariantSpec(physics_variants, "physx")
             physx_variant.primSpec.payloadList.Prepend(Sdf.Payload("./payloads/Physics/physx.usda"))
+            physics_variant = Sdf.VariantSpec(physics_variants, "physics")
+            physics_variant.primSpec.payloadList.Prepend(Sdf.Payload("./payloads/Physics/physics.usda"))
+            robot_spec.variantSelections["Physics"] = "physics"
             source_layer.Save()
 
             source_check_stage = Usd.Stage.Open(str(source_path))
             self.assertEqual(
-                source_check_stage.GetPrimAtPath("/Robot").GetVariantSet("Physics").GetVariantSelection(), ""
+                source_check_stage.GetPrimAtPath("/Robot").GetVariantSet("Physics").GetVariantSelection(), "physics"
             )
             self.assertFalse(is_multiphysics_stage(source_check_stage, "/Robot"))
             with Usd.EditContext(source_check_stage, source_check_stage.GetSessionLayer()):
@@ -118,18 +116,20 @@ class TestUsdWriteLayer(omni.kit.test.AsyncTestCase):
                 source_path,
                 output_path,
                 overwrite=False,
-                robot_prim_path="/Robot",
                 solver_layer_name="physx",
             )
             self.assertIsNotNone(output_physics_path)
 
             output_stage = Usd.Stage.Open(str(output_path))
-            self.assertEqual(output_stage.GetPrimAtPath("/Robot").GetVariantSet("Physics").GetVariantSelection(), "")
-            self.assertTrue(apply_tool._select_physics_variant_for_session(output_stage, "/Robot", "physx"))
-            self.assertTrue(is_multiphysics_stage(output_stage, "/Robot"))
+            self.assertEqual(
+                output_stage.GetPrimAtPath("/Robot").GetVariantSet("Physics").GetVariantSelection(), "physics"
+            )
+            joint = output_stage.GetPrimAtPath("/Robot/joint")
+            self.assertTrue(joint.HasAPI(UsdPhysics.DriveAPI, "angular"))
+            self.assertEqual(UsdPhysics.DriveAPI(joint, "angular").GetStiffnessAttr().Get(), 4.0)
             source_check_stage = Usd.Stage.Open(str(source_path))
             self.assertEqual(
-                source_check_stage.GetPrimAtPath("/Robot").GetVariantSet("Physics").GetVariantSelection(), ""
+                source_check_stage.GetPrimAtPath("/Robot").GetVariantSet("Physics").GetVariantSelection(), "physics"
             )
 
     async def test_unrelated_solver_layer_does_not_mark_robot_multiphysics(self) -> None:
@@ -241,6 +241,66 @@ class TestUsdWriteLayer(omni.kit.test.AsyncTestCase):
                 4.0,
             )
 
+    async def test_referenced_multiphysics_robot_is_written_as_a_stage_override(self) -> None:
+        """A stage that references a multi-physics asset keeps the result and leaves the asset alone."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            physics_stage = Usd.Stage.CreateNew(str(root / "physics.usda"))
+            physics_stage.SetDefaultPrim(physics_stage.DefinePrim("/Robot", "Xform"))
+            self._author_joint(physics_stage, "/Robot/joint")
+            physics_stage.Save()
+
+            asset_layer = Sdf.Layer.CreateNew(str(root / "asset.usda"))
+            robot_spec = Sdf.CreatePrimInLayer(asset_layer, Sdf.Path("/Robot"))
+            robot_spec.specifier = Sdf.SpecifierDef
+            robot_spec.typeName = "Xform"
+            asset_layer.defaultPrim = "Robot"
+            variants = Sdf.VariantSetSpec(robot_spec, "Physics")
+            robot_spec.variantSetNameList.Append("Physics")
+            Sdf.VariantSpec(variants, "physics").primSpec.payloadList.Prepend(Sdf.Payload("./physics.usda"))
+            Sdf.VariantSpec(variants, "physx")
+            asset_layer.Save()
+
+            # The asset itself, opened with a variant that has no MuJoCo layer, is still refused.
+            asset_stage = Usd.Stage.Open(str(root / "asset.usda"))
+            asset_stage.GetPrimAtPath("/Robot").GetVariantSet("Physics").SetVariantSelection("physics")
+            with self.assertRaisesRegex(RuntimeError, "does not expose mujoco"):
+                resolve_multiphysics_write_targets(asset_stage, "/Robot", solver_layer_name="mujoco")
+
+            scene_layer = Sdf.Layer.CreateNew(str(root / "scene.usda"))
+            scene_layer.Save()
+            stage = Usd.Stage.Open(str(root / "scene.usda"))
+            robot = stage.OverridePrim("/World/Robot")
+            robot.GetReferences().AddReference("./asset.usda")
+            robot.GetVariantSet("Physics").SetVariantSelection("physics")
+            # The scene already overrides the value the solve identifies.
+            UsdPhysics.DriveAPI(stage.GetPrimAtPath("/World/Robot/joint"), "angular").GetStiffnessAttr().Set(5.0)
+
+            targets = resolve_multiphysics_write_targets(stage, "/World/Robot", solver_layer_name="mujoco")
+            self.assertIs(targets.neutral, stage.GetRootLayer())
+            self.assertIs(targets.solver, stage.GetRootLayer())
+
+            space = ParameterSpace.for_robot(1)
+            space.baseline.usd_joint_snapshots = [read_joint_usd_snapshot(stage, "/World/Robot/joint", dof_index=0)]
+            entries = [SysIdParameterEntry(SysIdParameterType.JOINT_STIFFNESS, 0)]
+            config = SimpleNamespace(param_entries=entries, trajectory=SimpleNamespace(num_joints=1))
+            self.assertTrue(
+                write_optimized_parameters_to_usd(
+                    stage,
+                    space,
+                    config,
+                    [2.0],
+                    1,
+                    physics_backend="newton",
+                    neutral_write_layer=targets.neutral,
+                    solver_write_layer=targets.solver,
+                )
+            )
+
+            stiffness = "/World/Robot/joint.drive:angular:physics:stiffness"
+            self.assertAlmostEqual(float(stage.GetAttributeAtPath(stiffness).Get()), 10.0, places=5)
+            self.assertFalse(physics_stage.GetRootLayer().dirty)
+
     async def test_masked_stiffness_writeback_fails_until_root_override_is_used(self) -> None:
         """Reject a weaker payload write and accept an effective instance-local override."""
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -287,10 +347,9 @@ class TestUsdWriteLayer(omni.kit.test.AsyncTestCase):
                     neutral_write_layer=root_layer,
                 )
             )
-            self.assertAlmostEqual(
-                float(stage.GetPrimAtPath("/Robot/joint").GetAttribute("drive:angular:physics:stiffness").Get()),
-                10.0,
-            )
+            saved_joint = read_joint_usd_snapshot(stage, "/Robot/joint")
+            expected_stiffness = np.float32(space.baseline.usd_joint_snapshots[0].stiffness) * np.float32(2.0)
+            self.assertEqual(np.float32(saved_joint.stiffness), expected_stiffness)
 
     async def test_bridge_claims_are_routed_by_parameter_type(self) -> None:
         """Bridge-owned neutral and solver parameters must use their respective layers."""

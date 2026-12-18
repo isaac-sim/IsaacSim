@@ -20,6 +20,7 @@ from __future__ import annotations
 import os
 
 from isaacsim.asset.transformer import RuleConfigurationParam, RuleInterface
+from isaacsim.asset.transformer.authoring.layer_cleanup import remove_empty_overrides
 from pxr import Sdf, Usd
 
 from .. import utils
@@ -291,10 +292,12 @@ class PrimRoutingRule(RuleInterface):
             prims_layer.defaultPrim = default_prim.GetName()
 
         # Export the prims layer (Export does a clean serialization)
+        remove_empty_overrides(prims_layer)
         prims_layer.Export(prims_layer.identifier)
 
         # Save all modified source layers (schemas layer, etc.)
         for layer in all_modified_layers:
+            remove_empty_overrides(layer)
             layer.Save()
             self.log_operation(f"Saved modified layer: {layer.identifier}")
         self.log_operation(f"Processed {prims_processed} prim(s), removed {prims_removed} prim spec(s) from source")

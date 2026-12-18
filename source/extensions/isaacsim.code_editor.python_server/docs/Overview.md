@@ -153,7 +153,7 @@ print(result)
 # {"status": "error", "ename": "TimeoutError", "evalue": "Execution timed out after 2s", ...}
 ```
 
-**Async code:** Uses `asyncio.wait_for()` for clean cancellation — the request completes in exactly `timeout` seconds.
+**Async code:** At the deadline, the server returns `TimeoutError` and cancels the coroutine the way `asyncio.Task.cancel()` does: the awaited operation is cancelled, or `CancelledError` is raised at the coroutine's next resumption. Other code awaiting the same future sees the cancellation too. `except CancelledError` and `finally` blocks still run, and code that suppresses `CancelledError` keeps running. For fire-and-forget requests, the timeout result is available through the task query as soon as the deadline passes. Tasks the code created without awaiting them keep running.
 
 **Sync code:** Uses a background watchdog timer. The sync code continues running (it cannot be interrupted), but the client receives the timeout error as soon as the event loop is free after the code finishes. Set `timeout=0` to disable.
 

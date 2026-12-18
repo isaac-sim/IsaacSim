@@ -137,10 +137,10 @@ class FrankaMultiTaskExample:
 
         self._damping_task = pink.tasks.DampingTask(cost=damping_cost)
 
+        self._robot_spec = mg.RobotSpec(joint_space=self._robot_joint_space, site_space=self._robot_site_space)
         self._controller = PinkIKController(
             pink_robot=pink_robot,
-            robot_joint_space=self._robot_joint_space,
-            robot_site_space=self._robot_site_space,
+            robot_spec=self._robot_spec,
             tool_frame=_FRANKA_TOOL_FRAME,
             position_cost=position_cost,
             orientation_cost=orientation_cost,
@@ -210,29 +210,26 @@ class FrankaMultiTaskExample:
             self._controller_reset = False
             return
 
-        estimated_state = mg.RobotState(
-            joints=mg.JointState.from_name(
-                robot_joint_space=self._robot_joint_space,
-                positions=(self._robot_joint_space, self._articulation.get_dof_positions()),
-                velocities=(self._robot_joint_space, self._articulation.get_dof_velocities()),
-            )
+        estimated_state = self._robot_spec.joint_state(
+            positions=self._articulation.get_dof_positions(),
+            as_robot_state=True,
         )
 
         target_positions, target_orientations = self._target.get_world_poses()
         hand_target_positions = _compute_hand_target_positions(target_positions, target_orientations)
 
-        setpoint_state = mg.RobotState(
-            sites=mg.SpatialState.from_name(
-                spatial_space=self._robot_site_space,
-                positions=([_FRANKA_TOOL_FRAME], hand_target_positions),
-                orientations=([_FRANKA_TOOL_FRAME], target_orientations),
-            ),
+        setpoint_state = self._robot_spec.spatial_state(
+            positions=hand_target_positions,
+            orientations=target_orientations,
+            as_robot_state=True,
         )
 
         if not self._controller_reset:
-            self._controller_reset = self._controller.reset(estimated_state, setpoint_state, self._sim_time)
+            self._controller_reset = self._controller.reset(estimated_state=estimated_state, t=self._sim_time)
 
-        desired_state = self._controller.forward(estimated_state, setpoint_state, self._sim_time)
+        desired_state = self._controller.forward(
+            estimated_state=estimated_state, setpoint_state=setpoint_state, t=self._sim_time
+        )
 
         if desired_state is not None and desired_state.joints.positions is not None:
             self._articulation.set_dof_position_targets(

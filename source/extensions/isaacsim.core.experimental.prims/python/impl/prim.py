@@ -181,7 +181,7 @@ class Prim(ABC):
 
         If a prim doesn't have the API schema, it will be applied.
         If it already has it, the existing API schema will be returned.
-        For the api is multi-apply, instance name must be provided as the first argument in *args.
+        For a multi-apply API schema, provide the instance name as the first argument in ``*args``.
 
         Args:
             prims: List of USD Prims to ensure API schema on.

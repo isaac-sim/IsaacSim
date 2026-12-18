@@ -59,7 +59,7 @@ class TestDifferentialRobotGraph(MenuUITestCase):
         # Click through the menu to create the graph
         window_name = "Differential Controller"
         param_window = await self.menu_click_with_retry(
-            "Tools/Robotics/OmniGraph Controllers/Differential Controller", window_name=window_name
+            "Tools/Robotics/Differential Controller", window_name=window_name
         )
         self.assertIsNotNone(param_window, "Parameter window not found")
 
@@ -131,7 +131,7 @@ class TestDifferentialRobotGraph(MenuUITestCase):
         """Test generated joint index arrays support index 0 and match Differential Controller output order."""
         window_name = "Differential Controller"
         param_window = await self.menu_click_with_retry(
-            "Tools/Robotics/OmniGraph Controllers/Differential Controller", window_name=window_name
+            "Tools/Robotics/Differential Controller", window_name=window_name
         )
         self.assertIsNotNone(param_window, "Parameter window not found")
 
@@ -178,7 +178,7 @@ class TestDifferentialRobotGraph(MenuUITestCase):
         # Open UI and set to add to existing graph
         window_name = "Differential Controller"
         param_window = await self.menu_click_with_retry(
-            "Tools/Robotics/OmniGraph Controllers/Differential Controller",
+            "Tools/Robotics/Differential Controller",
             delays=[10, 100, 200],
             window_name=window_name,
             wait_n_frames=20,
@@ -253,7 +253,7 @@ class TestDifferentialRobotGraph(MenuUITestCase):
         # Click through the menu to create the graph
         window_name = "Differential Controller"
         param_window = await self.menu_click_with_retry(
-            "Tools/Robotics/OmniGraph Controllers/Differential Controller", window_name=window_name
+            "Tools/Robotics/Differential Controller", window_name=window_name
         )
         self.assertIsNotNone(param_window, "Parameter window not found")
 
@@ -364,7 +364,7 @@ class TestDifferentialRobotGraph(MenuUITestCase):
 
         window_name = "Differential Controller"
         param_window = await self.menu_click_with_retry(
-            "Tools/Robotics/OmniGraph Controllers/Differential Controller", window_name=window_name
+            "Tools/Robotics/Differential Controller", window_name=window_name
         )
         self.assertIsNotNone(param_window, "Parameter window not found")
 

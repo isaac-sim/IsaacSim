@@ -9,7 +9,7 @@ reloadable = false
 order = -97
 
 [package]
-version = "0.4.0"
+version = "2.0.4"
 category = "simulation"
 title = "controllers"
 description = "Provides the isaacsim.robot_motion.controllers library in Kit."
@@ -22,14 +22,13 @@ writeTarget.kit = true
 writeTarget.platform = true
 
 [dependencies]
-"isaacsim.common" = {}
 "isaacsim.core.experimental.utils" = {}
 "isaacsim.pip.newton" = {}
 "isaacsim.robot_motion.experimental.motion_generation" = {}
 "isaacsim.robot_motion.schema" = {}
 
-# Controller implementation, delivered from the projected isaacsim-robot-motion wheel.
 [[python.module]]
+name = "isaacsim.robot_motion.controllers"
 path = "pip_prebundle"
 
 # define the Python module for tests

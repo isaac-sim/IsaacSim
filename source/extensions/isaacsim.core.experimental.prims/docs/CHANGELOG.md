@@ -1,5 +1,53 @@
 # Changelog
 
+## [1.14.4] - 2026-12-14
+
+### Fixed
+
+- Read and write live Newton world poses in `XformPrim` when Fabric Scene Delegate is enabled. Preserve authored USD poses when resetting transform ops.
+
+## [1.14.3] - 2026-12-13
+
+### Fixed
+
+- Include third-party license notices in the Linux ARM64 extension archive.
+
+## [1.14.2] - 2026-12-07
+### Changed
+- `IPrimDataReader`: creating a view under an existing ID replaces that view.
+
+## [1.14.1] - 2026-12-02
+### Fixed
+- Dropped prim wrappers are garbage collected and no longer handle physics events after release
+
+## [1.14.0] - 2026-12-02
+### Changed
+- `Articulation` and `RigidPrim` getters read USD API schemas without applying them, returning USD defaults when a schema is absent.
+
+## [1.13.2] - 2026-11-30
+### Fixed
+- Report projected joint forces and DOF metadata consistently in Newton C++ articulation data views.
+
+## [1.13.1] - 2026-11-10
+### Fixed
+- Report every joint axis and retain valid USD joint paths before and during simulation.
+
+## [1.13.0] - 2026-10-22
+### Added
+- `IRigidBodyDataView::getCenterOfMassPositionsHost` and its Python binding.
+
+## [1.12.4] - 2026-10-15
+### Fixed
+- Exclude unsupported Kamino cases before creating Franka metadata subtests to avoid false CI failure reports.
+
+## [1.12.3] - 2026-10-13
+### Changed
+- Remove the `isaacsim.test.utils` test dependency that only applied coverage.py NumPy workarounds.
+
+## [1.12.2] - 2026-10-05
+### Fixed
+- Document Kamino support for Newton joint friction.
+
 ## [1.12.1] - 2026-09-25
 ### Added
 - Support Newton incoming joint wrench and projected DOF force queries.

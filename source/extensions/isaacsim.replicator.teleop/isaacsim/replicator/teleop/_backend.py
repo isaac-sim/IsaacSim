@@ -30,7 +30,7 @@ from typing import Literal
 import carb.settings
 from isaacsim.core.experimental.utils.backend import use_backend
 
-_SUPPORTED_BACKENDS: tuple[str, ...] = ("usd", "usdrt", "fabric")
+SUPPORTED_BACKENDS: tuple[str, ...] = ("usd", "usdrt", "fabric")
 
 _override: str | None = None
 
@@ -73,8 +73,8 @@ def set_teleop_backend(backend: Literal["usd", "usdrt", "fabric"] | None) -> Non
         _override = None
         print("[Teleop][Backend] Override cleared — using default (USD).")
         return
-    if backend not in _SUPPORTED_BACKENDS:
-        print(f"[Teleop][Backend] Unknown backend '{backend}'; supported: {_SUPPORTED_BACKENDS}")
+    if backend not in SUPPORTED_BACKENDS:
+        print(f"[Teleop][Backend] Unknown backend '{backend}'; supported: {SUPPORTED_BACKENDS}")
         return
     if backend != "usd" and not carb.settings.get_settings().get_as_bool("/app/useFabricSceneDelegate"):
         print(f"[Teleop][Backend] '{backend}' requires FSD. Keeping current backend.")

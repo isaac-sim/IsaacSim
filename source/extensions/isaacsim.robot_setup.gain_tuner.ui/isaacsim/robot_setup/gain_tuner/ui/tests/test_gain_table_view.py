@@ -48,6 +48,7 @@ from isaacsim.robot_setup.gain_tuner.ui.gain_table_model import (
     GAIN_COLUMN_KD,
     GAIN_COLUMN_KP,
     build_gain_table_rows,
+    gain_column_spec,
     resolve_visible_columns,
     source_option_label,
 )
@@ -654,6 +655,41 @@ class TestDetailToTableSync(omni.kit.test.AsyncTestCase):
         # The row's cached resolved is swapped so a later selection edit reads it.
         self.assertAlmostEqual(view._items[0].row.resolved.kp, 55.0)
 
+    async def test_d6_detail_edit_refreshes_only_the_selected_axis(self) -> None:
+        """A detail edit on rotY must not replace rotX's table models or cached gains."""
+        stage = Usd.Stage.CreateInMemory()
+        joint = stage.DefinePrim("/J", "PhysicsJoint")
+        entries = []
+        for axis, stiffness in (("rotX", 10.0), ("rotY", 20.0)):
+            drive = UsdPhysics.DriveAPI.Apply(joint, axis)
+            drive.CreateStiffnessAttr(stiffness)
+            drive.CreateDampingAttr(2.0)
+            entries.append(SimpleNamespace(joint=joint, drive_axis=axis, display_name=axis))
+        ctx = GainReadContext()
+        rows = build_gain_table_rows(entries, ctx)
+        view = object.__new__(GainTableView)
+        view._items = [_GainRowItem(row) for row in rows]
+        view._columns = resolve_visible_columns(rows)
+        view._suspend_writes = False
+        for item in view._items:
+            item.field_models = {GAIN_COLUMN_KP: ui.SimpleFloatModel(item.row.resolved.kp)}
+
+        builder = object.__new__(UIBuilder)
+        builder._gain_table_view = view
+        builder._detail_gain_ctx = ctx
+        builder._joint_viewed_source = {}
+        builder._selected_joint_index = 1
+        builder._get_tunable_joint_entries = lambda: entries
+
+        UsdPhysics.DriveAPI(joint, "rotY").GetStiffnessAttr().Set(77.0)
+        builder._sync_selected_row_to_table()
+
+        self.assertAlmostEqual(view._items[0].field_models[GAIN_COLUMN_KP].get_value_as_float(), 10.0)
+        self.assertAlmostEqual(view._items[1].field_models[GAIN_COLUMN_KP].get_value_as_float(), 77.0)
+        self.assertAlmostEqual(view._items[0].row.resolved.kp, 10.0)
+        self.assertAlmostEqual(view._items[1].row.resolved.kp, 77.0)
+        self.assertAlmostEqual(UsdPhysics.DriveAPI(joint, "rotX").GetStiffnessAttr().Get(), 10.0)
+
     async def test_refresh_detail_fields_updates_live_models(self) -> None:
         """A table edit (new USD stiffness) refreshes the detail panel's field models.
 
@@ -786,6 +822,32 @@ class TestAdvancedCellRenderingFollowsTheEdit(omni.kit.test.AsyncTestCase):
             window.destroy()
         self._window = None
 
+    async def test_untouched_axis_renders_an_editable_cell_and_authors_on_first_edit(self) -> None:
+        self._stage = Usd.Stage.CreateInMemory()
+        joint = UsdPhysics.Joint.Define(self._stage, self._JOINT).GetPrim()
+        UsdPhysics.DriveAPI.Apply(joint, "rotY")
+        entry = SimpleNamespace(joint=joint, drive_axis="rotY", display_name="rotY")
+        rows = build_gain_table_rows([entry], GainReadContext())
+        item = _GainRowItem(rows[0])
+        builder = UIBuilder.__new__(UIBuilder)
+        builder._backend_ctx = SimpleNamespace(backend="PhysX", solver_type="")
+        view = SimpleNamespace(
+            _on_cell_edited=lambda it, key, model: builder._write_gain_cell(it.row, key, model.as_float)
+        )
+        delegate = gain_table_view._GainTableDelegate(view)
+        self._window = ui.Window("gain_tuner_untouched_axis", width=320, height=120)
+        before = self._stage.GetRootLayer().ExportToString()
+        column = gain_column_spec("armature")
+        with self._window.frame:
+            delegate._build_advanced_cell(item, column)
+        self.assertEqual(self._stage.GetRootLayer().ExportToString(), before)
+        self.assertIn("armature", item.field_models)
+        self.assertTrue(item.field_widgets["armature"].enabled)
+        with mock.patch.object(BackendContext, "active_backend_label", return_value="PhysX"):
+            item.field_models["armature"].set_value(0.5)
+        self.assertEqual(joint.GetAttribute("physxJointAxis:rotY:armature").Get(), 0.5)
+        self.assertFalse(joint.HasAPI(gain_tuner.PHYSX_JOINT_AXIS_API, "rotX"))
+
     async def test_a_written_cell_stops_saying_default(self) -> None:
         """The cell the user dragged, re-derived from the stage it just wrote."""
         joint, entry, ctx, spec = self._newton_row_setup()
@@ -847,7 +909,7 @@ class TestAdvancedCellRenderingFollowsTheEdit(omni.kit.test.AsyncTestCase):
             "the cell still pops up the sentence it was built with, which said nothing was authored",
         )
 
-    async def test_a_detail_edit_gives_the_cell_the_sentence_that_replaced_it(self) -> None:
+    async def test_a_detail_edit_clears_the_obsolete_fallback_tooltip(self) -> None:
         """The other direction, through the detail panel: a tooltip with new wording.
 
         Newton reads PhysX's armature while its own half is unauthored, so the cell
@@ -877,8 +939,7 @@ class TestAdvancedCellRenderingFollowsTheEdit(omni.kit.test.AsyncTestCase):
 
         self.assertEqual(len(recorded), 1, f"the cell's tooltip was not re-derived: {recorded!r}")
         self.assertNotIn("falls back", recorded[0], f"the cell still explains a fallback: {recorded[0]!r}")
-        self.assertIn(f"{spec.newton_attr} is 0.5", recorded[0])
-        self.assertIn(f"{spec.physx_attr} is 0.25", recorded[0])
+        self.assertEqual(recorded[0], "")
 
     async def test_refresh_row_cells_replaces_the_displays_it_renders_from(self) -> None:
         """The nit with teeth: the rendered number comes from ``param_displays``.

@@ -553,14 +553,18 @@ class TestTiledCameraSensor(omni.kit.test.AsyncTestCase):
         """
         for i, path in enumerate(prim.camera.paths):
             ViewportManager.set_camera_view(path, eye=[3.0, 1.25, 0.25 + i], target=[0.0, 0.0, 0.25])
-        # get frame
+        # get frame (used as a background when drawing the annotator data)
+        # - wait for the annotator warm-up to deliver the first frame
         self.frame = None
         for i in range(10):
             await app_utils.update_app_async()
             if prim.get_data("rgb", tiled=True)[0] is not None:
                 break
+        # - render a few more frames: the first delivered frames can still show rendering artifacts
         await app_utils.update_app_async(steps=3)
-        self.frame = prim.get_data("rgb", tiled=True)[0]  # get next available frames to avoid rendering artifacts
+        # - clone the frame: `get_data` (`do_array_copy=False`) returns a renderer buffer that can be released on the
+        #   next app update
+        self.frame = wp.clone(prim.get_data("rgb", tiled=True)[0])
         # test cases
         for annotator in sorted(EXPECTED_ANNOTATOR_SPEC.keys()):
             cprint(f"  |    |-- annotator: {annotator} (number of cameras: {num_prims})")

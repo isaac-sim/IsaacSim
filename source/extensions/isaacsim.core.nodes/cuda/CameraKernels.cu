@@ -13,8 +13,54 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <isaacsim/core/nodes/SemiPlanarYuv.hpp>
+
 #include <cuda.h>
 #include <stdint.h>
+
+// One thread writes a luma block and its interleaved chroma pair.
+template <int blockSide>
+__global__ void rgbaToYuvKernel(
+    uint8_t* output, cudaTextureObject_t texture, const uchar4* input, uint32_t width, uint32_t height, bool reverseChroma)
+{
+    const uint32_t x = blockSide * (blockIdx.x * blockDim.x + threadIdx.x);
+    const uint32_t y = blockSide * (blockIdx.y * blockDim.y + threadIdx.y);
+    if (x >= width || y >= height)
+    {
+        return;
+    }
+
+    uchar3 rgb[blockSide * blockSide];
+    for (int i = 0; i < blockSide * blockSide; ++i)
+    {
+        const uint32_t col = x + i % blockSide;
+        const uint32_t row = y + i / blockSide;
+        const uchar4 pixel = input ? input[size_t(row) * width + col] :
+                                     tex2D<uchar4>(texture, (col + 0.5f) / width, (row + 0.5f) / height);
+        rgb[i] = { pixel.x, pixel.y, pixel.z };
+    }
+    isaacsim::core::nodes::writeYuvBlock<blockSide>(rgb, output, width, height, x, y, reverseChroma);
+}
+
+extern "C" cudaError_t rgbaToSemiPlanarYuv(uint8_t* output,
+                                           cudaTextureObject_t texture,
+                                           const uchar4* input,
+                                           uint32_t width,
+                                           uint32_t height,
+                                           isaacsim::core::nodes::SemiPlanarYuvFormat format)
+{
+    using isaacsim::core::nodes::SemiPlanarYuvFormat;
+    const uint32_t blockSide = format == SemiPlanarYuvFormat::eNv24 ? 1 : 2;
+    cudaLaunchConfig_t config{};
+    config.blockDim = dim3(16, 16);
+    config.gridDim = dim3((width / blockSide - 1) / config.blockDim.x + 1,
+                          (height / blockSide - 1) / config.blockDim.y + 1);
+    const bool reverseChroma = format == SemiPlanarYuvFormat::eNv21;
+    const auto kernel = blockSide == 1 ? rgbaToYuvKernel<1> : rgbaToYuvKernel<2>;
+    const cudaError_t status = cudaLaunchKernelEx(&config, kernel, output, texture, input, width, height, reverseChroma);
+    // Finish reading the render texture before the caller releases its texture object.
+    return status == cudaSuccess ? cudaStreamSynchronize(nullptr) : status;
+}
 
 __global__ void rgbaToRgbKernel(uint8_t *dest, const uint8_t *src, const int width, const int height, const int srcStride)
 {

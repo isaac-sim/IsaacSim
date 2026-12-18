@@ -1,5 +1,25 @@
 # Changelog
 
+## [2.5.2] - 2026-11-30
+
+### Fixed
+
+- Provide an in-memory stage and a generated image for the heightmap API example.
+
+## [2.5.1] - 2026-11-04
+
+### Fixed
+- Keep the menu check mark in sync with window visibility.
+
+## [2.5.0] - 2026-10-26
+### Added
+- Import ROS occupancy-map YAML with automatic image loading, resolution, origin, and yaw through the panel and Python API.
+- Validate map metadata and report malformed YAML, unsupported modes, and missing images before generating terrain.
+
+## [2.4.1] - 2026-10-28
+### Changed
+- Speed up heightmap generation by building instancer positions and indices with NumPy.
+
 ## [2.4.0] - 2026-10-01
 ### Added
 - Add an "Add to Current Stage" option, enabled by default, so Generate no longer discards stage content.

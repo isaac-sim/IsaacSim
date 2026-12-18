@@ -34,13 +34,12 @@ class Extension(omni.ext.IExt):
     """Extension providing ROS 2 navigation sample scenes."""
 
     # Example names and categories as class constants for easier maintenance
-    NOVA_CARTER_NAME = "Nova Carter"
-    NOVA_CARTER_JOINT_STATES_NAME = "Nova Carter Joint States"
+    DD100_NAME = "Clearpath Dingo-D"
     IW_HUB_NAME = "iw_hub"
     SAMPLE_SCENE_NAME = "Sample Scene"
     PERCEPTOR_SCENE_NAME = "Perceptor Scene"
-    HOSPITAL_SCENE_NAME = "Hospital Scene"
-    OFFICE_SCENE_NAME = "Office Scene"
+    DD100_HOSPITAL_SCENE_NAME = "Dingo-D Hospital Scene"
+    DD100_OFFICE_SCENE_NAME = "Dingo-D Office Scene"
 
     # Categories
     ROS2_NAVIGATION_CATEGORY = "ROS2/Navigation"
@@ -56,17 +55,9 @@ class Extension(omni.ext.IExt):
         self._ext_id = ext_id
         self._registered_examples = []  # Track registered examples for cleanup
 
-        # Register Nova Carter example
         self._register_example(
-            name=self.NOVA_CARTER_NAME,
-            file_path="/Isaac/Samples/ROS2/Scenario/carter_warehouse_navigation.usd",
-            category=self.ROS2_NAVIGATION_CATEGORY,
-        )
-
-        # Register Nova Carter Joint States example
-        self._register_example(
-            name=self.NOVA_CARTER_JOINT_STATES_NAME,
-            file_path="/Isaac/Samples/ROS2/Scenario/carter_warehouse_navigation_joint_states.usd",
+            name=self.DD100_NAME,
+            file_path="/Isaac/Samples/ROS2/Scenario/dd100_warehouse_navigation.usda",
             category=self.ROS2_NAVIGATION_CATEGORY,
         )
 
@@ -91,17 +82,15 @@ class Extension(omni.ext.IExt):
             category=self.ROS2_ISAAC_ROS_CATEGORY,
         )
 
-        # Register Hospital Scene example
         self._register_example(
-            name=self.HOSPITAL_SCENE_NAME,
-            file_path="/Isaac/Samples/ROS2/Scenario/multiple_robot_carter_hospital_navigation.usd",
+            name=self.DD100_HOSPITAL_SCENE_NAME,
+            file_path="/Isaac/Samples/ROS2/Scenario/multiple_robot_dd100_hospital_navigation.usda",
             category=self.ROS2_MULTIPLE_ROBOTS_CATEGORY,
         )
 
-        # Register Office Scene example
         self._register_example(
-            name=self.OFFICE_SCENE_NAME,
-            file_path="/Isaac/Samples/ROS2/Scenario/multiple_robot_carter_office_navigation.usd",
+            name=self.DD100_OFFICE_SCENE_NAME,
+            file_path="/Isaac/Samples/ROS2/Scenario/multiple_robot_dd100_office_navigation.usda",
             category=self.ROS2_MULTIPLE_ROBOTS_CATEGORY,
         )
 

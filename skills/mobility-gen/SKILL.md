@@ -160,10 +160,10 @@ CUDA_VISIBLE_DEVICES=0 DISPLAY=:99 nohup \
   --input  "$MOBILITY_GEN_DATA/recordings" \
   --output "$MOBILITY_GEN_DATA/replays" \
   --render_interval 40 \
-  --rgb_enabled True \
-  --depth_enabled True \
-  --segmentation_enabled True \
-  --normals_enabled False \
+  --rgb_enabled \
+  --depth_enabled \
+  --segmentation_enabled \
+  --no-normals_enabled \
   --render_rt_subframes 1 \
   --enable isaacsim.replicator.mobility_gen.examples \
   > /tmp/mobility_gen_replay.log 2>&1 &

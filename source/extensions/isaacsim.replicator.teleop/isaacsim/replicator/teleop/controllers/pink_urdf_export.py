@@ -26,6 +26,7 @@ import isaacsim.core.experimental.utils.prim as prim_utils
 import isaacsim.core.experimental.utils.stage as stage_utils
 import numpy as np
 import omni.usd
+from pxr import Gf
 
 
 def _is_path_in_scope(path: str, root_path: str) -> bool:
@@ -47,7 +48,8 @@ def _resolve_converter_root(stage: Any, articulation_path: str) -> str:
     ``Articulation.fetch_articulation_root_api_prim_paths`` may return a
     root-joint prim (e.g. ``.../ur3e/root_joint``). The custom PINK exporter
     expects the robot subtree root instead, so export from the parent prim
-    (``.../ur3e``) when the articulation root resolves to a joint prim.
+    (``.../ur3e``) when the articulation root resolves to a joint prim or a
+    floating root body (``.../ur3e/base_link``) whose links are siblings.
 
     Args:
         stage: Value for stage.
@@ -62,7 +64,10 @@ def _resolve_converter_root(stage: Any, articulation_path: str) -> str:
     if not articulation_prim:
         return articulation_path
 
-    if articulation_prim.IsA(UsdPhysics.Joint):
+    is_root_body = articulation_prim.HasAPI(UsdPhysics.RigidBodyAPI) and articulation_prim.HasAPI(
+        UsdPhysics.ArticulationRootAPI
+    )
+    if articulation_prim.IsA(UsdPhysics.Joint) or is_root_body:
         parent = articulation_prim.GetParent()
         if parent and parent.IsValid() and str(parent.GetPath()) != "/":
             return str(parent.GetPath())
@@ -167,24 +172,27 @@ def _quat_to_rpy_xyz(quat: Any) -> tuple[float, float, float]:
     return roll, pitch, yaw
 
 
-def _joint_origin_from_parent(joint: Any) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
-    """Read a joint origin in the parent-link frame from USD joint local attrs.
+def _joint_frame(
+    joint: Any, body_index: int, *, inverse: bool = False
+) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    """Read a USD joint frame, optionally inverted for the child-body offset.
 
     Args:
-        joint: Value for joint.
+        joint: USD physics joint.
+        body_index: Body whose local joint frame is read, zero or one.
+        inverse: Return the body frame relative to the joint frame.
 
     Returns:
-        The requested value.
+        Translation and URDF fixed-axis roll, pitch, yaw.
     """
-    pos_attr = joint.GetLocalPos0Attr()
-    rot_attr = joint.GetLocalRot0Attr()
-
-    pos = pos_attr.Get() if pos_attr and pos_attr.Get() is not None else (0.0, 0.0, 0.0)
-    rot = rot_attr.Get() if rot_attr and rot_attr.Get() is not None else None
-
-    xyz = (float(pos[0]), float(pos[1]), float(pos[2]))
-    rpy = (0.0, 0.0, 0.0) if rot is None else _quat_to_rpy_xyz(rot)
-    return xyz, rpy
+    pos_attr = joint.GetLocalPos0Attr() if body_index == 0 else joint.GetLocalPos1Attr()
+    rot_attr = joint.GetLocalRot0Attr() if body_index == 0 else joint.GetLocalRot1Attr()
+    pos = Gf.Vec3d(pos_attr.Get() or (0.0, 0.0, 0.0))
+    rotation = Gf.Rotation(Gf.Quatd(rot_attr.Get() or Gf.Quatf(1.0)))
+    if inverse:
+        rotation = rotation.GetInverse()
+        pos = rotation.TransformDir(-pos)
+    return tuple(float(value) for value in pos), _quat_to_rpy_xyz(rotation.GetQuat())
 
 
 def _axis_attr_to_xyz(axis_value: Any) -> tuple[float, float, float]:
@@ -207,11 +215,14 @@ def _axis_attr_to_xyz(axis_value: Any) -> tuple[float, float, float]:
     return axis_map.get(str(axis_value), (1.0, 0.0, 0.0))
 
 
-def _joint_type_and_limits(joint_prim: Any) -> tuple[str, tuple[float, float, float] | None, dict[str, str] | None]:
+def _joint_type_and_limits(
+    joint_prim: Any, *, allow_unsupported: bool = False
+) -> tuple[str, tuple[float, float, float] | None, dict[str, str] | None]:
     """Convert a USD joint prim into URDF joint metadata.
 
     Args:
         joint_prim: Value for joint prim.
+        allow_unsupported: Freeze unsupported joints outside the root-to-EE chain.
 
     Returns:
         The requested value.
@@ -258,15 +269,30 @@ def _joint_type_and_limits(joint_prim: Any) -> tuple[str, tuple[float, float, fl
             },
         )
 
-    return "fixed", None, None
+    if joint_prim.IsA(UsdPhysics.FixedJoint) or allow_unsupported:
+        return "fixed", None, None
+    raise RuntimeError(
+        f"PINK URDF export does not support {joint_prim.GetTypeName()} at '{joint_prim.GetPath()}'. "
+        "Use fixed, revolute, or prismatic joints."
+    )
 
 
-def _collect_minimal_urdf_graph(stage: Any, export_root_path: str) -> tuple[str, list[str], list[dict], dict[str, str]]:
+def _collect_minimal_urdf_graph(
+    stage: Any,
+    export_root_path: str,
+    *,
+    root_body_path: str | None = None,
+    ee_link_path: str | None = None,
+) -> tuple[str, list[str], list[dict], dict[str, str]]:
     """Collect an in-scope kinematic graph for minimal URDF export.
 
     Args:
         stage: Value for stage.
         export_root_path: Value for export root path.
+        root_body_path: Known floating articulation root body. Keeps graph
+            selection on this robot when its containing scope holds other roots.
+        ee_link_path: End-effector body path. Unsupported joints outside its
+            chain are fixed; without a path every exported joint is validated.
 
     Returns:
         The requested value.
@@ -305,18 +331,17 @@ def _collect_minimal_urdf_graph(stage: Any, export_root_path: str) -> tuple[str,
         if not _is_path_in_scope(body0_path, export_root_path):
             continue
 
-        joint_type, axis_xyz, limit_attrs = _joint_type_and_limits(prim)
-        origin_xyz, origin_rpy = _joint_origin_from_parent(joint)
+        origin_xyz, origin_rpy = _joint_frame(joint, 0)
+        child_origin_xyz, child_origin_rpy = _joint_frame(joint, 1, inverse=True)
         joint_records.append(
             {
                 "prim_path": str(prim.GetPath()),
                 "parent_path": body0_path,
                 "child_path": body1_path,
-                "joint_type": joint_type,
                 "origin_xyz": origin_xyz,
                 "origin_rpy": origin_rpy,
-                "axis_xyz": axis_xyz,
-                "limit_attrs": limit_attrs,
+                "child_origin_xyz": child_origin_xyz,
+                "child_origin_rpy": child_origin_rpy,
             }
         )
         link_paths.add(body0_path)
@@ -326,7 +351,11 @@ def _collect_minimal_urdf_graph(stage: Any, export_root_path: str) -> tuple[str,
     if not link_paths:
         raise RuntimeError(f"No in-scope links found under '{export_root_path}'")
 
-    if root_link_candidates:
+    if root_body_path is not None:
+        if root_body_path not in link_paths:
+            raise RuntimeError(f"Root body '{root_body_path}' is absent from the exported joint graph")
+        root_link_path = root_body_path
+    elif root_link_candidates:
         root_link_path = root_link_candidates[0]
     else:
         standalone_candidates = sorted(link_paths - child_link_paths)
@@ -360,6 +389,25 @@ def _collect_minimal_urdf_graph(stage: Any, export_root_path: str) -> tuple[str,
     ordered_export_links = [root_link_path]
     ordered_export_links.extend(sorted(path for path in visited_links if path != root_link_path))
 
+    chain_paths: set[str] | None = None
+    if ee_link_path is not None:
+        parent_joints = {record["child_path"]: record for record in ordered_joints}
+        chain_paths = set()
+        link_path = ee_link_path
+        while link_path != root_link_path:
+            record = parent_joints.get(link_path)
+            if record is None or record["prim_path"] in chain_paths:
+                raise RuntimeError(f"No root-to-EE chain from '{root_link_path}' to '{ee_link_path}' in exported graph")
+            chain_paths.add(record["prim_path"])
+            link_path = record["parent_path"]
+
+    for record in ordered_joints:
+        joint_type, axis_xyz, limit_attrs = _joint_type_and_limits(
+            stage.GetPrimAtPath(record["prim_path"]),
+            allow_unsupported=chain_paths is not None and record["prim_path"] not in chain_paths,
+        )
+        record.update(joint_type=joint_type, axis_xyz=axis_xyz, limit_attrs=limit_attrs)
+
     return root_link_path, ordered_export_links, ordered_joints, link_name_by_path
 
 
@@ -384,7 +432,24 @@ def _write_minimal_urdf(
     for link_path in ordered_link_paths:
         ET.SubElement(robot_el, "link", name=link_name_by_path[link_path])
 
+    used_names = set(link_name_by_path.values()) | {record["joint_name"] for record in ordered_joints}
     for record in ordered_joints:
+        child_name = record["child_name"]
+        child_xyz = record["child_origin_xyz"]
+        child_rpy = record["child_origin_rpy"]
+        if any(value != 0.0 for value in (*child_xyz, *child_rpy)):
+            # URDF puts the child link at the moving joint frame. USD allows
+            # an independent body1 frame, so preserve it with a fixed offset.
+            frame_name = f"{record['joint_name']}_child_frame"
+            while frame_name in used_names or f"{frame_name}_offset" in used_names:
+                frame_name += "_"
+            used_names.update((frame_name, f"{frame_name}_offset"))
+            ET.SubElement(robot_el, "link", name=frame_name)
+            offset = ET.SubElement(robot_el, "joint", name=f"{frame_name}_offset", type="fixed")
+            ET.SubElement(offset, "parent", link=frame_name)
+            ET.SubElement(offset, "child", link=child_name)
+            ET.SubElement(offset, "origin", xyz=_format_urdf_floats(child_xyz), rpy=_format_urdf_floats(child_rpy))
+            child_name = frame_name
         joint_el = ET.SubElement(
             robot_el,
             "joint",
@@ -392,7 +457,7 @@ def _write_minimal_urdf(
             type=record["joint_type"],
         )
         ET.SubElement(joint_el, "parent", link=record["parent_name"])
-        ET.SubElement(joint_el, "child", link=record["child_name"])
+        ET.SubElement(joint_el, "child", link=child_name)
         ET.SubElement(
             joint_el,
             "origin",
@@ -415,6 +480,8 @@ def _write_minimal_urdf(
 def _export_minimal_urdf(
     articulation_path: str,
     export_root_path: str | None = None,
+    *,
+    ee_link_path: str | None = None,
 ) -> tuple[str, str, str]:
     """Export the minimal kinematic URDF used by PINK.
 
@@ -427,11 +494,12 @@ def _export_minimal_urdf(
     Args:
         articulation_path: Value for articulation path.
         export_root_path: Value for export root path.
+        ee_link_path: Body path identifying the root-to-EE chain to validate.
 
     Returns:
         The requested value.
     """
-    from pxr import Sdf
+    from pxr import Sdf, UsdPhysics
 
     if not stage_utils.is_stage_set() and omni.usd.get_context().get_stage() is None:
         raise RuntimeError("No USD stage available for minimal URDF export")
@@ -448,14 +516,23 @@ def _export_minimal_urdf(
         raise RuntimeError(f"Minimal URDF export root '{converter_root_path}' is invalid")
 
     robot_name = _make_export_name(converter_root_path, converter_root_path)
+
+    articulation_prim = stage.GetPrimAtPath(articulation_path)
+    root_body_path = (
+        articulation_path
+        if articulation_prim
+        and articulation_prim.HasAPI(UsdPhysics.RigidBodyAPI)
+        and articulation_prim.HasAPI(UsdPhysics.ArticulationRootAPI)
+        else None
+    )
+    root_link_path, ordered_link_paths, ordered_joints, link_name_by_path = _collect_minimal_urdf_graph(
+        stage, converter_root_path, root_body_path=root_body_path, ee_link_path=ee_link_path
+    )
     temp_dir = tempfile.mkdtemp(prefix="teleop_pink_minimal_")
     urdf_path = os.path.join(temp_dir, f"{Sdf.Path(converter_root_path).name}.urdf")
     mesh_dir = os.path.join(temp_dir, "meshes")
     os.makedirs(mesh_dir, exist_ok=True)
 
-    root_link_path, ordered_link_paths, ordered_joints, link_name_by_path = _collect_minimal_urdf_graph(
-        stage, converter_root_path
-    )
     _write_minimal_urdf(
         urdf_path=urdf_path,
         robot_name=robot_name,
@@ -469,12 +546,15 @@ def _export_minimal_urdf(
 def _export_urdf(
     articulation_path: str,
     export_root_path: str | None = None,
+    *,
+    ee_link_path: str | None = None,
 ) -> tuple[str, str, str]:
     """Export the custom URDF used by PINK.
 
     Args:
         articulation_path: Value for articulation path.
         export_root_path: Value for export root path.
+        ee_link_path: Body path identifying the root-to-EE chain to validate.
 
     Returns:
         The requested value.
@@ -482,4 +562,5 @@ def _export_urdf(
     return _export_minimal_urdf(
         articulation_path=articulation_path,
         export_root_path=export_root_path,
+        ee_link_path=ee_link_path,
     )

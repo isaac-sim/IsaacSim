@@ -29,6 +29,7 @@ from pathlib import Path
 from unittest.mock import Mock, call, patch
 
 import carb.settings
+import omni.kit.app
 import omni.kit.test
 from isaacsim.gui.content_browser.impl.extension import Extension
 from isaacsim.gui.content_browser.impl.isaac_collection import SETTING_ASSET_ROOT, IsaacCollection
@@ -164,6 +165,95 @@ class TestExtension(omni.kit.test.AsyncTestCase):
         self.assertIsNone(extension._file_picker_collection)
         self.assertIsNone(extension._file_picker_dialog_ref)
         self.assertIsNone(extension._file_picker_ui_ready_sub)
+
+    async def test_collection_restored_after_content_browser_rebuild(self) -> None:
+        """Test that a rebuild which dropped the collection registers it again and refreshes the tree."""
+        extension = Extension()
+        extension._isaac_collection = Mock()
+        extension._expand_collections = Mock()
+        content_browser = Mock()
+        content_browser.api.view.navigation_model.collection_items = []
+        extension._content_browser_ref = Mock(return_value=content_browser)
+
+        extension._on_content_browser_ui_ready(Mock())
+        await extension._restore_collection_task
+
+        content_browser.api.register_collection_item.assert_called_once_with(extension._isaac_collection)
+        content_browser.api.view.filebrowser.refresh_ui.assert_called_once()
+        extension._expand_collections.assert_called_once()
+
+    async def test_collection_not_restored_when_still_present(self) -> None:
+        """Test that a UI ready event leaves an intact collection alone."""
+        extension = Extension()
+        extension._isaac_collection = Mock()
+        content_browser = Mock()
+        content_browser.api.view.navigation_model.collection_items = [extension._isaac_collection]
+        extension._content_browser_ref = Mock(return_value=content_browser)
+
+        extension._on_content_browser_ui_ready(Mock())
+        await extension._restore_collection_task
+
+        content_browser.api.register_collection_item.assert_not_called()
+        content_browser.api.view.filebrowser.refresh_ui.assert_not_called()
+
+    async def test_second_ready_event_does_not_cancel_pending_restore(self) -> None:
+        """Test that a ready event during a restore does not cancel the pending refresh."""
+        extension = Extension()
+        extension._isaac_collection = Mock()
+        extension._expand_collections = Mock()
+        content_browser = Mock()
+        content_browser.api.view.navigation_model.collection_items = []
+        extension._content_browser_ref = Mock(return_value=content_browser)
+
+        def register_and_raise_ready_event(collection: Mock) -> None:
+            # Another window raises the ready event after the collection is registered but before the refresh.
+            content_browser.api.view.navigation_model.collection_items = [collection]
+            extension._on_content_browser_ui_ready(Mock())
+
+        content_browser.api.register_collection_item.side_effect = register_and_raise_ready_event
+
+        extension._on_content_browser_ui_ready(Mock())
+        task = extension._restore_collection_task
+        await task
+
+        self.assertFalse(task.cancelled())
+        self.assertIs(extension._restore_collection_task, task)
+        content_browser.api.view.filebrowser.refresh_ui.assert_called_once()
+        extension._expand_collections.assert_called_once()
+
+    async def test_collection_restore_failure_is_logged(self) -> None:
+        """Test that an error while restoring the collection is logged instead of raised."""
+        extension = Extension()
+        extension._isaac_collection = Mock()
+        content_browser = Mock()
+        content_browser.api.view.navigation_model.collection_items = []
+        content_browser.api.register_collection_item.side_effect = RuntimeError("boom")
+        extension._content_browser_ref = Mock(return_value=content_browser)
+
+        with patch("isaacsim.gui.content_browser.impl.extension.carb.log_warn") as log_warn:
+            extension._on_content_browser_ui_ready(Mock())
+            await extension._restore_collection_task
+
+        log_warn.assert_called_once()
+
+    async def test_shutdown_cancels_pending_collection_restore(self) -> None:
+        """Test that shutdown cancels a restore that is still waiting for a frame."""
+        extension = Extension()
+        extension._isaac_collection = Mock()
+        extension._content_browser_ref = Mock(return_value=None)
+        extension._file_picker_collection = None
+        extension._file_picker_dialog_ref = None
+        extension._file_picker_ui_ready_sub = None
+        extension._content_ui_ready_sub = Mock()
+        extension._restore_collection_task = asyncio.ensure_future(asyncio.sleep(60))
+        task = extension._restore_collection_task
+
+        extension.on_shutdown()
+        await asyncio.sleep(0)
+
+        self.assertTrue(task.cancelled())
+        self.assertIsNone(extension._restore_collection_task)
+        self.assertIsNone(extension._content_ui_ready_sub)
 
     async def test_isaac_collection_uses_configured_asset_root(self) -> None:
         """Test that collection folders resolve against the configured asset root."""

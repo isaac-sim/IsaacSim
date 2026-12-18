@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.9.9] - 2026-12-01
+### Security
+- Update opencv-python-headless-noffmpeg to 4.14.0.94rc4 with libpng 1.6.59 and zlib 1.4.
+
+## [1.9.8] - 2026-11-05
+### Changed
+- Update scipy to 1.18.0 for the bundled OpenBLAS fixes to crashes in forked child processes.
+
 ## [1.9.7] - 2026-09-29
 ### Changed
 - Update opencv-python-headless-noffmpeg to 4.14.0.94rc3 for bundled image-codec security fixes.

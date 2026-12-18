@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import isaacsim.core.experimental.utils.app as app_utils
 import isaacsim.core.experimental.utils.stage as stage_utils
-import isaacsim.robot_motion.experimental.motion_generation as mg
 import warp as wp
 from isaacsim.core.experimental.objects import Cube
 from isaacsim.core.experimental.prims import GeomPrim
@@ -83,7 +82,6 @@ class FollowTarget(BaseSample):
         if self._scenario is None:
             raise RuntimeError("Scene is not set up.")
         self._cumotion_robot = load_cumotion_supported_robot(self._robot_name)
-        joint_space = self._scenario.joint_space
         site_space = self._cumotion_robot.robot_description.tool_frame_names()
         self._tool_frame = self._scenario.robot_config.tool.controller_frame
         if self._tool_frame not in site_space:
@@ -91,8 +89,7 @@ class FollowTarget(BaseSample):
         self._controller = RmpFlowController(
             cumotion_robot=self._cumotion_robot,
             cumotion_world_interface=self._scenario.world_interface,
-            robot_joint_space=joint_space,
-            robot_site_space=site_space,
+            robot_spec=self._scenario.robot_spec,
             tool_frame=self._tool_frame,
         )
         self._controller.get_rmp_flow_config().set_param("cspace_target_rmp/damping_gain", 0.9)
@@ -139,28 +136,6 @@ class FollowTarget(BaseSample):
             self._physics_callback_id = None
 
     # ------------------------------------------------------------------
-    # RMPflow state helpers
-    # ------------------------------------------------------------------
-
-    def _get_estimated_state(self) -> mg.RobotState:
-        return self._scenario.read_robot_state()
-
-    def _create_setpoint_state(self) -> mg.RobotState:
-        target_positions, _ = self._target_object.get_world_poses()
-
-        n = int(target_positions.shape[0])
-        orientation = [0.0, 1.0, 0.0, 0.0] if self._robot_name == "franka" else [0.0, 0.0, 1.0, 0.0]
-        target_orientations = wp.array([orientation] * n, dtype=wp.float32, device=target_positions.device)
-
-        return mg.RobotState(
-            sites=mg.SpatialState.from_name(
-                spatial_space=[self._tool_frame],
-                positions=([self._tool_frame], target_positions),
-                orientations=([self._tool_frame], target_orientations),
-            ),
-        )
-
-    # ------------------------------------------------------------------
     # Follow target event (called from extension UI)
     # ------------------------------------------------------------------
 
@@ -193,19 +168,26 @@ class FollowTarget(BaseSample):
 
         if self._rmpflow_reset_needed:
             self._t = 0.0
-            estimated = self._get_estimated_state()
-            setpoint = self._create_setpoint_state()
-            if not self._controller.reset(estimated, setpoint, t=self._t):
-                return
-            self._rmpflow_reset_needed = False
         else:
             self._t += dt
             self._scenario.sync_world()
 
-            estimated = self._get_estimated_state()
-            setpoint = self._create_setpoint_state()
-            desired = self._controller.forward(estimated, setpoint, self._t)
-
+        target_positions, _ = self._target_object.get_world_poses()
+        n = int(target_positions.shape[0])
+        orientation = [0.0, 1.0, 0.0, 0.0] if self._robot_name == "franka" else [0.0, 0.0, 1.0, 0.0]
+        target_orientations = wp.array([orientation] * n, dtype=wp.float32, device=target_positions.device)
+        setpoint = self._scenario.robot_spec.spatial_state(
+            names=[self._tool_frame],
+            positions=target_positions,
+            orientations=target_orientations,
+            as_robot_state=True,
+        )
+        if self._rmpflow_reset_needed:
+            if not self._controller.reset(estimated_state=self._scenario.read_robot_state(), t=self._t):
+                return
+            self._rmpflow_reset_needed = False
+        else:
+            desired = self._controller.forward(setpoint_state=setpoint, t=self._t)
             self._scenario.apply_robot_state(desired)
 
     # ------------------------------------------------------------------

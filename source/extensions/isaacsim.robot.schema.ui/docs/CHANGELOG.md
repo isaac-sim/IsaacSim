@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.3] - 2026-11-19
+### Fixed
+- Robot Inspector hierarchy workers now read a private flattened snapshot of the active robot, built on the main thread, instead of opening a second stage on the live root layer. That stage shared layers with the context stage and was read and released off the main thread, which could crash the application while the stage was being edited (bugs 6535199, 6535187).
+- Robot Inspector snapshots exclude unrelated collision-filter, material-binding, and attribute-connection targets to keep hierarchy refreshes responsive in large scenes.
+
+## [0.4.2] - 2026-10-27
+### Added
+- Two-tone viewport outline for selected rigid body links (OMPE-100493): the meshes owned directly by a selected link (`PhysicsRigidBodyAPI` or `IsaacLinkAPI`) get the solid selection orange and the rest of the prim structure under the link a light translucent outline, so the selected link stands out in nested rigid body assets. Settings live under `/persistent/exts/isaacsim.robot.schema.ui/linkSelectionOutline/` (`enabled`, `solidColor`, `width`, `subtreeWidth`, `protectCustomGroups`).
+- On Kit builds with the OMPE-100493 per-group outline features (`UsdContext.set_selection_group_outline_width/_priority/_union_flag` and `/app/viewport/outline/protectCustomGroups`), the outline renders the design mockup's double line: a narrow, high-priority solid outline over a wide, light structure band, with the solid outline continuous across occluding child links. Older Kit builds keep the legacy workaround path (hidden group 255, raised global width, default-look parking group). Kit ships `protectCustomGroups` opt-in, so the extension enables it for the session before registering its groups and restores it on shutdown; set `linkSelectionOutline/protectCustomGroups` to false to stay on the legacy path.
+- Leaving link mode restores the user's global outline width (group 255's width on Kit production/110.4) and removes the extension's per-group priorities, union flags and width overrides, so later non-link selections keep the stock outline and its GPU cost. Changing `linkSelectionOutline/enabled` applies to the current selection at once, so the outline can be switched off at runtime without a new selection.
+- The link outline only applies in edit mode: playing or pausing the timeline switches it off for the current selection, so a simulation keeps the stock outline and its GPU cost, and stopping the timeline brings it back.
+
 ## [0.4.1] - 2026-09-30
 ### Fixed
 - Stop deferred hierarchy refresh tests from failing when other code submits work on the shared event loop.

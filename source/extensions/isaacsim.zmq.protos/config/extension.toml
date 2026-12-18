@@ -3,7 +3,7 @@ reloadable = false
 order = 0
 
 [package]
-version = "1.0.0"
+version = "1.0.1"
 category = "Simulation"
 title = "ZMQ Protos"
 description = "Protobuf message schemas (and their generated C++/Python bindings) for the Isaac Sim ZMQ bridge"
@@ -26,9 +26,9 @@ name = "isaacsim.zmq.protos"
 [[python.module]]
 name = "isaacsim.zmq.protos.tests"
 
-# libz must load before the plugin (protobuf uses zlib for compression)
+# Load the bundled zlib (cmeel-zlib) before the plugin; the statically linked protobuf uses it.
 [[native.library]]
-path = "bin/lib/libz.so.1"
+path = "pip_prebundle/cmeel.prefix/lib64/libz.so.1"
 recursive = false
 
 [[test]]

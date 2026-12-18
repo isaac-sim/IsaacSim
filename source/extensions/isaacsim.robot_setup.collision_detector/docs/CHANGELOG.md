@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.4] - 2026-10-30
+
+### Changed
+- Open the tool directly from Tools > Robotics under its section separator.
+
 ## [0.2.3] - 2026-09-29
 ### Fixed
 - Reuse viewport selection groups instead of registering new ones after each teardown, which drained the 255-group pool.

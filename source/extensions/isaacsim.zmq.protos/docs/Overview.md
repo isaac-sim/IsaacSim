@@ -14,6 +14,13 @@ Splitting the schemas into their own extension keeps `isaacsim.zmq.core` free of
 purely the ZeroMQ socket transport) and gives producers and consumers a single, shared source of
 truth for the wire format.
 
+## Platform and runtime libraries
+
+The extension is Linux-only (x86_64 and aarch64), like the rest of the `isaacsim.zmq.*` stack.
+Its pip prebundle ships the `protobuf` and `pyzmq` Python runtimes, plus zlib (`cmeel-zlib`). The
+statically linked C++ protobuf needs zlib, and the extension loads this bundled copy before
+`libisaacsim.zmq.protos.so`, so the host does not need a system zlib.
+
 ## Messages
 
 `Clock`, `Image` (with `GpuIpcImage` / `GpuIpcArray` for the CUDA-IPC transport), `Pose`,

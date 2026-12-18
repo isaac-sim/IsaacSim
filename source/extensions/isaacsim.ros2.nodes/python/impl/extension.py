@@ -16,16 +16,19 @@
 """Provides OmniGraph nodes for ROS 2 communication including publishers, subscribers, and services."""
 
 import os
+from typing import Any
 
 import carb
+import carb.eventdispatcher
 import omni.ext
 import omni.replicator.core as rep
 import omni.syntheticdata
 import omni.syntheticdata._syntheticdata as sd
+import omni.usd
 from isaacsim.core.nodes import register_node_writer_with_telemetry
 from isaacsim.ros2.nodes.bindings._ros2_nodes import acquire_interface, release_interface
 
-from .ros2_common import BRIDGE_NAME, BRIDGE_PREFIX
+from .ros2_common import BRIDGE_NAME, BRIDGE_PREFIX, COLOR_IMAGE_WRITER_SUFFIXES, CompressedImageManager
 
 
 class ROS2NodesExtension(omni.ext.IExt):
@@ -53,6 +56,12 @@ class ROS2NodesExtension(omni.ext.IExt):
         )
 
         self.__interface = acquire_interface()
+        usd_context = omni.usd.get_context()
+        self._stage_closed_sub = carb.eventdispatcher.get_eventdispatcher().observe_event(
+            event_name=usd_context.stage_event_name(omni.usd.StageEventType.CLOSED),
+            on_event=self._on_stage_closed,
+            observer_name="isaacsim.ros2.nodes._on_stage_closed",
+        )
 
         # Register all the synthetic data node writers
         self.register_nodes()
@@ -64,29 +73,57 @@ class ROS2NodesExtension(omni.ext.IExt):
 
         Clean up registered nodes and release the core interface.
         """
+        self._stage_closed_sub = None
+        CompressedImageManager.reset()
         self.unregister_nodes()
         self.__interface = release_interface(self.__interface)
         carb.log_info("ROS2 Nodes: Extension shutdown complete")
+
+    def _on_stage_closed(self, _event: Any) -> None:
+        """Clear cached annotators after the stage and its graph nodes close."""
+        CompressedImageManager.reset()
 
     def register_nodes(self) -> None:
         """Register ROS 2 OmniGraph node writers."""
         # For Simulation and System time. Removed first S char in keys to account for both upper and lower cases.
         TIME_TYPES = [("imulationTime", ""), ("ystemTime", "SystemTime")]
 
+        self._camera_clock_templates = []
         for time_type in TIME_TYPES:
-            ##### Publish RGB
-            rv = omni.syntheticdata.SyntheticData.convert_sensor_type_to_rendervar(sd.SensorType.Rgb.name)
-            register_node_writer_with_telemetry(
-                name=f"{rv}{BRIDGE_PREFIX}{time_type[1]}PublishImage",
-                node_type_id=f"{BRIDGE_NAME}.{BRIDGE_PREFIX}PublishImage",
-                annotators=[
-                    f"{rv}IsaacConvertRGBAToRGB",
-                    omni.syntheticdata.SyntheticData.NodeConnectionTemplate(
-                        f"IsaacReadS{time_type[0]}", attributes_mapping={f"outputs:s{time_type[0]}": "inputs:timeStamp"}
-                    ),
-                ],
-                category=BRIDGE_NAME,
+            # Sampling the clock as data keeps a paused or skipped camera frame from triggering the writer.
+            clock_name = f"S{time_type[0]}"
+            camera_clock = omni.syntheticdata.SyntheticData.register_node_template(
+                omni.syntheticdata.SyntheticData.NodeTemplate(
+                    omni.syntheticdata.SyntheticDataStage.ON_DEMAND,
+                    f"isaacsim.core.nodes.IsaacRead{clock_name}",
+                    [
+                        omni.syntheticdata.SyntheticData.NodeConnectionTemplate(
+                            "rpFabricTime",
+                            attributes_mapping={
+                                "outputs:fabricFrameTimeNumerator": "inputs:referenceTimeNumerator",
+                                "outputs:fabricFrameTimeDenominator": "inputs:referenceTimeDenominator",
+                            },
+                        )
+                    ],
+                ),
+                template_name=f"ROS2Camera{clock_name}",
             )
+            self._camera_clock_templates.append(camera_clock)
+            camera_time_input = omni.syntheticdata.SyntheticData.NodeConnectionTemplate(
+                camera_clock, attributes_mapping={f"outputs:s{time_type[0]}": "inputs:timeStamp"}
+            )
+            # Publish color images from the same render var in each output format.
+            rv = omni.syntheticdata.SyntheticData.convert_sensor_type_to_rendervar(sd.SensorType.Rgb.name)
+            for encoding, writer_suffix in COLOR_IMAGE_WRITER_SUFFIXES.items():
+                register_node_writer_with_telemetry(
+                    name=f"{rv}{BRIDGE_PREFIX}{time_type[1]}{writer_suffix}",
+                    node_type_id=f"{BRIDGE_NAME}.{BRIDGE_PREFIX}PublishImage",
+                    annotators=[
+                        f"{rv}IsaacConvertRGBATo{encoding.upper()}",
+                        camera_time_input,
+                    ],
+                    category=BRIDGE_NAME,
+                )
 
             ##### Publish Depth
             rv = omni.syntheticdata.SyntheticData.convert_sensor_type_to_rendervar(
@@ -97,9 +134,7 @@ class ROS2NodesExtension(omni.ext.IExt):
                 node_type_id=f"{BRIDGE_NAME}.{BRIDGE_PREFIX}PublishImage",
                 annotators=[
                     f"{rv}IsaacPassthroughImagePtr",
-                    omni.syntheticdata.SyntheticData.NodeConnectionTemplate(
-                        f"IsaacReadS{time_type[0]}", attributes_mapping={f"outputs:s{time_type[0]}": "inputs:timeStamp"}
-                    ),
+                    camera_time_input,
                 ],
                 encoding="32FC1",
                 category=BRIDGE_NAME,
@@ -204,9 +239,7 @@ class ROS2NodesExtension(omni.ext.IExt):
                 node_type_id=f"{BRIDGE_NAME}.{BRIDGE_PREFIX}PublishCameraInfo",
                 annotators=[
                     "PostProcessDispatchIsaacSimulationGate",
-                    omni.syntheticdata.SyntheticData.NodeConnectionTemplate(
-                        f"IsaacReadS{time_type[0]}", attributes_mapping={f"outputs:s{time_type[0]}": "inputs:timeStamp"}
-                    ),
+                    camera_time_input,
                 ],
                 category=BRIDGE_NAME,
             )
@@ -304,3 +337,6 @@ class ROS2NodesExtension(omni.ext.IExt):
         """Unregister ROS 2 OmniGraph node writers."""
         for writer in rep.WriterRegistry.get_writers(category=BRIDGE_NAME):
             rep.writers.unregister_writer(writer)
+        for template in self._camera_clock_templates:
+            omni.syntheticdata.SyntheticData.unregister_node_template(template)
+        self._camera_clock_templates.clear()

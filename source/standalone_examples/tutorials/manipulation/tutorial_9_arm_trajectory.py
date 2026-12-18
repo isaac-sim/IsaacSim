@@ -76,26 +76,6 @@ async def setup_scene() -> Articulation:
     return robot
 
 
-def get_estimated_state(robot: Articulation, joint_space: list[str]) -> mg.RobotState:
-    """Get the current joint state for trajectory control.
-
-    Args:
-        robot: Articulation from which to read DOF positions, velocities, and efforts.
-        joint_space: Ordered joint names used to label the returned values.
-
-    Returns:
-        Robot state containing the articulation's current position, velocity, and effort for every named joint.
-    """
-    return mg.RobotState(
-        joints=mg.JointState.from_name(
-            robot_joint_space=joint_space,
-            positions=(joint_space, robot.get_dof_positions()),
-            velocities=(joint_space, robot.get_dof_velocities()),
-            efforts=(joint_space, robot.get_dof_efforts()),
-        )
-    )
-
-
 def apply_desired_state(robot: Articulation, desired_state: mg.RobotState) -> None:
     """Apply a desired joint state to the articulation.
 
@@ -159,15 +139,17 @@ def main(args: argparse.Namespace, app: SimulationApp) -> None:
     max_velocities = np.array([1.0, 1.0, 1.0, 1.0, 1.0, 1.0])
     max_accelerations = np.array([0.5, 0.5, 0.5, 0.5, 0.5, 0.5])
 
+    completed = mg.SignalKey("trajectory_completed", wp.bool)
+    robot_spec = mg.RobotSpec(joint_space=robot_joint_space, signals=[completed])
     trajectory = mg.Path(waypoints).to_minimal_time_joint_trajectory(
         max_velocities=max_velocities,
         max_accelerations=max_accelerations,
-        robot_joint_space=robot_joint_space,
+        robot_spec=robot_spec,
         active_joints=arm_joints,
     )
     print(f"Trajectory duration: {trajectory.duration:.2f} s")
 
-    follower = mg.TrajectoryFollower()
+    follower = mg.TrajectoryFollower(robot_spec, completion_signal=completed)
     follower.set_trajectory(trajectory)
     # <end-arm-trajectory-setup-snippet>
 
@@ -175,23 +157,28 @@ def main(args: argparse.Namespace, app: SimulationApp) -> None:
     dt = SimulationManager.get_physics_dt()
     max_steps = int((trajectory.duration + 1.0) / dt)
     frame_count = 0
+    desired_state = None
     simulation_time = 0.0
 
     while app.is_running():
         app.update()
-        # if the app isn't playing or we have no trajectory, skip the loop.
-        if not (app_utils.is_playing() and SimulationManager.is_simulating()) or not follower.has_trajectory():
+        # If the app isn't playing or the trajectory has completed, skip the loop.
+        if not (app_utils.is_playing() and SimulationManager.is_simulating()):
+            continue
+        if desired_state is not None and desired_state.signals[completed].numpy()[0]:
             continue
         simulation_time = 0.0
-        if not follower.reset(get_estimated_state(robot, robot_joint_space), None, simulation_time):
+        if not follower.reset(t=simulation_time):
             raise RuntimeError("Failed to reset TrajectoryFollower")
         for _ in range(max_steps):
             app.update()
             if not (app_utils.is_playing() and SimulationManager.is_simulating()):
                 break
             simulation_time += dt
-            desired_state = follower.forward(get_estimated_state(robot, robot_joint_space), None, simulation_time)
+            desired_state = follower.forward(t=simulation_time)
             if desired_state is None:
+                raise RuntimeError("TrajectoryFollower failed.")
+            if desired_state.signals[completed].numpy()[0]:
                 print("Trajectory complete.")
                 break
             apply_desired_state(robot, desired_state)

@@ -23,7 +23,7 @@ from typing import Any
 
 import numpy as np
 
-from ..trajectory_csv import TrajectoryDataset
+from ..contracts.trajectory import TrajectoryDataset
 from .config_types import (
     TopicSignalMapping,
     TrajectoryIngestError,
@@ -56,13 +56,18 @@ BAG_METADATA_FILE = "metadata.yaml"
 
 
 def _resolve_topic_mapping(config: TrajectoryLoadConfig) -> TopicSignalMapping:
+    """Return the topic mapping from the load config, loading the mapping file when no mapping is set inline.
+
+    Raises:
+        TrajectoryIngestError: If neither an inline mapping nor a mapping file is available.
+    """
     if config.topic_mapping is not None:
         return config.topic_mapping
     mapping = load_topic_mapping_file(config.topic_mapping_path)
     if mapping is None:
         raise TrajectoryIngestError(
             "ROS 2 bag ingestion requires a topic mapping file. "
-            "Use read_config_resource('topic_map_schema.yaml') for the expected format."
+            "See resources/config/topic_map_schema.yaml in the SysID extension for the mapping format."
         )
     return mapping
 
@@ -86,6 +91,7 @@ def _find_mcap_storage_dir(source_dir: Path) -> Path | None:
 
 
 def _find_mcap_in_bag_dir(bag_dir: Path) -> Path | None:
+    """Return the MCAP file of a bag directory, or None unless its storage directory holds exactly one."""
     storage_dir = _find_mcap_storage_dir(bag_dir)
     if storage_dir is None:
         return None
@@ -159,6 +165,7 @@ def _require_declared_split_bag(storage_dir: Path, parts: list[Path]) -> None:
 
 
 def _any_reader(paths: list[Path]) -> Any:
+    """Create a rosbags reader for the given bag paths."""
     return create_any_reader(paths)
 
 

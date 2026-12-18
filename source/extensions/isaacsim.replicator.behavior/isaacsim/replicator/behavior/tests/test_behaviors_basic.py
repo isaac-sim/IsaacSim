@@ -645,6 +645,53 @@ class TestBehaviorsBasic(omni.kit.test.AsyncTestCase):
         mock_root.assert_not_called()
         self.assertEqual(randomizer._texture_urls, ["file:///tmp/local.png", "https://example.com/a.png"])
 
+    async def test_texture_randomizer_clamps_out_of_range_project_uvw_probability(self) -> None:
+        """Clamp `projectUvwProbability` to [0, 1] in setup so sampling does not raise."""
+
+        class MockMaterial:
+            def __init__(self) -> None:
+                self.inputs = {}
+
+            def set_input_values(self, name: str, values: list) -> None:
+                self.inputs[name] = values
+
+        stage = stage_utils.get_current_stage()
+        prim = Cube("/World/TextureProbabilityTarget").prims[0]
+        for probability, expected_probability, expected_project_uvw in ((1.8, 1.0, True), (-0.5, 0.0, False)):
+            with self.subTest(probability=probability):
+                randomizer = TextureRandomizer.__new__(TextureRandomizer)
+                randomizer._valid_prims = []
+                randomizer._rng = None
+                randomizer._interval = 0
+                randomizer._update_counter = 0
+                randomizer._texture_urls = []
+                randomizer._texture_materials = []
+                randomizer._initial_materials = {}
+                exposed = {
+                    "includeChildren": False,
+                    "interval": 0,
+                    "textures:assets": [],
+                    "textures:csv": "file:///tmp/local.png",
+                    "projectUvwProbability": probability,
+                    "textureScaleRange": Gf.Vec2f(0.1, 1.0),
+                    "textureRotateRange": Gf.Vec2f(0.0, 45.0),
+                    "seed": 0,
+                }
+                with (
+                    patch.object(TextureRandomizer, "stage", stage, create=True),
+                    patch.object(TextureRandomizer, "prim", prim, create=True),
+                    patch.object(TextureRandomizer, "prim_path", "/World/TextureProbabilityTarget", create=True),
+                    patch.object(randomizer, "_get_exposed_variable", side_effect=exposed.get),
+                    patch.object(randomizer, "_create_materials"),
+                ):
+                    randomizer._setup()
+                self.assertEqual(randomizer._project_uvw_probability, expected_probability)
+
+                material = MockMaterial()
+                randomizer._texture_materials = [material]
+                randomizer._apply_behavior()
+                self.assertEqual(material.inputs["project_uvw"], [expected_project_uvw])
+
     async def test_volume_stack_setup_publishes_when_asset_root_unavailable(self) -> None:
         """Publish SETUP after skipping relative CSV entries when the assets root raises."""
         stage = stage_utils.get_current_stage()

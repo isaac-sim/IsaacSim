@@ -26,6 +26,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from numbers import Integral
 from typing import Any
 
 import numpy as np
@@ -78,10 +79,14 @@ class ChannelDescriptor:
 class SamplingConfig:
     """How frequently :meth:`Recordable.sample` is invoked by the recorder.
 
-    Attributes:
+    Args:
         mode: ``"physics_post_step"`` (default) samples on every post-step physics callback;
             ``"app_update"`` samples on every ``omni.kit.app`` update tick.
-        decimation: Only every N-th tick triggers a sample (``1`` = every tick).
+        decimation: Positive integer counting ticks between samples (``1`` = every tick).
+            Python and NumPy integers are accepted; booleans and floats are rejected.
+
+    Raises:
+        ValueError: If the mode is unsupported or decimation is not a positive integer.
     """
 
     mode: str = "physics_post_step"
@@ -91,8 +96,9 @@ class SamplingConfig:
         """Validate normalized instance state."""
         if self.mode not in ("physics_post_step", "app_update"):
             raise ValueError(f"SamplingConfig.mode must be 'physics_post_step' or 'app_update', got {self.mode!r}.")
-        if self.decimation < 1:
-            raise ValueError(f"SamplingConfig.decimation must be >= 1, got {self.decimation}.")
+        if isinstance(self.decimation, bool) or not isinstance(self.decimation, Integral) or self.decimation < 1:
+            raise ValueError(f"SamplingConfig.decimation must be a positive integer (>= 1), got {self.decimation!r}.")
+        self.decimation = int(self.decimation)
 
 
 @dataclass
@@ -153,6 +159,14 @@ class Recordable(ABC):
         Returns:
             Channel descriptors keyed by channel name.
         """
+
+    def describe_recording_status(self) -> str:
+        """Return a lightweight live input-status summary, or an empty string.
+
+        The recorder UI may call this between samples. Implementations must not
+        sample the stage, mutate recording state, or acquire input resources.
+        """
+        return ""
 
     def on_session_open(self, stage: Any) -> None:
         """Called once per :meth:`EpisodeRecorder.open_session`. Bind live handles here.

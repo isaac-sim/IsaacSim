@@ -17,14 +17,14 @@
 
 
 def _get_newton_schema_names(pluginName: str) -> tuple[set[str], set[str]]:
-    """Get all schema type names from the specified plugin.
+    """Collect concrete prim types and applicable API schemas from a USD plugin.
 
     Args:
         pluginName: USD plugin name to query for schema types.
 
     Returns:
         A tuple of (prim_type_names, api_schema_names) where:
-            - prim_type_names: Set of typed schema names (e.g., "PhysicsScene", "PhysicsJoint")
+            - prim_type_names: Set of concrete prim types (e.g., "PhysicsScene", "PhysicsRevoluteJoint")
             - api_schema_names: Set of API schema names (e.g., "PhysicsRigidBodyAPI", "PhysicsCollisionAPI")
     """
     from pxr import Plug, Tf, Usd
@@ -54,7 +54,7 @@ def _get_newton_schema_names(pluginName: str) -> tuple[set[str], set[str]]:
         # Get schema kind to determine if it's a prim type or API schema
         schema_kind = schema_registry.GetSchemaKind(tf_type)
 
-        if schema_kind in (Usd.SchemaKind.AbstractTyped, Usd.SchemaKind.ConcreteTyped):
+        if schema_kind == Usd.SchemaKind.ConcreteTyped:
             # This is a typed schema (prim type)
             prim_type_names.add(schema_type_name)
         elif schema_kind in (Usd.SchemaKind.SingleApplyAPI, Usd.SchemaKind.MultipleApplyAPI):
@@ -81,7 +81,10 @@ def get_newton_schema_names() -> tuple[set[str], set[str]]:
     not_capabilities = [
         "NewtonSceneAPI",
         "NewtonXpbdSceneAPI",
+        "NewtonKaminoSceneAPI",
+        "NewtonKaminoSccSceneAPI",
         "NewtonVbdSceneAPI",
+        "NewtonMPMSceneAPI",
         "NewtonCollisionAPI",
         "NewtonMeshCollisionAPI",
         "NewtonMaterialAPI",
@@ -96,11 +99,16 @@ def get_newton_schema_names() -> tuple[set[str], set[str]]:
 
 # scene widget with hardcoded solver property
 import omni.kit.undo
-from omni.kit.commands import execute
 from omni.kit.property.physics.widgets import ExtensionSchemaWidget, UiProp
 from omni.physics.isaacsimready import get_variant_switcher
+from pxr import Usd
+from usd.schema.newton import _get_non_authorable_schema_names
 
-from .utils import build_remove_schema_frame_header, request_property_window_refresh
+from .utils import (
+    build_remove_schema_frame_header,
+    request_property_window_refresh,
+    unapply_codeless_api_with_dependents,
+)
 
 _NEWTON_SCENE_SCHEMA = "NewtonSceneAPI"
 
@@ -121,7 +129,7 @@ class ExtendedNewtonSceneWidget(ExtensionSchemaWidget):
         """Unapply ``NewtonSceneAPI`` from every selected prim that has it."""
         omni.kit.undo.begin_group()
         for prim in self._prims_with_schema():
-            execute("UnapplyCodelessAPISchemaCommand", api=_NEWTON_SCENE_SCHEMA, prim=prim)
+            unapply_codeless_api_with_dependents(prim, _NEWTON_SCENE_SCHEMA)
         omni.kit.undo.end_group()
         request_property_window_refresh()
 
@@ -164,7 +172,9 @@ class ExtendedNewtonSceneWidget(ExtensionSchemaWidget):
         filtered_props = super()._filter_props_to_build(prim)
         if get_variant_switcher().get_active_simulation()[1] == "Newton":
             filtered_props.append(
-                UiProp().from_custom("newton:solver", "Solver", "", "token", "mujoco", "Solver used by Newton")
+                UiProp().from_custom(
+                    "newton:solver", "Solver", "", "token", get_newton_solver(prim), "Solver used by Newton"
+                )
             )
         return filtered_props
 
@@ -173,38 +183,20 @@ class ExtendedNewtonSceneWidget(ExtensionSchemaWidget):
 
 from pxr import UsdPhysics
 
-from .utils import DisableByCallbackBuilder, PrimType, ValueChangeByCallbackTokenBuilder, make_hide_cb
+from .utils import DisableByCallbackBuilder, PrimType, SolverTokenComboBuilder, make_hide_cb
 
 CallbackBuilder = DisableByCallbackBuilder
 
-import omni.kit.property.physics
-import omni.ui as ui
-from isaacsim.physics.newton import newton_solver_to_api_schema as newton_solver_to_api_schema
+from isaacsim.physics.newton import get_newton_solver
 
 from .newton_widgets import ignored_schemas
-
-
-def SolverChangeCallBack(model: ui.AbstractItemModel, dummy: None) -> None:
-    new_solver = model.get_value_as_token()
-    if not model._valid_stage:
-        return
-    for path in model._object_paths:
-        prim = model._valid_stage.GetPrimAtPath(path.GetPrimPath())
-        for solver, api in newton_solver_to_api_schema.items():
-            if new_solver == solver:
-                if not prim.HasAPI(api):
-                    prim.ApplyAPI(api)
-            else:
-                if prim.HasAPI(api):
-                    prim.RemoveAPI(api)
-    omni.kit.property.physics.refresh()
 
 
 class NewtonUiDefinitions:
     """UI definitions (widgets, property builders, ordering) for Newton schemas."""
 
-    ignore = ignored_schemas  # ignore schemas that has its own custom widgets
-    """Empty dictionary for properties to ignore in the UI."""
+    ignore = ignored_schemas | _get_non_authorable_schema_names()
+    """Skip custom widgets and types without concrete prim definitions."""
     extensions = {
         UsdPhysics.Scene: ["NewtonSceneAPI"],
     }
@@ -217,15 +209,15 @@ class NewtonUiDefinitions:
     """Maps schema names to their corresponding UI widget classes."""
     property_builders = {
         "newton:solver": [
-            ValueChangeByCallbackTokenBuilder,
+            SolverTokenComboBuilder,
             [],
             [
                 ("mujoco", "MuJoCo Warp"),
                 ("xpbd", "XPBD"),
-                # Disabled VBD until schema release
-                # ("vbd", "VBD"),
+                ("kamino", "Kamino"),
+                ("vbd", "VBD"),
+                ("mpm", "MPM"),
             ],
-            SolverChangeCallBack,
         ],
         # Common Newton/Mjc properties - hidden when Mjc provides the value and Newton hasn't authored its version.
         # SCENE

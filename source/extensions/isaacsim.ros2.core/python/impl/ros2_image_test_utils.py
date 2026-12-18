@@ -68,7 +68,7 @@ def ros2_image_to_buffer(
         ``32FC{1..4}``, ``64FC{1..4}``.
     - Bayer (raw): ``bayer_rggb8``, ``bayer_bggr8``, ``bayer_gbrg8``, ``bayer_grbg8`` and 16-bit variants.
     - YUV 4:2:2 packed: ``uyvy``, ``yuyv``, ``yuv422``, ``yuv422_yuy2`` (returned as shape ``(H, W, 2)`` bytes).
-    - YUV 4:2:0 / 4:4:4 (``nv21``, ``nv24``) are not decoded and will raise ``ValueError``.
+    - Semi-planar YUV 4:2:0 / 4:4:4 (``nv12``, ``nv21``, ``nv24``) are not decoded and will raise ``ValueError``.
 
     For color BGR/BGRA (8/16-bit), channels are reordered to RGB/RGBA when ``return_rgb_order=True``.
 
@@ -162,7 +162,7 @@ def ros2_image_to_buffer(
             channel_order = "generic"
         else:
             # 3) Multi-plane YUV not supported here
-            if enc_lower in ("nv21", "nv24"):
+            if enc_lower in ("nv12", "nv21", "nv24"):
                 raise ValueError(
                     f"Encoding '{original_encoding}' (multi-plane YUV) is not supported by ros2_image_to_buffer. "
                     f"Please convert to RGB(A) before calling this function."

@@ -24,6 +24,17 @@
                 "metadata": {
                     "allowMultiInputs": "1"
                 }
+            },
+            "parentFrameName": {
+                "type": "token",
+                "description": "Frame name to publish as the root parent frame, replacing the name of parentPrim (or world when parentPrim is blank). It applies to transforms whose parent is that root frame; if parentPrim is also one of the published links, that link keeps its own name as the parent of its children. Leave empty to use the derived name.",
+                "default": "",
+                "optional": true
+            },
+            "childFrameNames": {
+                "type": "token[]",
+                "description": "Frame names to publish for the target prims, in the order of targetPrims. A non-empty entry replaces the derived name of that target prim. It does not rename the links of an articulation root or robot-schema target, and an empty entry keeps the derived name. Names are used as given and are not made unique.",
+                "optional": true
             }
         },
         "outputs": {

@@ -23,7 +23,7 @@ import omni.kit.test
 from isaacsim.asset.transformer.rules.core.schemas import (
     SchemaRoutingRule,
 )
-from pxr import Sdf, Usd
+from pxr import Sdf, Usd, UsdGeom, UsdPhysics
 
 from .common import _TEST_DATA_DIR
 
@@ -76,13 +76,44 @@ class TestSchemaRoutingRule(omni.kit.test.AsyncTestCase):
 
         params = rule.get_configuration_parameters()
 
-        self.assertEqual(len(params), 5)
+        self.assertEqual(len(params), 6)
         param_names = [p.name for p in params]
         self.assertIn("schemas", param_names)
         self.assertIn("ignore_schemas", param_names)
+        self.assertIn("create_if_empty", param_names)
         self.assertIn("stage_name", param_names)
         self.assertIn("prim_names", param_names)
         self.assertIn("ignore_prim_names", param_names)
+        self._success = True
+
+    async def test_process_rule_creates_empty_layer_when_requested(self) -> None:
+        """Create a composable destination layer when no schemas match."""
+        stage = Usd.Stage.CreateInMemory()
+        default_prim = UsdGeom.Xform.Define(stage, "/Robot").GetPrim()
+        stage.SetDefaultPrim(default_prim)
+        rule = SchemaRoutingRule(
+            source_stage=stage,
+            package_root=self._tmpdir,
+            destination_path="payloads/Physics",
+            args={
+                "params": {
+                    "schemas": ["Physx.*"],
+                    "stage_name": "physx.usda",
+                    "create_if_empty": True,
+                }
+            },
+        )
+
+        rule.process_rule()
+
+        output_path = os.path.join(self._tmpdir, "payloads", "Physics", "physx.usda")
+        layer = Sdf.Layer.FindOrOpen(output_path)
+        self.assertIsNotNone(layer)
+        self.assertEqual(layer.defaultPrim, "Robot")
+        prim_spec = layer.GetPrimAtPath("/Robot")
+        self.assertIsNotNone(prim_spec)
+        self.assertEqual(prim_spec.specifier, Sdf.SpecifierDef)
+        self.assertTrue(any("creating empty destination layer" in msg for msg in rule.get_operation_log()))
         self._success = True
 
     async def test_process_rule_no_schemas_skips(self) -> None:
@@ -151,7 +182,6 @@ class TestSchemaRoutingRule(omni.kit.test.AsyncTestCase):
 
         rule.process_rule()
 
-        log = rule.get_operation_log()
         # Open the output file and check if schemas were routed
         output_path = os.path.join(self._tmpdir, "payloads", "physics_schemas.usda")
 
@@ -194,7 +224,6 @@ class TestSchemaRoutingRule(omni.kit.test.AsyncTestCase):
 
         rule.process_rule()
 
-        log = rule.get_operation_log()
         # Open the output file and verify no *link* prims have schemas
         output_path = os.path.join(self._tmpdir, "payloads", "physics_schemas.usda")
 
@@ -235,7 +264,6 @@ class TestSchemaRoutingRule(omni.kit.test.AsyncTestCase):
 
         rule.process_rule()
 
-        log = rule.get_operation_log()
         # Open the output file and check if PhysX schemas are present
         output_path = os.path.join(self._tmpdir, "payloads", "physx_schemas.usda")
 
@@ -277,7 +305,6 @@ class TestSchemaRoutingRule(omni.kit.test.AsyncTestCase):
 
         rule.process_rule()
 
-        log = rule.get_operation_log()
         output_path = os.path.join(self._tmpdir, "payloads", "physics_schemas.usda")
 
         if os.path.exists(output_path):
@@ -294,4 +321,31 @@ class TestSchemaRoutingRule(omni.kit.test.AsyncTestCase):
                         self.assertFalse(any("Physics" not in str(item) for item in all_items))
                         self.assertFalse("PhysicsRigidBodyAPI" in all_items)
 
+        self._success = True
+
+    async def test_shared_namespace_does_not_bypass_schema_exclusion(self) -> None:
+        """Routing MassAPI must leave excluded CollisionAPI properties intact."""
+        stage = Usd.Stage.CreateInMemory()
+        prim = stage.DefinePrim("/Robot", "Xform")
+        stage.SetDefaultPrim(prim)
+        UsdPhysics.MassAPI.Apply(prim).CreateMassAttr(3.0)
+        UsdPhysics.CollisionAPI.Apply(prim).CreateCollisionEnabledAttr(True)
+        rule = SchemaRoutingRule(
+            source_stage=stage,
+            package_root=self._tmpdir,
+            destination_path="payloads",
+            args={
+                "params": {
+                    "schemas": ["Physics.*"],
+                    "ignore_schemas": ["PhysicsCollisionAPI"],
+                    "stage_name": "physics.usda",
+                }
+            },
+        )
+        rule.process_rule()
+        output = Sdf.Layer.OpenAsAnonymous(os.path.join(self._tmpdir, "payloads", "physics.usda"))
+        self.assertEqual(output.GetAttributeAtPath("/Robot.physics:mass").default, 3.0)
+        self.assertIsNone(output.GetAttributeAtPath("/Robot.physics:collisionEnabled"))
+        self.assertTrue(stage.GetRootLayer().GetAttributeAtPath("/Robot.physics:collisionEnabled").default)
+        self.assertTrue(prim.HasAPI(UsdPhysics.CollisionAPI))
         self._success = True

@@ -1,0 +1,60 @@
+# Dependency license inventory (wheel metadata; not a SWIPAT approval).
+# Package | Version | Declared license
+# python-gitlab requires release-owner licensing review before distribution.
+# simready-foundation-tier-core | 2026.10.0 | Apache-2.0
+# simready-foundation-tier-isaac | 2026.10.0 | Apache-2.0
+# simready-foundation-tier-newton | 2026.10.0 | Apache-2.0
+# simready-retrieve | 2026.10.0 | Apache-2.0
+# simready-validate | 2026.10.0 | Apache-2.0
+# simready-package | 2026.10.0 | Apache-2.0
+# usd-profiles-nvidia | 1.23.0 | Apache-2.0 AND CC-BY-4.0
+# usd-ingest | 0.2.7 | Apache-2.0
+# usd-ingest-core | 0.2.7 | Apache-2.0
+# usd-ingest-package | 0.2.7 | Apache-2.0
+# usd-ingest-physics | 0.2.7 | Apache-2.0
+# huggingface-hub | 0.36.0 | Apache
+# tqdm | 4.66.5 | MPL-2.0 AND MIT
+# hf-xet | 1.8.0 | Apache-2.0
+# filelock | 4.2.10 | MIT
+# fsspec | 2026.9.0 | BSD-3-Clause
+# python-gitlab | 8.6.0 | LGPL-3.0-or-later
+# requests-toolbelt | 1.0.0 | Apache 2.0
+# truststore | 0.10.5 | MIT
+
+# SimReady Central Hugging Face retrieval and local profile derivation.
+# simready-retrieve 2026.10.0 includes simready.derive; do not install the standalone wheel.
+# Its metadata still requires that distribution, so keep install_dependencies = false.
+# Install shared namespaces in one pass. Native USD/PhysX, omni.client,
+# usd_validation_nvidia, usdex and usd_optimize come from Kit dependencies.
+# Kit pip archives supply pydantic, numpy, Pillow, PyYAML, jinja2 and requests.
+# omni.cip.pip supplies WRAPP, its cloud storage dependencies, typer, rich,
+# markdown-it-py, networkx and the other USD Ingest support packages.
+[[dependency]]
+python = "../_build/target-deps/python"
+packages = [
+    "simready-foundation-tier-core==2026.10.0",
+    "simready-foundation-tier-isaac==2026.10.0",
+    "simready-foundation-tier-newton==2026.10.0",
+    "simready-retrieve==2026.10.0",
+    "simready-validate==2026.10.0",
+    "simready-package==2026.10.0",
+    "usd-profiles-nvidia==1.23.0",
+    "usd-ingest==0.2.7",
+    "usd-ingest-core==0.2.7",
+    "usd-ingest-package==0.2.7",
+    "usd-ingest-physics==0.2.7",
+    "huggingface-hub==0.36.0",
+    "tqdm==4.66.5",
+    "hf-xet==1.8.0",
+    "filelock==4.2.10",
+    "fsspec==2026.9.0",
+    "python-gitlab==8.6.0",
+    "requests-toolbelt==1.0.0",
+    "truststore==0.10.5",
+]
+target = "../_build/target-deps/isaac_simready_retrieve_prebundle"
+platforms = ["*-x86_64"]
+download_only = false
+install_dependencies = false
+append_to_install_folder = true
+gather_licenses_path = "../_build/PACKAGE-LICENSES/PIP-prebundled-LICENSES.txt"

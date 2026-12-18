@@ -45,7 +45,7 @@ spg_pre_hydra_sync_overrides:
   /rtx/post/tonemap/op: null   # leave the stage-authored tonemap operator
 
   # --- Gaussian raycast quality (particle stages; inert for volume) ---
-  /rtx/rtpt/gaussian/accumulatedDepth/allHits/enabled: true
+  /rtx/rtpt/gaussian/accumulatedDepth/enabled: true
   /rtx/rtpt/gaussian/accumulatedAlbedo/enabled: true
   /rtx/rtpt/gaussian/maxGaussiansToAccumulate: 360
 

@@ -29,7 +29,7 @@
 #
 # Prints ISAAC_SIM_STREAMING_APP_LOADED=1 when isaac-sim logs contain
 # "Isaac Sim Full Streaming App is loaded". Do not give the operator the
-# HTTP URL until that line is present.
+# Viewer URL until that line is present.
 #
 set -euo pipefail
 

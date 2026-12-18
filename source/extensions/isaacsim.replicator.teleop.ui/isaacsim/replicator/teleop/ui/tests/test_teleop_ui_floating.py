@@ -17,7 +17,7 @@
 
 Creates two dynamic rigid-body cube handles, configures the live
 ``Floating Controller`` panel for left/right tracking, enables
-``Debug Mode``, moves the left/right markers, and verifies
+``Manual Control``, moves the left/right markers, and verifies
 the cube handles move toward those markers while the timeline is running.
 """
 
@@ -163,8 +163,8 @@ class TestTeleopUIFloatingController(MenuUITestCase):
                 markers = window._markers_manager
                 controller = window._floating_controller
 
-                self.assertIsNotNone(session_panel._debug_tracking_cb, "Debug Mode checkbox should exist")
-                session_panel._debug_tracking_cb.model.set_value(True)
+                self.assertIsNotNone(session_panel._manual_enable_btn, "UI input action should exist")
+                session_panel._on_manual_control_toggled(True)
                 await self.wait_n_frames(5)
                 self.assertTrue(window._teleop_manager.debug_tracking_enabled, "Debug mode should be active")
                 self.assertIsNotNone(markers.get_marker_world_pose("left"), "Left debug marker should exist")
@@ -204,6 +204,30 @@ class TestTeleopUIFloatingController(MenuUITestCase):
                         break
                     await self.wait_n_frames(1)
                 self.assertTrue(moved, "Both floating cube handles should move toward their debug markers")
+
+                session_panel._thumbstick_models[("right", "x")].set_value(0.5)
+                self.assertGreater(window._teleop_manager._get_debug_snapshot("right").inputs.thumbstick_x, 0.0)
+                session_panel._on_controller_button_held("right", "primary_click", True)
+                self.assertTrue(window._teleop_manager._get_debug_snapshot("right").inputs.primary_click)
+                self.assertTrue(session_panel._controller_buttons[("right", "primary_click")].checked)
+                timeline.pause()
+                await self.wait_n_frames(2)
+                self.assertEqual(window._teleop_manager._get_debug_snapshot("right").inputs.thumbstick_x, 0.0)
+                self.assertEqual(session_panel._thumbstick_models[("right", "x")].get_value_as_float(), 0.0)
+                self.assertFalse(window._teleop_manager._get_debug_snapshot("right").inputs.primary_click)
+                self.assertFalse(session_panel._controller_buttons[("right", "primary_click")].checked)
+
+                session_panel._on_manual_control_toggled(False)
+                await self.wait_n_frames(2)
+                self.assertFalse(window._teleop_manager.debug_tracking_enabled)
+                self.assertTrue(timeline.is_stopped())
+                self.assertFalse(controller.is_running("left"))
+                self.assertFalse(controller.is_running("right"))
+                self.assertTrue(controller.is_configured("left"))
+                self.assertTrue(controller.is_configured("right"))
+                self.assertTrue(markers.has_active_markers)
+                self.assertIsNotNone(markers.get_marker_world_pose("right"))
+                self.assertEqual(session_panel._connect_btn.text, "Connect")
             finally:
                 timeline.stop()
                 await self.wait_n_frames(2)

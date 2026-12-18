@@ -52,6 +52,7 @@ from omni.usd import StageEventType
 from pxr import Sdf, Tf, Usd, UsdPhysics
 from usd.schema.isaac.robot_schema import ApplyRobotAPI, Classes
 
+from . import joint_param_sync  # noqa: F401 - register the legacy compatibility command
 from .backend_context import BackendContext
 from .chart_widget import JointGraphWidget
 from .color_table_widget import ColorJointWidget
@@ -94,10 +95,6 @@ from .global_variables import (
     GT_CANCEL_TEST_BUTTON,
     GT_CHARTS_TAB,
     GT_CONTROLLER_GAINS_TITLE,
-    GT_COPY_ALL_JOINT_PARAMS_BUTTON,
-    GT_COPY_ALL_JOINT_PARAMS_TOOLTIP,
-    GT_COPY_JOINT_PARAMS_BUTTON,
-    GT_COPY_JOINT_PARAMS_TOOLTIP,
     GT_DT_SWEEP_CHARTS_CAPTION,
     GT_DT_SWEEP_CLIFF_TOOLTIP,
     GT_DT_SWEEP_COL_CLIFF,
@@ -192,11 +189,7 @@ from .global_variables import (
     GT_WARN_INACTIVE_GAINS,
     GT_WARN_SAVE_TARGET_UNRESOLVED,
 )
-from .joint_param_sync import (
-    copy_joint_params_to_other_backend,
-    copy_summary_text,
-    joint_param_copy_targets,
-)
+from .home_pose_widget import HomePoseWidget
 from .plot_widget import CustomXYPlot
 from .results_panels import DtSweepResultsPanel, SnapResultsPanel, StressResultsPanel
 from .style import (
@@ -231,12 +224,6 @@ from .style import (
 )
 from .test_table_widget import TestJointWidget
 from .ui_utils import set_wrapped_tooltip
-
-_COPY_TOOLTIP_OFFSET_Y = 24
-"""Pixels below the copy buttons' own top edge that their tooltip is anchored at.
-
-Their 20 px height plus a small gap, so a tooltip that wraps to several lines opens
-underneath the button instead of over it."""
 
 
 @dataclass
@@ -328,6 +315,10 @@ class _DetailAdvField:
     explain_rows: tuple[_InlineTextRow, ...] = ()
     """The field's inline explanation rows, in :attr:`_AdvFieldRendering.explanations` order."""
 
+
+_TABLE_SCROLLBAR_SIZE: int = 14
+#: Space reserved for the gains table's scrollbars: height under the table for the
+#: horizontal scrollbar, and width at its right edge for the vertical scrollbar.
 
 # Expected error types for the panel's best-effort defensive guards. These wrap
 # USD/attribute reads and writes, omni.ui model/widget calls, and small numeric
@@ -549,6 +540,8 @@ class UIBuilder:
         self._test_column_visible: dict = {}
         # Nav tabs: False = Gain Settings page; True = Charts page.
         self._nav_show_charts = False
+        # Page shown by the last tab switch, re-laid out on the next render step.
+        self._pending_page_relayout: ui.Frame | None = None
         self._no_schema_frame = None
         self._nav_buttons_frame = None
         # Viewport height (ScrollingFrame visible area).  Kept in sync each render
@@ -558,6 +551,8 @@ class UIBuilder:
         # resizes this HStack in place (via _apply_table_height) instead of rebuilding
         # the whole gains frame, so a viewport resize never re-runs the table build.
         self._gains_table_hstack = None
+        # Row holding the Test Gains joint table; bounded like the gains table row.
+        self._test_table_hstack = None
         self._gains_table_row_count = 0
         # Per-joint Gain Settings view state.  The table selects a joint; the
         # detail panel (_joint_detail_frame) rebuilds to edit that joint's gains.
@@ -611,6 +606,7 @@ class UIBuilder:
         # computed_height is the STABLE viewport height (it does not grow with
         # content), which we poll each render step to size the tables.
         self._scroll_frame_ref = None
+        self._viewport_window = None
         self._gains_settings_button = None
         self._charts_button = None
         # The active BackendContext stub; swapped by engineering when real API is ready.
@@ -641,6 +637,7 @@ class UIBuilder:
         self._advanced_params_frame = None
         self._advanced_params_container = None  # wraps Advanced Params accordion (backend-gated)
         self._test_controls_frame = None
+        self._home_pose_widget = None
         self._test_info_frame = None
         # Solver label widget (shown/hidden based on backend)
         self._solver_label_widget = None
@@ -669,14 +666,16 @@ class UIBuilder:
     #           The Functions Below Are Called Automatically By extension.py
     ###################################################################################
 
-    def set_scroll_frame_ref(self, scroll_frame) -> None:
+    def set_scroll_frame_ref(self, scroll_frame, window: ui.Window | None = None) -> None:
         """Store a reference to the content ScrollingFrame.
 
         Its ``computed_height`` is the stable viewport height of the scrollable
         area (it does NOT grow with content), so it is the correct value to use
-        for sizing the tables to fill the window.
+        for sizing the tables to fill the window. The optional owning window
+        bounds the table width when sibling controls expand the content layout.
         """
         self._scroll_frame_ref = scroll_frame
+        self._viewport_window = window
 
     def _compute_table_data_height(self, row_count: int) -> int:
         """Compute the pixel height for the two-column Gain Settings body.
@@ -715,8 +714,10 @@ class UIBuilder:
             content = 120  # room for the "No tunable joints" placeholder message
         else:
             # +8 keeps the last row's border off the frame edge; header is the
-            # column-title row drawn once above the rows.
-            content = _TABLE_HEADER_H + row_count * _TABLE_ROW_H + 8
+            # column-title row drawn once above the rows.  The table scrolls
+            # horizontally when the panel is narrower than its columns, so room
+            # for that scrollbar is reserved to keep the last row visible.
+            content = _TABLE_HEADER_H + row_count * _TABLE_ROW_H + 8 + _TABLE_SCROLLBAR_SIZE
         return min(self._compute_table_data_height(row_count), content)
 
     def sync_viewport_from_scroll_frame(self, force: bool = False) -> None:
@@ -737,12 +738,17 @@ class UIBuilder:
         # (e.g. after `cleanup()` niled the refs), so we never access
         # ``.computed_height`` / ``.height`` on a destroyed widget. A native
         # use-after-free would not surface as a catchable Python exception.
-        if self._scroll_frame_ref is None or getattr(self, "_gains_table_hstack", None) is None:
+        if self._scroll_frame_ref is None:
             return
         # Never resize the gains table while a test is running: the table is hidden
         # behind the test-in-progress panel and physics is actively stepping.  We
         # resync once the test finishes.
         if self._test_running:
+            return
+        # Width bounding applies to each table row that exists; only the height
+        # sync below needs the Gain Settings row.
+        self._sync_table_viewport_width()
+        if getattr(self, "_gains_table_hstack", None) is None:
             return
         try:
             vh = self._scroll_frame_ref.computed_height
@@ -758,6 +764,37 @@ class UIBuilder:
 
         self._viewport_height = vh
         self._apply_table_height()
+
+    def _sync_table_viewport_width(self) -> None:
+        """Keep each table's scroll viewport inside the visible window.
+
+        Intrinsic widths in the header/detail editor can make the shared layout
+        wider than the window. Its width is not a usable table viewport in that
+        case: the horizontal scrollbar stops while cells are still clipped by
+        the window. Size only the table rows (Gain Settings and Test Gains),
+        without rebuilding the editor.
+        """
+        for row in (getattr(self, "_gains_table_hstack", None), getattr(self, "_test_table_hstack", None)):
+            if row is not None:
+                self._bound_row_width(row)
+
+    def _bound_row_width(self, row: ui.HStack) -> None:
+        """Limit ``row`` to the part of the window right of its left edge."""
+        window = getattr(self, "_viewport_window", None)
+        if window is None:
+            return
+        scroll_frame = self._scroll_frame_ref
+        # Mirror the actual left padding instead of assuming a window theme or
+        # accordion margin. Reserve room for the page's vertical scrollbar too.
+        window_inset = max(0.0, window.frame.screen_position_x - window.position_x)
+        right = min(
+            window.position_x + window.width - window_inset,
+            scroll_frame.screen_position_x + scroll_frame.computed_width,
+        )
+        row_inset = max(0.0, row.screen_position_x - scroll_frame.screen_position_x)
+        width = right - row.screen_position_x - row_inset - _TABLE_SCROLLBAR_SIZE
+        if width > 0 and abs(float(row.width) - width) > 1:
+            row.width = ui.Pixel(width)
 
     def _apply_table_height(self) -> None:
         """Resize the gains data table to the current viewport height, in place."""
@@ -897,7 +934,7 @@ class UIBuilder:
         # View is ready -> re-run the selection so joints are re-enumerated.
         # force=True re-runs setup()+rebuild.
         self._awaiting_articulation_dofs = False
-        self._on_articulation_selection(path, force=True)
+        self._on_articulation_selection(path, force=True, preserve_home=True)
 
     def on_render_step(self, e: carb.events.IEvent) -> None:
         """Render event set up to cancel physics subscriptions that run the gains test.
@@ -909,6 +946,7 @@ class UIBuilder:
         # every frame: ScrollingFrame.computed_height is the viewport (stable), and
         # sync_viewport_from_scroll_frame only rebuilds when it actually changes.
         self.sync_viewport_from_scroll_frame()
+        self._relayout_pending_page()
 
         # Suppress frame rebuilds while a self-collision override is recooking the
         # scene (the timeline stop/play would otherwise trigger a rebuild that
@@ -930,6 +968,7 @@ class UIBuilder:
         # If a robot was selected before its (Newton, lazy) articulation view had
         # cooked, setup() cached zero joints; re-populate now that DOFs are ready.
         self._maybe_repopulate_deferred_joints()
+        self._initialize_home_pose_widget()
 
         if self._reset_ui_next_frame:
             if self._timeline.is_stopped() and self._gains_tuning_frame:
@@ -945,6 +984,22 @@ class UIBuilder:
             if self._test_controls_frame:
                 self._test_controls_frame.enabled = True
             self._reset_ui_next_frame = False
+
+    def _initialize_home_pose_widget(self) -> None:
+        """Populate a panel opened before Play once its live articulation is ready."""
+        widget = getattr(self, "_home_pose_widget", None)
+        if widget is None or not self._timeline.is_playing():
+            return
+        if widget.is_populated and self._gains_tuner.initialized:
+            return
+        articulation = self._gains_tuner.get_articulation()
+        if articulation is None or not articulation.is_physics_tensor_entity_valid():
+            return
+        if not self._gains_tuner.initialized:
+            self._gains_tuner.initialize()
+        if self._gains_tuner.initialized:
+            widget.refresh()
+            widget.frame.enabled = not self._test_button_is_running
 
     def on_stage_event(self, event) -> None:
         """Callback for Stage Events
@@ -1023,7 +1078,10 @@ class UIBuilder:
         # (e.g. from a still-live render-step subscription) short-circuits instead of
         # touching the destroyed ScrollingFrame / HStack (native use-after-free).
         self._scroll_frame_ref = None
+        self._viewport_window = None
+        self._pending_page_relayout = None
         self._gains_table_hstack = None
+        self._test_table_hstack = None
         self._gain_table_frame = None
         self._gain_table_view = None
         self._gain_columns_menu = None
@@ -1032,6 +1090,7 @@ class UIBuilder:
         self._advanced_params_frame = None
         self._advanced_params_container = None
         self._test_controls_frame = None
+        self._home_pose_widget = None
         self._test_info_frame = None
         self._no_schema_frame = None
         self._nav_buttons_frame = None
@@ -1263,9 +1322,36 @@ class UIBuilder:
             ch.visible = True
             if self._charts_frame:
                 self._charts_frame.collapsed = False
+            shown = ch
         else:
             gs.visible = True
             ch.visible = False
+            shown = gs
+        # Hiding a page does not shrink the fit-to-content scroll area: once the
+        # Test Gains charts have grown taller than Gain Settings, the
+        # ScrollingFrame keeps that height and scrolling Gain Settings to the
+        # bottom shows an empty gray page.  The next render step re-lays out the
+        # shown page (see _relayout_pending_page).
+        self._pending_page_relayout = shown
+
+    def _relayout_pending_page(self) -> None:
+        """Force the scroll area to re-measure the page shown by the last tab switch.
+
+        Runs one render step after the switch: re-assigning the page height in
+        the same frame as the visibility change is merged into that layout pass
+        and leaves the stale (taller) content height in place.  Setting the
+        height to a different value and back within one frame triggers the
+        relayout without a visible flash.
+        """
+        page = getattr(self, "_pending_page_relayout", None)
+        if page is None:
+            return
+        self._pending_page_relayout = None
+        try:
+            page.height = ui.Pixel(1)
+            page.height = ui.Pixel(0)
+        except _UI_GUARD_ERRORS:
+            pass
 
     def _update_nav_button_styles(self) -> None:
         """Apply active/inactive/disabled background to the nav tab buttons."""
@@ -1289,6 +1375,8 @@ class UIBuilder:
         self._nav_show_charts = False
         self._update_nav_button_styles()
         self._apply_nav_panel_visibility()
+        if self._scroll_frame_ref is not None:
+            self._scroll_frame_ref.scroll_y = 0
 
     def _on_nav_charts(self) -> None:
         self._nav_show_charts = True
@@ -1296,6 +1384,8 @@ class UIBuilder:
         self._apply_nav_panel_visibility()
         if self._charts_frame:
             self._charts_frame.rebuild()
+        if self._scroll_frame_ref is not None:
+            self._scroll_frame_ref.scroll_y = 0
 
     def _refresh_backend_from_app(self) -> None:
         """Sync the header backend/solver info tags to the live physics engine.
@@ -1956,11 +2046,15 @@ class UIBuilder:
         """
         column = advanced_gain_column(column_key)
         if column is not None and column.param_spec is not None:
-            # The cell was read through the active backend's resolver chain, so the
-            # edit is authored on that backend's schema.  The other backend keeps
-            # its own value: the two formulations are tuned independently.
+            # Preserve the row's axis when authoring shared or per-axis data.
             try:
-                wrote = self._author_joint_param(row.entry.joint, column.param_spec, value, self._active_backend())
+                wrote = self._author_joint_param(
+                    row.entry.joint,
+                    column.param_spec,
+                    value,
+                    self._active_backend(),
+                    drive_axis=getattr(row.entry, "drive_axis", None),
+                )
             except _UI_GUARD_ERRORS:
                 wrote = False
             if not wrote:
@@ -2316,7 +2410,12 @@ class UIBuilder:
             return
         try:
             self._gain_table_view.refresh_row_cells(
-                joint_path, fresh.resolved, fresh.advanced_cells, fresh.param_infos, fresh.param_displays
+                joint_path,
+                fresh.resolved,
+                fresh.advanced_cells,
+                fresh.param_infos,
+                fresh.param_displays,
+                drive_axis=entry.drive_axis,
             )
         except _UI_GUARD_ERRORS:
             pass
@@ -3865,11 +3964,14 @@ class UIBuilder:
                     self._adv_joint_param_field(joint, "max_joint_velocity", entry=entry)
                     self._adv_joint_param_field(joint, "joint_friction", entry=entry)
                     if supported:
-                        self._inline_info_row(GT_JOINT_PARAM_PER_BACKEND_NOTE)
+                        self._inline_info_row(
+                            "Advanced values apply to this D6 axis only."
+                            if entry.drive_axis in gain_tuner.PHYSX_ROTATIONAL_AXES
+                            else GT_JOINT_PARAM_PER_BACKEND_NOTE
+                        )
                         replay_note = self._replay_to_apply_note()
                         if replay_note:
                             self._inline_warning_row(replay_note)
-                        self._build_joint_param_copy_row(entry)
                 ui.Spacer(height=4)
 
     @staticmethod
@@ -3901,50 +4003,28 @@ class UIBuilder:
         return UIBuilder.replay_to_apply_note(self._active_backend(), playing)
 
     def _adv_joint_param_field(self, joint, param_key: str, entry=None) -> None:
-        """Advanced field for a param the two backends author on separate schemas.
+        """Build a shared single-axis or supported per-axis advanced editor.
 
-        Shows the value the ACTIVE backend resolves through its own chain, and an
-        edit writes only that backend's schema -- the other backend's value is left
-        alone, because the PhysX and Newton formulations need different tuning.
-
-        An unauthored parameter shows what the engine simulates instead -- measured
-        from the running engine where it can be, and the documented config default
-        otherwise -- muted and with a line saying so, because zero is a value
-        neither engine uses and the field is live enough to author it by accident.
-        A parameter that enforces no limit renders as the word rather than a number.
-
-        Below the field, three kinds of line can appear.  What the other backend
-        holds, what the active backend never reads, an undeterminable resolver
-        chain, and what an unauthored parameter is worth are *informational*:
-        statements of fact about a legitimate authoring choice, in
-        :data:`~.style.INFO_COLOR`.  The velocity limit the engine actually enforces
-        differing from the authored one (when ``entry`` is given and a simulation is
-        running) stays a warning, since that one really does mean the panel is
-        showing a number the sweep will not use.
-
-        A parameter with nothing stateable at all -- no schema on the joint, an
-        undetermined resolver chain, an engine whose schema is unknown -- renders as
-        a blank placeholder rather than a field.  There is no number, and a
-        ``FloatDrag`` has no way to show that: seeded with zero and disabled, it
-        read ``0.00``, which is the false zero this whole value object exists to
-        remove, while the table blanked the identical state.
+        Unauthored supported axes show engine defaults and create their API on
+        first edit. Unsupported parameters remain blank and read-only. Authored
+        values, defaults, and engine measurements retain their explanatory text.
         """
         spec = gain_tuner.joint_param_spec(param_key)
         if spec is None:
             return
         backend = self._active_backend()
         solver = self._active_solver()
-        resolution = self._joint_param_resolution(joint, spec, backend, solver)
+        resolution = self._joint_param_resolution(joint, spec, backend, solver, getattr(entry, "drive_axis", None))
         engine_value = self._engine_param_value(entry, spec)
         display = self._joint_param_display(joint, spec, resolution, engine_value)
         attr = self._joint_param_attr(joint, spec, resolution)
-        read_only = attr is None or not display.editable
+        read_only = not display.editable
         model = None
         if display.blank:
             self._adv_readonly_field(spec.label, tooltip=display.note)
         else:
             registered = _DetailAdvField(
-                read_value=self._joint_param_reader(joint, spec, backend, solver),
+                read_value=self._joint_param_reader(joint, spec, backend, solver, getattr(entry, "drive_axis", None)),
                 read_rendering=self._joint_param_rendering_reader(joint, spec, entry),
             )
             model = self._gain_field_row(
@@ -3958,7 +4038,11 @@ class UIBuilder:
                 write_fn=(
                     None
                     if read_only
-                    else (lambda v, m: self._author_joint_param_live(joint, spec, v, m, display.field_value))
+                    else (
+                        lambda v, m: self._author_joint_param_live(
+                            joint, spec, v, m, display.field_value, getattr(entry, "drive_axis", None)
+                        )
+                    )
                 ),
                 tooltip=display.note,
                 field_format=display.field_format,
@@ -4018,7 +4102,7 @@ class UIBuilder:
         def read() -> _AdvFieldRendering:
             backend = self._active_backend()
             solver = self._active_solver()
-            resolution = self._joint_param_resolution(joint, spec, backend, solver)
+            resolution = self._joint_param_resolution(joint, spec, backend, solver, getattr(entry, "drive_axis", None))
             display = self._joint_param_display(joint, spec, resolution, self._engine_param_value(entry, spec))
             return _AdvFieldRendering(
                 display=display,
@@ -4284,7 +4368,7 @@ class UIBuilder:
         # built lazily, so this may report no DOFs for a frame or two; the existing
         # deferred-repopulate path picks it up once the view has cooked.
         try:
-            self._on_articulation_selection(path, force=True)
+            self._on_articulation_selection(path, force=True, preserve_home=True)
         except _UI_GUARD_ERRORS:
             self._awaiting_articulation_dofs = True
 
@@ -4298,26 +4382,22 @@ class UIBuilder:
         return getattr(self._backend_ctx, "solver_type", "")
 
     @staticmethod
-    def _joint_param_resolution(joint, spec, backend: str, solver: str):
+    def _joint_param_resolution(joint, spec, backend: str, solver: str, drive_axis: str | None = None):
         """Return the joint param's :class:`JointParamResolution`, or None on error."""
         try:
-            return gain_tuner.resolve_joint_param(joint, spec, backend, solver)
+            return gain_tuner.resolve_joint_param(joint, spec, backend, solver, drive_axis)
         except _UI_GUARD_ERRORS:
             return None
 
     @staticmethod
     def _joint_param_attr(joint, spec, resolution) -> object | None:
-        """Return the attribute whose presence makes the detail field editable.
+        """Return an existing shared or per-axis attribute for the detail field.
 
-        Whichever of the two schema halves exists; it gates editability only -- the
-        write itself goes through
-        :func:`~isaacsim.robot_setup.gain_tuner.joint_schema_attrs.author_joint_param`
-        so it lands on the active backend's schema, creating that half if needed.
-        """
+        Authoring uses the selected backend and axis through author_joint_param."""
         if resolution is None:
             return None
         try:
-            newton_attr, physx_attr = gain_tuner.joint_param_attrs(joint, spec)
+            newton_attr, physx_attr = gain_tuner.joint_param_attrs(joint, spec, resolution.drive_axis)
         except _UI_GUARD_ERRORS:
             return None
         return newton_attr if newton_attr is not None else physx_attr
@@ -4356,105 +4436,18 @@ class UIBuilder:
             return ""
         return max_velocity_engine_text(usd_value, engine_value, is_angular_dof(entry.joint, entry.drive_axis))
 
-    def _build_joint_param_copy_row(self, entry) -> None:
-        """Build the opt-in buttons that copy these values to the other backend.
-
-        Not a remedy for anything: the two backends hold their own values on
-        purpose.  The buttons exist because retyping a value cannot copy it -- the
-        field's model only fires on an actual change -- so seeding the other backend
-        from what is shown here would otherwise mean editing the value away and
-        back.  Each writes the displayed values as-is, and the tooltips say that
-        doing so changes what the other backend simulates.
-
-        Both labels name the backend being written.  It is resolved here, at build
-        time, from the live inactive backend, and the panel rebuilds on an engine
-        switch, so the label never names the backend a click would not write.
-        """
-        target = gain_tuner.other_backend(self._active_backend())
-        if target is None:
-            # No opposite backend to copy to; the section already says why.
-            return
-        target_name = gain_tuner.backend_display_label(target)
-        with ui.HStack(height=24, spacing=6):
-            ui.Spacer(width=8)
-            copy_one = ui.Button(
-                GT_COPY_JOINT_PARAMS_BUTTON.format(backend=target_name),
-                width=140,
-                height=20,
-                clicked_fn=lambda e=entry: self._on_copy_joint_params([e]),
-            )
-            copy_all = ui.Button(
-                GT_COPY_ALL_JOINT_PARAMS_BUTTON.format(backend=target_name),
-                width=140,
-                height=20,
-                clicked_fn=self._on_copy_all_joint_params,
-            )
-            ui.Spacer()
-        # These two are the longest tooltips in the panel, so they are both wrapped
-        # and anchored below their own button rather than at the mouse: a tooltip
-        # that hides the button it is explaining is worse than none.
-        for button, text in (
-            (copy_one, GT_COPY_JOINT_PARAMS_TOOLTIP),
-            (copy_all, GT_COPY_ALL_JOINT_PARAMS_TOOLTIP),
-        ):
-            set_wrapped_tooltip(button, text.format(backend=target_name), offset_y=_COPY_TOOLTIP_OFFSET_Y)
-
-    def _on_copy_joint_params(self, entries: list) -> None:
-        """Copy the advanced params of ``entries`` to the other backend's schema.
-
-        Writes only where the other backend does not already hold the value, as a
-        single undoable edit, and reports what happened as a toast.  A selection
-        the other backend already matches writes nothing and says so.
-        """
-        stage = omni.usd.get_context().get_stage()
-        if stage is None:
-            return
-        # Copy reads the active backend and writes the other one, so a stale backend
-        # would send the value in exactly the wrong direction.
-        self._sync_backend_if_engine_changed()
-        backend = self._active_backend()
-        solver = self._active_solver()
-        targets = joint_param_copy_targets(entries, backend, solver)
-        result = copy_joint_params_to_other_backend(stage, targets, backend, solver)
-        nm.post_notification(
-            copy_summary_text(result),
-            duration=5,
-            status=nm.NotificationStatus.WARNING if result.unwritable_attrs else nm.NotificationStatus.INFO,
-        )
-        if result.wrote_nothing:
-            return
-        # The active backend keeps resolving what the panel already showed, so the
-        # only visible change is the per-backend notes: rebuild both views so those
-        # refresh, preserving the table selection the way a source switch does.
-        if self._gain_table_view is not None:
-            try:
-                self._pending_table_selection = set(self._gain_table_view.selected_indices())
-            except _UI_GUARD_ERRORS:
-                self._pending_table_selection = None
-        for frame in (self._gain_table_frame, self._joint_detail_frame):
-            if frame is None:
-                continue
-            try:
-                frame.rebuild()
-            except _UI_GUARD_ERRORS:
-                pass
-
-    def _on_copy_all_joint_params(self) -> None:
-        """Copy every tunable joint's advanced params to the other backend."""
-        self._on_copy_joint_params(self._get_tunable_joint_entries())
-
     @staticmethod
-    def _joint_param_reader(joint, spec, backend: str, solver: str) -> Callable[[], float | None]:
-        """Return a reader that re-resolves a param through the active backend's chain.
+    def _joint_param_reader(
+        joint, spec, backend: str, solver: str, drive_axis: str | None = None
+    ) -> Callable[[], float | None]:
+        """Return a reader retaining the selected D6 axis through field refreshes."""
+        return lambda: advanced_cell_value(
+            gain_tuner.resolve_joint_param(joint, spec, backend, solver, drive_axis), joint, spec
+        )
 
-        Refreshing a field off its raw attributes instead would show whichever half
-        happened to be read last rather than the one the backend consumes -- and on
-        a joint whose inactive half is applied but unauthored, snap the field to
-        that schema's zero while the active backend still resolves its own value.
-        """
-        return lambda: advanced_cell_value(gain_tuner.resolve_joint_param(joint, spec, backend, solver), joint, spec)
-
-    def _author_joint_param_live(self, joint, spec, value: float, model=None, previous: float | None = None) -> None:
+    def _author_joint_param_live(
+        self, joint, spec, value: float, model=None, previous: float | None = None, drive_axis: str | None = None
+    ) -> None:
         """Author a joint param on whichever backend is active at this moment.
 
         Every write goes through here rather than through a backend captured when
@@ -4480,7 +4473,7 @@ class UIBuilder:
             self._sync_backend_if_engine_changed()
         except _UI_GUARD_ERRORS:
             pass
-        if self._author_joint_param(joint, spec, value, self._active_backend()):
+        if self._author_joint_param(joint, spec, value, self._active_backend(), drive_axis):
             self._refresh_detail_adv_displays()
             return
         self._revert_failed_param_edit(model, previous)
@@ -4509,21 +4502,12 @@ class UIBuilder:
             self._suspend_detail_writes = was_suspended
 
     @staticmethod
-    def _author_joint_param(joint, spec, value: float, backend: str) -> bool:
-        """Author a joint param on the active backend's schema only.
-
-        The other backend's value is left untouched: the two solvers are tuned
-        independently.  A failed write is either an unsupported engine, whose joint
-        schema is unknown, or a missing ``omni.usd.schema.newton``; both would
-        otherwise look like a silent no-op.
-
-        Returns:
-            True when the value was authored.
-        """
-        if gain_tuner.author_joint_param(joint, spec, value, backend) is not None:
+    def _author_joint_param(joint, spec, value: float, backend: str, drive_axis: str | None = None) -> bool:
+        """Author a supported shared or per-axis parameter and report failures."""
+        if gain_tuner.author_joint_param(joint, spec, value, backend, drive_axis) is not None:
             return True
-        schema = gain_tuner.backend_write_schema(backend)
-        attr_name = "no known schema" if schema is None else spec.attr_for_schema(schema)
+        schema = gain_tuner.backend_write_schema(backend, drive_axis)
+        attr_name = "no known schema" if schema is None else spec.attr_for_schema(schema, drive_axis)
         try:
             joint_path = str(joint.GetPath())
         except _UI_GUARD_ERRORS:
@@ -4962,6 +4946,9 @@ class UIBuilder:
 
     def _build_test_controls_frame(self) -> None:
         """Builds the Test Gains Settings section: duration, mode, table, and run button."""
+        # Retire the previous build's table row first so every early return below
+        # leaves no reference to a row the frame has since replaced.
+        self._test_table_hstack = None
         if not self._gains_tuner.initialized:
             if self._articulation_menu_model and self._articulation_menu_model.has_item():
                 self._gains_tuner.initialize()
@@ -5026,6 +5013,8 @@ class UIBuilder:
                             )
                     ui.Spacer(width=ui.Fraction(1))
 
+                self._home_pose_widget = HomePoseWidget(self._gains_tuner)
+
                 # Snap-to-limits settings (hold duration, tolerance, overrides).
                 self._build_snap_settings()
                 # Stress-test settings (sub-mode, duration, seed, thresholds, overrides).
@@ -5040,7 +5029,8 @@ class UIBuilder:
                     style={"color": MUTED_LABEL_COLOR, "font_size": FONT_SIZE},
                 )
                 if self._gains_tuner.get_articulation():
-                    with ui.HStack(height=220):
+                    self._test_table_hstack = ui.HStack(height=220)
+                    with self._test_table_hstack:
                         self._test_inline_widget = TestJointWidget(
                             self._gains_tuner,
                             no_name_column=False,
@@ -5789,6 +5779,8 @@ class UIBuilder:
         """Toggle between Run Test / Cancel Test states. Starts the timeline if not already playing."""
         if not self._test_button_is_running:
             self._test_button_is_running = True
+            if getattr(self, "_home_pose_widget", None):
+                self._home_pose_widget.frame.enabled = False
             self._test_button_label.text = GT_CANCEL_TEST_BUTTON
             self._test_button_icon.visible = False
             if not self._timeline.is_playing():
@@ -5861,6 +5853,8 @@ class UIBuilder:
         """Reset the Run Test button to its initial state."""
         self._test_button_is_running = False
         self._test_physics_sub = None
+        if getattr(self, "_home_pose_widget", None):
+            self._home_pose_widget.frame.enabled = True
         if hasattr(self, "_test_button_label") and self._test_button_label:
             self._test_button_label.text = GT_RUN_TEST_BUTTON
         if hasattr(self, "_test_button_icon") and self._test_button_icon:
@@ -6459,7 +6453,9 @@ class UIBuilder:
         if self._gains_tuning_frame:
             self._gains_tuning_frame.rebuild()
 
-    def _on_articulation_selection(self, articulation_path, force: bool = False) -> None:
+    def _on_articulation_selection(
+        self, articulation_path, force: bool = False, *, preserve_home: bool = False
+    ) -> None:
         """Handles articulation selection changes and updates the gains tuner with the new robot.
 
         Args:
@@ -6467,6 +6463,8 @@ class UIBuilder:
             force: Re-run setup + reset even when ``articulation_path`` matches the
                 currently bound robot.  Used when a robot is swapped for a different
                 one at the same prim path so the stale articulation is rebuilt.
+            preserve_home: Retain home for a physics-engine rebind or deferred
+                setup of the same robot prim. Genuine robot changes still reset it.
         """
         if articulation_path is None:
             self._invalidate_articulation()
@@ -6496,7 +6494,11 @@ class UIBuilder:
 
         self._selected_path_lacks_schema = None
         if force or self._gains_tuner.get_robot_prim_path() != articulation_path:
-            self._gains_tuner.reset()
+            if preserve_home and self._gains_tuner._robot == prim:
+                self._gains_tuner.restore_self_collision_override()
+                self._gains_tuner.invalidate_physics_views()
+            else:
+                self._gains_tuner.reset()
             self._gains_tuner.setup(articulation_path)
             # The Newton backend constructs the physics-tensor articulation lazily,
             # so setup() can enumerate zero joints on the first try (num_dofs == 0
@@ -6901,6 +6903,9 @@ class UIBuilder:
                 for snap-to-limits, whose runtime is data-dependent.
         """
         self._gains_tuner.initialize_gains_test(test_params)
+        home_warnings = self._gains_tuner.get_home_pose_warnings(test_params)
+        if home_warnings:
+            nm.post_notification("\n".join(home_warnings), duration=10, status=nm.NotificationStatus.WARNING)
         self._test_running = True
 
         # ---- progress tracking ----

@@ -45,7 +45,7 @@ class CollisionDetectorExtension(omni.ext.IExt, MenuHelperExtensionFull):
             lambda: RobotSelfCollisionWindow(),
             self.WINDOW_NAME,
             self.WINDOW_NAME,
-            "Tools/Robotics/Asset Editors",
+            "Tools/Robotics",
         )
 
     def on_shutdown(self) -> None:

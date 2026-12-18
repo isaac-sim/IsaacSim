@@ -3,7 +3,8 @@
 # Loaded via load_config(), so it OVERLAYS config/nurec_config.yaml and inherits its override
 # sets (spg_pre_hydra_sync_overrides / no_spg_pre_hydra_sync_overrides). This file carries the
 # regression cases (particle + volume), per-case thresholds, and a wider keyframe match
-# tolerance. Pick a case with `--case particle|volume`.
+# tolerance. Pick a case with `--case particle_ppispon_sh`, `particle_ppispon_spg`, or
+# `volume_ppispon_spg`.
 #
 # stage and gt_root are Isaac-relative paths (e.g. /Isaac/Samples/...). resolve_path() in
 # rendering_setup.py prepends get_assets_root_path() at runtime so they work against both

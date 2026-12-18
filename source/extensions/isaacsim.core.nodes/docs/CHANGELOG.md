@@ -1,5 +1,42 @@
 # Changelog
 
+## [5.13.3] - 2026-12-13
+
+### Fixed
+
+- Include third-party license notices in the Linux ARM64 extension archive.
+
+## [5.13.2] - 2026-12-11
+### Fixed
+- The RGB camera annotator skips empty frames during viewport startup. NV12, NV21, and NV24 conversion now checks its own CUDA launch and waits for it to finish before releasing the render texture.
+
+## [5.13.1] - 2026-12-11
+### Fixed
+- Fixed documentation which claimed that Articulation nodes used SI units, when they actually use stage units.
+
+## [5.13.0] - 2026-12-08
+### Added
+- Added `IsaacConvertRGBAToYUV` and render-product annotators for limited-range BT.601 NV12, NV21, and NV24. NV12 and NV21 require even dimensions. NV24 preserves full-resolution chroma and accepts odd dimensions.
+
+### Fixed
+- Color and depth image annotators now honor the simulation gate when playback pauses or skips frames.
+
+## [5.12.1] - 2026-11-26
+### Changed
+- `DistanceToImagePlaneSDIsaacPassthroughImagePtr`: hide the internal pointer annotator from `get_registered_annotators()`; writers still use it by name.
+
+## [5.12.0] - 2026-11-13
+### Added
+- `IsaacComputeTransformTree`: optional `parentFrameName` and `childFrameNames` inputs replace the published name of the parent frame and of individual target prims.
+
+## [5.11.0] - 2026-11-10
+### Added
+- `IsaacArticulationController`: optional per-joint scale, offset, and limits for position, velocity, and effort commands.
+
+## [5.10.16] - 2026-10-13
+### Added
+- `IsaacReadSimulationTime` and `IsaacReadSimulationTimeAnnotator` add the simulation time origin set through `SimulationManager.set_simulation_time_origin` to their `simulationTime` output.
+
 ## [5.10.15] - 2026-09-29
 ### Fixed
 

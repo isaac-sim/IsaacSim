@@ -16,7 +16,10 @@
 """Verifies that the cloud pip archive packages Azure, AWS, authentication, request, and platform-specific dependencies needed by the extension."""
 
 import sys
+import tempfile
+from pathlib import Path
 
+import omni.kit.app
 import omni.kit.test
 
 
@@ -72,3 +75,26 @@ class TestPipArchive(omni.kit.test.AsyncTestCase):
         self.assertIsNotNone(msal)
         self.assertIsNotNone(msal_extensions)
         self.assertIsNotNone(portalocker)
+
+    async def test_windows_portalocker_lock(self) -> None:
+        """Acquire and release a file lock with the trimmed Windows prebundle."""
+        if sys.platform != "win32":
+            self.skipTest("The Cloud pywin32 prebundle is Windows-only")
+
+        import portalocker
+        import pywintypes
+        import win32con
+        import win32file
+
+        manager = omni.kit.app.get_app().get_extension_manager()
+        prebundle = (Path(manager.get_extension_path_by_module("omni.pip.cloud")) / "pip_prebundle").resolve()
+        for module in (portalocker, pywintypes, win32con, win32file):
+            self.assertTrue(Path(module.__file__).resolve().is_relative_to(prebundle), module.__file__)
+        self.assertFalse((prebundle / "pythonwin" / "scintilla.dll").exists())
+
+        with tempfile.TemporaryDirectory() as directory:
+            lock_path = Path(directory) / "cloud.lock"
+            with portalocker.Lock(str(lock_path), mode="a+", timeout=1) as locked:
+                locked.write("cloud")
+            with portalocker.Lock(str(lock_path), mode="r+", timeout=1) as locked:
+                self.assertEqual(locked.read(), "cloud")

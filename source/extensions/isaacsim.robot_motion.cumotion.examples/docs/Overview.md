@@ -34,7 +34,7 @@ Each module provides a {class}`UIBuilder <isaacsim.robot_motion.cumotion.example
 
 All five modules share a common extension structure that:
 
-- Registers each example in **Window > Examples > Robotics Examples** under **Motion Generation > cuMotion**
+- Displays each example in **Window > Browsers > Robotics Examples** under **Motion Generation > cuMotion**
 - Renders each example's controls in the Robotics Examples details panel
 - Manages timeline stop events for synchronized motion execution
 - Handles stage opening/closing events for proper initialization

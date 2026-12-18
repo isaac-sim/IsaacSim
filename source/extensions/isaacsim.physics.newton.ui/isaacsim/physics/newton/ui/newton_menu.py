@@ -31,6 +31,8 @@ class NewtonMenu:
     instance = None
 
     def __init__(self) -> None:
+        self._mpm_window = None
+        self._actuator_dialog = None
         self._usd_context = omni.usd.get_context()
         self._selected_prim_paths = []
         self._refresh_menu_fn = {
@@ -62,6 +64,12 @@ class NewtonMenu:
 
     def on_shutdown(self) -> None:
         """Remove the menus and release the selection subscription."""
+        if self._mpm_window is not None:
+            self._mpm_window.destroy()
+            self._mpm_window = None
+        if self._actuator_dialog is not None:
+            self._actuator_dialog.request_close()
+            self._actuator_dialog = None
         self._menu_items = []
         if self._create_menu_item is not None:
             omni.kit.menu.utils.remove_menu_items([self._create_menu_item], "Create")
@@ -80,6 +88,66 @@ class NewtonMenu:
         self._viewport_create_menu = None
         self._stage_create_menu = None
 
+    def _show_mpm_dialog(self, shape: str) -> None:
+        """Choose initial sampling and constitutive properties before authoring.
+
+        Args:
+            shape: Initial MPM region shape selected from the authoring menu.
+        """
+        import omni.ui as ui
+
+        if self._mpm_window is not None:
+            self._mpm_window.destroy()
+        self._mpm_window = ui.Window(f"Create MPM {shape.title()}", width=390, height=260)
+        with self._mpm_window.frame:
+            with ui.VStack(spacing=8):
+                ui.Label("Dimensions and spacing are in stage units.", height=20)
+                with ui.HStack(height=22):
+                    ui.Label("Dimensions", width=100)
+                    dimensions = [ui.FloatField().model for _ in range(3)]
+                    for model in dimensions:
+                        model.set_value(0.4)
+                with ui.HStack(height=22):
+                    ui.Label("Spacing", width=100)
+                    spacing = ui.FloatField().model
+                    spacing.set_value(0.01)
+                with ui.HStack(height=22):
+                    ui.Label("Material", width=100)
+                    material = ui.ComboBox(0, "Sand", "Snow", "Jelly").model
+                with ui.HStack(height=22):
+                    ui.Label("Create floor", width=100)
+                    ground = ui.CheckBox().model
+                    ground.set_value(True)
+                status = ui.Label("", word_wrap=True, height=45)
+
+                def create() -> None:
+                    stage = self._usd_context.get_stage()
+                    if stage is None:
+                        status.text = "Open a stage before creating MPM particles."
+                        return
+                    parent = stage.GetDefaultPrim()
+                    base = str(parent.GetPath()) if parent else ""
+                    path = omni.usd.get_stage_next_free_path(stage, base + "/MPM", False)
+                    try:
+                        success, prim = omni.kit.commands.execute(
+                            "CreateNewtonMPMDomainCommand",
+                            path=path,
+                            shape=shape,
+                            size=tuple(model.as_float for model in dimensions),
+                            spacing=spacing.as_float,
+                            material=("sand", "snow", "jelly")[material.get_item_value_model().as_int],
+                            ground=ground.as_bool,
+                        )
+                        if not success or not prim:
+                            status.text = "Creation failed. Check the Console for the scene or parameter error."
+                            return
+                        self._usd_context.get_selection().set_selected_prim_paths([path + "/Particles"], True)
+                        self._mpm_window.visible = False
+                    except Exception as error:
+                        status.text = str(error)
+
+                ui.Button("Create", clicked_fn=create, height=28)
+
     def _refresh_create_menu(self) -> None:
         create_menu_dict = {
             "name": {
@@ -93,7 +161,17 @@ class NewtonMenu:
                                     # this works in ContextMenu.add_create_menu
                                     "enabled_fn": [lambda *_: True],
                                     "onclick_fn": lambda *_: self._on_actuator_create_click(),
-                                }
+                                },
+                                {
+                                    "name": "MPM Box...",
+                                    "enabled_fn": [lambda *_: True],
+                                    "onclick_fn": lambda *_: self._show_mpm_dialog("box"),
+                                },
+                                {
+                                    "name": "MPM Sphere...",
+                                    "enabled_fn": [lambda *_: True],
+                                    "onclick_fn": lambda *_: self._show_mpm_dialog("sphere"),
+                                },
                             ],
                         },
                     },
@@ -188,22 +266,12 @@ class NewtonMenu:
     def _refresh_additional_menu(self) -> None: ...
 
     def _on_actuator_create_click(self) -> None:
-        stage = self._usd_context.get_stage()
+        from isaacsim.physics.newton.ui.actuator_dialog import ActuatorDialog
 
-        selected_prim_paths = self._selected_prim_paths
-        selected_len = len(selected_prim_paths)
-        if selected_len > 1:
-            carb.log_warn("Multiple prims selected. Using the first as parent.")
-        if selected_len == 0:
-            selected_prim_path = "/"  # use root path as parent
+        if self._actuator_dialog is not None and self._actuator_dialog.window is not None:
+            self._actuator_dialog.show()
         else:
-            selected_prim_path = selected_prim_paths[0]
-        ret, new_actuator = newton_commands.CreateNewtonActuatorCommand.execute(stage, selected_prim_path)
-
-        if new_actuator:
-            self._usd_context.get_selection().set_selected_prim_paths([new_actuator.GetPath().pathString], True)
-        else:
-            carb.log_warn("No newton actuator has been created.")
+            self._actuator_dialog = ActuatorDialog(self._usd_context)
 
     def _on_mujoco_prim_create_click(self, type_name: str, base_name: str) -> None:
         """Create a concrete MuJoCo typed prim under the current selection (or the stage root).

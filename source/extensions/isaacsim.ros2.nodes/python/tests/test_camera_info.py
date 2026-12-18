@@ -36,6 +36,7 @@ import omni.kit.commands
 import omni.kit.test
 import omni.kit.usd
 import omni.kit.viewport.utility
+import omni.usd
 import usdrt
 from isaacsim.core.experimental.objects import Cube
 from isaacsim.core.experimental.prims import XformPrim
@@ -45,11 +46,11 @@ from isaacsim.core.simulation_manager import SimulationManager
 from isaacsim.ros2.core.impl.ros2_test_case import ROS2TestCase
 from isaacsim.sensors.experimental.rtx import RtxCamera
 from isaacsim.test.utils import save_depth_image
-from pxr import Gf, Sdf, UsdLux
+from pxr import Gf, Sdf, UsdGeom, UsdLux
 from sensor_msgs.msg import CameraInfo, Image, PointCloud2
 from sensor_msgs_py import point_cloud2
 
-from .common import get_qos_profile
+from .common import assert_writers_detached_on_graph_removal, get_qos_profile
 
 # Debug flags for saving depth images during testing
 SAVE_DEPTH_IMAGES_AS_TEST = False
@@ -702,6 +703,10 @@ class TestRos2CameraInfo(ROS2TestCase):
         self._timeline.play()
         await omni.kit.app.get_app().next_update_async()
 
+        await self.wait_for_publishers_on_topic(
+            node_system, "/camera_info_left", timeout_sec=10.0, per_frame_callback=spin_system_time
+        )
+
         await self.simulate_until_condition(
             lambda: self._camera_info_system_time is not None, max_frames=120, per_frame_callback=spin_system_time
         )
@@ -716,6 +721,32 @@ class TestRos2CameraInfo(ROS2TestCase):
 
         self._timeline.stop()
         await omni.kit.app.get_app().next_update_async()
+
+    async def test_release_instance_detaches_writers(self) -> None:
+        """Verify removing the camera info helper graph while playing detaches its Replicator writers."""
+        import omni.replicator.core as rep
+
+        UsdGeom.Camera.Define(omni.usd.get_context().get_stage(), "/World/camera")
+        render_product = rep.create.render_product("/World/camera", resolution=(64, 64))
+
+        og.Controller.edit(
+            {"graph_path": "/ActionGraph", "evaluator_name": "execution"},
+            {
+                og.Controller.Keys.CREATE_NODES: [
+                    ("OnPlaybackTick", "omni.graph.action.OnPlaybackTick"),
+                    ("CameraInfoPublish", "isaacsim.ros2.bridge.ROS2CameraInfoHelper"),
+                ],
+                og.Controller.Keys.SET_VALUES: [
+                    ("CameraInfoPublish.inputs:renderProductPath", render_product.path),
+                    ("CameraInfoPublish.inputs:topicName", "camera_info_release_test"),
+                ],
+                og.Controller.Keys.CONNECT: [
+                    ("OnPlaybackTick.outputs:tick", "CameraInfoPublish.inputs:execIn"),
+                ],
+            },
+        )
+
+        await assert_writers_detached_on_graph_removal(self, "/ActionGraph")
 
     async def test_camera_info_sim_time(self) -> None:
         """Test camera info sim time."""
@@ -819,6 +850,10 @@ class TestRos2CameraInfo(ROS2TestCase):
 
         self._timeline.play()
         await omni.kit.app.get_app().next_update_async()
+
+        await self.wait_for_publishers_on_topic(
+            node_sim, "/camera_info_left", timeout_sec=10.0, per_frame_callback=spin_sim_time
+        )
 
         await self.simulate_until_condition(
             lambda: self._camera_info_sim_time is not None, max_frames=120, per_frame_callback=spin_sim_time
@@ -1477,6 +1512,7 @@ class TestRos2CameraInfo(ROS2TestCase):
         )
 
         self._timeline.play()
+        await self.wait_for_publishers_on_topic(node, "/camera_info_mono_distortion")
         condition_met = await self.simulate_until_condition(lambda: camera_info_msg is not None, max_frames=120)
         self._timeline.stop()
 
@@ -1488,9 +1524,16 @@ class TestRos2CameraInfo(ROS2TestCase):
         self.assertEqual(camera_info_msg.height, 720)
 
     async def test_stereo_without_distortion(self) -> None:
-        """Verify stereo CameraInfo works without any distortion model (baseline only)."""
+        """Verify stereo CameraInfo on a meter stage without lens distortion."""
+        await self._check_stereo_baseline(meters_per_unit=1.0, baseline=0.1)
+
+    async def test_stereo_without_distortion_centimeter_stage(self) -> None:
+        """Verify the same stereo rig reports meters on a centimeter stage."""
+        await self._check_stereo_baseline(meters_per_unit=0.01, baseline=10.0)
+
+    async def _check_stereo_baseline(self, meters_per_unit: float, baseline: float) -> None:
+        UsdGeom.SetStageMetersPerUnit(omni.usd.get_context().get_stage(), meters_per_unit)
         cam_orient = np.array([0.5, 0.5, -0.5, -0.5])  # wxyz, (90, -90, 0) intrinsic XYZ
-        baseline = 0.15
 
         left_cam = RtxCamera("/World/left_camera", positions=np.array([0, baseline / 2, 0]), orientations=cam_orient)
         left_cam.camera.set_focal_lengths(1.8)
@@ -1568,9 +1611,8 @@ class TestRos2CameraInfo(ROS2TestCase):
         self.assertEqual(right_info.distortion_model, "plumb_bob")
         self.assertEqual(left_info.width, 1280)
         self.assertEqual(right_info.width, 1280)
-        # Left P[3] (Tx) should be 0, right should be non-zero (baseline)
         self.assertAlmostEqual(left_info.p[3], 0.0, places=3, msg="Left Tx should be 0")
-        self.assertNotAlmostEqual(right_info.p[3], 0.0, places=1, msg="Right Tx should be non-zero")
+        self.assertAlmostEqual(-right_info.p[3] / right_info.p[0], 0.1, places=6)
 
     async def test_collect_namespace_passthrough(self) -> None:
         """When namespace_input is non-empty, collect_namespace returns it as-is."""

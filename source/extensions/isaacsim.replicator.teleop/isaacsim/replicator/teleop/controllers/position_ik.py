@@ -22,7 +22,7 @@ Drop-in compatible with ``VelocityBasedIKController`` - matches the same
 three-method interface::
 
     set_target(position, orientation)
-    compute() -> np.ndarray | None
+    compute(*, dt=None) -> np.ndarray | None
     reset()
 """
 
@@ -36,12 +36,15 @@ from isaacsim.core.experimental.prims import Articulation, RigidPrim
 
 from ._utils import (
     FloatingBaseArticulationError,
+    clip_joint_targets,
     ema_blend,
-    quat_conjugate_wxyz,
-    quat_mul_wxyz,
-    slice_ee_jacobian,
+    quat_error_wxyz,
+    read_arm_joint_limits,
+    read_link_origin_jacobian,
+    validate_solver_parameter,
     xyzw_to_wxyz,
 )
+from .timing import IKTiming, resolve_control_dt
 
 # ---------------------------------------------------------------------------
 # Differential IK math
@@ -75,9 +78,12 @@ def _differential_ik(
     Returns:
         The requested value.
     """
-    goal_orient = current_orient if goal_orient is None else goal_orient
-    q = quat_mul_wxyz(goal_orient, quat_conjugate_wxyz(current_orient))
-    error = np.expand_dims(np.concatenate([goal_pos - current_pos, q[:, 1:] * np.sign(q[:, [0]])], axis=-1), axis=2)
+    if goal_orient is None:
+        jacobian_ee = jacobian_ee[:, :3, :]
+        error = (goal_pos - current_pos)[..., None]
+    else:
+        angular = quat_error_wxyz(goal_orient, current_orient)
+        error = np.concatenate([goal_pos - current_pos, angular], axis=-1)[..., None]
 
     if method == "singular-value-decomposition":
         U, S, Vh = np.linalg.svd(jacobian_ee)
@@ -120,14 +126,14 @@ class PositionBasedIKController:
     matching these three methods::
 
         set_target(position, orientation)
-        compute() -> np.ndarray | None
+        compute(*, dt=None) -> np.ndarray | None
         reset()
 
     Built-in safeguards for VR teleop:
     - **VR target filtering**: EMA low-pass filter on the raw VR target
-      (``vr_target_filter``, 0.0 = none, ~0.9 = heavy filtering).
+      (``timing.smoothing_time`` in seconds; zero disables filtering).
     - **Joint-step clamp**: caps max joint change per step
-      (``max_joint_step_rad``, radians).
+      (``timing.max_joint_speed`` in radians/s or linear units/s).
     - **Manipulability check**: if the Jacobian's minimum singular value
       drops below ``min_manipulability``, the arm is near a singularity or
       workspace boundary - the solver freezes instead of shaking.
@@ -139,6 +145,7 @@ class PositionBasedIKController:
     fixed-base layout ``(num_links - 1, 6, num_dofs)``.
 
     Args:
+        timing: Smoothing time, joint-target speed limit, and PINK response in physical units.
         robot: Value for robot.
         ee_link: Value for ee link.
         ee_link_index: Value for ee link index.
@@ -148,8 +155,6 @@ class PositionBasedIKController:
         method: Value for method.
         scale: Value for scale.
         damping: Value for damping.
-        vr_target_filter: Value for vr target filter.
-        max_joint_step_rad: Value for max joint step rad.
         min_manipulability: Value for min manipulability.
         error_scale_distance: Value for error scale distance.
 
@@ -166,13 +171,13 @@ class PositionBasedIKController:
         method: str = "damped-least-squares",
         scale: float = 1.0,
         damping: float = 0.05,
-        vr_target_filter: float = 0.0,
-        max_joint_step_rad: float = 0.0,
         min_manipulability: float = 0.001,
         error_scale_distance: float = 0.5,
         *,
         arm_dof_indices: Sequence[int] | None = None,
+        timing: IKTiming | None = None,
     ) -> None:
+        self.timing = timing.copy() if timing is not None else IKTiming()
         if arm_dof_indices is None:
             arm_dof_indices = range(num_arm_dofs)
         if len(arm_dof_indices) != num_arm_dofs:
@@ -184,11 +189,9 @@ class PositionBasedIKController:
         self._ee_link_index = ee_link_index
         self._arm_dof_indices = np.asarray(arm_dof_indices, dtype=np.int64)
         self._num_arm_dofs = len(self._arm_dof_indices)
-        self._method = method
-        self._scale = scale
-        self._damping = damping
-        self._vr_target_filter = np.clip(vr_target_filter, 0.0, 0.99)
-        self._max_joint_step_rad = max(0.0, max_joint_step_rad)
+        self.method = method
+        self.scale = scale
+        self.damping = damping
         self._min_manipulability = max(0.0, min_manipulability)
         self._error_scale_distance = max(0.01, error_scale_distance)
 
@@ -196,12 +199,20 @@ class PositionBasedIKController:
         self._raw_orientation: np.ndarray | None = None  # wxyz (1,4)
         self._filtered_position: np.ndarray | None = None
         self._filtered_orientation: np.ndarray | None = None
-        self._reachable: bool = True
+        self._reachable: bool = False
+        self._joint_limits = None
+        self._ee_com_offset = None
+        self._read_error_reported = False
         self._floating_base_reported: bool = False
 
     @property
+    def solution_valid(self) -> bool:
+        """Whether the last call produced a finite, bounded joint command."""
+        return self._reachable
+
+    @property
     def reachable(self) -> bool:
-        """Whether the last compute() produced a valid solution.
+        """Legacy command-validity flag; does not prove target reachability.
 
         Returns:
             The requested value.
@@ -209,40 +220,22 @@ class PositionBasedIKController:
         return self._reachable
 
     @property
-    def vr_target_filter(self) -> float:
-        """Return the EMA low-pass filter strength for VR targets.
+    def scale(self) -> float:
+        """Differential joint-step scale, applied on the next call."""
+        return self._scale
 
-        Returns:
-            The requested value.
-        """
-        return float(self._vr_target_filter)
-
-    @vr_target_filter.setter
-    def vr_target_filter(self, value: float) -> None:
-        """Set the EMA low-pass filter strength for VR targets.
-
-        Args:
-            value: Value for value.
-        """
-        self._vr_target_filter = np.clip(value, 0.0, 0.99)
+    @scale.setter
+    def scale(self, value: float) -> None:
+        self._scale = validate_solver_parameter(value, "scale")
 
     @property
-    def max_joint_step_rad(self) -> float:
-        """Return the maximum allowed joint change per step in radians.
+    def damping(self) -> float:
+        """DLS regularization strength; inactive for the other inversion methods."""
+        return self._damping
 
-        Returns:
-            The requested value.
-        """
-        return float(self._max_joint_step_rad)
-
-    @max_joint_step_rad.setter
-    def max_joint_step_rad(self, value: float) -> None:
-        """Set the maximum allowed joint change per step in radians.
-
-        Args:
-            value: Value for value.
-        """
-        self._max_joint_step_rad = max(0.0, value)
+    @damping.setter
+    def damping(self, value: float) -> None:
+        self._damping = max(1e-6, validate_solver_parameter(value, "damping"))
 
     @property
     def method(self) -> str:
@@ -274,13 +267,17 @@ class PositionBasedIKController:
         self,
         position: tuple[float, float, float],
         orientation: tuple[float, float, float, float] | None,
+        *,
+        dt: float | None = None,
     ) -> None:
         """Set the 6DOF goal pose (sim coordinates, xyzw quaternion).
 
         Args:
             position: Value for position.
             orientation: Value for orientation.
+            dt: Simulation time represented by this target update.
         """
+        filter_strength = self.timing.retention(dt)
         self._raw_position = np.array([list(position)], dtype=np.float64)
         if orientation is not None:
             self._raw_orientation = xyzw_to_wxyz(orientation)
@@ -290,48 +287,64 @@ class PositionBasedIKController:
         self._filtered_position = ema_blend(
             self._filtered_position,
             self._raw_position,
-            self._vr_target_filter,
+            filter_strength,
         )
         self._filtered_orientation = (
             ema_blend(
                 self._filtered_orientation,
                 self._raw_orientation,
-                self._vr_target_filter,
+                filter_strength,
                 normalize=True,
             )
             if self._raw_orientation is not None
             else None
         )
 
-    def compute(self) -> np.ndarray | None:
+    def compute(self, *, dt: float | None = None) -> np.ndarray | None:
         """Compute one differential IK step.
+
+        Args:
+            dt: Physics timestep in seconds; omitted values use the active physics scene.
 
         Returns:
             The requested value.
         """
+        self._reachable = False
+        dt = resolve_control_dt(dt)
+        max_step = self.timing.max_joint_speed * dt
         if self._filtered_position is None:
             return None
 
         try:
             current_dofs = self._robot.get_dof_positions().numpy()
             ee_pos_np, ee_orient_np = (arr.numpy() for arr in self._ee_link.get_world_poses())
-            jacobians = self._robot.get_jacobian_matrices().numpy()
-            jacobian_ee = slice_ee_jacobian(jacobians, self._robot.num_dofs, self._ee_link_index, self._arm_dof_indices)
+            jacobian_ee, self._ee_com_offset = read_link_origin_jacobian(
+                self._robot, self._ee_link_index, self._arm_dof_indices, ee_orient_np, com_offset=self._ee_com_offset
+            )
+            if self._joint_limits is None:
+                self._joint_limits = read_arm_joint_limits(self._robot, self._arm_dof_indices)
         except FloatingBaseArticulationError as exc:
             self._report_floating_base(exc)
             return None
-        except (AssertionError, RuntimeError):
+        except (AssertionError, RuntimeError) as exc:
+            if not self._read_error_reported:
+                carb.log_warn(f"[Teleop][IK] Cannot read solver state or joint limits: {exc}")
+                self._read_error_reported = True
             return None
 
+        if not all(
+            np.all(np.isfinite(value))
+            for value in (current_dofs, ee_pos_np, ee_orient_np, jacobian_ee, self._filtered_position)
+        ):
+            return None
+        active_jacobian = jacobian_ee if self._filtered_orientation is not None else jacobian_ee[:, :3, :]
         # Soft manipulability scaling - reduce step near singularities
-        singular_values = np.linalg.svd(jacobian_ee[0], compute_uv=False)
+        singular_values = np.linalg.svd(active_jacobian[0], compute_uv=False)
         min_sv = float(singular_values[-1])
         if min_sv < self._min_manipulability:
             manip_scale = min_sv / self._min_manipulability
-            self._reachable = False
         else:
             manip_scale = 1.0
-            self._reachable = True
 
         # Error-proportional scaling - reduce step when target is far away
         pos_error = float(np.linalg.norm(self._filtered_position - ee_pos_np))
@@ -342,22 +355,37 @@ class PositionBasedIKController:
 
         combined_scale = self._scale * error_scale * manip_scale
 
-        delta = _differential_ik(
-            jacobian_ee=jacobian_ee,
-            current_pos=ee_pos_np,
-            current_orient=ee_orient_np,
-            goal_pos=self._filtered_position,
-            goal_orient=self._filtered_orientation,
-            method=self._method,
-            scale=combined_scale,
-            damping=self._damping,
-        )
+        try:
+            delta = _differential_ik(
+                jacobian_ee=jacobian_ee,
+                current_pos=ee_pos_np,
+                current_orient=ee_orient_np,
+                goal_pos=self._filtered_position,
+                goal_orient=self._filtered_orientation,
+                method=self._method,
+                scale=combined_scale,
+                damping=self._damping,
+            )
+        except (ValueError, np.linalg.LinAlgError) as exc:
+            carb.log_warn(f"[Teleop][IK] Differential solve refused: {exc}")
+            return None
 
-        if self._max_joint_step_rad > 0.0:
-            delta = np.clip(delta, -self._max_joint_step_rad, self._max_joint_step_rad)
         new_positions = current_dofs[:, self._arm_dof_indices] + delta
 
-        return new_positions.squeeze(0)
+        try:
+            command = clip_joint_targets(
+                new_positions.squeeze(0),
+                current_dofs[0, self._arm_dof_indices],
+                *self._joint_limits,
+                max_step,
+            )
+        except RuntimeError as exc:
+            if not self._read_error_reported:
+                carb.log_warn(f"[Teleop][IK] {exc}")
+                self._read_error_reported = True
+            return None
+        self._reachable = True
+        return command
 
     def reset(self) -> None:
         """Clear the target pose, filter state, and reachability flag."""
@@ -365,7 +393,10 @@ class PositionBasedIKController:
         self._raw_orientation = None
         self._filtered_position = None
         self._filtered_orientation = None
-        self._reachable = True
+        self._joint_limits = None
+        self._ee_com_offset = None
+        self._read_error_reported = False
+        self._reachable = False
 
     def _report_floating_base(self, error: FloatingBaseArticulationError) -> None:
         """Report a refused floating-base articulation once per solver.

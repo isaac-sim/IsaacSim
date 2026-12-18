@@ -33,17 +33,15 @@ namespace isaacsim::ucx::core
 std::unordered_map<uint16_t, std::shared_ptr<UCXListener>> UCXListenerRegistry::g_listeners;
 std::mutex UCXListenerRegistry::g_registryMutex;
 
-// Sets UCX_MODULE_DIR so the UCS module loader finds libuct_cuda.so.0 / libucm_cuda.so.0
-// in the ucx/ subdirectory alongside this library, and pre-loads libucm_cuda.so.0's
-// transitive CUDA dependency into the global symbol table so UCX's own dlopen succeeds
-// without needing bin/ucx/ in LD_LIBRARY_PATH at process start.
-// Must be called before ucxx::createContext() which triggers ucp_config_read().
-static void ensureUcxModuleDir()
+// Pre-loads libucm_cuda.so.0's transitive CUDA dependency into the global symbol table so
+// UCX's own dlopen succeeds without needing bin/ucx/ in LD_LIBRARY_PATH at process start.
+// UCX finds the CUDA transport plugins in the ucx/ subdirectory next to libucs on its own.
+static void preloadUcxCudaRuntime()
 {
     Dl_info info{};
     if (!dladdr(reinterpret_cast<void*>(&UCXListenerRegistry::addListener), &info) || !info.dli_fname)
     {
-        CARB_LOG_WARN("[isaacsim.ucx.core] dladdr failed — UCX_MODULE_DIR not set");
+        CARB_LOG_WARN("[isaacsim.ucx.core] dladdr failed — UCX CUDA runtime not pre-loaded");
         return;
     }
 
@@ -55,14 +53,6 @@ static void ensureUcxModuleDir()
     if (lastSlash != std::string::npos)
         libDir = libDir.substr(0, lastSlash);
     std::string moduleDir = libDir + "/ucx";
-
-    // Set UCX_MODULE_DIR so the UCS module loader finds libuct_cuda.so.0 / libucm_cuda.so.0.
-    if (!getenv("UCX_MODULE_DIR"))
-    {
-        setenv("UCX_MODULE_DIR", moduleDir.c_str(), 0);
-        CARB_LOG_INFO("[isaacsim.ucx.core] UCX_MODULE_DIR set to: %s (exists=%s)", moduleDir.c_str(),
-                      (access(moduleDir.c_str(), F_OK) == 0) ? "yes" : "NO");
-    }
 
     // glibc caches LD_LIBRARY_PATH at process startup — setenv() cannot update the
     // internal path list used by dlopen(). Instead, pre-load libucm_cuda.so.0's
@@ -109,7 +99,7 @@ static void ensureUcxModuleDir()
 std::shared_ptr<UCXListener> UCXListenerRegistry::addListener(uint16_t port)
 {
     std::lock_guard<std::mutex> lock(g_registryMutex);
-    ensureUcxModuleDir();
+    preloadUcxCudaRuntime();
 
     // When port is 0, always create a new listener on an ephemeral port
     if (port == 0)

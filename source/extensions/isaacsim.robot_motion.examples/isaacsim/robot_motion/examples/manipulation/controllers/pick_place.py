@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from enum import Enum, auto
 
+import carb
 import isaacsim.robot_motion.experimental.motion_generation as mg
 import numpy as np
 import warp as wp
@@ -82,14 +83,14 @@ class PickPlaceController(mg.BaseController):
     """State machine that coordinates an arm and gripper for pick-and-place.
 
     Call :meth:`reset` with named ``pick`` and ``place`` goal sites. The controller
-    snapshots those goals, advances after the measured tool pose remains within tolerance,
+    All child controllers must share one RobotSpec containing the tool and goal sites.
+    The controller snapshots those goals, advances after the measured tool pose remains within tolerance,
     and waits for observable gripper completion during grasp and release.
 
     Args:
         arm_controller: Controller that generates arm commands for a tool-pose target.
         gripper_open_controller: Controller that opens the configured gripper.
         gripper_close_controller: Controller that closes the configured gripper.
-        robot_site_space: Ordered names of robot spatial sites.
         tool_frame: Site name controlled by the arm controller.
         controller_to_grasp_position: Translation from the controller frame to the grasp frame.
         controller_to_grasp_orientation: Rotation from the controller frame to the grasp frame.
@@ -114,7 +115,6 @@ class PickPlaceController(mg.BaseController):
         ...     arm_controller=arm_controller,
         ...     gripper_open_controller=open_gripper,
         ...     gripper_close_controller=close_gripper,
-        ...     robot_site_space=["tool0"],
         ...     tool_frame="tool0",
         ... )  # doctest: +SKIP
     """
@@ -130,7 +130,6 @@ class PickPlaceController(mg.BaseController):
         arm_controller: mg.BaseController,
         gripper_open_controller: JointGripperController | SurfaceGripperController,
         gripper_close_controller: JointGripperController | SurfaceGripperController,
-        robot_site_space: list[str],
         tool_frame: str,
         controller_to_grasp_position: tuple[float, float, float] = (0.0, 0.0, 0.0),
         controller_to_grasp_orientation: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0),
@@ -144,6 +143,12 @@ class PickPlaceController(mg.BaseController):
         stability_duration: float = 0.10,
         gripper_dwell: float = 0.20,
     ) -> None:
+        self._robot_spec: mg.RobotSpec = arm_controller.robot_spec
+        if not isinstance(self._robot_spec, mg.RobotSpec):
+            raise ValueError("robot_spec must be a RobotSpec.")
+        if any(c.robot_spec != self.robot_spec for c in (gripper_open_controller, gripper_close_controller)):
+            raise ValueError("Arm and gripper controllers must have equal RobotSpecs.")
+        robot_site_space = self.robot_spec.site_space
         if tool_frame not in robot_site_space:
             raise ValueError("tool_frame must be present in robot_site_space.")
         scalar_settings = (
@@ -205,6 +210,33 @@ class PickPlaceController(mg.BaseController):
         self._pick: _Pose | None = None
         self._place: _Pose | None = None
         self._failed_reason: str | None = None
+
+    @property
+    def robot_spec(self) -> mg.RobotSpec:
+        """Return the shared robot interface.
+
+        Returns:
+            The spec supplied when constructing this controller.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> from unittest.mock import Mock
+                >>> from isaacsim.robot_motion.experimental import motion_generation as mg
+                >>> from isaacsim.robot_motion.examples.manipulation import PickPlaceController
+
+                >>> spec = mg.RobotSpec(joint_space=["elbow"], site_space=["tool0", "pick", "place"])
+                >>> arm = Mock(spec=mg.BaseController, robot_spec=spec)
+                >>> gripper = Mock(spec=mg.BaseController, robot_spec=spec)
+                >>> controller = PickPlaceController(
+                ...     arm_controller=arm, gripper_open_controller=gripper, gripper_close_controller=gripper,
+                ...     tool_frame="tool0",
+                ... )
+                >>> controller.robot_spec is spec
+                True
+        """
+        return self._robot_spec
 
     @property
     def phase(self) -> PickPlacePhase:
@@ -286,7 +318,12 @@ class PickPlaceController(mg.BaseController):
         return self._timeouts.copy()
 
     def reset(
-        self, estimated_state: mg.RobotState, setpoint_state: mg.RobotState | None, t: float, **kwargs: object
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: object,
     ) -> bool:
         """Reset the sequence and snapshot the pick and place goals.
 
@@ -303,9 +340,14 @@ class PickPlaceController(mg.BaseController):
 
         .. code-block:: python
 
-            >>> controller.reset(estimated_state, goals, 0.0)  # doctest: +SKIP
+            >>> controller.reset(estimated_state=estimated_state, setpoint_state=goals, t=0.0)  # doctest: +SKIP
             True
         """
+        if estimated_state is None:
+            carb.log_warn("PickPlaceController.reset requires an estimated state.")
+            return False
+        if not mg.check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return False
         try:
             if not np.isfinite(t):
                 raise ValueError("Controller time must be finite.")
@@ -317,7 +359,18 @@ class PickPlaceController(mg.BaseController):
             self._stable_since = None
             self._last_time = float(t)
             self._failed_reason = None
-            if not self._selector.reset(estimated_state, self._make_arm_setpoint(), t, **kwargs):
+            target = self._target()
+            if not self._selector.reset(
+                estimated_state=estimated_state,
+                setpoint_state=self.robot_spec.spatial_state(
+                    names=[self._tool_frame],
+                    positions=wp.array([target[0]], dtype=wp.float32, device="cpu"),
+                    orientations=wp.array([target[1]], dtype=wp.float32, device="cpu"),
+                    as_robot_state=True,
+                ),
+                t=t,
+                **kwargs,
+            ):
                 raise RuntimeError("Initial controller reset failed.")
         except (RuntimeError, ValueError) as exc:
             self._fail(str(exc))
@@ -325,7 +378,12 @@ class PickPlaceController(mg.BaseController):
         return True
 
     def forward(
-        self, estimated_state: mg.RobotState, setpoint_state: mg.RobotState | None, t: float, **kwargs: object
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: object,
     ) -> mg.RobotState | None:
         """Advance the state machine and generate the current robot command.
 
@@ -342,17 +400,32 @@ class PickPlaceController(mg.BaseController):
 
         .. code-block:: python
 
-            >>> controller.forward(estimated_state, None, 0.01)  # doctest: +SKIP
+            >>> controller.forward(estimated_state=estimated_state, t=0.01)  # doctest: +SKIP
         """
+        if estimated_state is None:
+            carb.log_warn("PickPlaceController.forward requires an estimated state.")
+            return None
+        if not mg.check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return None
         if self.is_done:
-            return mg.RobotState()
+            return self.robot_spec.state()
         if self.failed:
             return None
         try:
             self._validate_time(t)
             measured = self._controller_pose(estimated_state)
             target = self._target()
-            desired = self._selector.forward(estimated_state, self._make_arm_setpoint(target), t, **kwargs)
+            desired = self._selector.forward(
+                estimated_state=estimated_state,
+                setpoint_state=self.robot_spec.spatial_state(
+                    names=[self._tool_frame],
+                    positions=wp.array([target[0]], dtype=wp.float32, device="cpu"),
+                    orientations=wp.array([target[1]], dtype=wp.float32, device="cpu"),
+                    as_robot_state=True,
+                ),
+                t=t,
+                **kwargs,
+            )
             if desired is None:
                 raise RuntimeError(f"Controller composition failed in phase {self._phase.name}.")
             if self._phase_complete(estimated_state, measured, target, t):
@@ -450,22 +523,6 @@ class PickPlaceController(mg.BaseController):
             device="cpu",
         ).numpy()
         return controller_position, _normalize_quaternion(controller_orientation)
-
-    def _make_arm_setpoint(self, target: _Pose | None = None) -> mg.RobotState:
-        target = self._target() if target is None else target
-        return mg.RobotState(
-            sites=mg.SpatialState.from_name(
-                spatial_space=self._robot_site_space,
-                positions=(
-                    [self._tool_frame],
-                    wp.array([target[0]], dtype=wp.float32, device="cpu"),
-                ),
-                orientations=(
-                    [self._tool_frame],
-                    wp.array([target[1]], dtype=wp.float32, device="cpu"),
-                ),
-            )
-        )
 
     def _read_goal(self, setpoint: mg.RobotState | None, name: str) -> _Pose:
         if setpoint is None or setpoint.sites is None or setpoint.sites.positions is None:

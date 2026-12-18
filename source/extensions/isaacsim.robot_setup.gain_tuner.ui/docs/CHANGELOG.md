@@ -1,5 +1,47 @@
 # Changelog
 
+## [2.3.5] - 2026-12-10
+
+### Fixed
+
+- Allow horizontal scrolling to reach the rightmost Test Gains joint table columns at narrow panel widths.
+
+## [2.3.4] - 2026-12-08
+
+### Fixed
+
+- Allow horizontal scrolling to reach the rightmost Gain Settings columns at narrow panel widths.
+
+## [2.3.3] - 2026-11-30
+
+### Fixed
+
+- Provide USD joint fixtures for the gain display API examples.
+
+## [2.3.2] - 2026-11-19
+
+### Fixed
+- Editing a gain cell in an unselected row edits only that joint and selects it.
+- Stop Gain Settings from scrolling into an empty gray page after viewing long Test Gains results.
+- Scroll the Gain Settings and Test Gains tables horizontally when the panel is too narrow for their columns.
+- Keep Test Gains values, units and column headers readable at narrow panel widths.
+
+## [2.3.1] - 2026-11-05
+
+### Fixed
+- Keep the menu check mark in sync with window visibility.
+
+## [2.3.0] - 2026-10-26
+
+### Added
+- Test-home controls for capture, editing, application, and USD storage; collapsed by default, with warnings for homes outside test travel.
+
+### Fixed
+- Populate home controls after Play and preserve unstored edits when rebinding the same robot.
+- Keep table and detail values synchronized for shared joint parameters and D6 axes; explain authored overrides and runtime armature mismatches.
+- Reset page scroll on tab changes and resize chart time controls without changing their values or selected range.
+- Load UI input helpers during startup-test discovery.
+
 ## [2.2.1] - 2026-09-29
 ### Fixed
 - "Disable self collisions" takes effect on robots that carry only the base `UsdPhysics` articulation schema.

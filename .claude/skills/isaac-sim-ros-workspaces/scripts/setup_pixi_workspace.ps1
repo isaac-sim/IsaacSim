@@ -1,13 +1,15 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
-# Clone and build the ROS 2 Jazzy workspace with Pixi on Windows 11 x64.
+# Clone and build the ROS 2 Jazzy (default) or Lyrical workspace with Pixi on Windows 11 x64.
 
 [CmdletBinding()]
 param(
     [string]$RepoUrl = "https://github.com/isaac-sim/IsaacSim-ros_workspaces.git",
-    [string]$RepoPath = "C:\IsaacSim-ros_workspaces",
+    [string]$RepoPath = "C:\ros_ws",
     [string]$Branch = "main",
+    [ValidateSet("jazzy", "lyrical")]
+    [string]$Distro = "jazzy",
     [switch]$CleanReclone,
     [switch]$YesIKnow,
     [switch]$SkipBuild
@@ -23,7 +25,7 @@ if ($YesIKnow -and -not $CleanReclone) {
 
 function Write-Step {
     param([string]$Message)
-    Write-Host "`n==> $Message" -ForegroundColor Cyan
+    Write-Output "`n==> $Message"
 }
 
 function Stop-WithError {
@@ -177,19 +179,40 @@ if (-not (Test-Path $RepoPath)) {
     }
 }
 
-& git -C $RepoPath submodule update --init --recursive
-if ($LASTEXITCODE -ne 0) {
-    Stop-WithError "Failed to initialize repository submodules."
+$workspace = Join-Path $RepoPath "${Distro}_ws"
+if (-not (Test-Path $workspace)) {
+    Stop-WithError "Workspace directory not found: $workspace"
 }
 
-$workspace = Join-Path $RepoPath "jazzy_ws"
+# Same as the install guide: only this workspace's src, from inside the workspace.
+& git -C $workspace submodule update --init --recursive -- src
+if ($LASTEXITCODE -ne 0) {
+    Stop-WithError "Failed to initialize workspace submodules."
+}
+
 $pixiToml = Join-Path $workspace "pixi.toml"
 if (-not (Test-Path $pixiToml)) {
-    Stop-WithError "Jazzy Pixi project not found: $pixiToml"
+    Stop-WithError "$Distro Pixi project not found: $pixiToml"
 }
 
-if ($RepoPath.Length -gt 40) {
-    Write-Warning "The repository path is long and may exceed Windows MAX_PATH during the build. Prefer C:\IsaacSim-ros_workspaces."
+# Minimum Pixi versions from the Isaac Sim 6.3 ROS installation guide.
+$pixiMin = switch ($Distro) {
+    "jazzy" { [version]"0.68.0" }
+    "lyrical" { [version]"0.72.0" }
+    default { Stop-WithError "Unsupported ROS distro for Pixi: $Distro" }
+}
+$pixiText = (& pixi --version) -join " "
+if ($pixiText -notmatch '(\d+\.\d+\.\d+)') {
+    Stop-WithError "Cannot determine the installed Pixi version from '$pixiText'."
+}
+if ([version]$Matches[1] -lt $pixiMin) {
+    Stop-WithError "Pixi $($Matches[1]) is older than the $pixiMin required for $Distro. Run 'pixi self-update' or 'winget upgrade prefix-dev.pixi', then retry."
+}
+
+# The Windows build hits the object-path limit in long checkout paths; the repo README
+# recommends a short path such as C:\ros_ws.
+if ($RepoPath.Length -gt 16) {
+    Write-Warning "The repository path '$RepoPath' is long and the build may fail on the Windows object-path limit. Prefer a short path such as C:\ros_ws."
 }
 
 if ($SkipBuild) {
@@ -197,15 +220,23 @@ if ($SkipBuild) {
     exit 0
 }
 
+if ($Distro -eq "lyrical" -and $env:VSCMD_ARG_TGT_ARCH -ne "x64") {
+    Stop-WithError "Lyrical on Windows must be built from an x64 Native Tools Command Prompt for VS 2022 (VSCMD_ARG_TGT_ARCH is '$($env:VSCMD_ARG_TGT_ARCH)', expected 'x64'). Open that prompt, run powershell.exe from it, and retry."
+}
+
 Push-Location $workspace
 try {
-    Write-Step "Installing Jazzy workspace dependencies with Pixi"
-    & pixi install
+    Write-Step "Installing $Distro workspace dependencies with Pixi"
+    if ($Distro -eq "lyrical") {
+        & pixi install --locked
+    } else {
+        & pixi install --frozen
+    }
     if ($LASTEXITCODE -ne 0) {
         Stop-WithError "pixi install failed."
     }
 
-    Write-Step "Building Jazzy workspace with Pixi and MSVC"
+    Write-Step "Building $Distro workspace with Pixi and MSVC"
     & pixi run build
     if ($LASTEXITCODE -ne 0) {
         Stop-WithError "pixi run build failed."
@@ -214,5 +245,14 @@ try {
     Pop-Location
 }
 
-Write-Host "`nPixi build complete: $workspace" -ForegroundColor Green
-Write-Host "Use ROS commands with 'pixi run <command>' or enter 'pixi shell'."
+Write-Host "`nPixi build complete." -ForegroundColor Green
+Write-Host "Repository checkout: $RepoPath"
+Write-Host "Workspace (build/install/log live here): $workspace"
+Write-Host "Built packages: $(Join-Path $workspace 'install')"
+Write-Host "To use it, open the workspace and run commands through Pixi:"
+Write-Host "  PowerShell:      cd `"$workspace`""
+Write-Host "  Command Prompt:  cd /d `"$workspace`""
+Write-Host "  then 'pixi run <command>' or 'pixi shell'."
+if ($Distro -eq "lyrical") {
+    Write-Host "Lyrical on Windows: build from an x64 Native Tools Command Prompt for VS 2022. If this checkout previously used the source-bootstrap workflow, run 'pixi run clean' and rebuild."
+}

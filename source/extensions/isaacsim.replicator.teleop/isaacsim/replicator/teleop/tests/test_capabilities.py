@@ -41,7 +41,7 @@ class TestTeleopCapabilities(omni.kit.test.AsyncTestCase):
         self.assertFalse(capabilities.live_input)
         self.assertFalse(capabilities.mcap_replay)
         self.assertFalse(capabilities.pink_ik)
-        self.assertIn("Debug Mode", capabilities.native_input_unavailable_reason)
+        self.assertIn("UI input", capabilities.native_input_unavailable_reason)
         self.assertIn("Windows", capabilities.pink_ik_unavailable_reason)
 
     async def test_installed_optional_backends_are_reported(self) -> None:

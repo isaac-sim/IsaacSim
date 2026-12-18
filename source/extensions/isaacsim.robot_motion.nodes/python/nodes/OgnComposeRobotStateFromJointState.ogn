@@ -1,0 +1,56 @@
+{
+    "ComposeRobotStateFromJointState": {
+        "version": 1,
+        "language": "Python",
+        "description": "Compose a RobotState from joint quantities using RobotSpec.joint_state(as_robot_state=True). Supply at least one nonempty quantity; empty arrays omit that quantity.",
+        "categories": {
+            "isaacSim": "Robot motion controller graph adapters"
+        },
+        "metadata": {
+            "uiName": "Compose Robot State from Joint State"
+        },
+        "inputs": {
+            "execIn": {
+                "type": "execution",
+                "description": "Execute after the shared RobotSpec producer."
+            },
+            "robotSpec": {
+                "type": "uint64",
+                "description": "Shared RobotSpec. Process-local managed handle; never persist a nonzero value.",
+                "default": 0
+            },
+            "time": {
+                "type": "double",
+                "description": "Current simulation time in seconds; connect the same clock throughout the graph.",
+                "default": 0
+            },
+            "names": {
+                "type": "token[]",
+                "description": "Shared joint names for all supplied arrays; empty means the complete joint space in spec order."
+            },
+            "positions": {
+                "type": "double[]",
+                "description": "Joint positions in meters or radians."
+            },
+            "velocities": {
+                "type": "double[]",
+                "description": "Joint velocities in meters/s or radians/s."
+            },
+            "efforts": {
+                "type": "double[]",
+                "description": "Joint forces in N or torques in N m."
+            }
+        },
+        "outputs": {
+            "execOut": {
+                "type": "execution",
+                "description": "Enabled only when the current invocation succeeds."
+            },
+            "robotState": {
+                "type": "uint64",
+                "description": "RobotState containing the supplied joint quantities. Process-local managed handle; never persist a nonzero value.",
+                "default": 0
+            }
+        }
+    }
+}

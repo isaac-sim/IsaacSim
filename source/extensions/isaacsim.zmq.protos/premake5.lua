@@ -45,6 +45,8 @@ if os.target() == "linux" then
     libdirs {
         "%{root}/_build/target-deps/protobuf/lib",
         "%{root}/_build/target-deps/abseil/lib",
+        -- Bundled zlib (cmeel-zlib from deps/pip_zmq.toml); see the -lz link option below.
+        "%{root}/_build/target-deps/pip_zmq_prebundle/cmeel.prefix/lib64",
     }
 
     linkoptions {
@@ -58,7 +60,9 @@ if os.target() == "linux" then
         "-Wl,--exclude-libs,ALL",
         -- Force libz.so into the NEEDED section (protobuf uses zlib for compression;
         -- --as-needed would otherwise strip the dependency since the symbol may appear
-        -- resolved from a previously linked archive).
+        -- resolved from a previously linked archive). Kit's USD package no longer ships
+        -- libz, so the extension bundles it from cmeel-zlib in its pip prebundle; the
+        -- extension.toml [[native.library]] entry preloads it before this plugin.
         "-Wl,--no-as-needed,-lz,--as-needed",
     }
 
@@ -99,7 +103,11 @@ if os.target() == "linux" then
     -- sources, which reference macros (e.g. PROTOBUF_ENABLE_DEBUG_LOGGING_MAY_LEAK_PII)
     -- that protobuf leaves undefined in non-debug builds.
     buildoptions { "-fvisibility=default", "-Wno-undef" }
-    linkoptions { "-Wl,--export-dynamic", "-Wl,-rpath,'$$ORIGIN/lib'" }
+    linkoptions {
+        "-Wl,--export-dynamic",
+        "-Wl,-rpath,'$$ORIGIN/lib'",
+        "-Wl,-rpath,'$$ORIGIN/../pip_prebundle/cmeel.prefix/lib64'",
+    }
     filter {}
 
     filter { "configurations:debug" }
@@ -108,13 +116,9 @@ if os.target() == "linux" then
     defines { "NDEBUG" }
     filter {}
 
-    -- libz is needed at runtime because protobuf (statically linked) uses zlib for compression.
-    repo_build.prebuild_copy {
-        { "%{root}/_build/target-deps/usd/release/lib/libz.so*", ext.bin_dir .. "/lib/" },
-    }
-
     repo_build.prebuild_link {
         { "docs",          ext.target_dir .. "/docs" },
+        { "data",          ext.target_dir .. "/data" },
         { "python/impl",   ext.target_dir .. "/isaacsim/zmq/protos/impl" },
         { "python/tests",  ext.target_dir .. "/isaacsim/zmq/protos/tests" },
         -- Bundle the protobuf (and pyzmq) Python runtime so the generated *_pb2 schemas shipped

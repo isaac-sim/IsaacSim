@@ -210,7 +210,33 @@ PYBIND11_MODULE(_prims_reader, m)
                  int count = 0;
                  const float* ptr = self.getAngularVelocitiesHost(&count);
                  return std::make_tuple(reinterpret_cast<uintptr_t>(ptr), count);
-             });
+             })
+        .def(
+            "get_center_of_mass_positions_host",
+            [](IRigidBodyDataView& self)
+            {
+                int count = 0;
+                const float* ptr = self.getCenterOfMassPositionsHost(&count);
+                return std::make_tuple(reinterpret_cast<uintptr_t>(ptr), count);
+            },
+            R"doc(
+Get the center of mass positions of the rigid bodies in the view, in host memory.
+
+Each position is expressed in the local frame of its rigid body and is the point at which the
+physics engine reports the body's linear velocity. It includes a center of mass computed from the
+collision geometry when ``physics:centerOfMass`` is not authored.
+
+Returns:
+    Two-elements tuple. 1) The address of a host buffer of ``float32`` values with three values
+    (x, y, z) per body, or ``0`` if the backend provides no center of mass data. 2) The number of
+    ``float32`` values in the buffer, or ``0`` if unavailable.
+
+.. note::
+
+    The view owns the buffer. The address stays valid until the view is removed or the reader is
+    reinitialized, and the contents are refreshed on the first call after each physics step.
+    Callers must not write to it or free it.
+)doc");
 
     // Articulation view (inherits IXformDataView bindings)
     py::class_<IArticulationDataView, IXformDataView>(m, "IArticulationDataView")

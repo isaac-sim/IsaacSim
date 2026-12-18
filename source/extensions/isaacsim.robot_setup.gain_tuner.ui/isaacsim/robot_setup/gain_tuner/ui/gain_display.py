@@ -21,18 +21,14 @@ consumed only by the UI extension (:mod:`isaacsim.robot_setup.gain_tuner.ui`):
 * **Gain-field units** — the angular/linear unit label shown next to a joint's
   stiffness/damping fields, which depends on the active backend (PhysX consumes
   revolute gains in degrees; the Newton backend in radians).
-* **Dynamic advanced columns** — the armature / max-force / max-joint-velocity /
-  joint-friction columns that auto-appear in the hybrid gain table only when a
-  shown joint authors the backing schema/attribute.  All but max-force are
-  resolved per backend through
-  :mod:`~isaacsim.robot_setup.gain_tuner.joint_schema_attrs`.
-* **Per-backend value text** — the wording used when a joint's ``newton:*`` and
-  ``physxJoint:*`` opinions differ, when the active backend's chain never reads a
-  value that is authored, when the chain cannot be determined, or when the
-  velocity limit the engine enforces differs from the one authored in USD.
-  Divergence between the two backends is a legitimate authoring choice, so that
-  wording is *informational*: it states each backend's value and which one is in
-  effect, and never implies something needs fixing.
+* **Dynamic advanced columns** — show supported parameters, including engine
+  defaults for armature and friction when a single-axis joint has a backing
+  parameter schema. Supported rotational D6 axes show defaults even before their
+  axis API is applied, including an unlimited velocity limit. Max force remains
+  authored-only; unlimited single-axis velocity limits do not add a column.
+* **Parameter source and runtime text** — explain shared single-axis values,
+  selected D6-axis values, legacy fallbacks, preserved ignored opinions, and
+  differences between authored settings and the running engine's measurements.
 
 They read USD attributes directly and contain no Kit/``omni.ui`` imports, so they
 can be unit-tested against in-memory stages without a running app.
@@ -46,9 +42,11 @@ from dataclasses import dataclass
 import pxr
 from isaacsim.robot_setup.gain_tuner import (
     JOINT_PARAM_SPECS,
+    PHYSX_ROTATIONAL_AXES,
     SCHEMA_LABELS,
     SCHEMA_NEWTON,
     SCHEMA_PHYSX,
+    SCHEMA_PHYSX_AXIS,
     JointParamResolution,
     JointParamSpec,
     joint_param_attrs,
@@ -219,7 +217,8 @@ def advanced_gain_param_attr(joint: object, drive_axis: object, column: Advanced
 
     Returns:
         The live, valid attribute, or None when the joint does not author the
-        column's schema/parameter (the cell then renders blank and uneditable).
+        column's schema/parameter. Supported D6 parameters can still be edited
+        through author_joint_param, which creates their axis API on first edit.
     """
     if column.is_drive_max_force:
         attr = _drive_max_force_attr(joint, drive_axis)
@@ -227,7 +226,7 @@ def advanced_gain_param_attr(joint: object, drive_axis: object, column: Advanced
         # Either joint schema being present means the parameter is meaningful for
         # this joint, which is what gates the column; which one an edit lands on
         # is decided per backend by ``author_joint_param``.
-        newton_attr, physx_attr = joint_param_attrs(joint, column.param_spec)
+        newton_attr, physx_attr = joint_param_attrs(joint, column.param_spec, drive_axis)
         attr = newton_attr if newton_attr is not None else physx_attr
     else:
         try:
@@ -240,31 +239,34 @@ def advanced_gain_param_attr(joint: object, drive_axis: object, column: Advanced
 def read_advanced_gain_cell(
     joint: object, drive_axis: object, column: AdvancedGainColumn, backend: str, solver: str = ""
 ) -> tuple[float | None, pxr.Usd.Attribute | None]:
-    """Read an advanced-parameter cell value + editable attribute for a joint.
+    """Read a cell using its active engine and selected D6 axis.
+
+    Parameter edits must use ``author_joint_param``; the returned attribute only
+    identifies an existing parameter and is not a generic backend write target.
 
     Args:
-        joint: The joint prim.
-        drive_axis: Optional D6 drive-axis token.
-        column: The :class:`AdvancedGainColumn` to read.
-        backend: The active backend label, which selects the resolver chain a
-            multi-schema column resolves through.  Required rather than defaulted:
-            the answer differs per backend, so a default would report PhysX's
-            value for whichever engine the caller did not name.
-        solver: The running Newton solver token.  Ignored under PhysX.
+        joint: USD joint prim to inspect.
+        drive_axis: Selected D6 axis, or None for a single-axis joint.
+        column: Advanced column descriptor from ``advanced_gain_column``.
+        backend: Active engine label, such as PhysX or NewtonAPI.
+        solver: Newton solver token; empty when unknown or not applicable.
 
     Returns:
-        A ``(value, attr)`` tuple.  ``value`` is None (and the cell blank /
-        uneditable) when the joint lacks the column's attribute, or when the
-        column is ``authored_only`` and the joint has no explicitly authored
-        value (only the schema fallback); otherwise it is the value the cell
-        shows and ``attr`` the live attribute that made the column meaningful.
-        For multi-schema columns an edit must go through
-        :func:`~isaacsim.robot_setup.gain_tuner.joint_schema_attrs.author_joint_param`
-        rather than writing that attribute directly, so it lands on the active
-        backend's schema and leaves the other backend's value alone.
+        The display value and an existing USD attribute, either of which may be
+        None. A supported engine default can have a value without an authored
+        attribute. Unsupported or nonnumeric cells have no display value.
+
+    Example:
+
+    .. code-block:: python
+
+        >>> from isaacsim.robot_setup.gain_tuner.ui.gain_display import advanced_gain_column, read_advanced_gain_cell
+
+        >>> column = advanced_gain_column("armature")
+        >>> value, attr = read_advanced_gain_cell(joint, "rotX", column, "PhysX")  # doctest: +NO_CHECK
     """
     if column.param_spec is not None:
-        resolution = resolve_joint_param(joint, column.param_spec, backend, solver)
+        resolution = resolve_joint_param(joint, column.param_spec, backend, solver, drive_axis)
         return advanced_cell_value(resolution, joint, column.param_spec), advanced_gain_param_attr(
             joint, drive_axis, column
         )
@@ -429,10 +431,12 @@ class AdvancedParamDisplay:
 def _param_applies(resolution: JointParamResolution, joint: object, spec: JointParamSpec) -> bool:
     """Return whether ``spec`` is meaningful for ``joint`` at all.
 
-    Either joint schema being present is enough; which one an edit lands on is
-    decided per backend.  A joint with neither has no such parameter to show.
+    A supported D6 axis can acquire its API on first edit. Other joints need an
+    existing joint parameter schema or opinion before displaying these fields.
     """
-    newton_attr, physx_attr = joint_param_attrs(joint, spec)
+    if resolution.write_schema == SCHEMA_PHYSX_AXIS:
+        return True
+    newton_attr, physx_attr = joint_param_attrs(joint, spec, resolution.drive_axis)
     return newton_attr is not None or physx_attr is not None or resolution.any_authored
 
 
@@ -462,10 +466,21 @@ def advanced_param_display(
 
     .. code-block:: python
 
-        >>> display = advanced_param_display(resolution, joint, spec)  # doctest: +NO_CHECK
-        >>> display.authored, display.value, display.field_format  # doctest: +NO_CHECK
-        (False, 0.1, '%g (default)')
+        >>> from pxr import PhysxSchema, Usd, UsdPhysics
+        >>> from isaacsim.robot_setup.gain_tuner import joint_param_spec, resolve_joint_param
+        >>> from isaacsim.robot_setup.gain_tuner.ui.gain_display import advanced_param_display
+
+        >>> stage = Usd.Stage.CreateInMemory()
+        >>> joint = UsdPhysics.RevoluteJoint.Define(stage, "/Hinge").GetPrim()
+        >>> attr = PhysxSchema.PhysxJointAPI.Apply(joint).CreateArmatureAttr(0.75)
+        >>> spec = joint_param_spec("armature")
+        >>> resolution = resolve_joint_param(joint, spec, "PhysX")
+        >>> display = advanced_param_display(resolution, joint, spec)
+        >>> display.authored, display.value
+        (True, 0.75)
     """
+    if resolution.unsupported_reason:
+        return AdvancedParamDisplay(None, False, False, False, resolution.unsupported_reason)
     applies = _param_applies(resolution, joint, spec)
     if not applies:
         return AdvancedParamDisplay(None, False, False, False, "")
@@ -479,7 +494,17 @@ def advanced_param_display(
             "so this value cannot be read or edited.",
         )
     if resolution.effective_value is not None:
-        return AdvancedParamDisplay(resolution.effective_value, True, False, True, "")
+        note = ""
+        if (
+            spec.key == "armature"
+            and engine_value is not None
+            and not math.isclose(engine_value, resolution.effective_value, rel_tol=1e-4, abs_tol=1e-6)
+        ):
+            note = (
+                f"The running engine reports armature {engine_value:g}; the authored value "
+                f"{resolution.effective_value:g} is not in effect. Edit this field and replay to apply it."
+            )
+        return AdvancedParamDisplay(resolution.effective_value, True, False, True, note)
     if resolution.unlimited:
         return AdvancedParamDisplay(
             None,
@@ -523,6 +548,7 @@ def read_advanced_param_display(
     backend: str,
     solver: str = "",
     engine_value: float | None = None,
+    drive_axis: str | None = None,
 ) -> AdvancedParamDisplay | None:
     """Return how a per-backend advanced column should render for one joint.
 
@@ -542,7 +568,7 @@ def read_advanced_param_display(
     """
     if column.param_spec is None:
         return None
-    resolution = resolve_joint_param(joint, column.param_spec, backend, solver)
+    resolution = resolve_joint_param(joint, column.param_spec, backend, solver, drive_axis)
     return advanced_param_display(resolution, joint, column.param_spec, engine_value)
 
 
@@ -592,8 +618,15 @@ def visible_advanced_gain_columns(joint_specs: list, backend: str, solver: str =
     visible: list[AdvancedGainColumn] = []
     for column in ADVANCED_GAIN_COLUMNS:
         for joint, drive_axis in joint_specs:
-            value, _attr = read_advanced_gain_cell(joint, drive_axis, column, backend, solver)
-            if value is not None:
+            display = read_advanced_param_display(joint, column, backend, solver, drive_axis=drive_axis)
+            if display is not None:
+                # Preserve the single-axis auto-hide policy for unlimited limits,
+                # while exposing every supported D6 parameter for its first edit.
+                has_value = display.value is not None or (display.unlimited and drive_axis in PHYSX_ROTATIONAL_AXES)
+            else:
+                value, _attr = read_advanced_gain_cell(joint, drive_axis, column, backend, solver)
+                has_value = value is not None
+            if has_value:
                 visible.append(column)
                 break
     return visible
@@ -643,7 +676,7 @@ def authored_values_text(resolution: JointParamResolution) -> str:
         0.75"``, or ``""`` when no schema carries an authored value.
     """
     parts = [
-        f"{resolution.spec.attr_for_schema(schema)} is {format_param_value(value)}"
+        f"{resolution.attr_name(schema)} is {format_param_value(value)}"
         for schema, value in resolution.authored.items()
         if value is not None
     ]
@@ -667,9 +700,20 @@ def effective_value_text(resolution: JointParamResolution) -> str:
 
     .. code-block:: python
 
+        >>> from pxr import Usd, UsdPhysics
+
+        >>> stage = Usd.Stage.CreateInMemory()
+        >>> joint = UsdPhysics.RevoluteJoint.Define(stage, "/Hinge").GetPrim()
+        >>> from pxr import PhysxSchema
+
+        >>> attr = PhysxSchema.PhysxJointAPI.Apply(joint).CreateArmatureAttr(0.75)
+        >>> from isaacsim.robot_setup.gain_tuner import joint_param_spec, resolve_joint_param
+
+        >>> spec = joint_param_spec("armature")
+        >>> resolution = resolve_joint_param(joint, spec, "PhysX")
         >>> from isaacsim.robot_setup.gain_tuner.ui.gain_display import effective_value_text
 
-        >>> effective_value_text(resolution)  # doctest: +NO_CHECK
+        >>> effective_value_text(resolution)
         'PhysX uses physxJoint:armature (0.75).'
     """
     if not resolution.backend_supported:
@@ -689,7 +733,7 @@ def effective_value_text(resolution: JointParamResolution) -> str:
     if resolution.effective_schema is None:
         chain = ", ".join(SCHEMA_LABELS.get(s, s) for s in resolution.chain)
         return f"Nothing is authored on the schemas {engine} reads ({chain}), so its own default applies."
-    attr_name = resolution.spec.attr_for_schema(resolution.effective_schema)
+    attr_name = resolution.attr_name(resolution.effective_schema)
     if resolution.unlimited:
         return f"{engine} reads {attr_name} as {UNLIMITED_TEXT}."
     return f"{engine} uses {attr_name} ({format_param_value(resolution.effective_value)})."
@@ -740,9 +784,13 @@ def unread_values_text(resolution: JointParamResolution) -> str:
     if not unread:
         return ""
     engine = resolution.backend_label
+    if engine == "PhysX" and resolution.spec.key == "joint_friction" and SCHEMA_PHYSX in unread:
+        return (
+            f"Legacy friction coefficient {format_param_value(resolution.authored[SCHEMA_PHYSX])} is preserved. "
+            "It cannot be converted to friction effort and older PhysX runtimes may apply it separately."
+        )
     named = ", ".join(
-        f"{resolution.spec.attr_for_schema(schema)} ({format_param_value(resolution.authored[schema])})"
-        for schema in unread
+        f"{resolution.attr_name(schema)} ({format_param_value(resolution.authored[schema])})" for schema in unread
     )
     verb = "is" if len(unread) == 1 else "are"
     return f"{named} {verb} not read by {engine}."
@@ -751,25 +799,20 @@ def unread_values_text(resolution: JointParamResolution) -> str:
 def fallback_source_text(resolution: JointParamResolution) -> str:
     """State that the value in effect came from the schema an edit would not write.
 
-    The quietest case in the panel: the active backend authors nothing here, so
-    its resolver chain reaches the other backend's half and simulates that.  The
-    number looks like any other, and the first edit moves it, so both facts are
-    said out loud.
+    An authored higher-priority override is described by joint_param_info_text
+    instead; it must not be called an unauthored fallback.
 
     Args:
         resolution: The parameter's resolution under the active backend.
 
     Returns:
-        A single ASCII sentence pair, or ``""`` when the value in effect is
-        authored on the backend's own schema (see
-        :attr:`~isaacsim.robot_setup.gain_tuner.JointParamResolution.resolved_from_fallback_schema`),
-        or when either attribute has no name to quote.
+        An ASCII fallback explanation, or ``""`` when the shared write attribute
+        is authored, no external source is resolved, or an attribute cannot be named.
     """
-    if not resolution.resolved_from_fallback_schema:
+    if not resolution.resolved_from_fallback_schema or resolution.authored.get(resolution.write_schema) is not None:
         return ""
-    spec = resolution.spec
     own_attr = resolution.write_attr
-    read_attr = spec.attr_for_schema(resolution.effective_schema)
+    read_attr = resolution.attr_name(resolution.effective_schema)
     if own_attr is None or read_attr is None:
         # Nothing nameable to contrast; the caller falls back to naming the
         # authored values and the winner, which needs no attribute of its own.
@@ -783,44 +826,50 @@ def fallback_source_text(resolution: JointParamResolution) -> str:
 
 
 def joint_param_info_text(resolution: JointParamResolution, display: AdvancedParamDisplay | None = None) -> str:
-    """Describe a parameter whose per-backend values are worth pointing out.
+    """Describe the active value, fallback source, and preserved ignored opinions.
 
-    Newton and PhysX are tuned independently, so two different values are a
-    legitimate authoring choice rather than a problem: this states each backend's
-    value and which one is in effect, and never suggests a change.
+    Shared and legacy values are not independent backend tuning.
 
     Args:
-        resolution: The parameter's resolution under the active backend.
-        display: How the field will render, when the caller also shows
-            :attr:`AdvancedParamDisplay.note`.  That note already states what an
-            unauthored parameter is worth, so passing it here drops the sentence
-            that would say it a second time -- the two together ran to 250
-            characters over one field.
+        resolution: Resolved parameter value and authored source information.
+        display: Optional field presentation, used to avoid repeating its
+            engine-default explanation.
 
     Returns:
-        An ASCII sentence, or ``""`` when there is nothing left to point out --
-        the backends agree, the value in effect is authored on the backend's own
-        schema, every authored value is read, and the chain is known.  Also ``""``
-        when the active engine's joint schema is unknown: the value cannot be read
-        at all then, which :attr:`AdvancedParamDisplay.note` states, and every
-        sentence this would otherwise build describes a resolver chain that does
-        not exist.
+        Informational text for the field or cell tooltip. An empty string means
+        no additional explanation is needed, or the backend is unsupported.
 
     Example:
 
     .. code-block:: python
 
+        >>> from pxr import Usd, UsdPhysics
+
+        >>> stage = Usd.Stage.CreateInMemory()
+        >>> joint = UsdPhysics.RevoluteJoint.Define(stage, "/Hinge").GetPrim()
+        >>> from pxr import PhysxSchema
+
+        >>> attr = PhysxSchema.PhysxJointAPI.Apply(joint).CreateArmatureAttr(0.75)
+        >>> from isaacsim.robot_setup.gain_tuner import joint_param_spec, resolve_joint_param
+
+        >>> spec = joint_param_spec("armature")
+        >>> resolution = resolve_joint_param(joint, spec, "PhysX")
         >>> from isaacsim.robot_setup.gain_tuner.ui.gain_display import joint_param_info_text
 
-        >>> joint_param_info_text(resolution)  # doctest: +NO_CHECK
-        'newton:friction is 0.25, physxJoint:jointFriction is 0.75. PhysX uses physxJoint:jointFriction (0.75).'
+        >>> note = joint_param_info_text(resolution)
+        >>> "0.75" in note
+        True
     """
     if not resolution.backend_supported:
         return ""
+    write_value = resolution.authored.get(resolution.write_schema)
+    agreeing_values = write_value is not None and all(
+        value is None or value == write_value for value in resolution.authored.values()
+    )
     if (
         resolution.determined
         and not resolution.backends_diverge
-        and not resolution.resolved_from_fallback_schema
+        and (not resolution.resolved_from_fallback_schema or agreeing_values)
         and not reportable_unread_schemas(resolution)
     ):
         return ""

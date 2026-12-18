@@ -77,6 +77,17 @@ class TestTeleopManagerCommands(omni.kit.test.AsyncTestCase):
         registered_callback.assert_called_once_with("Error: CloudXR is not ready")
         self.assertIs(manager._on_status_changed, registered_callback)
 
+    async def test_connect_error_identifies_openxr_failure(self) -> None:
+        """Distinguish missing clients from unavailable runtimes."""
+        cases = (
+            ("XR_ERROR_FORM_FACTOR_UNAVAILABLE (-35)", "No compatible XR client"),
+            ("XR_ERROR_RUNTIME_UNAVAILABLE (-51)", "OpenXR runtime unavailable"),
+            ("Failed to get OpenXR system", "OpenXR unavailable"),
+        )
+        for message, expected in cases:
+            with self.subTest(message=message):
+                self.assertEqual(TeleopManager._short_connect_error(message), expected)
+
     async def test_provider_open_failure_preserves_registered_status_callback(self) -> None:
         """Retain the attempt callback only for a provider that opened."""
         manager = TeleopManager.__new__(TeleopManager)
@@ -102,6 +113,7 @@ class TestTeleopManagerCommands(omni.kit.test.AsyncTestCase):
         manager._on_status_changed = None
         manager._xr_anchor = None
         manager._markers_manager = MagicMock()
+        manager._markers_manager.has_active_markers = False
         manager._markers_manager.ensure_marker.return_value = (True, "Created")
         manager.connect = MagicMock(return_value=True)
         manager.disconnect = MagicMock()
@@ -113,10 +125,61 @@ class TestTeleopManagerCommands(omni.kit.test.AsyncTestCase):
 
         self.assertFalse(success)
         self.assertIn("Custom anchor missing", message)
-        self.assertEqual(manager.set_live_tracking.call_args_list, [call(True), call(False)])
+        self.assertEqual(manager.set_live_tracking.call_args_list, [call(True), call(False, reset_markers=True)])
         manager._markers_manager.remove_all_markers.assert_called_once_with()
         manager.disconnect.assert_called_once_with()
         manager._setup_xr_anchor.assert_not_called()
+
+    async def test_failed_reconnect_retains_existing_targets(self) -> None:
+        """A failed reconnect keeps the previous session's editable marker poses."""
+        manager = TeleopManager.__new__(TeleopManager)
+        manager._is_connected = False
+        manager._on_status_changed = None
+        manager._xr_anchor = None
+        manager._markers_manager = MagicMock()
+        manager._markers_manager.has_active_markers = True
+        manager._markers_manager.ensure_marker.return_value = (True, "Exists")
+        manager.connect = MagicMock(return_value=True)
+        manager.disconnect = MagicMock()
+        manager.set_live_tracking = MagicMock()
+        manager._reapply_tracking_space = MagicMock(return_value=(False, "Custom anchor missing"))
+
+        success, message = manager._cmd_connect()
+
+        self.assertFalse(success)
+        self.assertIn("Custom anchor missing", message)
+        manager.set_live_tracking.assert_called_with(False, reset_markers=False)
+        manager._markers_manager.remove_all_markers.assert_not_called()
+        manager.disconnect.assert_called_once_with()
+
+    async def test_disconnect_resets_markers_and_retains_controller_configuration(self) -> None:
+        """Ending either input source resets markers after tracking stops and preserves controller setup."""
+        for connected, debug in ((True, False), (False, True)):
+            with self.subTest(connected=connected, debug=debug):
+                manager = TeleopManager.__new__(TeleopManager)
+                manager._is_connected = connected
+                manager._debug_tracking_enabled = debug
+                manager._xr_anchor = None
+                manager._markers_manager = MagicMock()
+                manager._cmd_stop = MagicMock()
+                manager._on_timeline_stop = MagicMock()
+                manager.set_live_tracking = MagicMock()
+                manager.set_debug_tracking = MagicMock()
+                manager.disconnect = MagicMock()
+                manager.destroy_all_controllers = MagicMock()
+
+                self.assertTrue(manager._cmd_disconnect()[0])
+
+                manager._cmd_stop.assert_called_once_with()
+                manager._on_timeline_stop.assert_called_once_with()
+                manager.set_live_tracking.assert_called_once_with(False, reset_markers=False)
+                manager._markers_manager.reset_marker_transforms.assert_called_once_with()
+                manager._markers_manager.remove_all_markers.assert_not_called()
+                manager.destroy_all_controllers.assert_not_called()
+                if debug:
+                    manager.set_debug_tracking.assert_called_once_with(False)
+                else:
+                    manager.disconnect.assert_called_once_with()
 
     async def test_anchor_configuration_set_before_connect_is_applied_on_setup(self) -> None:
         """Apply cached profile and UI values when the XR anchor is created."""

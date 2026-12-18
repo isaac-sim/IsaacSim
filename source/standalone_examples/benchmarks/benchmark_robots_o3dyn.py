@@ -67,7 +67,12 @@ from isaacsim.core.utils.viewports import set_camera_view
 from omni.kit.viewport.utility import get_active_viewport
 
 enable_extension("isaacsim.benchmark.services")
+from benchmark_workloads.robots import check_robot_inventory
 from isaacsim.benchmark.services import DEFAULT_RECORDERS, BaseIsaacBenchmark
+from isaacsim.benchmark.services.fixed_step_start import initialize_simulation
+from isaacsim.benchmark.services.validation_capture import collect_articulation_endpoints
+from isaacsim.benchmark.services.validation_report import ValidationReport, finish_validation
+from isaacsim.benchmark.services.workload_setup import set_articulation_defaults, viewport_products
 
 # Create benchmark
 # Define recorders to use, use default set, other combinations, or custom data recorders
@@ -130,25 +135,55 @@ omni.kit.app.get_app().update()
 
 
 timeline = omni.timeline.get_timeline_interface()
-timeline.play()
-omni.kit.app.get_app().update()
+# Physics views without playback: robots cannot move until the fixed warmup.
+initialize_simulation()
+set_articulation_defaults(robots, robot_positions)
 
-# Start robot movement - rotation in place
+# Robot movement - rotation in place - starts at the measurement boundary.
 joint_velocities = np.tile((5 * np.array([1.0, -1.0, 1.0, -1.0], dtype=np.float32)), (n_robots, 1))
 joint_names = ["wheel_fr_joint", "wheel_fl_joint", "wheel_rr_joint", "wheel_rl_joint"]
 
-robots.set_dof_velocity_targets(velocities=joint_velocities, dof_indices=robots.get_dof_indices(joint_names))
+# Hold the robots at rest through readiness and the fixed warmup.
+robots.reset_to_default_state(warn_on_non_default_state=True)
+robots.set_dof_velocity_targets(velocities=0.0, dof_indices=robots.get_dof_indices(joint_names))
 
-omni.kit.app.get_app().update()
 
-benchmark.store_measurements()
-benchmark.set_phase("benchmark", warmup_frames=15)
-for _ in range(0, n_frames):
-    omni.kit.app.get_app().update()
+def start_commands() -> None:
+    """Queue drive targets for the first measured physics step."""
+    robots.set_dof_velocity_targets(velocities=joint_velocities, dof_indices=robots.get_dof_indices(joint_names))
 
-benchmark.store_measurements()
-benchmark.stop()
 
-timeline.stop()
+def collect_validation(report: ValidationReport) -> None:
+    """Record the robot end states and their wheel tracking without stepping.
 
-simulation_app.close()
+    Args:
+        report: Validation report.
+    """
+    collect_articulation_endpoints(report, robots, n_robots, joint_names, [5.0, -5.0, 5.0, -5.0])
+    check_robot_inventory(
+        report, omni.usd.get_context().get_stage(), "/Robots", [f"/Robots/Robot_{i}" for i in range(n_robots)]
+    )
+
+
+exit_code = 1
+try:
+    benchmark.finish_loading(viewport_products(not (headless and viewport_updates)), before_benchmark=start_commands)
+    for _ in range(0, n_frames):
+        omni.kit.app.get_app().update()
+
+    finish_validation(
+        benchmark,
+        {
+            "scene": scene_path.removeprefix(benchmark.assets_root_path),
+            "robot": robot_path.removeprefix(benchmark.assets_root_path),
+            "num_robots": n_robots,
+            "num_frames": n_frames,
+            "max_in_line": max_line,
+            "physics_backend": physics_backend,
+        },
+        collect_validation,
+    )
+    exit_code = 0
+finally:
+    timeline.stop()
+    simulation_app.close(exit_code=exit_code)

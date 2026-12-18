@@ -54,8 +54,8 @@ packages = [
     "torchaudio==2.11.0+cu128",   # SWIPAT filed under: https://nvbugs/5326960 # Used by: (none found)
 
     # dependencies
-    "filelock==3.25.2",          # SWIPAT filed under: https://nvbugs/5303100 # Used by: (dependency of torch)
-    "fsspec==2026.2.0",          # SWIPAT filed under: https://nvbugs/5303035 # Used by: (dependency of torch)
+    "filelock==4.2.10",         # SWIPAT filed under: https://nvbugs/5303100 # Used by: (dependency of torch)
+    "fsspec==2026.9.0",          # SWIPAT filed under: https://nvbugs/5303035 # Used by: (dependency of torch)
     "mpmath==1.3.0",             # SWIPAT filed under: https://nvbugs/5303037 # Used by: (dependency of sympy)
     "networkx==3.6.1",             # SWIPAT filed under: https://nvbugs/5303034 # Used by: (dependency of torch)
     "sympy==1.14.0",             # SWIPAT filed under: https://nvbugs/5303081 # Used by: (dependency of torch)
@@ -63,6 +63,7 @@ packages = [
 extra_args = ["--extra-index-url", "https://download.pytorch.org/whl/cu128"]
 target = "../_build/target-deps/isaac_ml_prebundle"
 platforms = ["*-x86_64"]
+post_install_fn = "../tools/isaac_build/prepare_ml_prebundle.py:prepare_windows_prebundle"
 download_only = false
 append_to_install_folder = true
 gather_licenses_path = "../_build/PACKAGE-LICENSES/PIP-prebundled-LICENSES.txt"
@@ -77,8 +78,8 @@ packages = [
     "torchaudio==2.11.0+cu128", # SWIPAT filed under: https://nvbugs/5326960 # Used by: (none found)
 
     # dependencies
-    "filelock==3.25.2", # SWIPAT filed under: https://nvbugs/5303100 # Used by: (dependency of torch)
-    "fsspec==2026.2.0", # SWIPAT filed under: https://nvbugs/5303035 # Used by: (dependency of torch)
+    "filelock==4.2.10", # SWIPAT filed under: https://nvbugs/5303100 # Used by: (dependency of torch)
+    "fsspec==2026.9.0", # SWIPAT filed under: https://nvbugs/5303035 # Used by: (dependency of torch)
     "mpmath==1.3.0", # SWIPAT filed under: https://nvbugs/5303037 # Used by: (dependency of sympy)
     "networkx==3.6.1", # SWIPAT filed under: https://nvbugs/5303034 # Used by: (dependency of torch)
     "sympy==1.14.0", # SWIPAT filed under: https://nvbugs/5303081 # Used by: (dependency of torch)

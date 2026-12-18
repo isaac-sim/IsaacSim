@@ -40,6 +40,41 @@ from .constants import (
     SMALL_MARGIN,
 )
 
+# Review Save operation colors. Keep every operation family here so the tree
+# and its value column share one palette.
+SAVE_OPERATION_COLORS = {
+    "attribute": cl("#72B4F3"),
+    "relationship": cl("#79C8B2"),
+    "prim": cl("#E9B872"),
+    "schema": cl("#C6A4F4"),
+    "delete": cl("#ED8F91"),
+    "metadata": cl("#D4D4D8"),
+}
+
+
+def save_operation_color(field: str, operation: str) -> int:
+    """Choose the review color for an authored operation.
+
+    Args:
+        field: Authored delta field.
+        operation: Specific operation, such as an applied API token.
+
+    Returns:
+        Shared color for the operation family.
+    """
+    if operation.startswith("delete:"):
+        return SAVE_OPERATION_COLORS["delete"]
+    if field == "primDefinition":
+        return SAVE_OPERATION_COLORS["prim"]
+    if field == "apiSchemas" and operation.startswith("apply:"):
+        return SAVE_OPERATION_COLORS["schema"]
+    if field in {"attributeSpec", "default", "timeSamples", "connectionPaths"}:
+        return SAVE_OPERATION_COLORS["attribute"]
+    if field == "targetPaths":
+        return SAVE_OPERATION_COLORS["relationship"]
+    return SAVE_OPERATION_COLORS["metadata"]
+
+
 STYLE = {
     # ==================== Button Styles ====================
     "Button": {

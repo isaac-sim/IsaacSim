@@ -1,5 +1,46 @@
 # Changelog
 
+## [3.13.2] - 2026-12-10
+
+### Fixed
+
+- Correct the `JointParamSpec.engine_default` example and the `NEWTON_DEFAULT_ARMATURE` description: an unauthored armature is 0.0 under Newton, the same as under PhysX.
+
+## [3.13.1] - 2026-11-30
+
+### Fixed
+
+- Provide tuner and joint fixtures for the Gain Tuner API examples.
+
+## [3.13.0] - 2026-11-13
+
+### Fixed
+
+- Reject candidate comparisons with unequal per-step target trajectories.
+
+### Added
+
+- `format_gain_report` exposes compact measured counts, readbacks, bounds and teardown status alongside raw comparison artifacts.
+
+- Public bounded gain comparisons with shared controller adapters, raw samples, readback checks, and reproducible metrics.
+
+## [3.12.1] - 2026-11-11
+### Fixed
+- Update NEWTON_DEFAULT_ARMATURE to match the USD/Newton default.
+
+## [3.12.0] - 2026-10-26
+
+### Added
+- Editable test-home positions with explicit USD storage, identified by joint path and DOF.
+
+### Fixed
+- Match PhysX read precedence for axis overrides and legacy armature/velocity settings while retaining shared writes.
+- Retain the selected home across reinitialization and engine changes, and reset positions, velocities, and efforts before tests read their starting state.
+- Use shared single-axis joint parameters and independent rotational D6 axis parameters, preserving PhysX compatibility mirrors, legacy settings, and unequal friction efforts.
+- Save authored axis parameters with their API instances to the appropriate physics layers.
+- Initialize the test home when a multi-axis joint is missing from the robot schema.
+- Clamp a captured test home to joint limits so each position can be corrected independently.
+
 ## [3.11.0] - 2026-09-29
 ### Added
 - `GainTuner.apply_self_collision_override` / `restore_self_collision_override` / `self_collision_override_active`: disable articulation self-collisions under PhysX and Newton for a test run, without modifying the asset. Applying reports when a stronger opinion on the stage keeps them enabled.

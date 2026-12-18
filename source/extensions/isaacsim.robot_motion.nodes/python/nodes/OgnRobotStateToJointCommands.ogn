@@ -1,0 +1,51 @@
+{
+    "RobotStateToJointCommands": {
+        "version": 1,
+        "language": "Python",
+        "description": "Convert current desired RobotState to Articulation Controller inputs. Use complete spec joint ordering, NaN for absent joint/quantity entries, and an empty array for an absent quantity. Connect execOut and all four data outputs to Articulation Controller. No joint commands means no execOut. Configure joint drives for the intended position, velocity, or effort control.",
+        "categories": {
+            "isaacSim": "Robot motion controller graph adapters"
+        },
+        "metadata": {
+            "uiName": "Robot State to Joint Commands"
+        },
+        "inputs": {
+            "execIn": {
+                "type": "execution",
+                "description": "Execute this node after all upstream state producers for this tick."
+            },
+            "robotState": {
+                "type": "uint64",
+                "description": "Complete RobotState, including optional joints, sites, and signals. Process-local managed handle; never persist a nonzero value.",
+                "default": 0
+            },
+            "time": {
+                "type": "double",
+                "description": "Current simulation time in seconds; connect the same clock throughout the graph.",
+                "default": 0.0
+            }
+        },
+        "outputs": {
+            "execOut": {
+                "type": "execution",
+                "description": "Enabled only when the current invocation succeeds."
+            },
+            "jointNames": {
+                "type": "token[]",
+                "description": "Full ordered joint names."
+            },
+            "positionCommand": {
+                "type": "double[]",
+                "description": "Position targets; NaN leaves that joint target unchanged."
+            },
+            "velocityCommand": {
+                "type": "double[]",
+                "description": "Velocity targets; NaN leaves that joint target unchanged."
+            },
+            "effortCommand": {
+                "type": "double[]",
+                "description": "Effort commands; NaN leaves that joint effort unchanged."
+            }
+        }
+    }
+}

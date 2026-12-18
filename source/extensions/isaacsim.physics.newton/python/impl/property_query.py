@@ -21,15 +21,16 @@ interface, allowing the same code to work with both backends.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
 import carb
 from isaacsim.physics.newton.impl._warning_logging import _log_python_warnings
+from omni.physics.tensors import DofType
 from pxr import Sdf, Usd, UsdPhysics, UsdUtils
 
 if TYPE_CHECKING:
-    from .tensors.articulation_view import NewtonArticulationView
+    from omni.physics.tensors import ArticulationView
 
 
 class NewtonPropertyQueryArticulationLink:
@@ -41,12 +42,24 @@ class NewtonPropertyQueryArticulationLink:
         rigid_body: Encoded USD path of the rigid body.
         joint: Encoded USD path of the joint.
         joint_dof: Number of DOFs for this joint.
+        joint_dof_names: Ordered per-axis display names.
+        joint_dof_types: Ordered per-axis translation or rotation types.
     """
 
-    def __init__(self, rigid_body: int = 0, joint: int = 0, joint_dof: int = 0) -> None:
+    def __init__(
+        self,
+        rigid_body: int = 0,
+        joint: int = 0,
+        joint_dof: int = 0,
+        *,
+        joint_dof_names: tuple[str, ...] = (),
+        joint_dof_types: tuple[DofType, ...] = (),
+    ) -> None:
         self._rigid_body = rigid_body
         self._joint = joint
         self._joint_dof = joint_dof
+        self._joint_dof_names = joint_dof_names
+        self._joint_dof_types = joint_dof_types
 
     @property
     def rigid_body(self) -> int:
@@ -100,6 +113,24 @@ class NewtonPropertyQueryArticulationLink:
             Number of DOFs for this joint.
         """
         return self._joint_dof
+
+    @property
+    def joint_dof_names(self) -> tuple[str, ...]:
+        """Return the ordered display name of each joint axis.
+
+        Returns:
+            Per-axis names in articulation DOF order.
+        """
+        return self._joint_dof_names
+
+    @property
+    def joint_dof_types(self) -> tuple[DofType, ...]:
+        """Return the ordered translation or rotation type of each joint axis.
+
+        Returns:
+            Per-axis types in articulation DOF order.
+        """
+        return self._joint_dof_types
 
 
 class NewtonPropertyQueryArticulationResponse:
@@ -294,7 +325,7 @@ class NewtonPropertyQueryInterface:
 
         # Build the response from Newton's articulation metadata
         try:
-            links = self._build_articulation_links(stage, articulation_view)
+            links = self._build_articulation_links(articulation_view)
 
             response = NewtonPropertyQueryArticulationResponse(
                 result=0,  # VALID
@@ -316,63 +347,33 @@ class NewtonPropertyQueryInterface:
             finished_fn()
 
     def _build_articulation_links(
-        self, stage: Usd.Stage, articulation_view: "NewtonArticulationView"
+        self, articulation_view: ArticulationView
     ) -> list[NewtonPropertyQueryArticulationLink]:
-        """Build articulation link list matching PhysX format.
-
-        PhysX returns one entry per link, where each link may have an associated
-        inbound joint. The mapping is: link[i] is connected by joint[i].
+        """Build paired link and joint metadata from the live model's articulation tree.
 
         Args:
-            stage: USD stage.
-            articulation_view: Newton articulation view.
+            articulation_view: View selecting the requested articulation.
 
         Returns:
-            List of articulation links in PhysX-compatible format.
+            Ordered link records for the first articulation in the view.
         """
-        from pxr import PhysicsSchemaTools
+        from isaacsim.physics.newton.impl.extension import acquire_stage
 
-        links = []  # type: ignore[var-annotated]
-        # Get paths for the first articulation (homogeneous view, all have same structure)
-        all_link_paths = articulation_view.link_paths
-        all_dof_paths = articulation_view.dof_paths
-
-        if not all_link_paths or len(all_link_paths) == 0:
-            return links
-
-        link_paths = all_link_paths[0]
-        dof_paths = all_dof_paths[0] if all_dof_paths else []
-        joint_paths = list(dict.fromkeys(p for p in dof_paths if p))
-
-        # Create a mapping from joint paths to DOF count by counting DOFs
-        # In Newton, each DOF path corresponds to exactly one joint
-        joint_dof_count_map = {}  # type: ignore[var-annotated]
-        for dof_path in dof_paths:
-            # Count this DOF for its joint
-            joint_dof_count_map[dof_path] = joint_dof_count_map.get(dof_path, 0) + 1
-
-        # Build link entries
-        # In Newton's structure, links and joints are aligned (each joint connects to a child link)
-        for i, link_path in enumerate(link_paths):
-            link = NewtonPropertyQueryArticulationLink()
-
-            # Encode the link path
-            link_sdf_path = Sdf.Path(link_path)
-            link._rigid_body = PhysicsSchemaTools.sdfPathToInt(link_sdf_path)
-
-            # Map link to its inbound joint
-            # joint[i] connects to link[i]
-            if i < len(joint_paths):
-                joint_path = joint_paths[i]
-                if joint_path:
-                    joint_sdf_path = Sdf.Path(joint_path)
-                    link._joint = PhysicsSchemaTools.sdfPathToInt(joint_sdf_path)
-                    # Get DOF count from our mapping
-                    link._joint_dof = joint_dof_count_map.get(joint_path, 0)
-
-            links.append(link)
-
-        return links
+        if not articulation_view.prim_paths:
+            return []
+        model = acquire_stage().model
+        articulation_index = self._find_builder_articulation_index(
+            model.articulation_label, articulation_view.prim_paths[0]
+        )
+        return self._build_articulation_links_from_joint_data(
+            body_labels=model.body_label,
+            joint_labels=model.joint_label,
+            joint_children=model.joint_child.numpy().tolist(),
+            joint_types=model.joint_type.numpy().tolist(),
+            joint_dof_dims=model.joint_dof_dim.numpy().tolist(),
+            joint_start=int(model.articulation_start.numpy()[articulation_index]),
+            joint_end=int(model.articulation_end.numpy()[articulation_index]),
+        )
 
     def _build_articulation_links_from_usd(
         self, stage: Usd.Stage, articulation_prim: Usd.Prim
@@ -397,7 +398,6 @@ class NewtonPropertyQueryInterface:
         """
         import newton
         from newton.usd import SchemaResolverNewton, SchemaResolverPhysx  # type: ignore[attr-defined]
-        from pxr import PhysicsSchemaTools
 
         collapse_fixed_joints = self._get_collapse_fixed_joints_setting()
         articulation_path = articulation_prim.GetPath().pathString
@@ -418,19 +418,44 @@ class NewtonPropertyQueryInterface:
                 verbose=False,
             )
 
-        # Mirror NewtonArticulationView's filtering rules so pre-physics metadata
-        # matches what the runtime view publishes:
-        #   * Skip the first joint of every articulation (the FREE joint of a
-        #     floating-base articulation or the implicit fixed-base root joint).
-        #   * Keep only joint types the runtime view enumerates as articulation
-        #     joints; everything else (FIXED, FREE, DISTANCE, CABLE, ...) is dropped.
-        # See ``_build_articulations_helper`` in ``isaacsim/physics/newton/impl/tensors/backend.py``.
         articulation_index = self._find_builder_articulation_index(builder.articulation_label, articulation_path)
-        joint_start = builder.articulation_start[articulation_index]
-        if articulation_index + 1 < len(builder.articulation_start):
-            joint_end = builder.articulation_start[articulation_index + 1]
-        else:
-            joint_end = builder.joint_count
+        return self._build_articulation_links_from_joint_data(
+            body_labels=builder.body_label,
+            joint_labels=builder.joint_label,
+            joint_children=builder.joint_child,
+            joint_types=builder.joint_type,
+            joint_dof_dims=builder.joint_dof_dim,
+            joint_start=builder.articulation_start[articulation_index],
+            joint_end=builder.articulation_end[articulation_index],
+        )
+
+    @staticmethod
+    def _build_articulation_links_from_joint_data(
+        *,
+        body_labels: Sequence[str],
+        joint_labels: Sequence[str],
+        joint_children: Sequence[int],
+        joint_types: Sequence[int],
+        joint_dof_dims: Sequence[Sequence[int]],
+        joint_start: int,
+        joint_end: int,
+    ) -> list[NewtonPropertyQueryArticulationLink]:
+        """Build property-query records from one imported articulation's tree range.
+
+        Args:
+            body_labels: Model or builder body paths.
+            joint_labels: Model or builder joint paths.
+            joint_children: Child body index for each joint.
+            joint_types: Newton joint types.
+            joint_dof_dims: Linear and angular axis counts for each joint.
+            joint_start: First tree joint, including the articulation root joint.
+            joint_end: Exclusive tree boundary, excluding loop constraints.
+
+        Returns:
+            Link records in tree joint order, with paired joint and axis metadata.
+        """
+        import newton
+        from pxr import PhysicsSchemaTools
 
         included_joint_types = {
             newton.JointType.PRISMATIC,
@@ -438,35 +463,28 @@ class NewtonPropertyQueryInterface:
             newton.JointType.BALL,
             newton.JointType.D6,
         }
-
-        body_to_inbound_joint: dict[int, int] = {}
-        articulation_body_indices: set[int] = set()
+        links = []
+        # Both builder and finalized model publish this tree range. Loop constraints
+        # remain in the model outside it; they do not introduce another tree link.
         for joint_index in range(joint_start, joint_end):
-            parent_body = builder.joint_parent[joint_index]
-            child_body = builder.joint_child[joint_index]
-            if parent_body >= 0:
-                articulation_body_indices.add(parent_body)
+            child_body = joint_children[joint_index]
             if child_body < 0:
                 continue
-            articulation_body_indices.add(child_body)
-            if joint_index == joint_start:
-                continue
-            if builder.joint_type[joint_index] not in included_joint_types:
-                continue
-            body_to_inbound_joint.setdefault(child_body, joint_index)
-
-        links: list[NewtonPropertyQueryArticulationLink] = []
-        for body_index, body_label in enumerate(builder.body_label):
-            if body_index not in articulation_body_indices:
-                continue
-            link = NewtonPropertyQueryArticulationLink()
-            link._rigid_body = PhysicsSchemaTools.sdfPathToInt(Sdf.Path(body_label))
-            joint_index = body_to_inbound_joint.get(body_index)  # type: ignore[assignment]
-            if joint_index is not None:
-                linear_axes, angular_axes = builder.joint_dof_dim[joint_index]
-                joint_label = builder.joint_label[joint_index]
-                link._joint = PhysicsSchemaTools.sdfPathToInt(Sdf.Path(joint_label))
+            link = NewtonPropertyQueryArticulationLink(
+                rigid_body=PhysicsSchemaTools.sdfPathToInt(Sdf.Path(body_labels[child_body]))
+            )
+            joint_type = joint_types[joint_index]
+            # Root/free/fixed joints do not contribute public articulation DOFs.
+            if joint_index != joint_start and joint_type in included_joint_types:
+                linear_axes, angular_axes = joint_dof_dims[joint_index]
+                joint_path = Sdf.Path(joint_labels[joint_index])
+                link._joint = PhysicsSchemaTools.sdfPathToInt(joint_path)
                 link._joint_dof = linear_axes + angular_axes
+                multi_axis = joint_type in (newton.JointType.BALL, newton.JointType.D6)
+                link._joint_dof_names = tuple(
+                    f"{joint_path.name}:{axis}" if multi_axis else joint_path.name for axis in range(link._joint_dof)
+                )
+                link._joint_dof_types = (DofType.Translation,) * linear_axes + (DofType.Rotation,) * angular_axes
             links.append(link)
         return links
 

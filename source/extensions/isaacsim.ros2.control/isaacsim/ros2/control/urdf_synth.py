@@ -23,18 +23,20 @@ URDF from isaacsim.asset.exporter.urdf. The result is suitable as
 
 from __future__ import annotations
 
-import hashlib
+import atexit
 import math
 import os
-import shutil
-import tempfile
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from xml.etree import ElementTree as ET
 
 import carb
+from isaacsim.ros2.control._export_directory_cache import _ExportDirectoryCache
 from pxr import Usd, UsdPhysics
+
+_EXPORT_CACHE = _ExportDirectoryCache()
+atexit.register(_EXPORT_CACHE.close)
 
 
 @dataclass
@@ -148,9 +150,8 @@ def hardware_block_to_xml(block: HardwareBlock) -> ET.Element:
         if j.command_kind is not None:
             for kind in ("position", "velocity", "effort"):
                 ET.SubElement(jel, "command_interface", {"name": kind})
-        # Mimic relationship forwarded to IsaacSimSystem, which applies it
-        # engine-agnostically (ros2_control's own mimic handling exists on jazzy
-        # but not humble). Param names match ros2_control's mock convention.
+        # Forward the mimic relationship to IsaacSimSystem, which applies it
+        # consistently across physics engines.
         if j.mimic is not None:
             ET.SubElement(jel, "param", {"name": "mimic"}).text = j.mimic
             ET.SubElement(jel, "param", {"name": "multiplier"}).text = repr(j.mimic_multiplier)
@@ -162,19 +163,18 @@ def hardware_block_to_xml(block: HardwareBlock) -> ET.Element:
 
 
 def _stable_export_dir(target_prim_path: str) -> str:
-    """Return a stable per-prim export directory under the system temp root.
+    """Return a stable private export directory for one prim.
 
-    The directory is cleared and recreated on each call so mesh files from a
-    prior Play do not accumulate. One dir per (process, prim path); the PID keeps
-    concurrent Isaac Sim instances from clobbering each other's exports.
-    Lifetime: until the next export for that prim or external/system temporary-file cleanup.
+    Each call clears prior export contents. The process owns the directory until
+    shutdown or external temporary-file cleanup.
+
+    Args:
+        target_prim_path: Prim whose exported meshes and URDF share the directory.
+
+    Returns:
+        Private directory path for the export.
     """
-    tag = hashlib.sha1(target_prim_path.encode()).hexdigest()[:12]
-    d = os.path.join(tempfile.gettempdir(), f"ros2_control_urdf_{os.getpid()}_{tag}")
-    if os.path.isdir(d):
-        shutil.rmtree(d, ignore_errors=True)
-    os.makedirs(d, exist_ok=True)
-    return d
+    return _EXPORT_CACHE.reset(target_prim_path)
 
 
 def _export_kinematic_urdf(
@@ -186,7 +186,16 @@ def _export_kinematic_urdf(
 
     export_dir = _stable_export_dir(target_prim_path)
     output_path = os.path.join(export_dir, "robot.urdf")
-    converter = UsdToUrdfConverter(stage, target_prim_path, mesh_path_prefix="file://")
+    urdf_version = "1.0" if os.environ.get("ROS_DISTRO") == "jazzy" else "1.2"
+    # Restoring the exporter's temporary load rules resyncs the stage root and
+    # invalidates live PhysX views. Export a composed snapshot instead.
+    export_stage = Usd.Stage.Open(stage.Flatten())
+    converter = UsdToUrdfConverter(
+        stage=export_stage,
+        root_prim_path=target_prim_path,
+        mesh_path_prefix="file://",
+        urdf_version=urdf_version,
+    )
     try:
         converter.convert(output_path, postprocess=postprocess)
         with open(output_path, encoding="utf-8") as urdf_file:
@@ -303,26 +312,34 @@ def _prune_to_control_tree(root: ET.Element, control_joint_names: list[str]) -> 
     if not roots:
         roots = [control_edges[0][0]]
 
-    out_edges: dict[str, list[ET.Element]] = {}
+    out_edges: dict[str, list[tuple[str, ET.Element]]] = {}
     for joint in joints:
         parent, child = parent_child(joint)
         if parent and child:
-            out_edges.setdefault(parent, []).append(joint)
+            out_edges.setdefault(parent, []).append((child, joint))
 
-    reachable_links = set(roots)
+    # Each control chain starts as a tree. A fixed mount can attach its root to another tree.
+    parent_by_link: dict[str, str | None] = dict.fromkeys(roots)
     reachable_joint_names: set[str] = set()
     queue = deque(roots)
     while queue:
         link = queue.popleft()
-        for joint in out_edges.get(link, []):
-            _, child = parent_child(joint)
-            if child is None or child in reachable_links:
-                continue
-            reachable_links.add(child)
+        for child, joint in out_edges.get(link, []):
+            if child in parent_by_link:
+                if parent_by_link[child] is not None or joint.get("type") != "fixed":
+                    continue
+                # A mount within the same tree would close a cycle.
+                tree_root = link
+                while (parent := parent_by_link[tree_root]) is not None:
+                    tree_root = parent
+                if tree_root == child:
+                    continue
+            else:
+                queue.append(child)
+            parent_by_link[child] = link
             name = joint.get("name")
             if name:
                 reachable_joint_names.add(name)
-            queue.append(child)
 
     if any(j.get("name") not in reachable_joint_names for j in control_joints):
         return
@@ -331,7 +348,7 @@ def _prune_to_control_tree(root: ET.Element, control_joint_names: list[str]) -> 
         if joint.get("name") not in reachable_joint_names:
             root.remove(joint)
     for link in list(root.findall("link")):
-        if link.get("name") not in reachable_links:
+        if link.get("name") not in parent_by_link:
             root.remove(link)
 
 

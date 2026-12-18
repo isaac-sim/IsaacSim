@@ -32,14 +32,13 @@ from headless_sysid_solve import (
     _ensure_extension_package_visible,
     _load_spec,
     _next_updates,
-    _open_stage,
     _rerun_with_bundled_python,
-    _start_timeline,
     _write_json,
 )
 
 
 def _parse_args() -> argparse.Namespace:
+    """Parse the command-line arguments of the analysis tool."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-spec", required=True, help="Path to a SysIdRunSpec JSON file.")
     parser.add_argument("--stage", default="", help="USD stage to open before diagnostics.")
@@ -55,13 +54,22 @@ def _parse_args() -> argparse.Namespace:
 
 
 async def _run(args: argparse.Namespace) -> dict[str, Any]:
+    """Run the baseline and, depending on ``--mode``, the sensitivity diagnostics for a run spec.
+
+    Args:
+        args: Parsed command-line arguments.
+
+    Returns:
+        The analysis result. It is also written to the result JSON path.
+    """
     run_spec_path = Path(args.run_spec)
-    artifact_dir = _artifact_output_dir(args.result_json or "sysid_analysis_result.json")
+    output_path = Path(args.result_json or "sysid_analysis_result.json").expanduser().resolve()
+    artifact_dir = _artifact_output_dir(str(output_path))
     if not args.no_enable_extension:
         await _enable_extension()
     _ensure_extension_package_visible()
 
-    from isaacsim.robot_setup.sysid.analysis import (
+    from isaacsim.robot_setup.sysid.calibration.analysis import (
         ANALYSIS_SCHEMA_VERSION,
         build_analysis_recommendations,
         build_perturbations,
@@ -70,18 +78,17 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
         parameter_rows,
         perturb_theta,
     )
-    from isaacsim.robot_setup.sysid.run_controller import SysIdRunController
-    from isaacsim.robot_setup.sysid.run_report import (
-        validation_summary,
-        write_validation_artifacts,
+    from isaacsim.robot_setup.sysid.calibration.telemetry_quality import (
+        build_telemetry_quality_report,
     )
+    from isaacsim.robot_setup.sysid.calibration.validation_summary import validation_summary
+    from isaacsim.robot_setup.sysid.headless_job import resolve_stage, start_timeline
+    from isaacsim.robot_setup.sysid.host.controller import SysIdRunController
+    from isaacsim.robot_setup.sysid.host.run_report import write_validation_artifacts
     from isaacsim.robot_setup.sysid.schema_validation import (
         raise_for_schema_errors,
         schema_issues_to_dicts,
         validate_sysid_run_spec_payload,
-    )
-    from isaacsim.robot_setup.sysid.telemetry_quality import (
-        build_telemetry_quality_report,
     )
 
     print(f"[sysid-analysis] loading RunSpec: {run_spec_path}", flush=True)
@@ -91,14 +98,14 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
         print(f"[schema:{issue.severity}] {issue.path}: {issue.message}", flush=True)
     raise_for_schema_errors(schema_issues, context="Run specification")
 
-    stage = await _open_stage(args.stage or spec.stage.input_path)
+    stage = await resolve_stage(args.stage or spec.stage.input_path)
     controller = SysIdRunController(spec)
     print(f"[sysid-analysis] loading trajectory: {spec.telemetry.source_path}", flush=True)
     trajectory = controller.load_trajectory()
     if args.skip_timeline_start:
         print("[sysid-analysis] skipping timeline start; diagnostics may fail if physics tensors are unavailable.")
     else:
-        await _start_timeline(args.timeline_warmup_updates)
+        await start_timeline(args.timeline_warmup_updates)
 
     preflight = controller.preflight(
         stage=stage,
@@ -115,6 +122,9 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
             trajectory=trajectory,
             timeline_playing=(None if args.skip_timeline_start else True),
             allow_empty_parameters=True,
+            # The analysis reports on the setup; it does not solve, so the Check does not gate it.
+            enforce_check=False,
+            preflight=preflight,
         )
     except Exception:
         # Preparation failures are often caused by the telemetry, so still surface its summary.
@@ -143,15 +153,17 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
         theta_initial = [float(value) for value in prepared.config.theta_initial.detach().cpu().reshape(-1).tolist()]
         progress = _ProgressPrinter(interval_seconds=float(args.rate_log_interval))
     except BaseException:
-        await _cleanup_optimizer(optimizer, spec.outputs.remove_clones_after_run)
+        await optimizer.cleanup_bridge_async(remove_clones=spec.outputs.remove_clones_after_run)
         raise
 
     def on_progress(message: str, fraction: float) -> None:
+        """Print rollout progress at the configured interval."""
         progress.maybe_print(message, fraction)
 
     try:
+        evaluator = optimizer.get_evaluator()
         baseline_train = await evaluate_chunk_set(
-            optimizer,
+            evaluator,
             prepared.config,
             prepared.train_chunks,
             theta_initial,
@@ -159,7 +171,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
             on_progress=on_progress,
         )
         baseline_validation = await evaluate_chunk_set(
-            optimizer,
+            evaluator,
             prepared.config,
             prepared.validation_chunks,
             theta_initial,
@@ -173,15 +185,11 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
         }
         artifacts = write_validation_artifacts(
             SimpleNamespace(
-                validation_rollouts=baseline_validation.rollouts,
-                validation_metrics=baseline_validation.metrics,
+                tuned_validation_rollouts=baseline_validation.rollouts,
+                tuned_validation_metrics=baseline_validation.metrics,
                 validation_artifact_source="configured_chunks",
                 validation_render_path="",
                 validation_render_skipped_reason="",
-                validation_animation_enabled=spec.outputs.render_validation_animation,
-                validation_animation_path=spec.outputs.validation_animation_path,
-                validation_animation_fps=spec.outputs.validation_animation_fps,
-                validation_animation_max_frames=spec.outputs.validation_animation_max_frames,
             ),
             artifact_dir,
         )
@@ -203,7 +211,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                     theta_minus = perturb_theta(theta_initial, perturbation, perturbation.minus)
                     minus_train = (
                         await evaluate_chunk_set(
-                            optimizer,
+                            evaluator,
                             prepared.config,
                             prepared.train_chunks,
                             theta_minus,
@@ -213,7 +221,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                     ).metrics
                     minus_validation = (
                         await evaluate_chunk_set(
-                            optimizer,
+                            evaluator,
                             prepared.config,
                             prepared.validation_chunks,
                             theta_minus,
@@ -225,7 +233,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                     theta_plus = perturb_theta(theta_initial, perturbation, perturbation.plus)
                     plus_train = (
                         await evaluate_chunk_set(
-                            optimizer,
+                            evaluator,
                             prepared.config,
                             prepared.train_chunks,
                             theta_plus,
@@ -235,7 +243,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                     ).metrics
                     plus_validation = (
                         await evaluate_chunk_set(
-                            optimizer,
+                            evaluator,
                             prepared.config,
                             prepared.validation_chunks,
                             theta_plus,
@@ -278,35 +286,20 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                 "validation": validation_summary(baseline_validation.metrics),
             },
         }
-        output_path = (
-            Path(args.result_json).expanduser().resolve()
-            if args.result_json
-            else (artifact_dir / "sysid_analysis_result.json").resolve()
-        )
         _write_json(output_path, result)
         print(f"[sysid-analysis] result_json={output_path}", flush=True)
         return result
     finally:
-        await _cleanup_optimizer(optimizer, spec.outputs.remove_clones_after_run)
-
-
-async def _cleanup_optimizer(optimizer: Any, remove_clones: bool) -> None:
-    """Release one analysis optimizer's bridge through either cleanup contract.
-
-    Args:
-        optimizer: Optimizer owning the runtime bridge.
-        remove_clones: Whether cleanup removes cloned environments.
-    """
-    cleanup_async = getattr(optimizer, "cleanup_bridge_async", None)
-    if callable(cleanup_async):
-        await cleanup_async(remove_clones=remove_clones)
-        return
-    cleanup = getattr(optimizer, "cleanup_bridge", None)
-    if callable(cleanup):
-        cleanup(remove_clones=remove_clones)
+        await optimizer.cleanup_bridge_async(remove_clones=spec.outputs.remove_clones_after_run)
 
 
 class _ProgressPrinter:
+    """Print progress lines no more often than a minimum interval.
+
+    Args:
+        interval_seconds: Minimum time between printed lines. Values below 0.1 are raised to 0.1.
+    """
+
     def __init__(self, *, interval_seconds: float) -> None:
         import time
 
@@ -315,6 +308,12 @@ class _ProgressPrinter:
         self._last = 0.0
 
     def maybe_print(self, message: str, fraction: float) -> None:
+        """Print the progress line when the interval has elapsed or the fraction has reached 1.0.
+
+        Args:
+            message: Progress message.
+            fraction: Progress in [0, 1].
+        """
         now = self._time.perf_counter()
         if now - self._last < self._interval and float(fraction) < 1.0:
             return
@@ -323,6 +322,14 @@ class _ProgressPrinter:
 
 
 def main() -> int:  # noqa: D103
+    """Start a headless Isaac Sim app, run the analysis and print its result as JSON.
+
+    When ``isaacsim`` cannot be imported, the script is re-run with the bundled Isaac Sim Python launcher if one is
+    found.
+
+    Returns:
+        Process exit code. 0 on success and 1 on failure, or the exit code of the re-run.
+    """
     args = _parse_args()
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     try:

@@ -23,7 +23,7 @@ class RunHeadlessTests(unittest.TestCase):
         self.addCleanup(self.temporary_directory.cleanup)
         self.root = Path(self.temporary_directory.name)
         self.script = ENTRYPOINT.read_text().replace("/isaac-sim/", f"{self.root}/")
-        for name in ("license.sh", "privacy.sh", "isaac-sim.streaming.sh", "isaac-sim.newton.streaming.sh"):
+        for name in ("license.sh", "privacy.sh", "isaac-sim.streaming.sh"):
             self._write_stub(name)
 
     def _write_stub(self, name: str, exit_code: int = 0) -> None:
@@ -43,13 +43,13 @@ class RunHeadlessTests(unittest.TestCase):
         )
 
     def test_default_empty_and_explicit_physx(self) -> None:
-        """Unset and empty selectors retain the existing PhysX launcher."""
+        """Unset and empty selectors keep PhysX selected in the standard app."""
         for variables in ({}, {"ISAACSIM_PHYSICS_ENGINE": ""}, {"ISAACSIM_PHYSICS_ENGINE": "physx"}):
             with self.subTest(variables=variables):
                 result = self._run(**variables)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("isaac-sim.streaming.sh", result.stdout)
-                self.assertNotIn("isaac-sim.newton.streaming.sh", result.stdout)
+                self.assertIn("<--/exts/isaacsim.physics.newton/auto_switch_on_startup=false>", result.stdout)
 
     def test_newton_preserves_checks_and_cli_overrides(self) -> None:
         """Run both gates and preserve arguments, including their override order."""
@@ -66,7 +66,8 @@ class RunHeadlessTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = result.stdout.splitlines()
         self.assertLess(lines.index("license.sh"), lines.index("privacy.sh"))
-        self.assertLess(lines.index("privacy.sh"), lines.index("isaac-sim.newton.streaming.sh"))
+        self.assertLess(lines.index("privacy.sh"), lines.index("isaac-sim.streaming.sh"))
+        self.assertIn("<--/exts/isaacsim.physics.newton/auto_switch_on_startup=true>", lines)
         self.assertIn(f"<--merge-config={self.root}/config/open_endpoint.toml>", lines)
         self.assertIn("<--/persistent/isaac/asset_root/default=omniverse://example.invalid/assets>", lines)
         self.assertIn("<--/exts/omni.kit.livestream.app/primaryStream/publicIp=192.0.2.10>", lines)
@@ -76,6 +77,17 @@ class RunHeadlessTests(unittest.TestCase):
             lines.index(f"<{override}>"),
         )
         self.assertIn("<--/app/window/title=Test with spaces>", lines)
+
+    def test_cli_can_override_engine_selection(self) -> None:
+        """Explicit application arguments take precedence over the environment selector."""
+        override = "--/exts/isaacsim.physics.newton/auto_switch_on_startup=false"
+        result = self._run(override, ISAACSIM_PHYSICS_ENGINE="newton")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertLess(
+            lines.index("<--/exts/isaacsim.physics.newton/auto_switch_on_startup=true>"),
+            lines.index(f"<{override}>"),
+        )
 
     def test_invalid_selector_fails_before_launch(self) -> None:
         """Reject unsupported names without running license or launcher scripts."""
@@ -87,8 +99,8 @@ class RunHeadlessTests(unittest.TestCase):
                 self.assertEqual(result.stdout, "")
 
     def test_unavailable_launcher_fails_without_fallback(self) -> None:
-        """A missing or non-executable Newton launcher cannot silently run PhysX."""
-        launcher = self.root / "isaac-sim.newton.streaming.sh"
+        """A missing or non-executable standard launcher fails before running the gates."""
+        launcher = self.root / "isaac-sim.streaming.sh"
         launcher.chmod(0o644)
         result = self._run(ISAACSIM_PHYSICS_ENGINE="newton")
         self.assertEqual(result.returncode, 1)
@@ -112,7 +124,7 @@ class RunHeadlessTests(unittest.TestCase):
 
     def test_launcher_exit_status_is_preserved(self) -> None:
         """Report application failure to the container supervisor."""
-        self._write_stub("isaac-sim.newton.streaming.sh", 17)
+        self._write_stub("isaac-sim.streaming.sh", 17)
         self.assertEqual(self._run(ISAACSIM_PHYSICS_ENGINE="newton").returncode, 17)
 
 

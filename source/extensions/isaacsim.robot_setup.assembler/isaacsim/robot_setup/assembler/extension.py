@@ -88,7 +88,9 @@ class Extension(omni.ext.IExt):
         # Create menu items using registered action
         menu_items = [
             MenuItemDescription(
-                name=EXTENSION_TITLE, onclick_action=(self._ext_name, f"CreateUIExtension:{EXTENSION_TITLE}")
+                name=EXTENSION_TITLE,
+                onclick_action=(self._ext_name, f"CreateUIExtension:{EXTENSION_TITLE}"),
+                ticked_fn=lambda: self._window.visible,
             )
         ]
         self._menu_items = [MenuItemDescription(name="Robotics", sub_menu=menu_items)]

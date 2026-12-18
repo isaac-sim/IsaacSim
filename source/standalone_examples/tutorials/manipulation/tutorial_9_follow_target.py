@@ -70,49 +70,6 @@ _TARGET_PATH = "/World/TargetCube"
 # ========================================================
 
 
-def get_estimated_state(articulation: Articulation) -> mg.RobotState:
-    """Get the current articulation state for RMPflow.
-
-    Args:
-        articulation: Robot articulation from which to read joint positions and velocities.
-
-    Returns:
-        Robot state containing current position and velocity values labeled by articulation DOF name.
-    """
-    names = articulation.dof_names
-    return mg.RobotState(
-        joints=mg.JointState.from_name(
-            robot_joint_space=names,
-            positions=(names, articulation.get_dof_positions()),
-            velocities=(names, articulation.get_dof_velocities()),
-        )
-    )
-
-
-def create_setpoint_state(cumotion_robot: CumotionRobot, target_object: GeomPrim) -> mg.RobotState:
-    """Create an end-effector setpoint from the target object pose.
-
-    Args:
-        cumotion_robot: Robot description that supplies the available tool-frame names.
-        target_object: Geometry whose world position becomes the tool-frame target.
-
-    Returns:
-        Spatial robot state targeting the first tool frame at the object's position with a fixed downward orientation.
-    """
-    tool_frame = cumotion_robot.robot_description.tool_frame_names()[0]
-    site_space = cumotion_robot.robot_description.tool_frame_names()
-    target_positions, _ = target_object.get_world_poses()
-    n = int(target_positions.shape[0])
-    target_orientations = wp.array([[0.0, 0.0, 1.0, 0.0]] * n, dtype=wp.float32, device=target_positions.device)
-    return mg.RobotState(
-        sites=mg.SpatialState.from_name(
-            spatial_space=site_space,
-            positions=([tool_frame], target_positions),
-            orientations=([tool_frame], target_orientations),
-        ),
-    )
-
-
 # <start-follow-target-setup-snippet>
 async def setup_scene_and_controller(
     with_obstacle: bool,
@@ -180,11 +137,11 @@ async def setup_scene_and_controller(
     else:
         cumotion_robot = load_cumotion_supported_robot("ur10")
     site_space = cumotion_robot.robot_description.tool_frame_names()
+    robot_spec = mg.RobotSpec(joint_space=articulation.dof_names, site_space=site_space)
     controller = RmpFlowController(
         cumotion_robot=cumotion_robot,
         cumotion_world_interface=world_binding.get_world_interface(),
-        robot_joint_space=articulation.dof_names,
-        robot_site_space=site_space,
+        robot_spec=robot_spec,
         tool_frame=site_space[0],
     )
     controller.get_rmp_flow_config().set_param("cspace_target_rmp/metric_scalar", 1.0)
@@ -198,26 +155,25 @@ async def setup_scene_and_controller(
 
 def reset_rmpflow(
     controller: RmpFlowController,
-    cumotion_robot: CumotionRobot,
     articulation: Articulation,
-    target_object: GeomPrim,
     t: float,
 ) -> None:
-    """Reset RMPflow using the current articulation and target states.
+    """Reset RMPflow using the current articulation state.
 
     Args:
         controller: RMPflow controller whose internal state should be reinitialized.
-        cumotion_robot: Robot description used to identify the controlled tool frame.
         articulation: Robot articulation that supplies the initial joint state.
-        target_object: Geometry that supplies the initial end-effector target position.
         t: Current controller time in seconds.
 
     Raises:
         RuntimeError: If the RMPflow controller rejects the reset state.
     """
-    estimated = get_estimated_state(articulation)
-    setpoint = create_setpoint_state(cumotion_robot, target_object)
-    if not controller.reset(estimated, setpoint, t=t):
+    estimated = controller.robot_spec.joint_state(
+        names=articulation.dof_names,
+        positions=articulation.get_dof_positions(),
+        as_robot_state=True,
+    )
+    if not controller.reset(estimated_state=estimated, t=t):
         raise RuntimeError("RmpFlowController reset failed.")
 
 
@@ -243,9 +199,14 @@ def run_step(
     world_binding.get_world_interface().update_world_to_robot_root_transforms(articulation.get_world_poses())
     world_binding.synchronize_transforms()
 
-    estimated = get_estimated_state(articulation)
-    setpoint = create_setpoint_state(cumotion_robot, target_object)
-    desired = controller.forward(estimated, setpoint, t)
+    tool_frame = cumotion_robot.robot_description.tool_frame_names()[0]
+    target_positions, _ = target_object.get_world_poses()
+    n = int(target_positions.shape[0])
+    target_orientations = wp.array([[0.0, 0.0, 1.0, 0.0]] * n, dtype=wp.float32, device=target_positions.device)
+    setpoint = controller.robot_spec.spatial_state(
+        names=[tool_frame], positions=target_positions, orientations=target_orientations, as_robot_state=True
+    )
+    desired = controller.forward(setpoint_state=setpoint, t=t)
 
     if desired is not None and desired.joints.positions is not None:
         articulation.set_dof_position_targets(
@@ -296,7 +257,7 @@ def main(args: argparse.Namespace, app: SimulationApp) -> None:
         if app_utils.is_playing() and SimulationManager.is_simulating():
             if reset_needed:
                 t = 0.0
-                reset_rmpflow(controller, cumotion_robot, articulation, target_object, t)
+                reset_rmpflow(controller, articulation, t)
                 reset_needed = False
             else:
                 t += physics_dt

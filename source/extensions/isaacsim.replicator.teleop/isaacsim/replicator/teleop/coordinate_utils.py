@@ -47,7 +47,8 @@ OXR_TO_ISS_ROTATION: np.ndarray = np.array(
 OXR_TO_ISS_QUAT: tuple[float, float, float, float] = (0.5, -0.5, -0.5, 0.5)
 """Quaternion (x, y, z, w) equivalent of :data:`OXR_TO_ISS_ROTATION`."""
 
-_CONV_QUAT = OXR_TO_ISS_QUAT
+OXR_FORWARD_AXIS: tuple[float, float, float] = (0.0, 0.0, -1.0)
+"""Controller-local OpenXR forward, shared by arm and gripper approach offsets."""
 
 
 class CoordinateSystem(Enum):
@@ -93,7 +94,7 @@ def transform_pose_openxr_to_isaacsim(
     if orientation is None:
         return pos_isaacsim, None
 
-    conv_x, conv_y, conv_z, conv_w = _CONV_QUAT
+    conv_x, conv_y, conv_z, conv_w = OXR_TO_ISS_QUAT
 
     # Input quaternion
     qx, qy, qz, qw = orientation

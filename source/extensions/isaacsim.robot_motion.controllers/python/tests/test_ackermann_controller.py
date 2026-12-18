@@ -51,7 +51,9 @@ STEERABLE_RADIUS = 0.3
 WHEEL_BASE = 1.5
 TRACK_WIDTH = 1.2
 
-_EMPTY_STATE = mg.RobotState()
+SPEC = mg.RobotSpec(joint_space=JOINT_SPACE, site_space=["control_point"])
+
+_EMPTY_STATE = mg.RobotState(robot_spec=SPEC)
 
 
 # ---------------------------------------------------------------------------
@@ -59,7 +61,13 @@ _EMPTY_STATE = mg.RobotState()
 # ---------------------------------------------------------------------------
 
 
-def _site_setpoint(v_x: float, v_y: float = 0.0, device=None, site_name: str = "control_point") -> mg.RobotState:
+def _site_setpoint(
+    v_x: float,
+    v_y: float = 0.0,
+    device: wp.DeviceLike = None,
+    site_name: str = "control_point",
+    robot_spec: mg.RobotSpec = SPEC,
+) -> mg.RobotState:
     """Create a control-point linear-velocity setpoint from a velocity vector.
 
     The command must be a real velocity vector ``[v_x, v_y, 0]``.  For a vehicle
@@ -71,19 +79,24 @@ def _site_setpoint(v_x: float, v_y: float = 0.0, device=None, site_name: str = "
         v_y: Leftward velocity component [m/s].
         device: Warp device for the velocity array.
         site_name: Name of the control-point site.
+        robot_spec: Shared joint and site layouts for the command.
+
+    Returns:
+        A state containing the requested site velocity.
     """
     return mg.RobotState(
+        robot_spec=robot_spec,
         sites=mg.SpatialState.from_name(
-            spatial_space=[site_name],
+            spatial_space=robot_spec.site_space,
             linear_velocities=([site_name], wp.array([[v_x, v_y, 0.0]], dtype=wp.float32, device=device)),
-        )
+        ),
     )
 
 
 def _make_controller(**kwargs):
     """Build an AckermannController over the full eight-joint JOINT_SPACE."""
     defaults = dict(
-        robot_joint_space=JOINT_SPACE,
+        robot_spec=SPEC,
         left_steerable_wheel_joint="left_steer_wheel",
         right_steerable_wheel_joint="right_steer_wheel",
         left_steering_joint="left_steering",
@@ -98,11 +111,16 @@ def _make_controller(**kwargs):
     return ctrl.AckermannController(**defaults)
 
 
-def _make_simple_controller(**kwargs):
+def _make_simple_controller(**kwargs: object) -> ctrl.AckermannController:
     """Build an AckermannController with no non-steerable wheels."""
     simple_space = ["left_steer_wheel", "right_steer_wheel", "left_steering", "right_steering"]
+    signals = [mg.SignalKey("linear_speed", wp.float32), mg.SignalKey("turning_angle", wp.float32)]
     defaults = dict(
-        robot_joint_space=simple_space,
+        robot_spec=mg.RobotSpec(
+            joint_space=simple_space,
+            site_space=SPEC.site_space,
+            signals=signals if kwargs.get("direct_command") else None,
+        ),
         left_steerable_wheel_joint="left_steer_wheel",
         right_steerable_wheel_joint="right_steer_wheel",
         left_steering_joint="left_steering",
@@ -122,7 +140,11 @@ def _run(controller, v: float, theta: float = 0.0):
         v: Total vehicle speed [m/s] — negative for reversing.
         theta: Body turning angle [rad] — positive = left.
     """
-    result = controller.forward(_EMPTY_STATE, _site_setpoint(v * math.cos(theta), v * math.sin(theta)), 0.0)
+    result = controller.forward(
+        estimated_state=mg.RobotState(controller.robot_spec),
+        setpoint_state=_site_setpoint(v * math.cos(theta), v * math.sin(theta), robot_spec=controller.robot_spec),
+        t=0.0,
+    )
     return result.joints.positions.numpy(), result.joints.velocities.numpy()
 
 
@@ -160,6 +182,22 @@ def _expected_steerable_wheel_speeds(
 
 class TestAckermannControllerConstruction(omni.kit.test.AsyncTestCase):
     """Tests for constructor validation."""
+
+    async def test_without_estimated_state(self) -> None:
+        """Compute the same wheel commands without an unused estimated state."""
+        controller = _make_controller()
+        setpoint = _site_setpoint(1.0)
+        self.assertTrue(controller.reset(setpoint_state=setpoint, t=0.0))
+        result = controller.forward(setpoint_state=setpoint, t=0.0)
+        self.assertIsNotNone(result)
+
+        # Supplying an empty estimate must not change the computed command.
+        self.assertTrue(controller.reset(estimated_state=_EMPTY_STATE, setpoint_state=setpoint, t=0.0))
+        expected = controller.forward(estimated_state=_EMPTY_STATE, setpoint_state=setpoint, t=0.0)
+        np.testing.assert_allclose(result.joints.velocities.numpy(), expected.joints.velocities.numpy())
+
+        # The setpoint is still required even though feedback is optional.
+        self.assertIsNone(controller.forward(t=0.0))
 
     async def test_default_construction(self):
         """Controller constructs without error with default directions."""
@@ -275,8 +313,16 @@ class TestAckermannControllerReset(omni.kit.test.AsyncTestCase):
     async def test_reset_returns_true(self):
         """reset() always returns True (controller is stateless)."""
         controller = _make_controller()
-        self.assertTrue(controller.reset(_EMPTY_STATE, None, 0.0))
-        self.assertTrue(controller.reset(_EMPTY_STATE, _site_setpoint(1.0), 1.0))
+        self.assertTrue(
+            controller.reset(estimated_state=mg.RobotState(controller.robot_spec), setpoint_state=None, t=0.0)
+        )
+        self.assertTrue(
+            controller.reset(
+                estimated_state=mg.RobotState(controller.robot_spec),
+                setpoint_state=_site_setpoint(1.0, robot_spec=controller.robot_spec),
+                t=1.0,
+            )
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -290,19 +336,34 @@ class TestAckermannControllerForwardGuards(omni.kit.test.AsyncTestCase):
         self.controller = _make_controller()
 
     async def test_returns_none_for_none_setpoint(self):
-        self.assertIsNone(self.controller.forward(_EMPTY_STATE, None, 0.0))
+        self.assertIsNone(
+            self.controller.forward(
+                estimated_state=mg.RobotState(self.controller.robot_spec), setpoint_state=None, t=0.0
+            )
+        )
 
     async def test_returns_none_for_missing_sites(self):
-        self.assertIsNone(self.controller.forward(_EMPTY_STATE, mg.RobotState(), 0.0))
+        self.assertIsNone(
+            self.controller.forward(
+                estimated_state=mg.RobotState(self.controller.robot_spec),
+                setpoint_state=mg.RobotState(robot_spec=self.controller.robot_spec),
+                t=0.0,
+            )
+        )
 
     async def test_returns_none_for_missing_linear_velocity(self):
         setpoint = mg.RobotState(
+            robot_spec=self.controller.robot_spec,
             sites=mg.SpatialState.from_name(
-                spatial_space=["control_point"],
+                spatial_space=SPEC.site_space,
                 angular_velocities=(["control_point"], wp.array([[0.0, 0.0, 1.0]], dtype=wp.float32)),
+            ),
+        )
+        self.assertIsNone(
+            self.controller.forward(
+                estimated_state=mg.RobotState(self.controller.robot_spec), setpoint_state=setpoint, t=0.0
             )
         )
-        self.assertIsNone(self.controller.forward(_EMPTY_STATE, setpoint, 0.0))
 
 
 # ---------------------------------------------------------------------------
@@ -317,7 +378,11 @@ class TestAckermannControllerOutputStructure(omni.kit.test.AsyncTestCase):
 
     async def test_output_velocity_joint_names(self):
         """Velocity targets are keyed to wheel joints in the declared order."""
-        result = self.controller.forward(_EMPTY_STATE, _site_setpoint(1.0), 0.0)
+        result = self.controller.forward(
+            estimated_state=mg.RobotState(self.controller.robot_spec),
+            setpoint_state=_site_setpoint(1.0, robot_spec=self.controller.robot_spec),
+            t=0.0,
+        )
         self.assertEqual(
             result.joints.velocity_names,
             ["left_steer_wheel", "right_steer_wheel", "left_rear_wheel", "right_rear_wheel"],
@@ -325,7 +390,11 @@ class TestAckermannControllerOutputStructure(omni.kit.test.AsyncTestCase):
 
     async def test_output_position_joint_names(self):
         """Position targets are keyed to steering joints in the declared order."""
-        result = self.controller.forward(_EMPTY_STATE, _site_setpoint(1.0), 0.0)
+        result = self.controller.forward(
+            estimated_state=mg.RobotState(self.controller.robot_spec),
+            setpoint_state=_site_setpoint(1.0, robot_spec=self.controller.robot_spec),
+            t=0.0,
+        )
         self.assertEqual(result.joints.position_names, ["left_steering", "right_steering"])
 
     async def test_velocity_indices_are_full_joint_space_positions(self):
@@ -337,12 +406,20 @@ class TestAckermannControllerOutputStructure(omni.kit.test.AsyncTestCase):
 
         Returning [0, 1, 2, 3] (indices within the velocity-only sub-space) would be wrong.
         """
-        result = self.controller.forward(_EMPTY_STATE, _site_setpoint(1.0), 0.0)
+        result = self.controller.forward(
+            estimated_state=mg.RobotState(self.controller.robot_spec),
+            setpoint_state=_site_setpoint(1.0, robot_spec=self.controller.robot_spec),
+            t=0.0,
+        )
         self.assertEqual(result.joints.velocity_indices.numpy().tolist(), [1, 3, 5, 7])
 
     async def test_position_indices_are_full_joint_space_positions(self):
         """position_indices must be the steering joints' positions in the full JOINT_SPACE."""
-        result = self.controller.forward(_EMPTY_STATE, _site_setpoint(1.0), 0.0)
+        result = self.controller.forward(
+            estimated_state=mg.RobotState(self.controller.robot_spec),
+            setpoint_state=_site_setpoint(1.0, robot_spec=self.controller.robot_spec),
+            t=0.0,
+        )
         self.assertEqual(result.joints.position_indices.numpy().tolist(), [4, 6])
 
 
@@ -371,12 +448,15 @@ class TestAckermannControllerProjection(omni.kit.test.AsyncTestCase):
             rotation_direction=[0.0, 0.0, 1.0],
         )
         setpoint = mg.RobotState(
+            robot_spec=controller.robot_spec,
             sites=mg.SpatialState.from_name(
-                spatial_space=["control_point"],
+                spatial_space=SPEC.site_space,
                 linear_velocities=(["control_point"], wp.array([[0.0, 1.0, 0.0]], dtype=wp.float32)),
-            )
+            ),
         )
-        result = controller.forward(_EMPTY_STATE, setpoint, 0.0)
+        result = controller.forward(
+            estimated_state=mg.RobotState(controller.robot_spec), setpoint_state=setpoint, t=0.0
+        )
         steer = result.joints.positions.numpy()
         speeds = result.joints.velocities.numpy()
         self.assertTrue(np.allclose(steer, [0.0, 0.0], atol=1e-5))
@@ -393,27 +473,33 @@ class TestAckermannControllerProjection(omni.kit.test.AsyncTestCase):
         )
         # Straight ahead along X → zero steer, correct wheel speed.
         straight = mg.RobotState(
+            robot_spec=controller.robot_spec,
             sites=mg.SpatialState.from_name(
-                spatial_space=["control_point"],
+                spatial_space=SPEC.site_space,
                 linear_velocities=(["control_point"], wp.array([[1.0, 0.0, 0.0]], dtype=wp.float32)),
-            )
+            ),
         )
-        result = controller.forward(_EMPTY_STATE, straight, 0.0)
+        result = controller.forward(
+            estimated_state=mg.RobotState(controller.robot_spec), setpoint_state=straight, t=0.0
+        )
         self.assertTrue(np.allclose(result.joints.positions.numpy(), [0.0, 0.0], atol=1e-5))
         self.assertTrue(np.allclose(result.joints.velocities.numpy(), [1.0 / STEERABLE_RADIUS] * 2, atol=1e-5))
 
         # Left turn: velocity along [X, Z] with a -Z component (lateral = [0,0,-1]).
         # [1, 0, -1] → vfwd=1, vlat=1 → 45° turning angle.
         left_turn = mg.RobotState(
+            robot_spec=controller.robot_spec,
             sites=mg.SpatialState.from_name(
-                spatial_space=["control_point"],
+                spatial_space=SPEC.site_space,
                 linear_velocities=(
                     ["control_point"],
                     wp.array([[1.0, 0.0, -1.0]], dtype=wp.float32),
                 ),
-            )
+            ),
         )
-        result_left = controller.forward(_EMPTY_STATE, left_turn, 0.0)
+        result_left = controller.forward(
+            estimated_state=mg.RobotState(controller.robot_spec), setpoint_state=left_turn, t=0.0
+        )
         steer = result_left.joints.positions.numpy()
         self.assertTrue(np.all(steer > 0.1), f"expected non-trivial positive steer angles for left turn, got {steer}")
 
@@ -546,8 +632,10 @@ class TestAckermannControllerKinematics(omni.kit.test.AsyncTestCase):
         # Prime prev_theta with a real turn.
         steer_before, _ = _run(self.controller, 1.0, theta)
         # Now command zero speed — stateful kernel should hold theta.
-        zero_setpoint = _site_setpoint(0.0, 0.0)
-        result = self.controller.forward(_EMPTY_STATE, zero_setpoint, 0.0)
+        zero_setpoint = _site_setpoint(0.0, 0.0, robot_spec=self.controller.robot_spec)
+        result = self.controller.forward(
+            estimated_state=mg.RobotState(self.controller.robot_spec), setpoint_state=zero_setpoint, t=0.0
+        )
         steer_after = result.joints.positions.numpy()
         self.assertTrue(np.allclose(steer_before, steer_after, atol=1e-5))
 
@@ -559,8 +647,12 @@ class TestAckermannControllerKinematics(omni.kit.test.AsyncTestCase):
         ``atan2(-v_y, 0) = -π/2`` and a negative speed for a forward command.
         With ``v_x >= 0.0`` guards, the output must be finite and non-negative.
         """
-        setpoint = _site_setpoint(0.0, 1.0)  # v_x=0, v_y=1 → on the singularity boundary
-        result = self.controller.forward(_EMPTY_STATE, setpoint, 0.0)
+        setpoint = _site_setpoint(
+            0.0, 1.0, robot_spec=self.controller.robot_spec
+        )  # v_x=0, v_y=1 → on the singularity boundary
+        result = self.controller.forward(
+            estimated_state=mg.RobotState(self.controller.robot_spec), setpoint_state=setpoint, t=0.0
+        )
         steer = result.joints.positions.numpy()
         speeds = result.joints.velocities.numpy()
         self.assertFalse(np.any(np.isnan(steer)), "NaN in steering angles")
@@ -624,40 +716,134 @@ class TestAckermannControllerNonSteerableWheels(omni.kit.test.AsyncTestCase):
 
 
 class TestAckermannControllerDirectCommand(omni.kit.test.AsyncTestCase):
+    """Verify typed direct commands on CPU and CUDA devices."""
 
-    async def test_direct_command_equivalent_to_site_setpoint(self):
-        """direct_command=True with (linear_speed, turning_angle) kwargs produces
-        identical outputs to site-setpoint mode for the same (v, θ) — excluding the
-        degenerate v=0 case where the site velocity vector carries no direction.
-        """
-        site_ctrl = _make_simple_controller()
-        direct_ctrl = _make_simple_controller(direct_command=True)
+    async def test_direct_command_equivalent_to_site_setpoint(self) -> None:
+        """Match site-mode outputs for signed speeds and steering angles."""
+        for device in wp.get_devices():
+            site_ctrl = _make_simple_controller(device=device)
+            direct_ctrl = _make_simple_controller(direct_command=True, device=device)
+            spec = direct_ctrl.robot_spec
+            for input_device in wp.get_devices():
+                for v, theta in [(1.0, 0.0), (2.0, 0.3), (0.5, -0.25), (-1.0, 0.2), (1.5, math.radians(20))]:
+                    with self.subTest(device=device, input_device=input_device, speed=v, angle=theta):
+                        site_result = site_ctrl.forward(
+                            estimated_state=mg.RobotState(site_ctrl.robot_spec),
+                            setpoint_state=_site_setpoint(
+                                v * math.cos(theta),
+                                v * math.sin(theta),
+                                device=device,
+                                robot_spec=site_ctrl.robot_spec,
+                            ),
+                            t=0.0,
+                        )
+                        setpoint = mg.RobotState(
+                            spec,
+                            signals={
+                                spec.signals["linear_speed"]: wp.array([v], dtype=wp.float32, device=input_device),
+                                spec.signals["turning_angle"]: wp.array([theta], dtype=wp.float32, device=input_device),
+                            },
+                        )
+                        direct_result = direct_ctrl.forward(
+                            estimated_state=mg.RobotState(spec), setpoint_state=setpoint, t=0.0
+                        )
+                        self.assertIsNotNone(direct_result)
+                        self.assertIs(direct_result.robot_spec, spec)
+                        np.testing.assert_allclose(
+                            site_result.joints.positions.numpy(), direct_result.joints.positions.numpy(), atol=1e-5
+                        )
+                        np.testing.assert_allclose(
+                            site_result.joints.velocities.numpy(), direct_result.joints.velocities.numpy(), atol=1e-5
+                        )
 
-        for v, theta in [(1.0, 0.0), (2.0, 0.3), (0.5, -0.25), (-1.0, 0.2), (1.5, math.radians(20))]:
-            site_result = site_ctrl.forward(
-                _EMPTY_STATE,
-                _site_setpoint(v * math.cos(theta), v * math.sin(theta)),
-                0.0,
+    async def test_direct_command_missing_signals_returns_none(self) -> None:
+        """Require both setpoint signals, without reusing the previous command."""
+        controller = _make_simple_controller(direct_command=True)
+        spec = controller.robot_spec
+        estimated = mg.RobotState(spec)
+        values = {key: wp.array([0.3], dtype=wp.float32) for key in spec.signals.values()}
+        self.assertIsNotNone(
+            controller.forward(estimated_state=estimated, setpoint_state=mg.RobotState(spec, signals=values), t=0.0)
+        )
+        self.assertIsNone(controller.forward(estimated_state=estimated, setpoint_state=None, t=0.0))
+        self.assertIsNone(controller.forward(estimated_state=estimated, setpoint_state=mg.RobotState(spec), t=0.0))
+        for key, value in values.items():
+            self.assertIsNone(
+                controller.forward(
+                    estimated_state=estimated, setpoint_state=mg.RobotState(spec, signals={key: value}), t=0.0
+                )
             )
-            direct_result = direct_ctrl.forward(
-                _EMPTY_STATE,
-                None,
-                0.0,
-                linear_speed=v,
-                turning_angle=theta,
-            )
-            self.assertTrue(
-                np.allclose(site_result.joints.positions.numpy(), direct_result.joints.positions.numpy(), atol=1e-5),
-                msg=f"Steering angles differ for v={v}, theta={theta}",
-            )
-            self.assertTrue(
-                np.allclose(site_result.joints.velocities.numpy(), direct_result.joints.velocities.numpy(), atol=1e-5),
-                msg=f"Wheel speeds differ for v={v}, theta={theta}",
+        self.assertIsNone(
+            controller.forward(estimated_state=mg.RobotState(spec, signals=values), setpoint_state=None, t=0.0)
+        )
+
+    async def test_direct_command_custom_keys(self) -> None:
+        """Accept configured signal names and independently constructed equivalent keys."""
+        speed = mg.SignalKey("drive/speed", wp.float32)
+        angle = mg.SignalKey("drive/steering", wp.float32)
+        spec = mg.RobotSpec(joint_space=JOINT_SPACE, signals=[speed, angle])
+        controller = _make_controller(
+            robot_spec=spec, direct_command=True, linear_speed_signal=speed, turning_angle_signal=angle
+        )
+        setpoint = mg.RobotState(
+            spec,
+            signals={
+                mg.SignalKey("drive/speed", wp.float32): wp.array([0.0], dtype=wp.float32),
+                mg.SignalKey("drive/steering", wp.float32): wp.array([0.3], dtype=wp.float32),
+            },
+        )
+        self.assertTrue(controller.reset(estimated_state=mg.RobotState(spec), setpoint_state=None, t=0.0))
+        result = controller.forward(estimated_state=mg.RobotState(spec), setpoint_state=setpoint, t=0.0)
+        self.assertIsNotNone(result)
+        np.testing.assert_allclose(result.joints.velocities.numpy(), 0.0, atol=1e-6)
+        self.assertTrue(np.all(result.joints.positions.numpy() > 0.0))
+
+    async def test_direct_command_validates_spec(self) -> None:
+        """Reject undeclared, incompatible, or overlapping command declarations."""
+        speed = mg.SignalKey("linear_speed", wp.float32)
+        angle = mg.SignalKey("turning_angle", wp.float32)
+        for signals in ([], [speed], [angle], [mg.SignalKey("linear_speed", wp.float64), angle]):
+            with self.subTest(signals=signals), self.assertRaises(ValueError):
+                _make_controller(robot_spec=mg.RobotSpec(joint_space=JOINT_SPACE, signals=signals), direct_command=True)
+        for bad in (mg.SignalKey("speed", wp.float64), mg.SignalKey("speed", wp.float32, (1,))):
+            with self.subTest(key=bad), self.assertRaises(ValueError):
+                _make_controller(
+                    robot_spec=mg.RobotSpec(joint_space=JOINT_SPACE, signals=[bad, angle]),
+                    direct_command=True,
+                    linear_speed_signal=bad,
+                )
+        with self.assertRaises(ValueError):
+            _make_controller(
+                robot_spec=mg.RobotSpec(joint_space=JOINT_SPACE, signals=[speed]),
+                direct_command=True,
+                linear_speed_signal=speed,
+                turning_angle_signal=speed,
             )
 
-    async def test_direct_command_missing_kwargs_returns_none(self):
-        """direct_command=True returns None when linear_speed or turning_angle is absent."""
-        ctrl = _make_simple_controller(direct_command=True)
-        self.assertIsNone(ctrl.forward(_EMPTY_STATE, None, 0.0))
-        self.assertIsNone(ctrl.forward(_EMPTY_STATE, None, 0.0, linear_speed=1.0))
-        self.assertIsNone(ctrl.forward(_EMPTY_STATE, None, 0.0, turning_angle=0.3))
+    async def test_direct_command_clamps_and_checks_spec(self) -> None:
+        """Preserve limits and reject input states from a different spec."""
+        controller = _make_simple_controller(direct_command=True, max_linear_speed=1.0, max_turning_angle=0.2)
+        spec = controller.robot_spec
+        estimated = mg.RobotState(spec)
+        results = []
+        for speed, angle in [(2.0, 0.4), (1.0, 0.2)]:
+            state = mg.RobotState(
+                spec,
+                signals={
+                    spec.signals["linear_speed"]: wp.array([speed], dtype=wp.float32),
+                    spec.signals["turning_angle"]: wp.array([angle], dtype=wp.float32),
+                },
+            )
+            result = controller.forward(estimated_state=estimated, setpoint_state=state, t=0.0)
+            results.append((result.joints.positions.numpy().copy(), result.joints.velocities.numpy().copy()))
+        for first, second in zip(results[0], results[1]):
+            np.testing.assert_allclose(first, second, atol=1e-5)
+        other = mg.RobotState(
+            mg.RobotSpec(joint_space=spec.joint_space, site_space=spec.site_space, signals=list(spec.signals.values())),
+            signals=state.signals,
+        )
+        self.assertIsNotNone(controller.forward(estimated_state=estimated, setpoint_state=other, t=0.0))
+        incompatible = mg.RobotState(
+            mg.RobotSpec(joint_space=spec.joint_space, signals=[mg.SignalKey("extra", wp.bool)])
+        )
+        self.assertIsNone(controller.forward(estimated_state=estimated, setpoint_state=incompatible, t=0.0))

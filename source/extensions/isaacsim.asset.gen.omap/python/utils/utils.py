@@ -39,7 +39,13 @@ def update_location(
 
     .. code-block:: python
 
+        >>> from unittest.mock import Mock
+        >>> from isaacsim.asset.gen.omap import update_location
+
+        >>> om = Mock(spec=["set_transform", "update"])
         >>> update_location(om, (0, 0, 0), (-5, -5, 0), (5, 5, 2))
+        >>> om.set_transform.assert_called_once_with((0, 0, 0), (-5, -5, 0), (5, 5, 2))
+        >>> om.update.assert_called_once_with()
     """
     om.set_transform(
         (start_location[0], start_location[1], start_location[2]),
@@ -70,9 +76,13 @@ def compute_coordinates(
 
     .. code-block:: python
 
-        >>> top_left, top_right, bottom_left, bottom_right, image_coords = compute_coordinates(om, 0.05)
-        >>> print(top_left)
-        (4.975, -5.025)
+        >>> from types import SimpleNamespace
+        >>> from isaacsim.asset.gen.omap import compute_coordinates
+
+        >>> om = SimpleNamespace(get_min_bound=lambda: (-5, -5, 0), get_max_bound=lambda: (5, 5, 0))
+        >>> top_left, *_ = compute_coordinates(om, 0.05)
+        >>> top_left
+        (4.975, -4.975)
     """
     min_b = om.get_min_bound()
     max_b = om.get_max_bound()
@@ -109,10 +119,15 @@ def generate_image(om: object, occupied_col: list[int], unknown_col: list[int], 
 
     .. code-block:: python
 
+        >>> from types import SimpleNamespace
+        >>> from isaacsim.asset.gen.omap import generate_image
+
+        >>> om = SimpleNamespace(get_buffer=lambda: [1.0, 0.0], get_dimensions=lambda: (2, 1))
         >>> occupied = [0, 0, 0, 255]
         >>> unknown = [127, 127, 127, 255]
-        >>> freespace = [255, 255, 255, 255]
-        >>> image = generate_image(om, occupied, unknown, freespace)
+        >>> free = [255, 255, 255, 255]
+        >>> generate_image(om, occupied, unknown, free)
+        [0, 0, 0, 255, 255, 255, 255, 255]
     """
     buffer = np.array(om.get_buffer(), dtype=np.float32)
     dims = om.get_dimensions()

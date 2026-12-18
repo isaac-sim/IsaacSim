@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.7.0] - 2026-12-10
+### Changed
+- Update bundled Newton USD schemas to 0.9.0, including actuator motors and power supplies.
+### Fixed
+- Exclude abstract Newton schema bases from PhysX property widgets while preserving their inherited properties.
+
+## [1.6.0] - 2026-12-03
+### Changed
+- Update bundled Newton USD schemas to 0.8.0.
+
 ## [1.5.0] - 2026-09-24
 ### Changed
 - Updated newton-usd-schemas to 0.5.0.

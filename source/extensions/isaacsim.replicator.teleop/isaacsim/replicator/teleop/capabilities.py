@@ -36,7 +36,8 @@ class TeleopCapabilities:
 
     Debug input and scripted motion are implemented entirely by the Replicator
     Teleop extension. Live OpenXR input and MCAP replay require the separately
-    distributed Isaac Teleop package. PINK IK requires its optional backend.
+    distributed Isaac Capture ``isaaccapture`` package. PINK IK
+    requires its optional backend.
     """
 
     debug_input: bool
@@ -57,12 +58,12 @@ def get_teleop_capabilities() -> TeleopCapabilities:
     Returns:
         Capabilities currently available to the process.
     """
-    native_input = _module_available("isaacteleop")
+    native_input = _module_available("isaaccapture")
     pink_ik = _module_available("isaacsim.robot_motion.pink")
     platform_name = platform.system() or "this platform"
     native_reason = ""
     if not native_input:
-        native_reason = f"Isaac Teleop native input is unavailable on {platform_name}; use Debug Mode instead"
+        native_reason = f"Isaac Capture native input is unavailable on {platform_name}; use UI input instead"
     pink_reason = ""
     if not pink_ik:
         pink_reason = f"PINK IK is unavailable on {platform_name}; use a built-in IK solver instead"

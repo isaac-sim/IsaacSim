@@ -1,5 +1,5 @@
 [package]
-version = "0.3.1"
+version = "0.4.0"
 category = "Simulation"
 title = "Virtual Gantry"
 description = "A runtime spring-damper rope that suspends a robot from an anchor prim during bring-up and policy testing."
@@ -12,10 +12,11 @@ writeTarget.kit = true
 
 [dependencies]
 "isaacsim.core.experimental.prims" = {}
+"isaacsim.core.simulation_manager" = {}
 "isaacsim.robot_setup.virtual_gantry_schema" = {}
-"isaacsim.util.debug_draw" = {}
-"omni.physics" = {}
+"omni.kit.viewport.utility" = { optional = true }
 "omni.timeline" = {}
+"omni.ui.scene" = { optional = true }
 "omni.usd" = {}
 
 [[python.module]]
@@ -26,6 +27,7 @@ name = "default"
 timeout = 900
 dependencies = [
     "isaacsim.test.utils",
+    "omni.kit.viewport.window",
 ]
 args = [
     "--enable",
@@ -36,6 +38,7 @@ args = [
     "--/app/asyncRenderingLowLatency=0",
     "--/app/fastShutdown=1",
     "--/app/file/ignoreUnsavedStage=1",
+    "--/app/gatherRenderResultsDelayedBatch=true",
     "--/app/hydraEngine/waitIdle=0",
     "--/app/player/useFixedTimeStepping=false",
     "--/app/renderer/skipWhileMinimized=0",
@@ -49,7 +52,7 @@ args = [
     "--/app/viewport/createCameraModelRep=0",
     "--/crashreporter/skipOldDumpUpload=1",
     "--/exts/omni.usd/locking/onClose=0",
-    "--/omni/kit/plugin/syncUsdLoads=1",
+    "--/omni.kit.plugin/syncUsdLoads=1",
     "--/omni/replicator/asyncRendering=0",
     "--/omnihydra/parallelHydraSprimSync=1",
     '--/persistent/app/stage/upAxis="Z"',
@@ -63,6 +66,7 @@ args = [
     "--/persistent/simulation/minFrameRate=15",
     "--/renderer/multiGpu/autoEnable=0",
     "--/renderer/multiGpu/enabled=0",
+    "--/rendergraph/asyncEndFrameSubmit=true",
     "--/rtx-transient/dlssg/enabled=0",
     "--/rtx-transient/resourcemanager/enableTextureStreaming=1",
     "--/rtx/descriptorSets=360000",
@@ -92,6 +96,7 @@ dependencies = [
     "isaacsim.physics.newton",
     "isaacsim.physics.newton.tensors",
     "isaacsim.test.utils",
+    "omni.kit.viewport.window",
 ]
 args = [
     "--enable",
@@ -102,6 +107,7 @@ args = [
     "--/app/asyncRenderingLowLatency=0",
     "--/app/fastShutdown=1",
     "--/app/file/ignoreUnsavedStage=1",
+    "--/app/gatherRenderResultsDelayedBatch=true",
     "--/app/hydraEngine/waitIdle=0",
     "--/app/player/useFixedTimeStepping=false",
     "--/app/renderer/skipWhileMinimized=0",
@@ -115,7 +121,7 @@ args = [
     "--/app/viewport/createCameraModelRep=0",
     "--/crashreporter/skipOldDumpUpload=1",
     "--/exts/omni.usd/locking/onClose=0",
-    "--/omni/kit/plugin/syncUsdLoads=1",
+    "--/omni.kit.plugin/syncUsdLoads=1",
     "--/omni/replicator/asyncRendering=0",
     "--/omnihydra/parallelHydraSprimSync=1",
     '--/persistent/app/stage/upAxis="Z"',
@@ -129,6 +135,7 @@ args = [
     "--/persistent/simulation/minFrameRate=15",
     "--/renderer/multiGpu/autoEnable=0",
     "--/renderer/multiGpu/enabled=0",
+    "--/rendergraph/asyncEndFrameSubmit=true",
     "--/rtx-transient/dlssg/enabled=0",
     "--/rtx-transient/resourcemanager/enableTextureStreaming=1",
     "--/rtx/descriptorSets=360000",

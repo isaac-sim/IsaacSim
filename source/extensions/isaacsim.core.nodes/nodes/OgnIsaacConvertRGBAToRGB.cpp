@@ -41,6 +41,16 @@ class OgnIsaacConvertRGBAToRGB
 public:
     static bool compute(OgnIsaacConvertRGBAToRGBDatabase& db)
     {
+        // The viewport can evaluate this node before its first color frame is available.
+        if (!db.inputs.width() || !db.inputs.height() || !db.inputs.dataPtr())
+        {
+            db.outputs.dataPtr() = 0;
+            db.outputs.bufferSize() = 0;
+            db.outputs.width() = 0;
+            db.outputs.height() = 0;
+            db.outputs.execOut() = kExecutionAttributeStateDisabled;
+            return false;
+        }
         if (std::string(db.tokenToString(db.inputs.encoding())).compare(std::string("rgba8")) != 0)
         {
             db.logError("input data must be encoded as rgba8");

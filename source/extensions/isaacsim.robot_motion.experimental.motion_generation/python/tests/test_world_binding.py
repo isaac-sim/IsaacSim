@@ -23,6 +23,8 @@ triangulated-mesh insertion, oriented bounding boxes, transform synchronization,
 and ancestor-scale validation.
 """
 
+from unittest.mock import patch
+
 import numpy as np
 import omni.kit.test
 from isaacsim.core.experimental.objects import (
@@ -36,7 +38,9 @@ from isaacsim.core.experimental.objects import (
 )
 from isaacsim.core.experimental.prims import GeomPrim
 from isaacsim.core.experimental.utils import app as app_utils
+from isaacsim.core.experimental.utils import backend as backend_utils
 from isaacsim.core.experimental.utils.stage import create_new_stage_async
+from isaacsim.core.simulation_manager import SimulationManager
 from isaacsim.robot_motion.experimental.motion_generation import (
     ObstacleConfiguration,
     ObstacleRepresentation,
@@ -698,6 +702,29 @@ class TestWorldBinding(omni.kit.test.AsyncTestCase):
         # The radii and collision enables are not updated:
         self.assertAlmostEqual(planning_world_sphere.radius, 0.05)
         self.assertTrue(planning_world_sphere.enabled)
+
+    async def test_synchronize_newton_fabric_pose(self) -> None:
+        """Check that synchronization reads the live Newton pose."""
+        path = "/World/Sphere"
+        sphere = Sphere(path, positions=[1.0, 2.0, 3.0])
+        GeomPrim(path, apply_collision_apis=True)
+        await app_utils.update_app_async()
+        binding = WorldBinding(
+            world_interface=MirrorWorldInterface(),
+            obstacle_strategy=ObstacleStrategy(),
+            tracked_prims=[path],
+            tracked_collision_api=TrackableApi.PHYSICS_COLLISION,
+        )
+        binding.initialize()
+        with backend_utils.use_backend("usdrt"):
+            sphere.set_world_poses(positions=[4.0, 5.0, 6.0])
+        with (
+            patch.object(SimulationManager, "is_simulating", return_value=True),
+            patch.object(SimulationManager, "get_active_physics_engine", return_value="newton"),
+        ):
+            binding.synchronize_transforms()
+        obstacle = binding.get_world_interface().collision_objects[path]
+        np.testing.assert_allclose(obstacle.pose[0], [4.0, 5.0, 6.0])
 
     async def test_motion_generation_collision_api(self) -> None:
         """Test WorldBinding with the motion generation collision API."""

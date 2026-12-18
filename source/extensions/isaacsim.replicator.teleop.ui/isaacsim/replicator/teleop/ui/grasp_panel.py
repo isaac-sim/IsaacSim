@@ -17,12 +17,14 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 
 import carb.eventdispatcher
 import carb.settings
 import omni.timeline
 import omni.ui as ui
+from isaacsim.gui.components.element_wrappers import StringField
 from isaacsim.gui.components.ui_utils import get_style
 from isaacsim.replicator.teleop import (
     GraspConfig,
@@ -36,7 +38,12 @@ from isaacsim.replicator.teleop import (
     parse_grasp_drive_mode,
     parse_grasp_retargeter_kind,
 )
+from isaacsim.replicator.teleop.controllers import resolve_grasp_config_path
+from isaacsim.replicator.teleop.interactive_runtime import InteractiveTeleopRuntime
+from omni.kit.window.property.templates import LABEL_WIDTH
 
+from .controller_guide import build_controller_guide
+from .profile_binding import ProfilePanelMixin, profile_edit
 from .ui_helpers import (
     CLR_DIM,
     CLR_GREEN,
@@ -96,13 +103,16 @@ class _SideState:
     desired_enabled: bool = False
 
 
-class GraspPanel:
+class GraspPanel(ProfilePanelMixin):
     """Independent grasp panel with per-side configure and enable state.
 
     Args:
         grasp_controller: Controller backing grasp tracking.
         teleop_manager: Shared teleop manager for tracking state.
         collapsed_states: Mutable panel collapsed-state cache.
+        runtime: Shared runtime whose profile edits are published, or None for a standalone panel.
+        profile_section: Name of this panel's section in the teleop profile.
+        rendering_profile: Suppress widget edits until :meth:`enable_profile_edits`.
     """
 
     def __init__(
@@ -110,7 +120,13 @@ class GraspPanel:
         grasp_controller: GraspController,
         teleop_manager: TeleopManager,
         collapsed_states: dict,
+        *,
+        runtime: InteractiveTeleopRuntime | None = None,
+        profile_section: str = "",
+        rendering_profile: bool = False,
     ) -> None:
+        self._init_profile_panel(runtime, profile_section, rendering_profile)
+        self._grasp_config_cache: dict[str, tuple[float | None, GraspConfig | None]] = {}
         self._gc = grasp_controller
         self._tm = teleop_manager
         self._collapsed = collapsed_states
@@ -118,6 +134,7 @@ class GraspPanel:
 
         self._sides: dict[str, _SideState] = {"left": _SideState(), "right": _SideState()}
         self._builtin_configs: list[tuple[str, str]] = []
+        self._wrapped_fields: list[StringField] = []
         self._is_playing: bool = False
         event_dispatcher = carb.eventdispatcher.get_eventdispatcher()
         self._timeline_play_sub = event_dispatcher.observe_event(
@@ -154,6 +171,7 @@ class GraspPanel:
         with frame:
             frame.set_collapsed_changed_fn(lambda c, k=_PANEL_NAME: self._collapsed.__setitem__(k, c))
             with ui.VStack(spacing=0):
+                build_controller_guide("grasp")
                 self._build_side("left")
                 self._build_side("right")
 
@@ -183,17 +201,24 @@ class GraspPanel:
 
                 with ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT):
                     ui.Spacer(width=INDENT)
-                    ui.Label("Config:", width=40)
+                    ui.Label("Built-in config:", width=LABEL_WIDTH)
                     ss.config_combo = ui.ComboBox(
                         0,
                         *display_names,
-                        width=120,
+                        width=ui.Fraction(1),
                         tooltip="Select a built-in grasp config or edit the path below",
                     )
                     ss.config_combo.model.add_item_changed_fn(
                         lambda model, item, s=side: self._on_combo_changed(s, model)
                     )
-                    ss.config_path_field = ui.StringField(width=ui.Fraction(1))
+                with ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT):
+                    ui.Spacer(width=INDENT)
+                    config_field = StringField(
+                        "Config path",
+                        tooltip="Grasp configuration YAML file",
+                    )
+                    self._wrapped_fields.append(config_field)
+                    ss.config_path_field = config_field.string_field
                     if self._builtin_configs:
                         _display, default_path = self._builtin_configs[0]
                         ss.config_path_field.model.set_value(default_path)
@@ -235,6 +260,7 @@ class GraspPanel:
                 ss.config_combo.model.get_item_value_model().set_value(i)
                 return
 
+    @profile_edit
     def _on_prim_field_edited(self, side: str) -> None:
         if self._is_playing:
             return
@@ -254,6 +280,7 @@ class GraspPanel:
         else:
             set_status(ss.status_label, "", CLR_DIM)
 
+    @profile_edit
     def _on_combo_changed(self, side: str, model: object) -> None:
         if self._is_playing:
             return
@@ -271,6 +298,7 @@ class GraspPanel:
             self._sync_side_controls(side)
             set_status(ss.status_label, "Config changed - click Apply", CLR_DIM)
 
+    @profile_edit
     def _on_config_path_edited(self, side: str) -> None:
         if self._is_playing:
             return
@@ -324,6 +352,7 @@ class GraspPanel:
             self._sync_side_controls(side)
         self._refresh_side_statuses()
 
+    @profile_edit
     def _on_configure(self, side: str) -> None:
         if self._is_playing:
             return
@@ -419,6 +448,7 @@ class GraspPanel:
         self._sync_manager_tracking()
         self._sync_side_controls(side)
 
+    @profile_edit
     def _on_toggle_tracking(self, side: str) -> None:
         if self._is_playing:
             return
@@ -438,6 +468,7 @@ class GraspPanel:
         self._sync_manager_tracking()
         self._sync_side_controls(side)
 
+    @profile_edit
     def _on_clear(self, side: str) -> None:
         """Destroy grasp resources for a side.
 
@@ -488,61 +519,44 @@ class GraspPanel:
             right=_collect_side("right"),
         )
 
-    def apply_profile(self, profile: GraspControllerProfile, resolve_stage: bool) -> None:
-        """Apply a grasp-controller teleop profile section.
+    def _load_cached_config(self, path: str) -> GraspConfig | None:
+        """Load a grasp map for display, re-reading the file only when its modification time changes.
 
         Args:
-            profile: Grasp-controller profile section to apply.
-            resolve_stage: Whether to validate profile paths against the active stage.
+            path: Grasp map path or ``builtin://`` reference.
+
+        Returns:
+            The parsed grasp map, or None when the file is missing or invalid.
         """
-        for side, side_profile in (("left", profile.left), ("right", profile.right)):
-            ss = self._ss(side)
-            self._gc.set_side_tracking_enabled(side, False)
-            self._gc.remove(side)
-            ss.is_configured = False
-            ss.loaded_config = None
-            ss.joint_aliases = dict(side_profile.joint_aliases or {})
-            ss.drive_mode = (side_profile.drive_mode or "trigger").strip().lower()
-            ss.retargeter_kind = (side_profile.retargeter_kind or "").strip().lower()
-            desired_enabled = bool(side_profile.enabled)
-            ss.desired_enabled = False
-            config_path = normalize_grasp_config_path(side_profile.config_path)
+        resolved = resolve_grasp_config_path(path)
+        try:
+            mtime = os.stat(resolved).st_mtime
+        except OSError:
+            mtime = None
+        cached = self._grasp_config_cache.get(resolved)
+        if cached is not None and cached[0] == mtime:
+            return cached[1]
+        config = load_grasp_config(path)[0]
+        self._grasp_config_cache[resolved] = (mtime, config)
+        return config
 
-            if ss.prim_field:
-                ss.prim_field.model.set_value(side_profile.prim_path)
-            self._save_setting(side, "prim_path", side_profile.prim_path)
-
-            if ss.config_path_field:
-                ss.config_path_field.model.set_value(config_path)
-            self._save_setting(side, "config_path", config_path)
-            self._sync_combo_to_path(side, config_path)
-
-            config, errors = load_grasp_config(config_path) if config_path else (None, [])
-
-            status = ss.status_label
-            if errors:
-                set_status(status, "; ".join(errors), CLR_RED)
-            elif config is not None:
-                ss.loaded_config = config
-                drive_hint = ss.drive_mode
-                if ss.drive_mode == "retargeted" and ss.retargeter_kind:
-                    drive_hint = f"{ss.drive_mode}/{ss.retargeter_kind}"
-                set_status(status, f'Loaded "{config.name or side}" grasp ({drive_hint})', CLR_YELLOW)
-            else:
-                set_status(status, "", CLR_DIM)
-
-            if not side_profile.prim_path or ss.loaded_config is None:
+    def render_profile(self, profile: GraspControllerProfile) -> None:
+        """Refresh this view from the shared core profile."""
+        with self._rendering():
+            for side in ("left", "right"):
+                section = getattr(profile, side)
+                state = self._ss(side)
+                state.desired_enabled = section.enabled
+                state.is_configured = self._runtime.configured["grasp"][side]
+                state.drive_mode = section.drive_mode
+                state.retargeter_kind = section.retargeter_kind
+                state.joint_aliases = dict(section.joint_aliases)
+                state.prim_field.model.set_value(section.prim_path)
+                state.config_path_field.model.set_value(section.config_path)
+                state.loaded_config = self._load_cached_config(section.config_path) if section.config_path else None
+                self._sync_combo_to_path(side, section.config_path)
                 self._sync_side_controls(side)
-            elif resolve_stage:
-                self._on_configure(side)
-                if desired_enabled and ss.is_configured:
-                    self._on_toggle_tracking(side)
-            else:
-                ss.desired_enabled = desired_enabled
-                set_status(status, "Profile loaded - stage resolution deferred", CLR_YELLOW)
-                self._sync_side_controls(side)
-
-        self._sync_manager_tracking()
+            self._refresh_side_statuses()
 
     def _sync_side_controls(self, side: str) -> None:
         ss = self._ss(side)
@@ -564,7 +578,10 @@ class GraspPanel:
             ss = self._ss(side)
             if not ss.status_label:
                 continue
-            if ss.is_configured and self._is_playing and self._gc.is_side_tracking_enabled(side):
+            failure = self._runtime.issues.get(f"grasp.{side}") if self._runtime is not None else None
+            if failure:
+                set_status(ss.status_label, failure, CLR_RED)
+            elif ss.is_configured and self._is_playing and self._gc.is_side_tracking_enabled(side):
                 set_status(ss.status_label, "Active", CLR_GREEN, emit_terminal=True, side=side)
             elif ss.is_configured:
                 set_status(ss.status_label, "Standby", CLR_YELLOW, emit_terminal=True, side=side)
@@ -608,3 +625,6 @@ class GraspPanel:
         """Release the timeline subscriptions."""
         self._timeline_play_sub = None
         self._timeline_stop_sub = None
+        for wrapped_field in self._wrapped_fields:
+            wrapped_field.cleanup()
+        self._wrapped_fields.clear()

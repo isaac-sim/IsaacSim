@@ -394,6 +394,9 @@ class Ros2JointStatesGraph(Ros2GraphWindow):
         """
         if self._add_to_existing_graph and not validate_existing_graph_path(self._og_path):
             return False
+        if not self._art_root_path and (self._publisher or not self._subscriber or self._sub_move_robot):
+            post_notification("Robot Articulation Root prim is required", status=NotificationStatus.WARNING)
+            return False
 
         return True
 

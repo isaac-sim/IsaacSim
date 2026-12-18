@@ -149,11 +149,11 @@ class CumotionPhaseDemoTemplate:
         if not self.site_space:
             raise RuntimeError("No cuMotion tool frames found.")
         self.tool_frame = self.site_space[0]
+        self.robot_spec = mg.RobotSpec(joint_space=self.robot.dof_names, site_space=self.site_space)
         self.controller = RmpFlowController(
             cumotion_robot=self.cumotion_robot,
             cumotion_world_interface=self.world_binding.get_world_interface(),
-            robot_joint_space=self.robot.dof_names,
-            robot_site_space=self.site_space,
+            robot_spec=self.robot_spec,
             tool_frame=self.tool_frame,
         )
         self.controller.get_rmp_flow_config().set_param("cspace_target_rmp/metric_scalar", 1.0)
@@ -172,25 +172,6 @@ class CumotionPhaseDemoTemplate:
             target_pos + np.array([0.0, 0.0, 0.35]),
         )
         return positions[self.phase].astype(np.float32), self.DOWN_ORI
-
-    def estimated_state(self) -> mg.RobotState:
-        names = self.robot.dof_names
-        return mg.RobotState(
-            joints=mg.JointState.from_name(
-                robot_joint_space=names,
-                positions=(names, self.robot.get_dof_positions()),
-                velocities=(names, self.robot.get_dof_velocities()),
-            )
-        )
-
-    def setpoint_state(self, position: np.ndarray, orientation: np.ndarray) -> mg.RobotState:
-        return mg.RobotState(
-            sites=mg.SpatialState.from_name(
-                spatial_space=self.site_space,
-                positions=([self.tool_frame], wp.array([position.tolist()], dtype=wp.float32)),
-                orientations=([self.tool_frame], wp.array([orientation.tolist()], dtype=wp.float32)),
-            )
-        )
 
     def measure_target_error(self, position: np.ndarray, orientation: np.ndarray) -> tuple[float, float]:
         """Measure tool position and shortest quaternion angle errors in world space."""
@@ -213,7 +194,12 @@ class CumotionPhaseDemoTemplate:
         target_pos, target_orn = self.phase_pose()
         if self.phase_step == 0:
             print(f"phase {self.phase}: {self.PHASE_LABELS[self.phase]} target={target_pos.tolist()}")
-            ok = self.controller.reset(self.estimated_state(), self.setpoint_state(target_pos, target_orn), t=0.0)
+            ok = self.controller.reset(
+                estimated_state=self.robot_spec.joint_state(
+                    positions=self.robot.get_dof_positions(), as_robot_state=True
+                ),
+                t=0.0,
+            )
             if not ok:
                 raise RuntimeError("RmpFlowController reset failed.")
             self.controller_time = 0.0
@@ -221,9 +207,13 @@ class CumotionPhaseDemoTemplate:
         self.world_binding.get_world_interface().update_world_to_robot_root_transforms(self.robot.get_world_poses())
         self.world_binding.synchronize_transforms()
         desired = self.controller.forward(
-            self.estimated_state(),
-            self.setpoint_state(target_pos, target_orn),
-            self.controller_time,
+            setpoint_state=self.robot_spec.spatial_state(
+                names=[self.tool_frame],
+                positions=wp.array([target_pos.tolist()], dtype=wp.float32),
+                orientations=wp.array([target_orn.tolist()], dtype=wp.float32),
+                as_robot_state=True,
+            ),
+            t=self.controller_time,
         )
         self.controller_time += self.PHYSICS_DT
         if desired is not None and desired.joints is not None:

@@ -83,6 +83,59 @@ class TestMode(IntEnum):
     """dt physics sweep test mode that characterizes accuracy degradation across physics timesteps."""
 
 
+def fit_column_widths(sizing: list[tuple[str, float]], mins: list[int], available: float) -> list[int]:
+    """Resolve column sizing into pixel widths for a given available width.
+
+    Fixed (``"px"``) columns keep their width.  Flexible (``"fr"``) columns share
+    the remaining width in proportion to their weight, but never drop below their
+    minimum: a column whose share would be too small is pinned at its minimum and
+    the rest is redistributed over the others.  When the minimums alone exceed
+    the available width the result is wider than ``available`` and the caller
+    scrolls horizontally instead of squeezing the columns.
+
+    Args:
+        sizing: One ``("px", width)`` or ``("fr", weight)`` pair per column.
+        mins: Minimum pixel width per column, aligned with ``sizing``.
+        available: The width the columns should fill, in pixels.
+
+    Returns:
+        The pixel width of each column.
+
+    Example:
+
+        .. code-block:: python
+
+            >>> from isaacsim.robot_setup.gain_tuner.ui.test_table_widget import fit_column_widths
+
+            >>> fit_column_widths([("fr", 2), ("px", 44), ("fr", 1), ("fr", 2)], [80, 36, 76, 104], 544)
+            [200, 44, 100, 200]
+    """
+    widths = [0] * len(sizing)
+    flexible = []
+    remaining = float(available)
+    for i, (kind, value) in enumerate(sizing):
+        if kind == "px":
+            widths[i] = int(value)
+            remaining -= value
+        else:
+            flexible.append(i)
+    remaining = max(remaining, 0.0)
+    while flexible:
+        total = sum(sizing[i][1] for i in flexible)
+        pinned = [i for i in flexible if remaining * sizing[i][1] / total < mins[i]]
+        if not pinned:
+            break
+        for i in pinned:
+            widths[i] = int(mins[i])
+            remaining = max(remaining - mins[i], 0.0)
+            flexible.remove(i)
+    if flexible:
+        total = sum(sizing[i][1] for i in flexible)
+        for i in flexible:
+            widths[i] = int(remaining * sizing[i][1] / total)
+    return widths
+
+
 def default_test_column_id_map() -> dict:
     """Return the per-mode Test-table column layout keyed by :class:`TestMode`.
 
@@ -723,24 +776,27 @@ class TestJointItemDelegate(TableItemDelegate):
                 elif model_col_id == ColumnIndex.PHASE:
                     unit = "s"
 
+                # The unit sits in its own fixed-width slot to the right of the
+                # value field rather than overlaid on it, so a narrow column can
+                # never draw the number and the unit on top of each other.
                 with ui.ZStack(height=ITEM_HEIGHT):
                     ui.Rectangle(name="treeview_item")
-                    with ui.VStack():
-                        ui.Spacer()
-                        item.value_field[model_col_id] = CellLabelField(
-                            model.get_item_value_model(item, model_col_id), ui.FloatDrag, "%.2f"
-                        )
-                        item.value_field[model_col_id].field.min = min_value
-                        item.value_field[model_col_id].field.max = max_value
-                        ui.Spacer()
-                    if unit:
+                    with ui.HStack():
                         with ui.VStack():
                             ui.Spacer()
-                            with ui.HStack():
+                            item.value_field[model_col_id] = CellLabelField(
+                                model.get_item_value_model(item, model_col_id), ui.FloatDrag, "%.2f"
+                            )
+                            item.value_field[model_col_id].field.min = min_value
+                            item.value_field[model_col_id].field.max = max_value
+                            ui.Spacer()
+                        if unit:
+                            ui.Spacer(width=4)
+                            with ui.VStack(width=0):
                                 ui.Spacer()
                                 ui.Label(unit, width=0, name="unit")
-                                ui.Spacer(width=10)
-                            ui.Spacer()
+                                ui.Spacer()
+                            ui.Spacer(width=6)
             elif model_col_id == ColumnIndex.USER_PROVIDED:
                 with ui.ZStack(height=ITEM_HEIGHT):
                     ui.Rectangle(name="treeview_item")
@@ -866,33 +922,43 @@ class TestJointWidget(TableWidget):
     """
 
     # Minimum pixel widths indexed by ColumnIndex value.
+    # Sized so a value, its unit and the column header (with its sort arrow)
+    # stay readable when the panel is narrow; the table scrolls horizontally
+    # instead of squeezing a column below these.
     _min_widths = {
         ColumnIndex.JOINT: 80,
         ColumnIndex.TEST: 36,
-        ColumnIndex.SEQUENCE: 50,
-        ColumnIndex.AMPLITUDE: 60,
-        ColumnIndex.OFFSET: 60,
-        ColumnIndex.PERIOD: 60,
-        ColumnIndex.PHASE: 60,
-        ColumnIndex.STEP_MAX: 60,
-        ColumnIndex.STEP_MIN: 60,
+        ColumnIndex.SEQUENCE: 76,
+        ColumnIndex.AMPLITUDE: 88,
+        ColumnIndex.OFFSET: 104,
+        ColumnIndex.PERIOD: 80,
+        ColumnIndex.PHASE: 80,
+        ColumnIndex.STEP_MAX: 104,
+        ColumnIndex.STEP_MIN: 104,
         ColumnIndex.USER_PROVIDED: 80,
     }
 
+    horizontal_scroll: bool = True
+    #: Columns keep readable minimum widths, so a narrow panel scrolls the table sideways.
+
     def __init__(self, gains_tuner, value_changed_fn=None, no_name_column=False, hidden_columns=None):
         # TEST (checkbox) stays narrow and fixed; everything else fills proportionally.
-        self.column_widths = [
-            ui.Fraction(2),  # JOINT
-            ui.Pixel(44),  # TEST  — fixed, just wide enough for the checkbox
-            ui.Fraction(1),  # SEQUENCE
-            ui.Fraction(2),  # AMPLITUDE
-            ui.Fraction(2),  # OFFSET
-            ui.Fraction(2),  # PERIOD
-            ui.Fraction(2),  # PHASE
-            ui.Fraction(2),  # STEP_MAX
-            ui.Fraction(2),  # STEP_MIN
-            ui.Fraction(2),  # USER_PROVIDED
+        # Resolved to pixel widths by ``fit_column_widths`` for the current panel
+        # width: proportional ``ui.Fraction`` columns do not resolve against the
+        # panel inside a horizontally scrolling frame.
+        self.column_sizing: list[tuple[str, float]] = [
+            ("fr", 2),  # JOINT
+            ("px", 44),  # TEST  — fixed, just wide enough for the checkbox
+            ("fr", 1),  # SEQUENCE
+            ("fr", 2),  # AMPLITUDE
+            ("fr", 2),  # OFFSET
+            ("fr", 2),  # PERIOD
+            ("fr", 2),  # PHASE
+            ("fr", 2),  # STEP_MAX
+            ("fr", 2),  # STEP_MIN
+            ("fr", 2),  # USER_PROVIDED
         ]
+        self._fitted_widths: list[int] | None = None
         # Columns hidden via the options menu (set of ColumnIndex values).
         self._hidden_columns = set(hidden_columns) if hidden_columns else set()
         if gains_tuner.get_articulation():
@@ -915,6 +981,37 @@ class TestJointWidget(TableWidget):
             mode = GainsTestMode.SINUSOIDAL
             super().__init__(value_changed_fn, model, delegate, mode)
             self._enable_bulk_edit = True
+            # Refit the columns whenever the panel width changes.
+            self._scroll_frame.set_computed_content_size_changed_fn(self._apply_column_widths)
+
+    def _active_column_widths(self) -> list[int]:
+        """Pixel widths for the visible columns at the current panel width."""
+        active_cols = self.model.column_id_map[self.model.mode]
+        sizing = [self.column_sizing[c] for c in active_cols]
+        mins = [self._min_widths.get(c, 50) for c in active_cols]
+        available = 0.0
+        frame = getattr(self, "_scroll_frame", None)
+        id_column = getattr(self, "id_column", None)
+        if frame is not None and id_column is not None:
+            available = frame.computed_width - id_column.computed_width - self._V_SCROLLBAR_W
+        return fit_column_widths(sizing, mins, available)
+
+    def _apply_column_widths(self) -> None:
+        """Refit the visible columns to the panel width (no-op when unchanged)."""
+        if not getattr(self, "list", None):
+            return
+        widths = self._active_column_widths()
+        if widths == self._fitted_widths:
+            return
+        self._fitted_widths = widths
+        # Assigning `column_widths` on a laid-out `TreeView` is applied one resize late (stale width and
+        # scroll range), so rebuild the tree with the fitted widths instead.
+        frame = getattr(self, "_tree_frame", None)
+        if frame is not None:
+            # The rebuilt `TreeView` starts with an empty selection; carry the current one over (it drives
+            # bulk edit) so a resize never silently drops it.
+            self._kept_selection = list(self.list.selection)
+            frame.rebuild()
 
     def set_column_visible(self, col_index, visible: bool):
         """Show/hide a Test table column by ``ColumnIndex`` and rebuild the tree."""
@@ -949,11 +1046,12 @@ class TestJointWidget(TableWidget):
         # and the frame rebuilds every frame (UI blinking).
         if getattr(self, "list", None):
             active_cols = self.model.column_id_map[self.model.mode]
-            self.list.column_widths = [self.column_widths[i] for i in active_cols]
             # ``min_column_widths`` requires ``ui.Length`` values; ``_min_widths`` holds
             # plain-int pixel widths, so wrap them (the TreeView constructor coerces
             # ints, but this post-build property setter does not).
             self.list.min_column_widths = [ui.Pixel(self._min_widths.get(c, 50)) for c in active_cols]
+            self._fitted_widths = None
+            self._apply_column_widths()
 
     # def switch_radian_degree(self, radian_degree_mode):
     #     # TODO: Implement this
@@ -990,16 +1088,21 @@ class TestJointWidget(TableWidget):
     def _build_test_tree_impl(self):
         """Creates the TreeView for the currently visible columns."""
         active_cols = self.model.column_id_map[self.model.mode]
+        self._fitted_widths = self._active_column_widths()
         self.list = ui.TreeView(
             self.model,
             delegate=self.delegate,
             alignment=ui.Alignment.LEFT_TOP,
-            column_widths=[self.column_widths[i] for i in active_cols],
+            column_widths=[ui.Pixel(w) for w in self._fitted_widths],
             min_column_widths=[self._min_widths.get(c, 50) for c in active_cols],
             columns_resizable=True,
             header_visible=True,
             height=ui.Fraction(1),
         )
+        kept, self._kept_selection = getattr(self, "_kept_selection", None), None
+        if kept:
+            current = self.model.get_item_children()
+            self.list.selection = [item for item in kept if item in current]
 
     def select_all(self):
         """Selects all joints for testing by setting their test property to True."""

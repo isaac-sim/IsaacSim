@@ -1,5 +1,50 @@
 # Changelog
 
+## [1.3.3] - 2026-12-11
+
+### Fixed
+- Retain nested inactive destinations resolved during Save Review when refreshing the live baseline.
+
+## [1.3.2] - 2026-11-12
+
+### Changed
+- Use the renamed SimReady `Robot-Body` and `Robotics-Prop` profiles in save-validation tests.
+
+## [1.3.1] - 2026-11-06
+
+### Changed
+- Open the tool directly from Tools > Robotics under its section separator.
+
+## [1.3.0] - 2026-11-02
+
+### Added
+- Add optional persisted-asset SimReady validation with profile selection and configurable JSON reports after reviewed saves.
+
+### Fixed
+- Keep Review Save centered inside the application, including missing-profile and preparation-error states.
+- Keep the Needs attention filter visible below SimReady Validation in Review Save.
+- Open the report picker in the configured report folder and preserve that location when applying it.
+- Keep saved-asset validation running through Kit viewport relationship updates while cancelling on asset edits.
+
+## [1.2.0] - 2026-10-26
+### Added
+- Feature-agnostic Layer Stack inspector with source-aware inline edits, mapped move/copy, Clear Opinion and undo.
+- Interactive profile-guided Save review with per-field destinations, compatible bulk choices, source/destination comparisons and guarded partial-save recovery.
+- Host adapters for Nucleus persistence and Kit Save dispatch, including save confirmations before stage replacement or shutdown, over the Kit-independent authoring library.
+- Stage Save options for profile-driven or direct native File Save, with a conditional default save profile setting.
+
+### Changed
+- Review data edits in a resizable prim tree with shared readable property labels, one Save to column and conditional Needs attention disclosure.
+- Preserve an unmatched field's original layer across profile changes; new fields fall back to the profile base. Omit metadata-only and proven unchanged data while carrying metadata with changed attribute specs.
+- Keep layer selection and edits responsive through incremental row refresh and batched Save preparation.
+- Guard in-place Needs attention saves against storage revisions changed since review.
+- Close completed Save reviews after preserving Needs attention edits, including when the transaction has already written their source layer.
+- Hold stage replacement and shutdown until layered review and remaining native saves succeed; cancelling review or a failed save preserves the active stage.
+- Finish confirmed lifecycle saves without another Kit layer-save confirmation, and reuse the modal window between preparation and review.
+- Allow filtered-empty reviews to save retained edits on their authored layers and close after successful persistence.
+- Refresh Layer Stack details and selection when entering an editor from a different property.
+- Synchronize main-layer saves with Kit's unsaved status while preserving pending edits in other asset layers.
+
 ## [1.1.5] - 2026-09-29
 ### Fixed
 - Show a gain-review notice when a successful PhysX conversion creates actuators without authored gains.

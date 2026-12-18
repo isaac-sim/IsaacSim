@@ -1,0 +1,52 @@
+[core]
+reloadable = false
+
+[package]
+version = "1.0.6"
+category = "Simulation"
+title = "Isaac Sim Asset Retrieval"
+description = "Retrieve SimReady Central assets and optimized copies in an isolated Kit worker."
+keywords = ["isaac", "asset", "simready", "retrieve"]
+changelog = "docs/CHANGELOG.md"
+readme = "docs/Overview.md"
+preview_image = "data/preview.png"
+icon = "data/icon.png"
+writeTarget.platform = true
+writeTarget.python = true
+
+[dependencies]
+"omni.usd" = {}
+
+[[python.module]]
+name = "isaacsim.asset.retrieve"
+
+[[python.module]]
+name = "isaacsim.asset.retrieve.tests"
+
+[[test]]
+name = "client"
+timeout = 300
+dependencies = ["isaacsim.asset.validation", "omni.asset_validator.ui", "omni.kit.test"]
+pythonTests.include = ["isaacsim.asset.retrieve.tests.test_client.*"]
+
+[[test]]
+name = "worker"
+timeout = 300
+dependencies = [
+    "isaacsim.robot.schema",
+    "omni.asset_validator.core",
+    "omni.cip.pip",
+    "omni.kit.test",
+    "omni.materialx.libs",
+    "omni.pip.compute",
+    "omni.scene.optimizer.core",
+    "omni.usd.schema.omni_lens_distortion",
+    "omni.usd.schema.omni_sensors",
+    "omni.usd.schema.physx",
+    "omni.usdex.libs",
+]
+args = ["--/exts/isaacsim.asset.retrieve/workerMode=true"]
+pythonTests.include = ["isaacsim.asset.retrieve.tests.test_retrieve.*"]
+
+[documentation]
+pages = ["docs/Overview.md", "docs/api.rst"]

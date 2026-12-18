@@ -117,6 +117,13 @@ function setup_isaacsim_folder_links()
         { "_build/generated/ThirdPartyNotices.txt", bin_dir .. "/ThirdPartyNotices.txt" },
     }
 
+    if os.target() == "linux" then
+        -- The independently distributed ROS wheel needs its OpenSSL attribution.
+        repo_build.prebuild_copy {
+            { "licenses/ros-native-openssl-3.5.10.txt", bin_dir .. "/PACKAGE-LICENSES/ros-native-openssl-3.5.10.txt" },
+        }
+    end
+
     repo_build.prebuild_link {
         { "source/python_packages", "_build/%{platform}/%{config}/python_packages" },
         { "source/standalone_examples", "_build/%{platform}/%{config}/standalone_examples" },
@@ -289,8 +296,6 @@ function group_apps(kit)
 
     define_local_experience("isaac-sim", "isaacsim.exp.full")
     define_local_experience("isaac-sim.fabric", "isaacsim.exp.full.fabric")
-    define_local_experience("isaac-sim.newton", "isaacsim.exp.full.newton")
-    define_local_experience("isaac-sim.newton.streaming", "isaacsim.exp.full.newton.streaming", "--no-window ")
     define_local_experience("isaac-sim.compatibility_check", "isaacsim.exp.compatibility_check")
     define_local_experience("isaac-sim.streaming", "isaacsim.exp.full.streaming", "--no-window ")
     if os.hostarch() == "x86_64" then

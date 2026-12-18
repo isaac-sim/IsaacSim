@@ -82,6 +82,7 @@ ArticulationMetatype::ArticulationMetatype(py::object model,
         m_linkNames = linkPaths;
         m_jointNames = jointPaths;
 
+        //
         // Get model data
         py::array jointType = model.attr("joint_type").attr("numpy")().cast<py::array>();
         py::array jointQdStart = model.attr("joint_qd_start").attr("numpy")().cast<py::array>();
@@ -90,6 +91,7 @@ ArticulationMetatype::ArticulationMetatype(py::object model,
 
         auto jointTypes = jointType.unchecked<int, 1>();
         auto jointQdStarts = jointQdStart.unchecked<int, 1>();
+        auto jointDofDims = jointDofDim.unchecked<int, 2>();
 
         m_isFixedBase = (jointTypes(firstJointIndex) != kJointFree);
 
@@ -114,20 +116,12 @@ ArticulationMetatype::ArticulationMetatype(py::object model,
                 if (jType == kJointBall || jType == kJointD6)
                 {
                     m_dofNames.push_back(jointPaths[i] + ":" + std::to_string(d));
-                    m_dofTypes.push_back(DofType::eRotation);
                 }
                 else
                 {
                     m_dofNames.push_back(jointPaths[i]);
-                    if (jType == kJointPrismatic)
-                    {
-                        m_dofTypes.push_back(DofType::eTranslation);
-                    }
-                    else
-                    {
-                        m_dofTypes.push_back(DofType::eRotation);
-                    }
                 }
+                m_dofTypes.push_back(d < jointDofDims(globalJointIdx, 0) ? DofType::eTranslation : DofType::eRotation);
             }
 
             m_dofCount += dofCountForJoint;

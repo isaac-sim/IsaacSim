@@ -75,7 +75,11 @@ class Extension(omni.ext.IExt):
             description=f"Add {EXTENSION_TITLE} Extension to UI toolbar",
         )
         menu_entry = [
-            MenuItemDescription(name=EXTENSION_TITLE, onclick_action=(ext_id, f"CreateUIExtension:{EXTENSION_TITLE}"))
+            MenuItemDescription(
+                name=EXTENSION_TITLE,
+                onclick_action=(ext_id, f"CreateUIExtension:{EXTENSION_TITLE}"),
+                ticked_fn=lambda: self._window.visible,
+            )
         ]
         self._menu_items = [MenuItemDescription(name="Robotics", sub_menu=menu_entry)]
 

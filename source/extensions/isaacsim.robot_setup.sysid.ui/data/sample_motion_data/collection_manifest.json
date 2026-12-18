@@ -1,0 +1,19 @@
+{
+  "phases": [
+    {
+      "name": "sine_sweep",
+      "split": "train",
+      "purpose": "sine sweep"
+    },
+    {
+      "name": "step_response",
+      "split": "train",
+      "purpose": "step response"
+    },
+    {
+      "name": "validation_holdout",
+      "split": "validation",
+      "purpose": "validation holdout"
+    }
+  ]
+}

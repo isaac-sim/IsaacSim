@@ -64,14 +64,17 @@ services:
       args:
         ISAACSIM_HOST: ${ISAACSIM_HOST:-127.0.0.1}
         ISAACSIM_SIGNAL_PORT: ${ISAACSIM_SIGNAL_PORT:-49100}
+        ISAACSIM_SIGNALING_HOST: ${ISAACSIM_SIGNALING_HOST:-${ISAACSIM_HOST:-127.0.0.1}}
+        ISAACSIM_WSS_PORT: ${ISAACSIM_WSS_PORT:-${ISAACSIM_SIGNAL_PORT:-49100}}
+        ISAACSIM_FORCE_WSS: ${ISAACSIM_FORCE_WSS:-false}
         ISAACSIM_STREAM_PORT: ${ISAACSIM_STREAM_PORT:-47998}
     network_mode: "host"
     user: "1234:1234"
     security_opt:
       - no-new-privileges:true
-    command: ["npx", "vite", "preview", "--host", "${ISAACSIM_HOST:-127.0.0.1}", "--port", "${WEB_VIEWER_PORT:-8210}"]
+    command: ["npx", "vite", "preview", "--host", "127.0.0.1", "--port", "${WEB_VIEWER_PORT:-8210}"]
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://${ISAACSIM_HOST:-127.0.0.1}:${WEB_VIEWER_PORT:-8210}/"]
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:${WEB_VIEWER_PORT:-8210}/"]
       interval: 30s
       timeout: 5s
       start_period: 10s

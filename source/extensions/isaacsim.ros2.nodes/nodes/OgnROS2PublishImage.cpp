@@ -331,6 +331,14 @@ public:
             return false;
         }
 
+        if (state.m_message->getNativeBuffer())
+        {
+            state.m_message = state.m_factory->createImageMessage();
+        }
+        if (state.m_publisher->supportsNativeBuffers())
+        {
+            state.m_message->setBufferAllocationDevice(db.inputs.cudaDeviceIndex());
+        }
         state.m_message->writeHeader(db.inputs.timeStamp(), state.m_frameId);
 
         if (db.inputs.width() == 0 || db.inputs.height() == 0)
@@ -343,6 +351,12 @@ public:
         bool usePinnedMemory = (db.inputs.cudaDeviceIndex() != -1);
         state.m_message->generateBuffer(db.inputs.height(), db.inputs.width(), encoding, usePinnedMemory);
         size_t totalBytes = state.m_message->getTotalBytes();
+        if (totalBytes == 0)
+        {
+            db.logError("Encoding '%s' is not supported for a %ux%u image", encoding.c_str(), db.inputs.width(),
+                        db.inputs.height());
+            return false;
+        }
         void* dataPtr = state.m_message->getBufferPtr();
 
         if (db.inputs.cudaDeviceIndex() == -1)
@@ -465,6 +479,29 @@ public:
             *data.streamDevice = data.cudaDeviceIndex;
         }
 
+        auto buffer = data.message->getNativeBuffer();
+        if (!data.inputDataPtr)
+        {
+            CARB_LOG_ERROR("ROS2PublishImage: input data pointer is null");
+            return false;
+        }
+        auto access = buffer ? buffer->acquireWrite(*data.stream) : nullptr;
+        if (buffer && !access)
+        {
+            CARB_LOG_ERROR("ROS2PublishImage: native buffer write access is unavailable");
+            return false;
+        }
+        if (access)
+        {
+            data.outputDataPtr = access->getWritableData();
+        }
+        const auto copyKind = access ? cudaMemcpyDeviceToDevice : cudaMemcpyDeviceToHost;
+        if (data.bufferSize && data.bufferSize != data.totalBytes)
+        {
+            CARB_LOG_ERROR("ROS2PublishImage: device buffer size does not match image dimensions");
+            return false;
+        }
+
         if (data.bufferSize == 0)
         {
             CARB_PROFILE_ZONE(1, "[IsaacSim] data in gpu texture");
@@ -478,12 +515,13 @@ public:
                 {
                     CARB_LOG_ERROR("totalBytes doesn't match eR32_SFLOAT %zu %zu",
                                    data.width * data.height * sizeof(float), data.totalBytes);
+                    return false;
                 }
                 else
                 {
                     CUDA_CHECK(cudaMemcpy2DFromArrayAsync(data.outputDataPtr, data.width * sizeof(float), levelArray, 0,
-                                                          0, data.width * sizeof(float), data.height,
-                                                          cudaMemcpyDeviceToHost, *data.stream));
+                                                          0, data.width * sizeof(float), data.height, copyKind,
+                                                          *data.stream));
                     CUDA_CHECK(cudaStreamSynchronize(*data.stream));
                 }
                 break;
@@ -497,8 +535,8 @@ public:
         else
         {
             CARB_PROFILE_ZONE(1, "[IsaacSim] data in cuda memory");
-            CUDA_CHECK(cudaMemcpyAsync(data.outputDataPtr, reinterpret_cast<void*>(data.inputDataPtr), data.bufferSize,
-                                       cudaMemcpyDeviceToHost, *data.stream));
+            CUDA_CHECK(cudaMemcpyAsync(data.outputDataPtr, reinterpret_cast<void*>(data.inputDataPtr), data.totalBytes,
+                                       copyKind, *data.stream));
             CUDA_CHECK(cudaStreamSynchronize(*data.stream));
         }
 
@@ -520,7 +558,16 @@ public:
     static void publishImageMessage(PublishImageThreadData& data)
     {
         CARB_PROFILE_ZONE(1, "[IsaacSim] image publisher publish");
-        data.publisher.get()->publish(data.message->getPtr());
+        auto buffer = data.message->getNativeBuffer();
+        if (buffer && buffer->getDeviceIndex() >= 0)
+        {
+            isaacsim::core::includes::ScopedDevice scopedDevice(buffer->getDeviceIndex());
+            data.publisher.get()->publish(data.message->getPtr());
+        }
+        else
+        {
+            data.publisher.get()->publish(data.message->getPtr());
+        }
     }
 
     PublishNitrosBridgeImageThreadData buildNitrosBridgeThreadData(OgnROS2PublishImageDatabase& db,
@@ -582,18 +629,18 @@ public:
         std::string encoding = db.tokenToString(db.inputs.encoding());
         state.m_nitrosBridgeMessage->generateBuffer(db.inputs.height(), db.inputs.width(), encoding);
         size_t totalBytes = state.m_nitrosBridgeMessage->getTotalBytes();
+        if (totalBytes == 0)
+        {
+            // Reject this frame only; a bad encoding must not permanently disable the NITROS publisher below.
+            db.logError("NITROS Bridge: encoding '%s' is not supported for a %ux%u image", encoding.c_str(),
+                        db.inputs.width(), db.inputs.height());
+            return;
+        }
 
         // IPC manager initialization
         // If initialization fails, the NITROS publisher will be disabled for this node instance
         if (!state.m_ipcBufferManager)
         {
-            if (totalBytes == 0)
-            {
-                db.logWarning(
-                    "NITROS Bridge: Cannot initialize IPCBufferManager with zero totalBytes. Disabling NITROS publisher for this node instance.");
-                state.m_nitrosBridgePublisher.reset();
-                return;
-            }
             try
             {
                 state.m_ipcBufferManager = std::make_shared<IPCBufferManager>(40, totalBytes);

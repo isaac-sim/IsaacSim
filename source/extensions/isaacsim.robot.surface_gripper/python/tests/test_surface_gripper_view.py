@@ -20,6 +20,7 @@
 
 import faulthandler
 import os
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -27,32 +28,42 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from typing import Any
 
-import numpy as np
-
 # NOTE:
 #   omni.kit.test - std python's unittest module with additional wrapping to add suport for async/await tests
 #   For most things refer to unittest docs: https://docs.python.org/3/library/unittest.html
+import carb.settings
+import numpy as np
 import omni.kit.test
 import warp as wp
+from isaacsim.core.experimental.prims import RigidPrim
 from isaacsim.robot.surface_gripper import GripperView, create_surface_gripper
 from isaacsim.robot.surface_gripper.bindings._surface_gripper import GripperStatus
 from omni.physx.scripts.physicsUtils import add_ground_plane
-from pxr import Gf, PhysxSchema, Sdf, UsdGeom, UsdLux, UsdPhysics
+from pxr import Gf, PhysxSchema, Sdf, Usd, UsdGeom, UsdLux, UsdPhysics
 from usd.schema.isaac import robot_schema
 
 
 @contextmanager
-def _fail_on_native_stall() -> Iterator[None]:
-    """Fail the Kit process if a native call or executor cleanup stops making progress.
+def _fail_on_native_stall(*, wait_for_runner: bool = False) -> Iterator[None]:
+    """Apply a 60-second deadline to native calls and executor cleanup.
+
+    Args:
+        wait_for_runner: Let the Kit extension test runner collect a native dump and terminate a stalled test.
 
     Yields:
         Control to the test with a wall-clock watchdog covering native calls and teardown.
+
+    Raises:
+        TimeoutError: The test completed after the deadline while waiting for the runner.
     """
-    # A Python future timeout cannot cancel native work. Keep the watchdog armed through
-    # executor shutdown so a stalled worker cannot hang the entire extension test process.
-    faulthandler.dump_traceback_later(60, exit=True)
+    timeout_seconds = 60
+    deadline = time.monotonic() + timeout_seconds
+    # Snapshot Python threads even when a native call prevents the test from progressing.
+    faulthandler.dump_traceback_later(timeout_seconds, exit=not wait_for_runner)
     try:
         yield
+        if wait_for_runner and time.monotonic() >= deadline:
+            raise TimeoutError(f"Surface gripper native work exceeded the {timeout_seconds}-second deadline")
     finally:
         faulthandler.cancel_dump_traceback_later()
 
@@ -459,6 +470,129 @@ class TestSurfaceGripperView(omni.kit.test.AsyncTestCase):
         self.gripper_view.apply_gripper_action([-1.0])
         self._timeline.stop()
 
+    async def test_open_after_replacing_attachment_joint(self) -> None:
+        """Release the remaining attachment and preserve an unrelated joint at a reused path."""
+        await self.setup_physics()
+        await self.setup_gripper(1, num_joints=2)
+        gripper_path = "/env0/SurfaceGripper"
+        carrier_path = "/env0/box1"
+        old_joint_path = f"{carrier_path}/d6Joint0"
+        remaining_joint_path = f"{carrier_path}/d6Joint1"
+        gripped_path = "/env0/box0"
+        probe_path = "/ProbeCube"
+        await self.create_rigid_cube(probe_path, 1.0, [0.1] * 3, [3, 0, 2], [0, 0, 0, 1], [80, 255, 80])
+        carrier = RigidPrim(carrier_path)
+        gripped_cube = RigidPrim(gripped_path)
+        probe_cube = RigidPrim(probe_path)
+        interface = self.gripper_view.surface_gripper_interface
+        next_update = omni.kit.app.get_app().next_update_async
+
+        self._timeline.play()
+        try:
+            for _ in range(8):
+                await next_update()
+            interface.set_write_to_usd(True)
+            self.assertTrue(interface.close_gripper(gripper_path))
+            for _ in range(8):
+                await next_update()
+            self.assertEqual(interface.get_gripper_status(gripper_path), GripperStatus.Closed)
+            self.assertEqual(interface.get_gripped_objects(gripper_path), [gripped_path])
+
+            with Usd.EditContext(self.stage, self.stage.GetRootLayer()):
+                gripper = self.stage.GetPrimAtPath(gripper_path)
+                gripper.GetRelationship(robot_schema.Relations.ATTACHMENT_POINTS.name).SetTargets(
+                    [remaining_joint_path]
+                )
+                self.assertTrue(self.stage.RemovePrim(old_joint_path))
+            for _ in range(12):
+                await next_update()
+            self.assertEqual(interface.get_gripped_objects(gripper_path), [gripped_path])
+
+            # Author the replacement before the next physics step consumes the open request.
+            self.assertTrue(interface.open_gripper(gripper_path))
+            with Usd.EditContext(self.stage, self.stage.GetRootLayer()):
+                replacement = UsdPhysics.FixedJoint.Define(self.stage, old_joint_path)
+                replacement.CreateBody1Rel().SetTargets([probe_path])
+                replacement.CreateLocalPos0Attr().Set(Gf.Vec3f(3, 0, 2))
+            for _ in range(45):
+                await next_update()
+
+            self.assertEqual(interface.get_gripper_status(gripper_path), GripperStatus.Open)
+            self.assertEqual(interface.get_gripped_objects(gripper_path), [])
+            carrier.set_velocities(linear_velocities=[[0, 0, 8]])
+            for _ in range(8):
+                await next_update()
+            carrier_positions, _ = carrier.get_world_poses()
+            self.assertGreater(float(carrier_positions.numpy()[0, 2]), 0.5, "The carrier must lift away")
+            released_positions, _ = gripped_cube.get_world_poses()
+            self.assertLess(float(released_positions.numpy()[0, 2]), 0.3, "The remaining attachment must release")
+            probe_positions, _ = probe_cube.get_world_poses()
+            self.assertAlmostEqual(
+                float(probe_positions.numpy()[0, 2]), 2.0, delta=0.1, msg="The replacement joint must hold the probe"
+            )
+        finally:
+            self._timeline.stop()
+            interface.set_write_to_usd(False)
+
+    async def test_open_releases_recreated_attachment_joint(self) -> None:
+        """Grip and release with a recreated joint that remains an attachment target."""
+        await self.setup_physics()
+        await self.setup_gripper(1)
+        gripper_path = "/env0/SurfaceGripper"
+        carrier_path = "/env0/box1"
+        gripped_path = "/env0/box0"
+        joint_path = Sdf.Path(f"{carrier_path}/d6Joint0")
+        root_layer = self.stage.GetRootLayer()
+        template_layer = Sdf.Layer.CreateAnonymous()
+        template_path = Sdf.Path("/Attachment")
+        self.assertTrue(Sdf.CopySpec(root_layer, joint_path, template_layer, template_path))
+
+        carrier = RigidPrim(carrier_path)
+        gripped_cube = RigidPrim(gripped_path)
+        interface = self.gripper_view.surface_gripper_interface
+        next_update = omni.kit.app.get_app().next_update_async
+
+        self._timeline.play()
+        try:
+            for _ in range(8):
+                await next_update()
+            self.assertEqual(interface.get_gripper_status(gripper_path), GripperStatus.Open)
+
+            # Let PhysX remove the old joint before creating a new joint at the same attachment target.
+            with Usd.EditContext(self.stage, root_layer):
+                self.assertTrue(self.stage.RemovePrim(joint_path))
+            for _ in range(8):
+                await next_update()
+            self.assertTrue(Sdf.CopySpec(template_layer, template_path, root_layer, joint_path))
+            for _ in range(8):
+                await next_update()
+
+            self.assertTrue(interface.close_gripper(gripper_path))
+            for _ in range(8):
+                await next_update()
+            self.assertEqual(interface.get_gripper_status(gripper_path), GripperStatus.Closed)
+            self.assertEqual(interface.get_gripped_objects(gripper_path), [gripped_path])
+            carrier.set_velocities(linear_velocities=[[0, 0, 8]])
+            for _ in range(8):
+                await next_update()
+            held_positions, _ = gripped_cube.get_world_poses()
+            self.assertGreater(float(held_positions.numpy()[0, 2]), 0.3, "The recreated joint must lift the payload")
+
+            self.assertTrue(interface.open_gripper(gripper_path))
+            for _ in range(2):
+                await next_update()
+            self.assertEqual(interface.get_gripper_status(gripper_path), GripperStatus.Open)
+
+            carrier.set_velocities(linear_velocities=[[0, 0, 8]])
+            for _ in range(12):
+                await next_update()
+            carrier_positions, _ = carrier.get_world_poses()
+            released_positions, _ = gripped_cube.get_world_poses()
+            vertical_separation = float(carrier_positions.numpy()[0, 2] - released_positions.numpy()[0, 2])
+            self.assertGreater(vertical_separation, 0.4, "The carrier must separate from the released payload")
+        finally:
+            self._timeline.stop()
+
     async def test_deleted_active_joint_without_force_limits(self) -> None:
         """Deleting an active joint opens the gripper even with both force limits disabled."""
         await self.setup_physics()
@@ -745,9 +879,39 @@ class TestSurfaceGripperView(omni.kit.test.AsyncTestCase):
                 if step_subscription is not None:
                     step_subscription.unsubscribe()
 
+    async def test_worker_close_waits_for_physics_step(self) -> None:
+        """A worker close can be cancelled before its first physics lookup."""
+        await self.setup_physics()
+        await self.setup_gripper(1)
+        interface = self.gripper_view.surface_gripper_interface
+        path = "/env0/SurfaceGripper"
+        self._timeline.play()
+        try:
+            for _ in range(8):
+                await omni.kit.app.get_app().next_update_async()
+            with _fail_on_native_stall(), ThreadPoolExecutor(max_workers=1) as pool:
+                self.assertTrue(pool.submit(interface.close_gripper, path).result(timeout=10))
+                self.assertEqual(interface.get_gripper_status(path), GripperStatus.Closing)
+                self.assertTrue(interface.open_gripper(path))
+                await omni.kit.app.get_app().next_update_async()
+                self.assertEqual(interface.get_gripper_status(path), GripperStatus.Open)
+                self.assertFalse(interface.get_gripped_objects(path))
+
+                self.assertTrue(pool.submit(interface.close_gripper, path).result(timeout=10))
+                await omni.kit.app.get_app().next_update_async()
+                self.assertEqual(interface.get_gripper_status(path), GripperStatus.Closed)
+        finally:
+            self._timeline.stop()
+
     async def test_concurrent_native_batches_and_lifecycle(self) -> None:
         """Overlap GIL-releasing native batches with physics, property notices, removal and stop."""
-        with _fail_on_native_stall():
+        # The Linux CI extension runner saves a native dump when its outer process timeout expires.
+        wait_for_runner = (
+            sys.platform == "linux"
+            and os.getenv("CI") == "true"
+            and carb.settings.get_settings().get("/exts/omni.kit.test/extTestId") == "isaacsim.robot.surface_gripper"
+        )
+        with _fail_on_native_stall(wait_for_runner=wait_for_runner):
             await self.setup_physics()
             await self.setup_gripper(2)
             self._timeline.play()

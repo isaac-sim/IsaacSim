@@ -1,0 +1,91 @@
+{
+  "benchmark_id": "benchmark_rtx_lidar_ros2_metadata",
+  "expectations": {
+    "product_0_range_mean_m": {
+      "expected": 7.99455146,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_0_range_q05_m": {
+      "expected": 1.9756683,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_0_range_q25_m": {
+      "expected": 2.29590768,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_0_range_q50_m": {
+      "expected": 3.35360008,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_0_range_q75_m": {
+      "expected": 8.64308655,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_0_valid_return_count": {
+      "expected": 462722.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.002
+      }
+    },
+    "product_1_range_mean_m": {
+      "expected": 9.35505947,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_1_range_q05_m": {
+      "expected": 1.94963685,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_1_range_q25_m": {
+      "expected": 4.43683439,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_1_range_q50_m": {
+      "expected": 5.741377,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_1_range_q75_m": {
+      "expected": 10.4462619,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_1_valid_return_count": {
+      "expected": 232818.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.002
+      }
+    }
+  },
+  "schema_version": 2,
+  "variant": "default"
+}

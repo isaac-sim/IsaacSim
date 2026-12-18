@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.3] - 2026-12-11
+
+### Fixed
+- Attach the H1 stereo camera to the torso when the robot's D435 mount is parented there.
+
+## [0.4.2] - 2026-11-06
+
+### Added
+- Added DD100 MobilityGen tutorial support with the existing ZED X sensor rig.
+
+### Fixed
+- Disable bundled ROS drive control in both DD100 builders while keeping sensors enabled.
+
 ## [0.4.1] - 2026-08-31
 ### Fixed
 - Robot classes no longer resolve the Isaac assets root at import time, so an unreachable assets server no longer makes the extension (and the MobilityGen UI) fail to load.

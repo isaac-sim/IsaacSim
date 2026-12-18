@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.5.4] - 2026-12-13
+
+### Fixed
+
+- Include third-party license notices in the Linux ARM64 extension archive.
+
+## [0.5.3] - 2026-12-08
+### Fixed
+- `MobilityGenWriter.write_state_dict_segmentation`: save semantic ID frames as 16-bit PNGs on Pillow 13.
+
+## [0.5.2] - 2026-11-06
+
+### Added
+- Added DD100 MobilityGen tutorial support with the existing ZED X sensor rig.
+
+## [0.5.1] - 2026-10-29
+### Fixed
+- `MobilityGenWriter.write_state_dict_depth`: save 16-bit inverse depth PNGs on Pillow 13.
+
 ## [0.5.0] - 2026-09-29
 ### Added
 - Add replay write-interval tracking and separate rendered and written frame counts.

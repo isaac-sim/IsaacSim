@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import carb
+import isaacsim.core.experimental.utils.backend as backend_utils
 import isaacsim.core.experimental.utils.ops as ops_utils
 import isaacsim.core.experimental.utils.stage as stage_utils
 import numpy as np
@@ -33,7 +34,14 @@ if TYPE_CHECKING:
     from isaacsim.core.experimental.prims import Articulation
     from isaacsim.core.simulation_manager import IsaacEvents, SimulationEvent, SimulationManager
     from newton import Model, ModelBuilder
-    from newton.actuators import Actuator, ActuatorParsed, ClampingBase, Delay, DriveBase, parse_actuator_prim
+    from newton.actuators import (
+        Actuator,
+        ActuatorControlBase,
+        ActuatorParsed,
+        ClampingBase,
+        CommandInterfaceDelay,
+        parse_actuator_prim,
+    )
 
     # When type checking is on, we have already imported everything.
     _RUNTIME_LOADED = True
@@ -42,7 +50,7 @@ if TYPE_CHECKING:
 def _ensure_runtime() -> None:
     """Import Newton, Warp, and Articulation dependencies on first use (cached)."""
     global _RUNTIME_LOADED
-    global wp, Model, ModelBuilder, Actuator, ClampingBase, Delay, DriveBase, parse_actuator_prim
+    global wp, Model, ModelBuilder, Actuator, ClampingBase, CommandInterfaceDelay, ActuatorControlBase, parse_actuator_prim
     global Articulation, IsaacEvents, SimulationEvent, SimulationManager
 
     if _RUNTIME_LOADED:
@@ -52,7 +60,7 @@ def _ensure_runtime() -> None:
     from isaacsim.core.experimental.prims import Articulation
     from isaacsim.core.simulation_manager import IsaacEvents, SimulationEvent, SimulationManager
     from newton import Model, ModelBuilder
-    from newton.actuators import Actuator, ClampingBase, Delay, DriveBase, parse_actuator_prim
+    from newton.actuators import Actuator, ActuatorControlBase, ClampingBase, CommandInterfaceDelay, parse_actuator_prim
 
     _RUNTIME_LOADED = True
 
@@ -75,25 +83,25 @@ class _SimControlAdapter:
     joint_f: wp.array[float]
 
 
-def _gather_into(dst: wp.array, src: wp.array) -> wp.array:
-    """Reuse ``dst`` for cross-device transfers; return ``src`` directly when same-device.
+def _gather_into(dst: wp.array, src: wp.array, *, copy: bool = False) -> wp.array:
+    """Gather into ``dst``, optionally reusing same-device source arrays.
 
-    Replaces the idiomatic ``src.to(dst.device)`` pattern, which falls back to
-    ``warp.clone`` (alloc + copy) on a device mismatch.  ``wp.copy(dst, src)`` reuses
-    ``dst`` so the steady-state path is allocation-free regardless of device pairing.
+    Copy across devices or when ``copy`` is true. Copying refreshes ``dst`` without
+    changing its address, so captured graphs consume current values on replay.
 
     ``src`` must already match ``dst``'s shape and dtype.
 
     Args:
         dst: Persistent destination buffer on the desired device.
         src: Source array to read from this step.
+        copy: Always copy into the persistent destination for graph inputs.
 
     Returns:
-        ``src`` unchanged if its device matches ``dst.device``; otherwise ``dst``,
+        ``src`` unchanged if its device matches ``dst.device`` and ``copy`` is false; otherwise ``dst``,
         populated via ``wp.copy``.
     """
     _ensure_runtime()
-    if src.device == dst.device:
+    if not copy and src.device == dst.device:
         return src
     wp.copy(dst, src)
     return dst
@@ -126,8 +134,8 @@ def _add_actuator_from_spec(builder: ModelBuilder, spec: ActuatorParsed, *, inde
     """Add a parsed actuator without silently discarding component semantics.
 
     Preserve clamping subclasses, their parameters, and their execution order.
-    Newton's builder accepts only the built-in delay through ``delay_steps``;
-    it cannot preserve a custom delay class or multiple delay stages.
+    Support one built-in input delay; reject unsupported components rather than
+    dropping their semantics.
 
     Args:
         builder: Newton builder that owns component grouping and construction.
@@ -135,38 +143,37 @@ def _add_actuator_from_spec(builder: ModelBuilder, spec: ActuatorParsed, *, inde
         index: Target DOF index in the articulation state layout.
 
     Raises:
-        TypeError: If a component cannot be represented by Newton's builder API.
+        TypeError: If a component is not supported by this adapter.
         ValueError: If delay parameters are invalid or multiple delays are supplied.
     """
-    from newton.actuators import ClampingBase, Delay
+    from newton.actuators import ClampingBase, CommandInterfaceDelay
 
-    delay_steps = None
+    command_interface = None
     clamping = []
     for component_class, parameters in spec.component_specs:
         if issubclass(component_class, ClampingBase):
             clamping.append((component_class, parameters))
-        elif component_class is Delay:
-            if delay_steps is not None:
+        elif component_class is CommandInterfaceDelay:
+            if command_interface is not None:
                 raise ValueError(f"Actuator targeting '{spec.target_path}' has multiple delay stages.")
-            resolved = Delay.resolve_arguments(parameters)
+            resolved = CommandInterfaceDelay.resolve_arguments(parameters)
             unsupported = parameters.keys() - resolved.keys()
             if unsupported:
                 raise ValueError(
                     f"Actuator targeting '{spec.target_path}' has unsupported delay parameters: {sorted(unsupported)}."
                 )
-            delay_steps = resolved["delay_steps"]
+            command_interface = (CommandInterfaceDelay, resolved)
         else:
             raise TypeError(
-                f"Actuator targeting '{spec.target_path}' uses {component_class.__name__}, "
-                "which Newton ModelBuilder.add_actuator cannot represent."
+                f"Actuator targeting '{spec.target_path}' uses unsupported component {component_class.__name__}."
             )
 
     builder.add_actuator(
-        drive_class=spec.drive_class,
+        control_class=spec.control_class,
         index=index,
         clamping=clamping or None,
-        delay_steps=delay_steps,
-        **spec.drive_kwargs,
+        command_interface=command_interface,
+        **spec.control_kwargs,
     )
 
 
@@ -183,9 +190,9 @@ class ActuatorConfig:
     arrays, internally.
 
     Args:
-        controller: Any Newton ``DriveBase`` subclass with pre-built warp arrays.
+        controller: Any Newton ``ActuatorControlBase`` subclass with pre-built warp arrays.
         clamping: Ordered list of ``ClampingBase`` stages applied after the drive.
-        delay: Optional ``Delay`` applied to input targets before the drive.
+        delay: Optional ``CommandInterfaceDelay`` applied to input targets before the drive.
 
     Raises:
         TypeError: If a component does not have the required Newton actuator type.
@@ -196,26 +203,26 @@ class ActuatorConfig:
 
         >>> import warp as wp
         >>> from isaacsim.core.experimental.actuators import ActuatorConfig
-        >>> from newton.actuators import DrivePD
+        >>> from newton.actuators import ActuatorControlPD
 
         >>> cfg = ActuatorConfig(
-        ...     controller=DrivePD(
+        ...     controller=ActuatorControlPD(
         ...         kp=wp.array([100.0], dtype=wp.float32),
         ...         kd=wp.array([10.0], dtype=wp.float32),
         ...     )
         ... )
     """
 
-    controller: DriveBase
+    controller: ActuatorControlBase
     clamping: list[ClampingBase] = field(default_factory=list)
-    delay: Delay | None = None
+    delay: CommandInterfaceDelay | None = None
 
     def __post_init__(self) -> None:
         """Validate actuator component types."""
         _ensure_runtime()
-        if not isinstance(self.controller, DriveBase):
+        if not isinstance(self.controller, ActuatorControlBase):
             controller_type_name = type(self.controller).__name__
-            raise TypeError(f"Actuator controller must be a Newton DriveBase, got {controller_type_name}.")
+            raise TypeError(f"Actuator controller must be a Newton ActuatorControlBase, got {controller_type_name}.")
         if not isinstance(self.clamping, list):
             raise TypeError(f"Actuator clamping must be a list, got {type(self.clamping).__name__}.")
         for clamp in self.clamping:
@@ -223,8 +230,8 @@ class ActuatorConfig:
                 raise TypeError(
                     f"Actuator clamping entries must be Newton ClampingBase objects, got {type(clamp).__name__}."
                 )
-        if self.delay is not None and not isinstance(self.delay, Delay):
-            raise TypeError(f"Actuator delay must be a Newton Delay, got {type(self.delay).__name__}.")
+        if self.delay is not None and not isinstance(self.delay, CommandInterfaceDelay):
+            raise TypeError(f"Actuator delay must be a Newton CommandInterfaceDelay, got {type(self.delay).__name__}.")
 
 
 class ArticulationActuators:
@@ -247,6 +254,11 @@ class ArticulationActuators:
 
     Use `articulation` to access the underlying `Articulation` for setting position/velocity
     targets, reading state, or modifying drive gains.
+
+    Graphable actuators are captured on first use and replayed on subsequent steps.
+    Changing the timestep triggers graph recapture.
+    Non-graphable actuators execute directly. Call `reset()` after replacing
+    actuator components or their arrays to invalidate captured graphs.
 
     Lifetime
     --------
@@ -332,10 +344,10 @@ class ArticulationActuators:
             ...     ActuatorConfig,
             ...     ArticulationActuators,
             ... )
-            >>> from newton.actuators import DrivePD
+            >>> from newton.actuators import ActuatorControlPD
 
             >>> cfg = ActuatorConfig(
-            ...     controller=DrivePD(
+            ...     controller=ActuatorControlPD(
             ...         kp=wp.array([100.0, 200.0], dtype=wp.float32),
             ...         kd=wp.array([10.0, 20.0], dtype=wp.float32),
             ...     )
@@ -401,8 +413,8 @@ class ArticulationActuators:
                 indices=sim_state_indices,
                 pos_indices=sim_state_indices,
                 target_pos_indices=sim_state_indices,
-                drive=config.controller,
-                delay=config.delay,
+                control=config.controller,
+                command_interface=config.delay,
                 clamping=config.clamping or None,
                 effort_indices=effort_indices,
                 control_target_pos_attr="joint_target_q",
@@ -445,12 +457,8 @@ class ArticulationActuators:
             device="cpu",
         )
 
-        # Persistent device-side mirror of `_feedforward_target_efforts` and persistent
-        # destination buffers for the articulation state/control snapshots consumed by
-        # `step_actuators`.  These exist so the per-step path is allocation-free on every
-        # device pairing: when `Articulation.get_dof_*()` already returns data on
-        # `self._device`, `_gather_into` returns it directly; otherwise it `wp.copy`s into
-        # the buffer below instead of falling back to `warp.clone`.
+        # Persistent buffers for feedforward mirroring, cross-device transfers, and graph inputs.
+        # Graph replay reads the same addresses each step; `wp.copy` refreshes their contents.
         self._joint_q_buffer = wp.empty(flat_dof_size, dtype=wp.float32, device=self._device)
         self._joint_qd_buffer = wp.empty(flat_dof_size, dtype=wp.float32, device=self._device)
         self._joint_target_q_buffer = wp.empty(flat_dof_size, dtype=wp.float32, device=self._device)
@@ -470,6 +478,8 @@ class ArticulationActuators:
         self._actuated_dof_indices_wp: wp.array | None = None
         self._cur_states: list[Actuator.State | None] = []
         self._nxt_states: list[Actuator.State | None] = []
+        self._actuator_graphs: dict[tuple[Actuator, int], wp.Graph] = {}
+        self._graph_step_dt: float | None = None
 
         #: Compact `wp.array` of shape `(n_robots * num_actuated_dofs,)` scatter-add target for each step.
         self._effort_buffer: wp.array | None = None
@@ -593,6 +603,7 @@ class ArticulationActuators:
             >>> actuated.close()  # doctest: +NO_CHECK
         """
         self.disable_auto_step_pre_physics()
+        self._actuator_graphs.clear()
         if not self._lifecycle_callback_ids:
             return
         _ensure_runtime()
@@ -669,7 +680,7 @@ class ArticulationActuators:
         self._deregister_actuator_callback()
 
     def reset(self) -> None:
-        """Zero all stateful actuator state (PID integrals, delay buffers).
+        """Zero all stateful actuator state (PID integrals, delay buffers), and invalidate captured graphs.
 
         Called automatically on each `PHYSICS_READY` event and available for manual invocation.
 
@@ -679,6 +690,8 @@ class ArticulationActuators:
 
             >>> actuated.reset()  # doctest: +NO_CHECK
         """
+        self._actuator_graphs.clear()
+        self._graph_step_dt = None
         for cur, nxt in zip(self._cur_states, self._nxt_states):
             if cur is not None:
                 cur.reset()
@@ -688,7 +701,8 @@ class ArticulationActuators:
         """Compute and apply actuator efforts for one physics timestep.
 
         Args:
-            step_dt: Physics timestep in seconds.
+            step_dt: Physics timestep in seconds. Changing this value invalidates cached graphs,
+                which are recaptured on next use with the new timestep.
             context: Unused; accepted to satisfy the `SimulationManager` callback signature.
 
         Example:
@@ -706,6 +720,14 @@ class ArticulationActuators:
         n_all_dofs = self._articulation.num_dofs
         n_actuated_dofs = len(self._actuated_dof_indices)
 
+        graphable = [actuator.is_graphable() for actuator in self._actuators]
+        # Graphs capture input addresses; copy fresh values into persistent buffers for replay.
+        needs_stable_inputs = any(graphable)
+        # Scalar kernel arguments are baked into graphs; recapture when the timestep changes.
+        if step_dt != self._graph_step_dt:
+            self._actuator_graphs.clear()
+            self._graph_step_dt = step_dt
+
         self._effort_buffer.zero_()  # zero before scatter-add
 
         # Push the CPU-staged feedforward targets into their persistent device-side mirror.
@@ -714,29 +736,42 @@ class ArticulationActuators:
             self._feedforward_target_efforts.reshape(n_robots * n_all_dofs),
         )
 
-        # State / control arrays retain the articulation's full `(n_robots, n_all_dofs)` layout; actuators
-        # read from them via their full-stride `indices`.  `_gather_into` returns the
-        # articulation's array directly when its device already matches `self._device`,
-        # and otherwise `wp.copy`s into the persistent per-step buffers allocated in
-        # `__init__` — never `warp.clone`s, so no per-step allocations on either path.
+        # Read full DOF arrays directly from the physics view when possible to avoid cloning.
+        # `_gather_into` copies them into persistent buffers for graphs or cross-device transfers.
+        use_view = (
+            self._articulation.is_physics_tensor_entity_valid()
+            and backend_utils.get_current_backend(["tensor", "usd"]) == "tensor"
+        )
+
+        def read_dofs(getter_name: str) -> wp.array:
+            if use_view:
+                data = getattr(self._articulation._physics_articulation_view, getter_name)()
+                if data.shape[1] == n_all_dofs:
+                    return data.reshape(n_robots * n_all_dofs)
+            return getattr(self._articulation, getter_name)().reshape(n_robots * n_all_dofs)
+
         sim_state = _SimStateAdapter(
             joint_q=_gather_into(
                 self._joint_q_buffer,
-                self._articulation.get_dof_positions().reshape(n_robots * n_all_dofs),
+                read_dofs("get_dof_positions"),
+                copy=needs_stable_inputs,
             ),
             joint_qd=_gather_into(
                 self._joint_qd_buffer,
-                self._articulation.get_dof_velocities().reshape(n_robots * n_all_dofs),
+                read_dofs("get_dof_velocities"),
+                copy=needs_stable_inputs,
             ),
         )
         sim_control = _SimControlAdapter(
             joint_target_q=_gather_into(
                 self._joint_target_q_buffer,
-                self._articulation.get_dof_position_targets().reshape(n_robots * n_all_dofs),
+                read_dofs("get_dof_position_targets"),
+                copy=needs_stable_inputs,
             ),
             joint_target_qd=_gather_into(
                 self._joint_target_qd_buffer,
-                self._articulation.get_dof_velocity_targets().reshape(n_robots * n_all_dofs),
+                read_dofs("get_dof_velocity_targets"),
+                copy=needs_stable_inputs,
             ),
             joint_control_feedforward=self._joint_control_feedforward_buffer,
             # compact `(n_robots * n_actuated_dofs,)` buffer — actuators scatter here via `effort_indices`.
@@ -745,8 +780,20 @@ class ArticulationActuators:
             joint_f=self._effort_buffer,
         )
 
-        for actuator, cur, nxt in zip(self._actuators, self._cur_states, self._nxt_states):
-            actuator.step(sim_state, sim_control, cur, nxt, dt=step_dt)
+        for actuator, cur, nxt, capture in zip(self._actuators, self._cur_states, self._nxt_states, graphable):
+            if capture:
+                # Each state-buffer orientation needs its own graph. Stateless actuators
+                # have `cur is None` and reuse a single graph.
+                key = (actuator, id(cur))
+                graph = self._actuator_graphs.get(key)
+                if graph is None:
+                    with wp.ScopedCapture(device=actuator.device) as captured:
+                        actuator.step(sim_state, sim_control, cur, nxt, dt=step_dt)
+                    graph = captured.graph
+                    self._actuator_graphs[key] = graph
+                wp.capture_launch(graph)
+            else:
+                actuator.step(sim_state, sim_control, cur, nxt, dt=step_dt)
 
         # Swap double-buffered state for the next step.
         self._cur_states, self._nxt_states = self._nxt_states, self._cur_states
@@ -891,6 +938,7 @@ class ArticulationActuators:
         """
         del event
         self._deregister_actuator_callback()
+        self._actuator_graphs.clear()
 
     def _register_actuator_callback(self) -> None:
         """Register the pre-physics callback if not already registered."""

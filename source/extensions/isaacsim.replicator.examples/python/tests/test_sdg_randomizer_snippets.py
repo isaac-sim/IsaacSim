@@ -209,11 +209,11 @@ class TestSDGRandomizerSnippets(omni.kit.test.AsyncTestCase):
             gen = rng.generator
             assets_root_path = await get_assets_root_path_async()
             textures = [
-                assets_root_path + "/NVIDIA/Materials/vMaterials_2/Ground/textures/aggregate_exposed_diff.jpg",
-                assets_root_path + "/NVIDIA/Materials/vMaterials_2/Ground/textures/gravel_track_ballast_diff.jpg",
+                assets_root_path + "/Isaac/Materials/vMaterials_2/Ground/textures/aggregate_exposed_diff.jpg",
+                assets_root_path + "/Isaac/Materials/vMaterials_2/Ground/textures/gravel_track_ballast_diff.jpg",
                 assets_root_path
-                + "/NVIDIA/Materials/vMaterials_2/Ground/textures/gravel_track_ballast_multi_R_rough_G_ao.jpg",
-                assets_root_path + "/NVIDIA/Materials/vMaterials_2/Ground/textures/rough_gravel_rough.jpg",
+                + "/Isaac/Materials/vMaterials_2/Ground/textures/gravel_track_ballast_multi_R_rough_G_ao.jpg",
+                assets_root_path + "/Isaac/Materials/vMaterials_2/Ground/textures/rough_gravel_rough.jpg",
             ]
 
             if write_data:
@@ -342,10 +342,10 @@ class TestSDGRandomizerSnippets(omni.kit.test.AsyncTestCase):
         PALLET_PATH = "/Isaac/Props/Pallet/pallet.usd"
         BIN_PATH = "/Isaac/Props/KLT_Bin/small_KLT_visual.usd"
         DOME_TEXTURES = [
-            "/NVIDIA/Assets/Skies/Cloudy/champagne_castle_1_4k.hdr",
-            "/NVIDIA/Assets/Skies/Clear/evening_road_01_4k.hdr",
-            "/NVIDIA/Assets/Skies/Clear/mealie_road_4k.hdr",
-            "/NVIDIA/Assets/Skies/Clear/qwantani_4k.hdr",
+            "/Isaac/Environments/Skies/Cloudy/champagne_castle_1_4k.hdr",
+            "/Isaac/Environments/Skies/Clear/evening_road_01_4k.hdr",
+            "/Isaac/Environments/Skies/Clear/mealie_road_4k.hdr",
+            "/Isaac/Environments/Skies/Clear/qwantani_4k.hdr",
         ]
         WRITE_DATA = True
         DELAY = 0.2
@@ -548,6 +548,9 @@ class TestSDGRandomizerSnippets(omni.kit.test.AsyncTestCase):
         from isaacsim.core.experimental.prims import GeomPrim, XformPrim
         from isaacsim.storage.native import get_assets_root_path_async
         from pxr import PhysicsSchemaTools, UsdUtils
+
+        out_dir = tempfile.mkdtemp(prefix="test_box_stacking_")
+        print(f"Output directory: {out_dir}")
 
         NUM_PALLETS = 6
         ENV_URL = "/Isaac/Environments/Simple_Warehouse/warehouse.usd"
@@ -937,7 +940,6 @@ class TestSDGRandomizerSnippets(omni.kit.test.AsyncTestCase):
             app_utils.pause()
 
             if write_data:
-                out_dir = os.path.join(os.getcwd(), "_out_box_stacking")
                 print(f"Writing data to {out_dir}..")
                 backend = rep.backends.get("DiskBackend")
                 backend.initialize(output_dir=out_dir)
@@ -961,7 +963,6 @@ class TestSDGRandomizerSnippets(omni.kit.test.AsyncTestCase):
             )
 
         # Run the test
-        out_dir = os.path.join(os.getcwd(), "_out_box_stacking")
         golden_dir = os.path.join(self.GOLDEN_ROOT, "_out_box_stacking_env_none")
 
         test_num_pallets = 1
@@ -997,11 +998,8 @@ class TestSDGRandomizerSnippets(omni.kit.test.AsyncTestCase):
         import omni.replicator.core as rep
         from isaacsim.core.experimental.utils.semantics import upgrade_prim_semantics_to_labels
         from isaacsim.core.simulation_manager import SimulationManager
+        from isaacsim.storage.native import get_assets_root_path_async
         from pxr import Sdf, Usd, UsdPhysics
-
-        if not app_utils.is_extension_enabled("omni.simready.explorer"):
-            app_utils.enable_extension("omni.simready.explorer")
-        import omni.simready.explorer as sre
 
         out_dir = tempfile.mkdtemp(prefix="test_simready_assets_")
         print(f"Output directory: {out_dir}")
@@ -1009,13 +1007,46 @@ class TestSDGRandomizerSnippets(omni.kit.test.AsyncTestCase):
         golden_dir = os.path.join(self.GOLDEN_ROOT, "_out_simready_assets")
 
         NUM_SCENARIOS = 5
-        SEED = 34
+        SEED = 21
 
-        def enable_simready_explorer() -> None:
-            if sre.get_instance().browser_model is None:
-                import omni.kit.actions.core as actions
-
-                actions.execute_action("omni.simready.explorer", "toggle_window")
+        # SimReady assets in the Isaac Sim asset library. Entries are relative to `SIMREADY_PATH`
+        # under the asset root and include the asset version directory.
+        # Browse alternatives in Window > Browsers > Content under Isaac/SimReady.
+        SIMREADY_PATH = "/Isaac/SimReady"
+        TABLE_PATHS = [
+            (
+                "/Residential/Furnishing/Tables/Furniture_Table_Coffee_Low_A01/2026.10.09/"
+                "sm_furniture_table_coffee_low_a01_01.usd"
+            ),
+            "/Residential/Kitchen/Counters/Fixture_Island_A01/2026.10.09/sm_fixture_island_a01_01.usd",
+        ]
+        DISH_PATHS = [
+            (
+                "/Residential/Kitchen/Dishware/Dishware_Plastic_BigPlate_A01/2026.10.09/"
+                "sm_dishware_plastic_bigPlate_a01_01.usd"
+            ),
+            (
+                "/Residential/Kitchen/Dishware/Dishware_Plastic_SmallPlate_A01/2026.10.09/"
+                "sm_dishware_plastic_smallPlate_a01_01.usd"
+            ),
+            "/Hospital/Sterile_Containers/Dishware_Plastic_Tray_A01/2026.10.09/sm_dishware_plastic_tray_a01_01.usd",
+            "/Residential/Kitchen/Dishware/Kitchenware_Bowl_F01/2026.10.09/sm_kitchenware_bowl_f01_01.usd",
+            "/Residential/Kitchen/Dishware/Kitchenware_Bowl_H01/2026.10.09/sm_kitchenware_bowl_h01_01.usd",
+            "/Residential/Kitchen/Dishware/Kitchenware_Bowl_B01/2026.10.09/sm_kitchenware_bowl_b01_01.usd",
+        ]
+        ITEM_PATHS = [
+            "/Residential/Kitchen/Food/Fruit/Food_Produce_Banana_A01/2026.10.09/sm_food_produce_banana_a01_01.usd",
+            "/Residential/Kitchen/Food/Fruit/Food_Produce_Apple_B01/2026.10.09/sm_food_produce_apple_b01_01.usd",
+            "/Residential/Kitchen/Food/Fruit/Food_Produce_Avocado_B01/2026.10.09/sm_food_produce_avocado_b01_01.usd",
+            "/Residential/Kitchen/Food/Fruit/Food_Produce_Lemon_A01/2026.10.09/sm_food_produce_lemon_a01_01.usd",
+            "/Residential/Kitchen/Food/Vegetables/Food_Produce_Tomato_A01/2026.10.09/sm_food_produce_tomato_a01_01.usd",
+            "/Residential/Kitchen/Food/Vegetables/Food_Produce_Potato_A01/2026.10.09/sm_food_produce_potato_a01_01.usd",
+            (
+                "/Residential/Kitchen/Food/Vegetables/Food_Produce_BellPepper_A01/2026.10.09/"
+                "sm_food_produce_bellPepper_a01_01.usd"
+            ),
+            "/Residential/Kitchen/Food/Vegetables/Food_Produce_Onion_A01/2026.10.09/sm_food_produce_onion_a01_01.usd",
+        ]
 
         def set_prim_variants(prim: Usd.Prim, variants: dict[str, str]) -> None:
             vsets = prim.GetVariantSets()
@@ -1023,16 +1054,6 @@ class TestSDGRandomizerSnippets(omni.kit.test.AsyncTestCase):
                 vset = vsets.GetVariantSet(name)
                 if vset:
                     vset.SetVariantSelection(value)
-
-        async def search_assets_async() -> tuple[list[Any], list[Any], list[Any]]:
-            tables = await sre.find_assets(["table", "furniture"])
-            plates = await sre.find_assets(["plate"])
-            bowls = await sre.find_assets(["bowl"])
-            dishes = plates + bowls
-            fruits = await sre.find_assets(["fruit"])
-            vegetables = await sre.find_assets(["vegetable"])
-            items = fruits + vegetables
-            return tables, dishes, items
 
         async def run_simready_randomization_async(
             stage: Any,
@@ -1048,31 +1069,33 @@ class TestSDGRandomizerSnippets(omni.kit.test.AsyncTestCase):
             root_layer.subLayerPaths.insert(0, variation_layer.identifier)
             stage.SetEditTarget(variation_layer)
 
-            variants = {"PhysicsVariant": "RigidBody"}
+            variants = {"PhysX": "Enabled", "Newton": "Disabled", "MuJoCo": "Disabled"}
             rep.functional.create.scope(name="Assets")
 
             table_asset = tables[rng.integers(len(tables))]
-            table_prim = rep.functional.create.reference(
-                usd_path=table_asset.main_url, parent="/Assets", name=table_asset.name
-            )
+            table_prim = rep.functional.create.reference(usd_path=table_asset, parent="/Assets", name="Table")
             set_prim_variants(table_prim, variants)
             upgrade_prim_semantics_to_labels(table_prim)
             await app_utils.update_app_async()
-            UsdPhysics.RigidBodyAPI(table_prim).GetRigidBodyEnabledAttr().Set(False)
+            table_bodies = [prim for prim in Usd.PrimRange(table_prim) if prim.HasAPI(UsdPhysics.RigidBodyAPI)]
+            self.assertTrue(table_bodies, f"Table asset has no loaded rigid bodies: {table_asset}")
+            for body in table_bodies:
+                UsdPhysics.RigidBodyAPI(body).GetRigidBodyEnabledAttr().Set(False)
 
             bbox_cache = bounds_utils.create_bbox_cache()
             table_aabb = bounds_utils.compute_aabb(table_prim, bbox_cache=bbox_cache, space="world")
             table_extent = table_aabb[3:] - table_aabb[:3]
 
             dish_asset = dishes[rng.integers(len(dishes))]
-            dish_prim = rep.functional.create.reference(
-                usd_path=dish_asset.main_url, parent="/Assets", name=dish_asset.name
-            )
+            dish_prim = rep.functional.create.reference(usd_path=dish_asset, parent="/Assets", name="Dish")
             set_prim_variants(dish_prim, variants)
             upgrade_prim_semantics_to_labels(dish_prim)
             await app_utils.update_app_async()
             dish_aabb = bounds_utils.compute_aabb(dish_prim, bbox_cache=bbox_cache, space="world")
             dish_extent = dish_aabb[3:] - dish_aabb[:3]
+            self.assertTrue(np.all(np.isfinite(table_extent)) and np.all(table_extent > 0))
+            self.assertTrue(np.all(np.isfinite(dish_extent)) and np.all(dish_extent > 0))
+            self.assertTrue(any(prim.HasAPI(UsdPhysics.RigidBodyAPI) for prim in Usd.PrimRange(dish_prim)))
 
             center_region_scale = 0.75
             dish_range_x = max(0, (table_extent[0] - dish_extent[0]) / 2 * center_region_scale)
@@ -1080,7 +1103,7 @@ class TestSDGRandomizerSnippets(omni.kit.test.AsyncTestCase):
             dish_position = (
                 rng.uniform(-dish_range_x, dish_range_x) if dish_range_x > 0 else 0,
                 rng.uniform(-dish_range_y, dish_range_y) if dish_range_y > 0 else 0,
-                table_extent[2] + dish_extent[2] / 2,
+                table_aabb[5] - dish_aabb[2],
             )
             rep.functional.modify.pose(dish_prim, position_value=dish_position)
 
@@ -1088,15 +1111,14 @@ class TestSDGRandomizerSnippets(omni.kit.test.AsyncTestCase):
             item_prims = []
             for _ in range(num_items):
                 item_asset = items[rng.integers(len(items))]
-                item_prim = rep.functional.create.reference(
-                    usd_path=item_asset.main_url, parent="/Assets", name=item_asset.name
-                )
+                item_prim = rep.functional.create.reference(usd_path=item_asset, parent="/Assets", name="Item")
                 set_prim_variants(item_prim, variants)
                 upgrade_prim_semantics_to_labels(item_prim)
+                self.assertTrue(any(prim.HasAPI(UsdPhysics.RigidBodyAPI) for prim in Usd.PrimRange(item_prim)))
                 item_prims.append(item_prim)
                 await app_utils.update_app_async()
 
-            stack_height = dish_position[2]
+            stack_height = table_aabb[5] + dish_extent[2]
             item_scatter_radius = max(0, dish_extent[0] / 4)
             for item_prim in item_prims:
                 item_aabb = bounds_utils.compute_aabb(item_prim, bbox_cache=bbox_cache, space="world")
@@ -1106,14 +1128,17 @@ class TestSDGRandomizerSnippets(omni.kit.test.AsyncTestCase):
                 item_position = (
                     dish_position[0] + scatter_x,
                     dish_position[1] + scatter_y,
-                    stack_height + item_extent[2] / 2,
+                    stack_height - item_aabb[2],
                 )
                 rep.functional.modify.pose(item_prim, position_value=item_position)
                 stack_height += item_extent[2]
 
             SimulationManager.invalidate_physics()
             SimulationManager.initialize_physics()
-            SimulationManager.step(steps=25)
+            SimulationManager.step(steps=60)
+            # Run a few warmup render updates after the physics-only simulation steps
+            for _ in range(3):
+                await app_utils.update_app_async()
             stage.SetEditTarget(root_layer)
 
             camera_position = (
@@ -1145,15 +1170,19 @@ class TestSDGRandomizerSnippets(omni.kit.test.AsyncTestCase):
                 intensity=2500, parent="/World", name="DistantLight", rotation=(-75, 0, 0)
             )
 
-            enable_simready_explorer()
-            tables, dishes, items = await search_assets_async()
+            assets_root = await get_assets_root_path_async()
+            self.assertTrue(assets_root, "Could not resolve the Isaac Sim asset root")
+            tables, dishes, items = (
+                [assets_root + SIMREADY_PATH + path for path in paths]
+                for paths in (TABLE_PATHS, DISH_PATHS, ITEM_PATHS)
+            )
 
             backend = rep.backends.get("DiskBackend")
             backend.initialize(output_dir=out_dir)
             writer = rep.writers.get("BasicWriter")
             writer.initialize(backend=backend, rgb=True)
             camera_prim = rep.functional.create.camera(
-                position=(5, 5, 5), look_at=(0, 0, 0), parent="/World", name="Camera"
+                position=(5, 5, 5), look_at=(0, 0, 0), clipping_range=(0.01, 1000.0), parent="/World", name="Camera"
             )
             rp = rep.create.render_product(camera_prim, (512, 512))
             rp.hydra_texture.set_updates_enabled(False)

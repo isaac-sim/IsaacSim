@@ -36,8 +36,15 @@ import omni.physics.tensors as physics_tensors
 import omni.usd
 import warp as wp
 from isaacsim.core.simulation_manager import SimulationManager
-from isaacsim.physics.newton import MuJoCoSolverConfig, configure_newton, get_newton_config
+from isaacsim.physics.newton import (
+    KaminoSolverConfig,
+    MuJoCoSolverConfig,
+    configure_newton,
+    get_newton_config,
+    switch_newton_solver,
+)
 from isaacsim.physics.newton.impl.newton_stage import NewtonStage
+from isaacsim.physics.newton.impl.solver_config import NewtonSolverConfig
 from pxr import Gf, UsdGeom, UsdPhysics
 
 _GRAVITY = 9.81
@@ -48,14 +55,28 @@ _START_Z = 50.0
 class TestNewtonStageSubsteps(omni.kit.test.AsyncTestCase):
     """Physics time, buffer identity and state writes for every substep count and graph mode."""
 
+    def _create_solver_config(self) -> NewtonSolverConfig:
+        """Create a fresh MuJoCo Warp configuration for this test instance.
+
+        Returns:
+            Fresh solver configuration used by this test fixture.
+        """
+        return MuJoCoSolverConfig()
+
     async def setUp(self) -> None:
         """Method called to prepare the test fixture."""
+        self.solver_config: NewtonSolverConfig = self._create_solver_config()
         super().setUp()
         await stage_utils.create_new_stage_async()
         self.stage = stage_utils.get_current_stage()
         UsdGeom.SetStageUpAxis(self.stage, UsdGeom.Tokens.z)
         UsdGeom.SetStageMetersPerUnit(self.stage, 1.0)
         self._saved_cfg = copy.deepcopy(get_newton_config())
+        self._saved_device = wp.get_device()
+        self._saved_sim_device = SimulationManager.get_physics_sim_device()
+        if wp.is_cuda_available():
+            wp.set_device("cuda:0")
+            SimulationManager.set_physics_sim_device("cuda:0")
 
     async def tearDown(self) -> None:
         """Method called immediately after the test method has been called."""
@@ -64,6 +85,8 @@ class TestNewtonStageSubsteps(omni.kit.test.AsyncTestCase):
         if self._saved_cfg is not None:
             configure_newton(self._saved_cfg)
         await omni.usd.get_context().close_stage_async()
+        wp.set_device(self._saved_device)
+        SimulationManager.set_physics_sim_device(self._saved_sim_device)
         super().tearDown()
 
     async def _play_free_fall(self, num_substeps: int, use_cuda_graph: bool) -> tuple[NewtonStage, int]:
@@ -79,6 +102,7 @@ class TestNewtonStageSubsteps(omni.kit.test.AsyncTestCase):
         scene = UsdPhysics.Scene.Define(self.stage, "/World/PhysicsScene")
         scene.CreateGravityDirectionAttr(Gf.Vec3f(0.0, 0.0, -1.0))
         scene.CreateGravityMagnitudeAttr(_GRAVITY)
+        switch_newton_solver(self.solver_config.solver_type, scene.GetPrim())
         SimulationManager.set_default_physics_scene("/World/PhysicsScene")
         cube = UsdGeom.Cube.Define(self.stage, "/World/Cube")
         cube.GetSizeAttr().Set(0.1)
@@ -89,8 +113,7 @@ class TestNewtonStageSubsteps(omni.kit.test.AsyncTestCase):
         await omni.kit.app.get_app().next_update_async()
 
         cfg = copy.deepcopy(get_newton_config())
-        if not isinstance(cfg.solver_cfg, MuJoCoSolverConfig):
-            cfg.solver_cfg = MuJoCoSolverConfig()
+        cfg.solver_cfg = self.solver_config
         cfg.num_substeps = num_substeps
         cfg.use_cuda_graph = use_cuda_graph
         configure_newton(cfg)
@@ -102,6 +125,7 @@ class TestNewtonStageSubsteps(omni.kit.test.AsyncTestCase):
             if stage.initialized and stage.model is not None:
                 break
         self.assertTrue(stage.initialized, "Newton stage failed to initialize")
+        self.assertEqual(stage.cfg.solver_cfg.solver_type, self.solver_config.solver_type)
         # Stop the app loop from stepping so only explicit `step_sim()` calls advance physics.
         app_utils.pause()
         await omni.kit.app.get_app().next_update_async()
@@ -231,3 +255,15 @@ class TestNewtonStageSubsteps(omni.kit.test.AsyncTestCase):
         vz1 = float(stage.state_0.body_qd.numpy()[body][2])
         advanced = (vz0 - vz1) / (_GRAVITY * _DT * frames)
         self.assertAlmostEqual(advanced, 1.0, delta=0.01, msg=f"physics ran at {advanced:.3f}x after recapture")
+
+
+class TestNewtonStageSubstepsKamino(TestNewtonStageSubsteps):
+    """Run the same buffer, timing, tensor-write and graph assertions with Kamino."""
+
+    def _create_solver_config(self) -> NewtonSolverConfig:
+        """Create a fresh Kamino configuration for this test instance.
+
+        Returns:
+            Fresh solver configuration used by this test fixture.
+        """
+        return KaminoSolverConfig()

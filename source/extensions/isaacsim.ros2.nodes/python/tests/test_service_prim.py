@@ -16,6 +16,9 @@
 """Verifies ROS 2 prim services for listing prims, reading attributes, and setting prim attributes."""
 
 import json
+import time
+import uuid
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -34,10 +37,23 @@ class TestRos2ServicePrim(ROS2TestCase):
         """Create a fresh stage for prim service operation tests."""
         await super().setUp()
         await stage_utils.create_new_stage_async()
+        self._service_namespace = f"/prim_service_{uuid.uuid4().hex}"
 
     async def tearDown(self) -> None:
         """Run shared ROS 2 cleanup after prim service tests."""
         await super().tearDown()
+
+    async def _wait_for_ros_condition(
+        self, condition: Callable[[], bool], spin: Callable[[], None], failure_message: str
+    ) -> None:
+        """Advance Kit and ROS until discovery or a response completes within ten seconds."""
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            await omni.kit.app.get_app().next_update_async()
+            spin()
+            if condition():
+                return
+        self.fail(failure_message)
 
     def create_attributes(self, prim_path: Any) -> Any:
         """Handle create_attributes operation.
@@ -214,6 +230,7 @@ class TestRos2ServicePrim(ROS2TestCase):
                     ("OnPlaybackTick", "omni.graph.action.OnPlaybackTick"),
                     ("ServicePrim", "isaacsim.ros2.bridge.ROS2ServicePrim"),
                 ],
+                og.Controller.Keys.SET_VALUES: [("ServicePrim.inputs:nodeNamespace", self._service_namespace)],
                 og.Controller.Keys.CONNECT: [
                     ("OnPlaybackTick.outputs:tick", "ServicePrim.inputs:execIn"),
                 ],
@@ -222,25 +239,24 @@ class TestRos2ServicePrim(ROS2TestCase):
 
         # node and client
         ros2_node = self.create_node("isaac_sim_test_service")
-        client = ros2_node.create_client(isaac_ros2_messages.srv.GetPrims, "/get_prims")
+        client = ros2_node.create_client(isaac_ros2_messages.srv.GetPrims, f"{self._service_namespace}/get_prims")
 
         def spin() -> None:
             rclpy.spin_once(ros2_node, timeout_sec=0)
 
         self._timeline.play()
-        await self.simulate_until_condition(client.service_is_ready, max_frames=300, per_frame_callback=spin)
+        await self._wait_for_ros_condition(client.service_is_ready, spin, "Timed out discovering prim service")
 
         request = isaac_ros2_messages.srv.GetPrims.Request()
         request.path = "/ActionGraph"
         future = client.call_async(request)
 
-        condition_met = await self.simulate_until_condition(future.done, max_frames=300, per_frame_callback=spin)
+        await self._wait_for_ros_condition(future.done, spin, "Timed out waiting for GetPrims response")
         result = future.result()
 
         print("request:", request)
         print("result:", result)
 
-        self.assertTrue(condition_met, "Timed out waiting for GetPrims response")
         self.assertIsNotNone(result)
         self.assertTrue(result.success)
         self.assertEqual(result.message, "")
@@ -267,6 +283,7 @@ class TestRos2ServicePrim(ROS2TestCase):
                     ("OnPlaybackTick", "omni.graph.action.OnPlaybackTick"),
                     ("ServicePrim", "isaacsim.ros2.bridge.ROS2ServicePrim"),
                 ],
+                og.Controller.Keys.SET_VALUES: [("ServicePrim.inputs:nodeNamespace", self._service_namespace)],
                 og.Controller.Keys.CONNECT: [
                     ("OnPlaybackTick.outputs:tick", "ServicePrim.inputs:execIn"),
                 ],
@@ -275,25 +292,26 @@ class TestRos2ServicePrim(ROS2TestCase):
 
         # node and client
         ros2_node = self.create_node("isaac_sim_test_service")
-        client = ros2_node.create_client(isaac_ros2_messages.srv.GetPrimAttributes, "/get_prim_attributes")
+        client = ros2_node.create_client(
+            isaac_ros2_messages.srv.GetPrimAttributes, f"{self._service_namespace}/get_prim_attributes"
+        )
 
         def spin() -> None:
             rclpy.spin_once(ros2_node, timeout_sec=0)
 
         self._timeline.play()
-        await self.simulate_until_condition(client.service_is_ready, max_frames=300, per_frame_callback=spin)
+        await self._wait_for_ros_condition(client.service_is_ready, spin, "Timed out discovering prim service")
 
         request = isaac_ros2_messages.srv.GetPrimAttributes.Request()
         request.path = "/ActionGraph"
         future = client.call_async(request)
 
-        condition_met = await self.simulate_until_condition(future.done, max_frames=300, per_frame_callback=spin)
+        await self._wait_for_ros_condition(future.done, spin, "Timed out waiting for GetPrimAttributes response")
         result = future.result()
 
         print("request:", request)
         print("result:", result)
 
-        self.assertTrue(condition_met, "Timed out waiting for GetPrimAttributes response")
         self.assertIsNotNone(result)
         self.assertTrue(result.success)
         self.assertEqual(result.message, "")
@@ -319,6 +337,7 @@ class TestRos2ServicePrim(ROS2TestCase):
                     ("OnPlaybackTick", "omni.graph.action.OnPlaybackTick"),
                     ("ServicePrim", "isaacsim.ros2.bridge.ROS2ServicePrim"),
                 ],
+                og.Controller.Keys.SET_VALUES: [("ServicePrim.inputs:nodeNamespace", self._service_namespace)],
                 og.Controller.Keys.CONNECT: [
                     ("OnPlaybackTick.outputs:tick", "ServicePrim.inputs:execIn"),
                 ],
@@ -331,17 +350,21 @@ class TestRos2ServicePrim(ROS2TestCase):
 
         # node and client
         ros2_node = self.create_node("isaac_sim_test_service")
-        client_get = ros2_node.create_client(isaac_ros2_messages.srv.GetPrimAttribute, "/get_prim_attribute")
-        client_set = ros2_node.create_client(isaac_ros2_messages.srv.SetPrimAttribute, "/set_prim_attribute")
+        client_get = ros2_node.create_client(
+            isaac_ros2_messages.srv.GetPrimAttribute, f"{self._service_namespace}/get_prim_attribute"
+        )
+        client_set = ros2_node.create_client(
+            isaac_ros2_messages.srv.SetPrimAttribute, f"{self._service_namespace}/set_prim_attribute"
+        )
 
         def spin() -> None:
             rclpy.spin_once(ros2_node, timeout_sec=0)
 
         self._timeline.play()
-        await self.simulate_until_condition(
+        await self._wait_for_ros_condition(
             lambda: client_get.service_is_ready() and client_set.service_is_ready(),
-            max_frames=300,
-            per_frame_callback=spin,
+            spin,
+            "Timed out discovering prim attribute services",
         )
 
         for spec in specs:
@@ -355,13 +378,14 @@ class TestRos2ServicePrim(ROS2TestCase):
 
             future = client_set.call_async(request_set)
 
-            condition_met = await self.simulate_until_condition(future.done, max_frames=300, per_frame_callback=spin)
+            await self._wait_for_ros_condition(
+                future.done, spin, f"Timed out waiting for SetPrimAttribute response for {spec[0]}"
+            )
             result_set = future.result()
 
             print("(set) request:", request_set)
             print("(set) result:", result_set)
 
-            self.assertTrue(condition_met, f"Timed out waiting for SetPrimAttribute response for {spec[0]}")
             self.assertIsNotNone(result_set)
             self.assertTrue(result_set.success)
             self.assertEqual(result_set.message, "")
@@ -373,13 +397,14 @@ class TestRos2ServicePrim(ROS2TestCase):
 
             future = client_get.call_async(request_get)
 
-            condition_met = await self.simulate_until_condition(future.done, max_frames=300, per_frame_callback=spin)
+            await self._wait_for_ros_condition(
+                future.done, spin, f"Timed out waiting for GetPrimAttribute response for {spec[0]}"
+            )
             result_get = future.result()
 
             print("(get) request:", request_get)
             print("(get) result:", result_get)
 
-            self.assertTrue(condition_met, f"Timed out waiting for GetPrimAttribute response for {spec[0]}")
             self.assertIsNotNone(result_get)
             self.assertTrue(result_get.success)
             self.assertEqual(result_get.message, "")
@@ -411,13 +436,14 @@ class TestRos2ServicePrim(ROS2TestCase):
 
             future = client_set.call_async(request_set)
 
-            condition_met = await self.simulate_until_condition(future.done, max_frames=300, per_frame_callback=spin)
+            await self._wait_for_ros_condition(
+                future.done, spin, f"Timed out waiting for SetPrimAttribute response for {attr_name}"
+            )
             result_set = future.result()
 
             print("(set invalid matrix) request:", request_set)
             print("(set invalid matrix) result:", result_set)
 
-            self.assertTrue(condition_met, f"Timed out waiting for SetPrimAttribute response for {attr_name}")
             self.assertIsNotNone(result_set)
             self.assertFalse(result_set.success)
             self.assertEqual(result_set.message, "Unable to deserialize the attribute")
@@ -428,13 +454,14 @@ class TestRos2ServicePrim(ROS2TestCase):
 
             future = client_get.call_async(request_get)
 
-            condition_met = await self.simulate_until_condition(future.done, max_frames=300, per_frame_callback=spin)
+            await self._wait_for_ros_condition(
+                future.done, spin, f"Timed out waiting for GetPrimAttribute response for {attr_name}"
+            )
             result_get = future.result()
 
             print("(get after invalid matrix) request:", request_get)
             print("(get after invalid matrix) result:", result_get)
 
-            self.assertTrue(condition_met, f"Timed out waiting for GetPrimAttribute response for {attr_name}")
             self.assertIsNotNone(result_get)
             self.assertTrue(result_get.success)
             self.assertEqual(result_get.message, "")

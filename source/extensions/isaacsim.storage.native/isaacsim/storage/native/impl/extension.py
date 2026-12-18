@@ -16,10 +16,12 @@
 """Extension for Omniverse client authentication in Isaac Sim storage."""
 
 import os
+from pathlib import Path
 
 import carb.settings
 import omni.client
 import omni.ext
+from isaacsim.storage.native.impl.storage_session import StorageSession as _StorageSession
 
 ASSET_ROOT_ENV_VAR = "ISAACSIM_ASSET_ROOT"
 ASSET_REGION_PROFILE_ENV_VAR = "ISAACSIM_ASSET_REGION_PROFILE"
@@ -32,23 +34,35 @@ USD_SEARCH_ENDPOINT_SETTING = "/exts/omni.simready.content.browser/usd_search_en
 class Extension(omni.ext.IExt):
     """Isaac Sim storage native extension for Omniverse client authentication and asset root configuration.
 
-    This extension handles three concerns:
+    This extension configures asset routing and client authentication:
     1. Applies the asset region profile named by the ISAACSIM_ASSET_REGION_PROFILE environment variable.
     2. Overrides the default asset root path from the ISAACSIM_ASSET_ROOT environment variable.
-    3. Registers an authentication callback for the Omniverse client when ETM_ACTIVE is set.
+    3. Starts an explicitly configured rotating Storage session.
+    4. Registers an authentication callback for the Omniverse client when ETM_ACTIVE is set.
     """
 
     def on_startup(self, ext_id: str) -> None:
         """Initialize the extension.
 
-        Applies the selected asset region profile (if any), then the ISAACSIM_ASSET_ROOT env var
-        override (if set), then registers an authentication callback if ETM_ACTIVE is set.
+        Starts any configured Storage session, applies the selected asset region profile and
+        asset root override, then registers the legacy authentication callback when requested.
 
         Args:
             ext_id: The extension ID.
         """
         self._auth_cb = None
         self._profile_headers: list[str] = []
+        self._storage_session = None
+        auth_file = os.getenv("ISAACSIM_STORAGE_NATIVE_AUTH_FILE")
+        if auth_file:
+            server = os.environ.get("ISAACSIM_STORAGE_NATIVE_DISCOVERY", "")
+            self._storage_session = _StorageSession(Path(auth_file), server, server)
+            try:
+                self._storage_session.start(omni.client)
+            except Exception:
+                self._storage_session.close()
+                Path(auth_file).with_name(".worker-failed").touch(mode=0o600, exist_ok=True)
+                raise RuntimeError("Configured Storage session could not start") from None
 
         self._apply_asset_region_profile(os.getenv(ASSET_REGION_PROFILE_ENV_VAR))
 
@@ -131,6 +145,9 @@ class Extension(omni.ext.IExt):
 
     def on_shutdown(self) -> None:
         """Clean up resources when the extension is shut down."""
+        if self._storage_session is not None:
+            self._storage_session.close()
+            self._storage_session = None
         for key in self._profile_headers:
             omni.client.set_http_header(key, None)
         self._profile_headers = []

@@ -17,6 +17,7 @@
 #include <carb/logging/Log.h>
 #include <carb/settings/ISettings.h>
 
+#include <isaacsim/core/includes/ScopedCudaDevice.hpp>
 #include <isaacsim/ros2/nodes/PublisherBase.hpp>
 
 using namespace isaacsim::ros2::core;
@@ -168,7 +169,16 @@ void PublisherBase::send()
     auto* msg = getMessagePtr();
     if (m_publisher && msg)
     {
-        m_publisher->publish(msg->getPtr());
+        auto buffer = msg->getNativeBuffer();
+        if (buffer && buffer->getDeviceIndex() >= 0)
+        {
+            isaacsim::core::includes::ScopedDevice scopedDevice(buffer->getDeviceIndex());
+            m_publisher->publish(msg->getPtr());
+        }
+        else
+        {
+            m_publisher->publish(msg->getPtr());
+        }
     }
 }
 

@@ -69,6 +69,7 @@ if os.target() == "linux" then
 
     repo_build.prebuild_link {
         { "docs",          ext.target_dir .. "/docs" },
+        { "data",          ext.target_dir .. "/data" },
         { "include",       ext.target_dir .. "/include" },
         { "python/impl",   ext.target_dir .. "/isaacsim/zmq/core/impl" },
         { "python/tests",  ext.target_dir .. "/isaacsim/zmq/core/tests" },

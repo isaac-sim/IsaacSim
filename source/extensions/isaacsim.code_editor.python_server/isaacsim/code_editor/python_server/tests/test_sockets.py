@@ -93,6 +93,35 @@ class TestSockets(omni.kit.test.AsyncTestCase):
         self.assertEqual("ok", data.get("status"))
         self.assertEqual(_MESSAGE, data.get("output"))
 
+    async def test_poll_accepted_task_while_kit_is_busy(self) -> None:
+        """Read pending and completed results for one submission while Kit cannot advance."""
+        context = "test_poll_busy"
+        submit = {
+            "context": context,
+            "code": "import asyncio\ngate = asyncio.Event()\nawait gate.wait()\nprint('finished')",
+            "fire_and_forget": True,
+        }
+        ack = await _send_and_receive(self._socket_port, json.dumps(submit))
+        poll = json.dumps({"introspect": "task", "task_id": ack["task_id"]})
+        try:
+            # A synchronous client on the Kit thread deliberately prevents the
+            # next app update. Only socket I/O and the result lookup can run.
+            with socket.create_connection((_HOST, self._socket_port), timeout=3) as client:
+                client.sendall(add_auth_header(poll).encode())
+                client.shutdown(socket.SHUT_WR)
+                with client.makefile("rb") as stream:
+                    self.assertEqual(json.load(stream), {"status": "ok", "result": None})
+        finally:
+            await _send_and_receive(self._socket_port, json.dumps({"context": context, "code": "gate.set()"}))
+        for _ in range(30):
+            reply = await _send_and_receive(self._socket_port, poll)
+            if reply["result"] is not None:
+                break
+        self.assertEqual(reply["result"], {"status": "ok", "output": "finished", "result": None})
+        unauthenticated = await _send_raw_payload(self._socket_port, poll)
+        self.assertEqual(unauthenticated.get("ename"), "AuthenticationError")
+        self.assertNotIn("result", unauthenticated)
+
     async def test_listener_lifecycle(self) -> None:
         """Verify stop/start, restart publication, and failed-restart rollback."""
         settings = carb.settings.get_settings()

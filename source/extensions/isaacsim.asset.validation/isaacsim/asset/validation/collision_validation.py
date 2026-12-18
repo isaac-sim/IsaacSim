@@ -30,6 +30,7 @@ imports it on startup so ``simready-validate`` discovers it while running inside
 Kit.
 """
 
+from contextlib import ExitStack
 from typing import Any
 
 import simready.foundation.tier_core.requirements as cap
@@ -98,54 +99,54 @@ def get_initial_collider_pairs(stage: Usd.Stage) -> set[tuple[str, str]]:
                 pair = tuple(sorted([collider0, collider1]))
                 unique_collider_pairs.add(pair)
 
-    session_sub_layer = Sdf.Layer.CreateAnonymous()
-    stage.GetSessionLayer().subLayerPaths.append(session_sub_layer.identifier)
-    old_layer = stage.GetEditTarget().GetLayer()
-    stage.SetEditTarget(Usd.EditTarget(session_sub_layer))
+    stage_cache = UsdUtils.StageCache.Get()
+    session = stage.GetSessionLayer()
+    overrides = Sdf.Layer.CreateAnonymous()
+    with ExitStack() as cleanup:
+        stage_id = stage_cache.Insert(stage).ToLongInt()
+        body_paths = usdrt.Usd.Stage.Attach(stage_id).GetPrimsWithAppliedAPIName("PhysicsRigidBodyAPI")
+        session.subLayerPaths.insert(0, overrides.identifier)
+        cleanup.callback(session.subLayerPaths.remove, overrides.identifier)
+        with Usd.EditContext(stage, overrides):
+            # A proxy cannot receive a reporting API. Expand only the enclosing
+            # instances of proxy bodies, including nested instances, for this step.
+            instance_paths = set()
+            for body_path in body_paths:
+                prim = stage.GetPrimAtPath(str(body_path))
+                while prim and prim.IsInstanceProxy():
+                    prim = prim.GetParent()
+                    if prim.IsInstance():
+                        instance_paths.add(prim.GetPath())
+            with Sdf.ChangeBlock():
+                for path in instance_paths:
+                    prim_spec = session.GetPrimAtPath(path)
+                    if prim_spec and prim_spec.HasInfo("instanceable"):
+                        # A direct session opinion is stronger than its sublayers.
+                        cleanup.callback(prim_spec.SetInfo, "instanceable", prim_spec.instanceable)
+                    else:
+                        prim_spec = Sdf.CreatePrimInLayer(overrides, path)
+                    prim_spec.instanceable = False
 
-    # Added this to avoid stage not in cache error
-    stageCache = UsdUtils.StageCache.Get()
-    stageCache.Insert(stage)  # Register the stage
+            for body_path in body_paths:
+                prim = stage.GetPrimAtPath(str(body_path))
+                if prim:
+                    PhysxSchema.PhysxContactReportAPI.Apply(prim).CreateThresholdAttr(0)
 
-    stage_id = UsdUtils.StageCache.Get().GetId(stage).ToLongInt()
-    usdrtStage = usdrt.Usd.Stage.Attach(stage_id)
-    prim_paths = usdrtStage.GetPrimsWithAppliedAPIName("PhysicsRigidBodyAPI")
+            settings = carb.settings.get_settings()
+            for key in (SETTING_UPDATE_TO_USD, "/physics/fabricEnabled"):
+                cleanup.callback(settings.set, key, settings.get_as_bool(key))
+                settings.set(key, False)
 
-    for prim_path in prim_paths:
-        prim = stage.GetPrimAtPath(str(prim_path))
-        if prim:
-            contact_report_api = PhysxSchema.PhysxContactReportAPI.Apply(prim)
-            contact_report_api.CreateThresholdAttr().Set(0)
+            simulation = get_physics_simulation_interface()
+            if simulation.get_attached_stage() != stage_id:
+                simulation.initialize(stage_id)
+                cleanup.callback(simulation.close)
 
-    settings = carb.settings.get_settings()
-    write_usd = settings.get_as_bool(SETTING_UPDATE_TO_USD)
-    write_fabric = settings.get_as_bool("/physics/fabricEnabled")
-
-    settings.set(SETTING_UPDATE_TO_USD, False)
-    settings.set("/physics/fabricEnabled", False)
-
-    initial_attach = False
-    if get_physics_simulation_interface().get_attached_stage() != stage_id:
-        get_physics_simulation_interface().initialize(stage_id)
-        initial_attach = True
-
-    contact_report_sub = get_physics_simulation_interface().subscribe_physics_contact_report_events(on_contact_event)
-
-    get_physics_simulation_interface().simulate(1.0 / 60.0, 0.0)
-
-    if contact_report_sub:
-        contact_report_sub = None
-
-    if initial_attach:
-        get_physics_simulation_interface().close()
-
-    settings.set(SETTING_UPDATE_TO_USD, write_usd)
-    settings.set("/physics/fabricEnabled", write_fabric)
-
-    stage.SetEditTarget(old_layer)
-
-    stage.GetSessionLayer().subLayerPaths.remove(session_sub_layer.identifier)
-    session_sub_layer = None
+            subscription = simulation.subscribe_physics_contact_report_events(on_contact_event)
+            try:
+                simulation.simulate(1.0 / 60.0, 0.0)
+            finally:
+                del subscription
 
     return unique_collider_pairs
 
@@ -164,14 +165,11 @@ def compute_adjacent_mesh_dict(stage: Usd.Stage) -> dict:
     if not defaultPrim or not defaultPrim.IsValid():
         return {}
 
-    if PhysxSchema is None:
-        raise RuntimeError("PhysxSchema is not available in this environment")
-
     adjacent_mesh_matrix = {}
 
-    for prim in stage.Traverse():
-        if prim.HasAPI(PhysxSchema.PhysxJointAPI):
-            joint = UsdPhysics.Joint(prim)
+    for prim in Usd.PrimRange.Stage(stage, Usd.TraverseInstanceProxies()):
+        joint = UsdPhysics.Joint(prim)
+        if joint:
             body0_targets = joint.GetBody0Rel().GetTargets()
             if not body0_targets:
                 continue

@@ -197,7 +197,10 @@ bool GpuArticulationView::setDofPositions(const TensorDesc* srcTensor, const Ten
     const float* src = ensureGpuSrc(srcTensor, m_stagingBuffer, m_stagingMaxFloats);
     if (!src)
         return false;
-    return launchFusedDofScatter(src, m_cachedJointQ, idx.ptr, m_deviceDofPositionIndices, idx.count, m_maxDofs);
+    bool ok = launchFusedDofScatter(src, m_cachedJointQ, idx.ptr, m_deviceDofPositionIndices, idx.count, m_maxDofs);
+    if (ok)
+        _syncJointState(indexTensor);
+    return ok;
 }
 
 bool GpuArticulationView::setDofVelocities(const TensorDesc* srcTensor, const TensorDesc* indexTensor)
@@ -211,7 +214,10 @@ bool GpuArticulationView::setDofVelocities(const TensorDesc* srcTensor, const Te
     const float* src = ensureGpuSrc(srcTensor, m_stagingBuffer, m_stagingMaxFloats);
     if (!src)
         return false;
-    return launchFusedDofScatter(src, m_cachedJointQd, idx.ptr, m_deviceDofVelocityIndices, idx.count, m_maxDofs);
+    bool ok = launchFusedDofScatter(src, m_cachedJointQd, idx.ptr, m_deviceDofVelocityIndices, idx.count, m_maxDofs);
+    if (ok)
+        _syncJointState(indexTensor);
+    return ok;
 }
 
 // ---- DOF Property Getters ----
@@ -367,7 +373,8 @@ bool GpuArticulationView::setDofLimits(const TensorDesc* srcTensor, const Tensor
     if (ok)
     {
         py::gil_scoped_acquire gil;
-        _notifyJointDofPropertiesChanged();
+        if (!_notifyJointDofPropertiesChanged())
+            return false;
     }
     return ok;
 }
@@ -387,7 +394,8 @@ bool GpuArticulationView::setDofStiffnesses(const TensorDesc* srcTensor, const T
     if (ok)
     {
         py::gil_scoped_acquire gil;
-        _notifyJointDofPropertiesChanged();
+        if (!_notifyJointDofPropertiesChanged(true, indexTensor))
+            return false;
         _syncCtrlDirectActuatorGains();
     }
     return ok;
@@ -408,7 +416,8 @@ bool GpuArticulationView::setDofDampings(const TensorDesc* srcTensor, const Tens
     if (ok)
     {
         py::gil_scoped_acquire gil;
-        _notifyJointDofPropertiesChanged();
+        if (!_notifyJointDofPropertiesChanged(true, indexTensor))
+            return false;
         _syncCtrlDirectActuatorGains();
     }
     return ok;
@@ -429,7 +438,8 @@ bool GpuArticulationView::setDofMaxForces(const TensorDesc* srcTensor, const Ten
     if (ok)
     {
         py::gil_scoped_acquire gil;
-        _notifyJointDofPropertiesChanged();
+        if (!_notifyJointDofPropertiesChanged())
+            return false;
     }
     return ok;
 }
@@ -450,7 +460,8 @@ bool GpuArticulationView::setDofMaxVelocities(const TensorDesc* srcTensor, const
     if (ok)
     {
         py::gil_scoped_acquire gil;
-        _notifyJointDofPropertiesChanged();
+        if (!_notifyJointDofPropertiesChanged())
+            return false;
     }
     return ok;
 }
@@ -470,7 +481,8 @@ bool GpuArticulationView::setDofArmatures(const TensorDesc* srcTensor, const Ten
     if (ok)
     {
         py::gil_scoped_acquire gil;
-        _notifyJointDofPropertiesChanged();
+        if (!_notifyJointDofPropertiesChanged())
+            return false;
     }
     return ok;
 }
@@ -571,7 +583,7 @@ bool GpuArticulationView::setRootTransforms(const TensorDesc* srcTensor, const T
     if (ok && m_deviceFixedRootJointMapping)
         ok = launchFusedRootScatter(src, m_cachedJointXp, idx.ptr, m_deviceFixedRootJointMapping, idx.count, 7);
     if (ok)
-        _evalForwardKinematics();
+        _evalForwardKinematics(indexTensor);
     return ok;
 }
 
@@ -703,6 +715,8 @@ bool GpuArticulationView::setMasses(const TensorDesc* srcTensor, const TensorDes
         src, m_cachedBodyMass, idx.ptr, m_deviceLinkFlatIndices, idx.count, m_maxLinks, 1, 1, 0, 1);
     if (ok)
         _updateInverseMasses();
+    if (ok)
+        _notifyBodyInertialPropertiesChanged();
     return ok;
 }
 
@@ -738,6 +752,8 @@ bool GpuArticulationView::setCOMs(const TensorDesc* srcTensor, const TensorDesc*
     {
         ok = launchScatterComOrientation(src, m_deviceComOrientation, idx.ptr, idx.count, m_maxLinks, 7);
     }
+    if (ok)
+        _notifyBodyInertialPropertiesChanged();
     return ok;
 }
 
@@ -785,6 +801,8 @@ bool GpuArticulationView::setInertias(const TensorDesc* srcTensor, const TensorD
         src, m_cachedBodyInertia, idx.ptr, m_deviceLinkFlatIndices, idx.count, m_maxLinks, 9, 9, 0, 9);
     if (ok)
         _updateInverseInertias();
+    if (ok)
+        _notifyBodyInertialPropertiesChanged();
     return ok;
 }
 
@@ -860,7 +878,8 @@ bool GpuArticulationView::setDofFrictionProperties(const TensorDesc* srcTensor, 
     if (ok)
     {
         py::gil_scoped_acquire gil;
-        _notifyJointDofPropertiesChanged();
+        if (!_notifyJointDofPropertiesChanged())
+            return false;
     }
     return ok;
 }

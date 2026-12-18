@@ -183,6 +183,28 @@ class TestImporterUI(MenuUITestCase):
 
         await omni.kit.app.get_app().next_update_async()
 
+    async def test_import_ur10_generates_thumbnail(self) -> None:
+        """Generate a thumbnail of the imported USD in a background worker when the option is on."""
+        extension = urdf_ui_extension.get_instance()
+        extension.reset_config()
+        stage_utils.create_new_stage()
+
+        extension.build_new_options([self._urdf_path])
+        state = extension._per_file_state[urdf_ui_extension._normalize_path_key(self._urdf_path)]
+        self.assertIn("generate_thumbnail", state.models)
+        self.assertFalse(state.models["generate_thumbnail"].get_value_as_bool())
+        state.models["dst_path"].set_value(self._tmpdir)
+        state.models["generate_thumbnail"].set_value(True)
+
+        output_path = extension._start_import(self._urdf_path)
+        self.assertIsNotNone(output_path)
+        self.assertIsNotNone(extension._thumbnail_future)
+        result = await asyncio.wait_for(extension._thumbnail_future, timeout=1200)
+        self.assertEqual(result.status.value, "captured", result.message)
+        expected = os.path.join(os.path.dirname(output_path), ".thumbs", "256x256", os.path.basename(output_path))
+        self.assertEqual(str(result.output_path), expected + ".png")
+        self.assertTrue(os.path.isfile(result.output_path))
+
     async def test_import_ur10_adds_reference_to_current_stage(self) -> None:
         """Add the imported UR10 USD as a reference to the current stage."""
         extension = urdf_ui_extension.get_instance()
@@ -341,6 +363,8 @@ class TestImporterUI(MenuUITestCase):
             os.path.normpath(self._tmpdir).lower(),
         )
         self.assertEqual(config.merge_mesh, True)
+        self.assertEqual(config.decimate_meshes, False)
+        self.assertEqual(config.mesh_decimation_max_mean_error_mm, 1.0)
         self.assertEqual(config.debug_mode, True)
         self.assertEqual(config.collision_from_visuals, True)
         self.assertEqual(config.collision_type, "Bounding Sphere")

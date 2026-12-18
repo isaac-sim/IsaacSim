@@ -41,6 +41,8 @@ from pxr import PhysicsSchemaTools, PhysxSchema, Sdf, Usd, UsdGeom, UsdPhysics
 from . import _transform
 from ._usd_articulation import (
     _find_containing_articulation_root_path,
+    _get_dof_type,
+    _get_joint_path_from_dof_path,
     _query_articulation_metadata_from_usd,
 )
 from .prim import _MSG_PHYSICS_TENSOR_ENTITY_NOT_INITIALIZED, _MSG_PHYSICS_TENSOR_ENTITY_NOT_VALID, _MSG_PRIM_NOT_VALID
@@ -245,6 +247,9 @@ class Articulation(XformPrim):
         """Degree of freedom (DOFs) paths of the prims.
 
         Backends: :guilabel:`usd`, :guilabel:`tensor`.
+
+        Each entry is the owning USD joint prim path. Multiple axes of one joint
+        share that path; ``dof_names`` distinguishes the axes.
 
         Returns:
             Ordered list of DOF paths.
@@ -945,7 +950,7 @@ class Articulation(XformPrim):
 
             Newton has one joint friction effort. It is returned as both static and dynamic friction, and viscous
             friction is returned as zero. Newton's XPBD and VBD solvers ignore joint friction; it affects simulation
-            only with the MuJoCo solver.
+            with the MuJoCo and Kamino solvers.
 
         Args:
             indices: Indices of prims to process (shape ``(N,)``). If not defined, all wrapped prims are processed.
@@ -978,7 +983,7 @@ class Articulation(XformPrim):
             self._warn_newton_friction_once(
                 "Newton exposes one joint friction effort. It is returned as both static and dynamic friction, and "
                 "viscous friction is returned as zero. Newton's XPBD and VBD solvers ignore joint friction; it affects "
-                "simulation only with the MuJoCo solver."
+                "simulation with the MuJoCo and Kamino solvers."
             )
         # Tensor API
         if backend == "tensor":
@@ -1010,15 +1015,19 @@ class Articulation(XformPrim):
             for i, index in enumerate(indices.numpy()):
                 for j, dof_index in enumerate(dof_indices.numpy()):
                     dof_prim = stage.GetPrimAtPath(self.dof_paths[index][dof_index])
-                    _, drive_type = self._get_drive_api_and_type(index, dof_index)
+                    drive_type = self._get_drive_type(dof_index)
                     if SimulationManager.get_active_physics_engine() == "newton":
-                        dof_prim.ApplyAPI("NewtonJointAPI")
+                        if not prim_utils.has_api(dof_prim, "NewtonJointAPI"):
+                            # No joint friction is authored on this DOF.
+                            continue
                         newton_friction = dof_prim.GetAttribute("newton:friction").Get()
                         static_frictions[i][j] = newton_friction
                         dynamic_frictions[i][j] = newton_friction
                         viscous_frictions[i][j] = 0
                     else:
-                        dof_prim.ApplyAPI("PhysxJointAxisAPI", drive_type)
+                        if not prim_utils.has_api(dof_prim, "PhysxJointAxisAPI", instance_name=drive_type):
+                            # No joint-axis friction is authored on this DOF.
+                            continue
                         static_frictions[i][j] = dof_prim.GetAttribute(
                             f"physxJointAxis:{drive_type}:staticFrictionEffort"
                         ).Get()
@@ -1055,7 +1064,7 @@ class Articulation(XformPrim):
             The ``static_frictions`` must be greater than or equal to the ``dynamic_frictions``.
             Newton has one joint friction effort and uses ``static_frictions`` for it. ``dynamic_frictions`` and
             ``viscous_frictions`` are ignored. If ``static_frictions`` is omitted, no Newton friction value is changed.
-            Newton's XPBD and VBD solvers ignore joint friction; it affects simulation only with the MuJoCo solver.
+            Newton's XPBD and VBD solvers ignore joint friction; it affects simulation with the MuJoCo and Kamino solvers.
 
         Args:
             static_frictions: Static friction efforts (shape ``(N, D)``).
@@ -1196,7 +1205,7 @@ class Articulation(XformPrim):
         if ignored:
             details.append(f"{' and '.join(ignored)} {'is' if len(ignored) == 1 else 'are'} ignored.")
         details.append(
-            "Newton's XPBD and VBD solvers ignore joint friction; it affects simulation only with the MuJoCo solver."
+            "Newton's XPBD and VBD solvers ignore joint friction; it affects simulation with the MuJoCo and Kamino solvers."
         )
         self._warn_newton_friction_once(" ".join(details))
 
@@ -1267,7 +1276,7 @@ class Articulation(XformPrim):
             for i, index in enumerate(indices.numpy()):
                 for j, dof_index in enumerate(dof_indices.numpy()):
                     dof_prim = stage.GetPrimAtPath(self.dof_paths[index][dof_index])
-                    _, drive_type = self._get_drive_api_and_type(index, dof_index)
+                    drive_type = self._get_drive_type(dof_index)
                     # ignore those DOFs that do not have the PhysxDrivePerformanceEnvelopeAPI applied
                     if not dof_prim.HasAPI("PhysxDrivePerformanceEnvelopeAPI"):
                         continue
@@ -1548,8 +1557,9 @@ class Articulation(XformPrim):
             for i, index in enumerate(indices.numpy()):
                 for j, dof_index in enumerate(dof_indices.numpy()):
                     dof_prim = stage.GetPrimAtPath(self.dof_paths[index][dof_index])
-                    physx_joint_api = Articulation.ensure_api([dof_prim], PhysxSchema.PhysxJointAPI)[0]
-                    data[i][j] = physx_joint_api.GetArmatureAttr().Get()
+                    physx_joint_api = prim_utils.get_api(dof_prim, PhysxSchema.PhysxJointAPI)
+                    # USD defaults an unauthored armature to 0.0.
+                    data[i][j] = 0.0 if physx_joint_api is None else physx_joint_api.GetArmatureAttr().Get()
             return ops_utils.place(data, device=self._device)
 
     def set_dof_position_targets(
@@ -2107,7 +2117,11 @@ class Articulation(XformPrim):
             data = np.zeros((indices.shape[0], dof_indices.shape[0]), dtype=np.float32)
             for i, index in enumerate(indices.numpy()):
                 for j, dof_index in enumerate(dof_indices.numpy()):
-                    drive_api, drive_type = self._get_drive_api_and_type(index, dof_index)
+                    drive_api, drive_type = self._get_drive_api_and_type(index, dof_index, ensure=False)
+                    # USD defaults an unauthored target position to 0.0.
+                    if drive_api is None:
+                        data[i][j] = 0.0
+                        continue
                     position = drive_api.GetTargetPositionAttr().Get()
                     if drive_type == "angular":
                         position = np.deg2rad(position)
@@ -2210,7 +2224,11 @@ class Articulation(XformPrim):
             data = np.zeros((indices.shape[0], dof_indices.shape[0]), dtype=np.float32)
             for i, index in enumerate(indices.numpy()):
                 for j, dof_index in enumerate(dof_indices.numpy()):
-                    drive_api, drive_type = self._get_drive_api_and_type(index, dof_index)
+                    drive_api, drive_type = self._get_drive_api_and_type(index, dof_index, ensure=False)
+                    # USD defaults an unauthored target velocity to 0.0.
+                    if drive_api is None:
+                        data[i][j] = 0.0
+                        continue
                     velocity = drive_api.GetTargetVelocityAttr().Get()
                     if drive_type == "angular":
                         velocity = np.deg2rad(velocity)
@@ -2877,8 +2895,9 @@ class Articulation(XformPrim):
             data = np.empty((indices.shape[0], dof_indices.shape[0]), dtype=object)
             for i, index in enumerate(indices.numpy()):
                 for j, dof_index in enumerate(dof_indices.numpy()):
-                    drive_api, _ = self._get_drive_api_and_type(index, dof_index)
-                    data[i][j] = drive_api.GetTypeAttr().Get()
+                    drive_api, _ = self._get_drive_api_and_type(index, dof_index, ensure=False)
+                    # "none" signals that the DOF has no drive API, rather than a default drive type.
+                    data[i][j] = drive_api.GetTypeAttr().Get() if drive_api is not None else "none"
             return data.tolist()
 
     def set_dof_drive_types(
@@ -3026,8 +3045,9 @@ class Articulation(XformPrim):
             data = np.zeros((indices.shape[0], dof_indices.shape[0]), dtype=np.float32)
             for i, index in enumerate(indices.numpy()):
                 for j, dof_index in enumerate(dof_indices.numpy()):
-                    drive_api, _ = self._get_drive_api_and_type(index, dof_index)
-                    data[i][j] = drive_api.GetMaxForceAttr().Get()
+                    drive_api, _ = self._get_drive_api_and_type(index, dof_index, ensure=False)
+                    # USD defaults an unauthored maxForce to inf (unlimited effort).
+                    data[i][j] = drive_api.GetMaxForceAttr().Get() if drive_api is not None else float("inf")
             return ops_utils.place(data, device=self._device)
 
     def set_dof_max_velocities(
@@ -3140,8 +3160,11 @@ class Articulation(XformPrim):
             for i, index in enumerate(indices.numpy()):
                 for j, dof_index in enumerate(dof_indices.numpy()):
                     dof_prim = stage.GetPrimAtPath(self.dof_paths[index][dof_index])
-                    physx_joint_api = Articulation.ensure_api([dof_prim], PhysxSchema.PhysxJointAPI)[0]
-                    max_velocity = physx_joint_api.GetMaxJointVelocityAttr().Get()
+                    physx_joint_api = prim_utils.get_api(dof_prim, PhysxSchema.PhysxJointAPI)
+                    # USD defaults an unauthored maxJointVelocity to inf (unlimited velocity).
+                    max_velocity = (
+                        float("inf") if physx_joint_api is None else physx_joint_api.GetMaxJointVelocityAttr().Get()
+                    )
                     if self.dof_types[dof_index] == omni.physics.tensors.DofType.Rotation:
                         max_velocity = np.deg2rad(max_velocity)
                     data[i][j] = max_velocity
@@ -3241,6 +3264,8 @@ class Articulation(XformPrim):
                         drive_api.GetDampingAttr().Set(damping.item())
         # update default gains (used to switch DOF control mode)
         if update_default_gains:
+            # Do not author drives here: mimic joints report a valid DOF type without one, and the
+            # cached defaults must fall back to inert gains for them rather than mutate the stage.
             self._default_dof_stiffnesses, self._default_dof_dampings = self.get_dof_gains()
 
     def get_dof_gains(
@@ -3299,7 +3324,12 @@ class Articulation(XformPrim):
             dampings = np.zeros((indices.shape[0], dof_indices.shape[0]), dtype=np.float32)
             for i, index in enumerate(indices.numpy()):
                 for j, dof_index in enumerate(dof_indices.numpy()):
-                    drive_api, drive_type = self._get_drive_api_and_type(index, dof_index)
+                    drive_api, drive_type = self._get_drive_api_and_type(index, dof_index, ensure=False)
+                    # USD defaults an unauthored stiffness and damping to 0.0.
+                    if drive_api is None:
+                        stiffnesses[i][j] = 0.0
+                        dampings[i][j] = 0.0
+                        continue
                     stiffness = drive_api.GetStiffnessAttr().Get()
                     damping = drive_api.GetDampingAttr().Get()
                     if drive_type == "linear":
@@ -3984,8 +4014,9 @@ class Articulation(XformPrim):
             for i, index in enumerate(indices.numpy()):
                 for j, link_index in enumerate(link_indices.numpy()):
                     link_prim = stage.GetPrimAtPath(self.link_paths[index][link_index])
-                    mass_api = Articulation.ensure_api([link_prim], UsdPhysics.MassAPI)[0]
-                    data[i][j] = mass_api.GetMassAttr().Get()
+                    mass_api = prim_utils.get_api(link_prim, UsdPhysics.MassAPI)
+                    # USD defaults an unauthored mass to 0.0.
+                    data[i][j] = 0.0 if mass_api is None else mass_api.GetMassAttr().Get()
             if inverse:
                 data = 1.0 / (data + 1e-8)
             return ops_utils.place(data, device=self._device)
@@ -4137,8 +4168,9 @@ class Articulation(XformPrim):
             for i, index in enumerate(indices.numpy()):
                 for j, link_index in enumerate(link_indices.numpy()):
                     link_prim = stage.GetPrimAtPath(self.link_paths[index][link_index])
-                    rigid_body_api = Articulation.ensure_api([link_prim], PhysxSchema.PhysxRigidBodyAPI)[0]
-                    data[i][j] = not rigid_body_api.GetDisableGravityAttr().Get()
+                    rigid_body_api = prim_utils.get_api(link_prim, PhysxSchema.PhysxRigidBodyAPI)
+                    # Gravity is enabled unless PhysxRigidBodyAPI explicitly disables it.
+                    data[i][j] = True if rigid_body_api is None else not rigid_body_api.GetDisableGravityAttr().Get()
             return ops_utils.place(data, device=self._device)
 
     def set_link_masses(
@@ -4778,26 +4810,45 @@ class Articulation(XformPrim):
             if not storage.set_float32_column(change_number, paths, resolved_property_name, flat_values):
                 carb.log_warn(f"SimStateStorage: failed to write '{resolved_property_name}' for {len(paths)} prims")
 
-    def _get_drive_api_and_type(self, index: int, dof_index: int) -> tuple[UsdPhysics.DriveAPI, str]:
+    def _get_drive_type(self, dof_index: int) -> str:
+        """Get the drive type for a given degree of freedom (DOF).
+
+        Args:
+            dof_index: Index of the DOF to process.
+
+        Returns:
+            The drive type (``angular`` or ``linear``).
+        """
+        if self.dof_types[dof_index] == omni.physics.tensors.DofType.Rotation:
+            return "angular"
+        if self.dof_types[dof_index] == omni.physics.tensors.DofType.Translation:
+            return "linear"
+        carb.log_warn(f"Invalid DOF type ({self.dof_types[dof_index]}) at index {dof_index}")
+        # we must have an none-empty instance name
+        return "invalid"
+
+    def _get_drive_api_and_type(
+        self, index: int, dof_index: int, *, ensure: bool = True
+    ) -> tuple[UsdPhysics.DriveAPI | None, str]:
         """Get the drive API and type for a given degree of freedom (DOF).
 
         Args:
             index: Index of the prim to process.
             dof_index: Index of the DOF to process.
+            ensure: Whether to apply the drive API to the joint prim if it is not present.
 
         Returns:
-            Two-elements tuple. 1) The drive API. 2) The type of the DOF.
+            Two-elements tuple. 1) The drive API, or None when ``ensure`` is false and the joint prim has no
+            drive API applied. 2) The type of the DOF.
         """
-        if self.dof_types[dof_index] == omni.physics.tensors.DofType.Rotation:
-            drive_type = "angular"
-        elif self.dof_types[dof_index] == omni.physics.tensors.DofType.Translation:
-            drive_type = "linear"
-        else:
-            carb.log_warn(f"Invalid DOF type ({self.dof_types[dof_index]}) at index {dof_index}")
-            # we must have an none-empty instance name
-            drive_type = "invalid"
+        drive_type = self._get_drive_type(dof_index)
         dof_prim = stage_utils.get_current_stage(backend="usd").GetPrimAtPath(self.dof_paths[index][dof_index])
-        return Articulation.ensure_api([dof_prim], UsdPhysics.DriveAPI, drive_type)[0], drive_type
+        drive_api = (
+            Articulation.ensure_api([dof_prim], UsdPhysics.DriveAPI, drive_type)[0]
+            if ensure
+            else prim_utils.get_api(dof_prim, UsdPhysics.DriveAPI, drive_type)
+        )
+        return drive_api, drive_type
 
     def _query_articulation_properties(self) -> None:
         """Query articulation properties."""
@@ -4821,18 +4872,18 @@ class Articulation(XformPrim):
                     # TODO: differentiate between joint_types: eFixed, eRevolute, ePrismatic, eSpherical, eInvalid
                     # parse DOF
                     if link.joint_dof:
-                        dof_names.append(joint_path.name)
-                        dof_paths.append(joint_path.pathString)
-                        dof_type = omni.physics.tensors.DofType.Invalid
-                        for attr in stage.GetPrimAtPath(joint_path).GetAttributes():
-                            attr_name = attr.GetName()
-                            if attr_name.startswith("drive:"):
-                                if attr_name.startswith("drive:linear:"):
-                                    dof_type = omni.physics.tensors.DofType.Translation
-                                elif attr_name.startswith("drive:angular:"):
-                                    dof_type = omni.physics.tensors.DofType.Rotation
-                                break
-                        dof_types.append(dof_type)
+                        axis_names = getattr(link, "joint_dof_names", ())
+                        axis_types = getattr(link, "joint_dof_types", ())
+                        if not axis_names:
+                            axis_names = [
+                                joint_path.name if link.joint_dof == 1 else f"{joint_path.name}:{axis}"
+                                for axis in range(link.joint_dof)
+                            ]
+                        if not axis_types:
+                            axis_types = [_get_dof_type(stage.GetPrimAtPath(joint_path))] * link.joint_dof
+                        dof_names.extend(axis_names)
+                        dof_paths.extend([joint_path.pathString] * link.joint_dof)
+                        dof_types.extend(axis_types)
             # register properties
             self._link_names = link_names
             self._joint_names = joint_names
@@ -5020,7 +5071,12 @@ class Articulation(XformPrim):
                 )
             self._dof_index_dict = dof_index_dict
             # - DOF paths
-            dof_paths = self._physics_articulation_view.dof_paths
+            # Tensor views may report a multi-DOF joint's axes as ``<joint path>:<axis>``.
+            # Keep joint prim paths because the wrapper's USD property accessors use them.
+            dof_paths = [
+                [_get_joint_path_from_dof_path(path) for path in paths]
+                for paths in self._physics_articulation_view.dof_paths
+            ]
             if self._dof_paths is not None and self._dof_paths != dof_paths:
                 carb.log_warn(f"DOF paths mismatch: USD ({self._dof_paths}) != Physics tensor ({dof_paths})")
             self._dof_paths = dof_paths
@@ -5047,8 +5103,7 @@ class Articulation(XformPrim):
     def _setup_cpp_data_view(self) -> None:
         """Set up C++ read-only data view for this articulation.
 
-        For PhysX: C++ sets up TensorApi callbacks internally -- no Python work needed.
-        For Newton: Python registers fill callbacks that copy tensor data into C++ buffers.
+        C++ fills the fields and DOF metadata from the physics tensor API for both engines.
         Transforms are handled in C++ via IFabricHierarchy for both engines.
         """
         if self._cpp_data_view is not None:
@@ -5063,8 +5118,7 @@ class Articulation(XformPrim):
         if reader is None:
             return
 
-        art_view = self._physics_articulation_view
-        if art_view is None:
+        if self._physics_articulation_view is None:
             return
 
         engine_type = SimulationManager.get_active_physics_engine()
@@ -5072,61 +5126,6 @@ class Articulation(XformPrim):
         self._cpp_data_view_id = view_id
 
         self._cpp_data_view = reader.create_articulation_view(view_id, self.paths, engine_type)
-
-        if engine_type == "newton":
-            self._setup_newton_articulation_callbacks(art_view)
-
-    def _setup_newton_articulation_callbacks(self, art_view: object) -> None:
-        """Register Python fill callbacks for Newton-backed articulation fields.
-
-        Args:
-            art_view: The articulation view.
-        """
-        from ._cpp_buffers import wrap_cpp_buffer
-
-        count = art_view.count
-        max_dofs = art_view.max_dofs
-        max_links = art_view.max_links
-        view = self._cpp_data_view
-
-        field_defs = {
-            "dof_positions": (count * max_dofs, (count, max_dofs), art_view.get_dof_positions),
-            "dof_velocities": (count * max_dofs, (count, max_dofs), art_view.get_dof_velocities),
-            "dof_efforts": (count * max_dofs, (count, max_dofs), art_view.get_dof_actuation_forces),
-            "root_transforms": (count * 7, (count, 7), art_view.get_root_transforms),
-            "root_velocities": (count * 6, (count, 6), art_view.get_root_velocities),
-            "link_masses": (count * max_links, (count, max_links), art_view.get_masses),
-        }
-
-        for field_name, (size, shape, getter_fn) in field_defs.items():
-            view.allocate_buffer(field_name, size, "float")
-            cpp_buf = wrap_cpp_buffer(view, field_name, shape=shape)
-            fn = getter_fn
-
-            def make_cb(f: Any = fn, b: Any = cpp_buf) -> Any:
-                def cb() -> None:
-                    wp.copy(b, f())
-
-                return cb
-
-            view.register_field_callback(field_name, make_cb())
-
-        # Push DOF names and types into the C++ view so get_dof_names/get_dof_types work for Newton.
-        if count > 0 and self._cpp_data_view_id and art_view._backend.meta_types:
-            from .extension import get_prim_data_reader
-
-            reader = get_prim_data_reader()
-            if reader is not None:
-                meta = art_view._backend.meta_types[0]
-                names = list(meta.dof_names)
-                try:
-                    import omni.physics.tensors as physics_tensors
-
-                    types = [1 if t == physics_tensors.DofType.Translation else 0 for t in meta.dof_types]
-                except (ImportError, AttributeError):
-                    types = [0] * len(names)
-                if names and len(types) == len(names):
-                    reader.set_articulation_dof_metadata(self._cpp_data_view_id, names, types)
 
     def initialize_cpp_data_view(self) -> None:
         """Initialize the optional C++ read-only data view.

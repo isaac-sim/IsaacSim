@@ -8,7 +8,7 @@ The isaacsim.ros2.core extension provides the C++ backend for ROS 2 integration 
 graph TD
     Plugin["Carbonite Plugin<br/>(Ros2Bridge)"]
     Factory["Ros2Factory (abstract)"]
-    Backend["Distribution Backend Library<br/>(humble / jazzy)"]
+    Backend["Distribution Backend Library<br/>(nv_ros2 distribution packages)"]
     Context["Ros2ContextHandle<br/>(rcl_context_t)"]
     Node["Ros2NodeHandle<br/>(rcl_node_t)"]
     Pub["Ros2Publisher"]
@@ -38,7 +38,7 @@ graph TD
 The native bridge is organized into a plugin loader, per-distribution backend libraries, and a Python utility layer:
 
 - `plugins/isaacsim.ros2.core/` loads ROS dependency libraries, loads the selected `isaacsim.ros2.core.<distro>` backend, and exposes the Carbonite `Ros2Bridge` interface.
-- `library/backend/` implements the Humble and Jazzy backend libraries. These libraries call the ROS C API (`rcl`) and wrap generated C messages, publishers, subscribers, services, clients, QoS settings, and dynamic messages.
+- `library/backend/` implements the Jazzy and Lyrical backend libraries. These libraries call the ROS C API (`rcl`) and wrap generated C messages, publishers, subscribers, services, clients, QoS settings, and dynamic messages.
 - `include/isaacsim/ros2/core/` defines the Isaac-side C++ interfaces (`Ros2Factory`, context/node handles, message wrappers, and QoS types) used by higher-level ROS 2 extensions.
 - `bindings/`, `python/`, and `rclpy/` expose the plugin to Python, restore ROS Python paths when needed, and provide environment setup, camera-info, namespace, and test utilities. The native bridge path remains C++/`rcl`.
 - `compatibility/` is a diagnostic loader used to check ROS runtime libraries; it is not the normal bridge runtime path.
@@ -52,13 +52,23 @@ Two library sets are involved at startup:
 
 When a sourced ROS environment provides compatible libraries, the backend resolves ROS dependencies from that environment. If no compatible sourced environment is available, Isaac Sim can use the bundled ROS libraries. In both cases, Isaac Sim still loads an Isaac backend factory library, because system ROS libraries do not implement `Ros2Factory` or export `createFactoryC`.
 
-When `ROS_DISTRO` is set, the plugin first tries the matching backend, such as `isaacsim.ros2.core.humble` or `isaacsim.ros2.core.jazzy`. If no matching backend exists for a sourced, unsupported distribution, the plugin falls back to the Jazzy backend while continuing to resolve ROS C symbols from the active ROS library search path when possible.
+When `ROS_DISTRO` is set, the plugin first tries the matching backend. Premake builds Jazzy and Lyrical from their matching `nv_ros2` packages. ROSIDL buffer runtimes require a matching backend because their sequence and introspection layouts differ from Jazzy.
 
 ## ROS C API and `rclcpp`
 
 The backend uses the ROS C API (`rcl`) and generated C message structs, not `rclcpp` or `rclc`. Typed message wrappers compile against common generated C message packages. Dynamic messages use runtime type-support and introspection libraries to load message metadata and create/destroy symbols.
 
 Direct dynamic loading of the upstream `rclcpp` library is not a supported integration model for the current bridge. `rclcpp` exposes template-heavy C++ APIs rather than a compact stable C ABI like `createFactoryC`. Future features that require `rclcpp`-only functionality should use a separate optional adapter compiled against `rclcpp` and hidden behind an Isaac-owned ABI boundary.
+
+## Native ROSIDL payloads (Lyrical)
+
+The normal build stages the matching Lyrical backend. A normally sourced Lyrical installation is preserved and supplies its own libraries and Python 3.12 packages. When no ROS installation is sourced, setting `ROS_DISTRO=lyrical` selects the staged Lyrical runtime. The Lyrical sequence ABI is not compatible with a Jazzy-built backend.
+
+The transport continues to use `rcl_publish` and `rcl_take`. `Ros2Buffer` exposes an opaque CUDA payload with device, size, and scoped write-access operations. Image and PointCloud2 producers select a device with `setBufferAllocationDevice()` before `generateBuffer()`; allocation automatically falls back to the existing CPU pointer path when a native backend is unavailable.
+
+Release a native write access after enqueuing producer work on its CUDA stream and before publishing. The write access retains the payload; publishers allocate a fresh message and payload per frame so the backend can recycle it after readers finish.
+
+The CUDA backend allows 100 ms for a receiver to import an IPC descriptor, so latest-frame consumers should use KeepLast1. The publisher uses standard topics and unbounded `uint8[]` fields; ordinary subscribers receive serialized CPU data. Services and actions use ordinary serialization. See the upstream [buffer backend configuration](https://github.com/ros2/ros2_documentation/blob/lyrical/source/ROS-Framework/interfaces/Working-with-interfaces/Buffer-Backends/Using-Buffer-Backends.rst) and [CUDA handle contract](https://github.com/ros2/rosidl_buffer_backends/blob/main/cuda_buffer_backend/README.md).
 
 ## Key Components
 
@@ -103,7 +113,7 @@ The extension provides two approaches to message handling:
 
 ### Dynamic Backend Loading
 
-At startup, the extension detects the configured ROS 2 distribution from the `ROS_DISTRO` environment variable. The standard Isaac Sim launchers set this variable automatically for bundled ROS 2 libraries when `ROS_DISTRO` is unset. If `ROS_DISTRO` remains unset at extension startup, the extension falls back to the Ubuntu default (Humble for 22.04, Jazzy for 24.04) and loads the bundled internal ROS 2 libraries. When the configured distribution does not have a matching backend, the extension falls back to the Jazzy backend by relying on ROS 2 C API compatibility across distributions.
+At startup, the extension detects the configured ROS 2 distribution from the `ROS_DISTRO` environment variable. Prefix paths set by a normally sourced ROS installation take precedence over bundled libraries. With no sourced prefix, `ROS_DISTRO=lyrical` selects the staged Lyrical runtime. When `ROS_DISTRO` is unset, Isaac Sim selects Jazzy on Ubuntu releases earlier than 26.04 and Lyrical on Ubuntu 26.04 or newer. On other Linux distributions, Isaac Sim selects Lyrical. ROSIDL buffer runtimes require the matching backend. All distributions share the existing compatibility probe.
 
 The distribution-specific backend shared libraries (located in the `library/` directory) provide the concrete `Ros2Factory` implementation that links against the appropriate ROS client library (`rcl`) and message packages for each distribution.
 
@@ -115,7 +125,7 @@ The `isaacsim.ros2.core.bindings._ros2_core` module exposes the `Ros2Bridge` int
 
 ### Environment Setup (`ros2_common`)
 
-- `get_ubuntu_version` — Detects the Ubuntu version and maps it to the supported ROS 2 distribution (Humble or Jazzy)
+- `get_ubuntu_version` — Detects the Ubuntu version and maps it to the supported ROS 2 distribution (Jazzy or Lyrical)
 - `restore_ros2_python_paths` — Re-adds ROS 2 Python paths to `sys.path` that Isaac Sim removed at startup, using `OLD_PYTHONPATH` cross-referenced against `AMENT_PREFIX_PATH`
 - `setup_ros2_environment` — Configures platform-specific environment variables for ROS 2 library loading
 - `print_environment_setup_instructions` — Outputs setup instructions when automatic configuration fails

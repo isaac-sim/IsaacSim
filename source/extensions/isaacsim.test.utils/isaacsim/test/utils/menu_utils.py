@@ -234,11 +234,9 @@ async def perform_widget_action(
 
         >>> from isaacsim.test.utils import perform_widget_action
         >>>
-        >>> await perform_widget_action("Load")
-        >>> await perform_widget_action("Search", action="type", text="franka")
-        >>> info = await perform_widget_action("Play", action="read")
-        >>> print(info)
-        {'type': 'Button', 'visible': True, 'enabled': True, ...}
+        >>> info = await perform_widget_action("Viewport", action="read")
+        >>> info["visible"]
+        True
     """
     widget = await find_widget_with_retry(query, max_frames=max_frames)
 
@@ -351,8 +349,20 @@ async def trigger_menu_item(menu_path: str, max_frames: int = _DEFAULT_MAX_WAIT_
     .. code-block:: python
 
         >>> from isaacsim.test.utils import trigger_menu_item
+        >>> import omni.usd
+        >>> from omni.kit.ui_test import wait_n_updates
         >>>
-        >>> menu_item = await trigger_menu_item("Tools/Robotics/Robot Poser")
+        >>> stage = omni.usd.get_context().get_stage()
+        >>> before = {prim.GetPath() for prim in stage.Traverse() if prim.GetTypeName() == "Cube"}
+        >>> menu_item = await trigger_menu_item("Create/Shape/Cube")
+        >>> await wait_n_updates(3)
+        >>> after = {prim.GetPath() for prim in stage.Traverse() if prim.GetTypeName() == "Cube"}
+        >>> created = after - before
+        >>> for path in created:
+        ...     removed = stage.RemovePrim(path)
+        ...
+        >>> menu_item is not None and len(created) == 1
+        True
     """
     if not menu_path or any(not segment for segment in menu_path.split("/")):
         raise ValueError("Menu path must contain non-empty '/'-separated segments")
@@ -462,15 +472,20 @@ async def menu_click_with_retry(
     window_name: str = None,
     wait_n_frames: int = 10,
     *,
-    use_direct_click: bool = True,
+    use_direct_click: bool = False,
 ) -> Any:
     """Click a menu item with retry at different delay speeds.
 
-    By default, first attempts a direct programmatic click via
-    ``omni.kit.ui_test.menu_click`` which works in both windowed and headless
-    (``--no-window``) modes. If that fails (e.g. due to slow submenus), or when
-    ``use_direct_click`` is False, uses step-by-step mouse-emulation navigation
-    via :func:`_navigate_menu` with increasing delays.
+    By default, navigates the menu step by step via :func:`_navigate_menu` with
+    increasing delays, polling for each item and submenu. This works in both
+    windowed and headless (``--no-window``) modes and never logs an error.
+
+    ``omni.kit.ui_test.menu_click`` checks a submenu only a fixed number of frames
+    after clicking it and logs ``carb.log_error`` if it is not shown yet. That
+    happens whenever an extension rebuilds the menubar during the click (for
+    example ``omni.kit.material.library`` adding its menus after startup), and the
+    logged error fails the test run even when the click then succeeds. Set
+    ``use_direct_click`` to True to try it before step-by-step navigation.
 
     Args:
         menu_path: The menu path to click (e.g., "Create/Sensors/Contact Sensor").
@@ -482,7 +497,7 @@ async def menu_click_with_retry(
         wait_n_frames: Number of frames to wait after a successful click when
             ``window_name`` is not provided.
         use_direct_click: Try ``ui_test.menu_click`` before step-by-step navigation.
-            Set to False when a slow submenu makes that function log an error.
+            It can log an error that fails the test when a submenu is slow to show.
 
     Returns:
         The found window widget if window_name is provided and found, else None.
@@ -492,15 +507,18 @@ async def menu_click_with_retry(
     .. code-block:: python
 
         >>> from isaacsim.test.utils import menu_click_with_retry
+        >>> import omni.usd
         >>>
-        >>> # Simple menu click
-        >>> await menu_click_with_retry("Create/Sensors/Contact Sensor")
-        >>>
-        >>> # Menu click that waits for a window to appear
-        >>> window = await menu_click_with_retry(
-        ...     "Tools/Robotics/OmniGraph Controllers/Differential Controller",
-        ...     window_name="Differential Controller"
-        ... )
+        >>> stage = omni.usd.get_context().get_stage()
+        >>> before = {prim.GetPath() for prim in stage.Traverse() if prim.GetTypeName() == "Cube"}
+        >>> await menu_click_with_retry("Create/Shape/Cube")
+        >>> after = {prim.GetPath() for prim in stage.Traverse() if prim.GetTypeName() == "Cube"}
+        >>> created = after - before
+        >>> for path in created:
+        ...     removed = stage.RemovePrim(path)
+        ...
+        >>> len(created)
+        1
     """
     delays = delays or [5, 10, 20]
 
@@ -713,7 +731,7 @@ async def navigate_menu_visual(
         >>> async def log_pos(x, y):
         ...     positions.append((x, y))
         >>>
-        >>> await navigate_menu_visual("Create/Mesh/Cube", on_frame=log_pos)
+        >>> await navigate_menu_visual("Create/Shape/Cube", on_frame=log_pos)
         True
     """
     menu_widget = get_menubar()

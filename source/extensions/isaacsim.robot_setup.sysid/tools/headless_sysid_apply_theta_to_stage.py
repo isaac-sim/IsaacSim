@@ -25,7 +25,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -36,15 +35,13 @@ from headless_sysid_solve import (
     _extension_root,
     _load_spec,
     _next_updates,
-    _open_stage,
     _rerun_with_bundled_python,
-    _save_stage,
-    _start_timeline,
     _write_json,
 )
 
 
 def _parse_args() -> argparse.Namespace:
+    """Parse the command-line arguments of the apply-theta tool."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-spec", required=True, help="SysIdRunSpec JSON used to define selected parameters.")
     parser.add_argument("--result-json", required=True, help="Result/report JSON containing selected_status.theta.")
@@ -68,6 +65,11 @@ def _parse_args() -> argparse.Namespace:
 
 
 def _load_result_status(result_json: Path, status_key: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Load a result JSON file and return (result payload, status payload) for the requested status key.
+
+    Raises:
+        ValueError: If the status key is not an object or its ``theta`` list is missing or empty.
+    """
     with result_json.expanduser().open("r", encoding="utf-8") as stream:
         result_payload = json.load(stream)
     status = result_payload.get(status_key)
@@ -79,94 +81,63 @@ def _load_result_status(result_json: Path, status_key: str) -> tuple[dict[str, A
     return result_payload, status
 
 
-def _select_physics_variant_for_session(stage: Any, robot_prim_path: str, solver_layer_name: str) -> bool:
-    """Activate a configured Physics variant without authoring it to the asset.
-
-    Args:
-        stage: USD stage whose anonymous session layer receives the selection.
-        robot_prim_path: Robot prim that owns the ``Physics`` variant set.
-        solver_layer_name: Solver variant to activate.
-
-    Returns:
-        Whether the requested solver variant is active.
-    """
-    if stage is None or not robot_prim_path or not solver_layer_name:
-        return False
-
-    from pxr import Usd
-
-    robot = stage.GetPrimAtPath(robot_prim_path)
-    if not robot.IsValid():
-        return False
-    physics_variants = robot.GetVariantSets().GetVariantSet("Physics")
-    if solver_layer_name not in physics_variants.GetVariantNames():
-        return False
-    with Usd.EditContext(stage, stage.GetSessionLayer()):
-        physics_variants.SetVariantSelection(solver_layer_name)
-    return physics_variants.GetVariantSelection() == solver_layer_name
-
-
 def _copy_stage(
     source: Path,
     destination: Path,
     *,
     overwrite: bool,
-    robot_prim_path: str = "",
     solver_layer_name: str = "",
-) -> tuple[Path | None, Path | None]:
-    """Copy a flat stage, or create safe overrides for a multi-physics stage.
+) -> tuple[Path, Path | None]:
+    """Create output-owned layers while preserving the source composition.
 
     Args:
         source: Input USD stage path.
         destination: Output USD stage path.
-        overwrite: Whether an existing output may be replaced.
-        robot_prim_path: Robot prim used to detect multi-physics composition.
-        solver_layer_name: Optional active solver layer name.
+        overwrite: Whether existing output layers may be replaced.
+        solver_layer_name: Optional solver layer for parameter overrides.
 
     Returns:
-        Paths to output-owned physics layers, or ``None`` entries for a flat copy.
+        Paths to the output-owned neutral and optional solver layers.
     """
-    if source.expanduser().resolve() == destination.expanduser().resolve():
-        raise ValueError("Input and output USD paths must be different.")
-    if not source.is_file():
-        raise FileNotFoundError(f"Input USD does not exist: {source}")
+    from isaacsim.robot_setup.sysid.usd.write_layer import create_physics_override_stage
 
-    from isaacsim.robot_setup.sysid.usd_write_layer import create_physics_override_stage, is_multiphysics_stage
-    from pxr import Usd
-
-    inspection_stage = Usd.Stage.Open(str(source)) if robot_prim_path else None
-    _select_physics_variant_for_session(inspection_stage, robot_prim_path, solver_layer_name)
-    if inspection_stage is not None and is_multiphysics_stage(inspection_stage, robot_prim_path):
-        return create_physics_override_stage(
-            source,
-            destination,
-            overwrite=overwrite,
-            solver_layer_name=solver_layer_name,
-        )
-
-    if destination.exists() and not overwrite:
-        raise FileExistsError(f"Output USD already exists: {destination}")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source, destination)
-    return None, None
+    return create_physics_override_stage(source, destination, overwrite=overwrite, solver_layer_name=solver_layer_name)
 
 
 async def _run(args: argparse.Namespace) -> dict[str, Any]:
+    """Copy the source stage, write the result's theta and a provenance record to the copy, and save it.
+
+    Args:
+        args: Parsed command-line arguments.
+
+    Returns:
+        Summary of the written stage. It is also written to the summary JSON path when one is given.
+
+    Raises:
+        RuntimeError: If applying theta modified layers outside the output stage, or a layer or the stage cannot be
+            saved.
+    """
     if not args.no_enable_extension:
         await _enable_extension()
     else:
         print("[sysid] skipping extension-manager enable.", flush=True)
     _ensure_extension_package_visible()
 
-    from isaacsim.robot_setup.sysid.actuator_compatibility import resolve_simulation_compatibility
-    from isaacsim.robot_setup.sysid.optimizer_base import OptimizationIterationStatus
-    from isaacsim.robot_setup.sysid.provenance import (
-        ProvenanceWriter,
-        build_provenance_record,
+    from isaacsim.robot_setup.sysid.calibration.optimizers.optimizer_base import OptimizationIterationStatus
+    from isaacsim.robot_setup.sysid.contracts.actuator_compatibility import resolve_simulation_compatibility
+    from isaacsim.robot_setup.sysid.headless_job import (
+        dirty_saveable_layers,
+        resolve_stage,
+        save_stage,
+        start_timeline,
     )
-    from isaacsim.robot_setup.sysid.run_controller import (
+    from isaacsim.robot_setup.sysid.host.controller import (
         SysIdRunController,
         write_optimized_parameters_to_usd,
+    )
+    from isaacsim.robot_setup.sysid.host.provenance import (
+        ProvenanceWriter,
+        build_provenance_record,
     )
 
     spec = _load_spec(Path(args.run_spec))
@@ -186,35 +157,21 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
         source_stage,
         output_stage,
         overwrite=bool(args.overwrite),
-        robot_prim_path=spec.simulation.robot_prim_path,
         solver_layer_name=solver_layer_name,
     )
-    stage = await _open_stage(str(output_stage))
-    if physics_layer_path is not None:
-        _select_physics_variant_for_session(stage, spec.simulation.robot_prim_path, solver_layer_name)
-    from pxr import Sdf
+    stage = await resolve_stage(str(output_stage))
+    from pxr import Sdf, Usd
 
-    physics_write_layer = None
-    solver_write_layer = None
-    if physics_layer_path is not None:
-        root_layer = stage.GetRootLayer()
-        active_write_layer = Sdf.Layer.FindOrOpenRelativeToLayer(root_layer, root_layer.subLayerPaths[0])
-        if solver_layer_path is None:
-            physics_write_layer = active_write_layer
-        elif active_write_layer is not None:
-            solver_write_layer = active_write_layer
-            physics_write_layer = Sdf.Layer.FindOrOpenRelativeToLayer(
-                solver_write_layer,
-                solver_write_layer.subLayerPaths[0],
-            )
-        if physics_write_layer is None:
-            raise RuntimeError("Could not open the output physics write layer.")
-    await _start_timeline(max(0, int(args.timeline_warmup_updates)))
+    physics_write_layer = Sdf.Layer.FindOrOpen(str(physics_layer_path))
+    solver_write_layer = Sdf.Layer.FindOrOpen(str(solver_layer_path)) if solver_layer_path is not None else None
+    if physics_write_layer is None or (solver_layer_path is not None and solver_write_layer is None):
+        raise RuntimeError("Could not open the output physics write layers.")
+    await start_timeline(max(0, int(args.timeline_warmup_updates)))
 
     controller = SysIdRunController(spec)
     print(f"[sysid] loading trajectory: {spec.telemetry.source_path}", flush=True)
     trajectory = controller.load_trajectory()
-    prepared = controller.prepare(stage, trajectory=trajectory, timeline_playing=True)
+    prepared = controller.prepare(stage, trajectory=trajectory, timeline_playing=True, enforce_check=False)
     try:
         if len(theta) != len(prepared.config.param_entries):
             raise ValueError(
@@ -222,14 +179,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                 f"({len(prepared.config.param_entries)})."
             )
 
-        bridge = prepared.optimizer.get_bridge() if hasattr(prepared.optimizer, "get_bridge") else prepared.bridge
-        write_kwargs = {}
-        if physics_write_layer is not None:
-            active_solver_write_layer = solver_write_layer if solver_write_layer is not None else physics_write_layer
-            write_kwargs = {
-                "neutral_write_layer": physics_write_layer,
-                "solver_write_layer": active_solver_write_layer,
-            }
+        bridge = prepared.optimizer.get_bridge()
         parameters_written = write_optimized_parameters_to_usd(
             stage,
             prepared.parameter_space,
@@ -238,7 +188,8 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
             max(1, len(prepared.link_paths)),
             bridge,
             physics_backend=compatibility.physics_backend,
-            **write_kwargs,
+            neutral_write_layer=physics_write_layer,
+            solver_write_layer=solver_write_layer if solver_write_layer is not None else physics_write_layer,
         )
         if not parameters_written:
             raise RuntimeError("No selected parameter was written to the copied USD stage.")
@@ -250,7 +201,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
             accepted=bool(status_payload.get("accepted", True)),
             theta=theta,
         )
-        validation_metrics = result_payload.get("validation_metrics", [])
+        validation_metrics = result_payload.get("tuned_validation_metrics", [])
         if not isinstance(validation_metrics, list):
             validation_metrics = []
         record = build_provenance_record(
@@ -259,18 +210,33 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
             optimizer_backend=str(result_payload.get("backend", prepared.backend_label)),
             robot_prim_path=spec.simulation.robot_prim_path,
             validation_metrics=validation_metrics,
-            simulation_engine=str(getattr(prepared, "simulation_engine", "")),
-            newton_config=getattr(prepared, "newton_config", None),
+            simulation_engine=prepared.simulation_engine,
+            newton_config=prepared.newton_config,
         )
         writer = ProvenanceWriter()
-        writer.write_to_stage(stage, spec.simulation.robot_prim_path, record)
+        # The record belongs to the output stage; a session-layer edit target would not be saved.
+        with Usd.EditContext(stage, stage.GetRootLayer()):
+            writer.write_to_stage(stage, spec.simulation.robot_prim_path, record)
+
+        # Saving the stage writes every dirty layer it uses, and the source layers are among them.
+        output_layers = {stage.GetRootLayer().identifier, physics_write_layer.identifier}
+        if solver_write_layer is not None:
+            output_layers.add(solver_write_layer.identifier)
+        foreign_layers = [
+            layer.identifier for layer in dirty_saveable_layers(stage) if layer.identifier not in output_layers
+        ]
+        if foreign_layers:
+            raise RuntimeError(
+                "Refusing to save: applying theta modified layers outside the output stage: "
+                + ", ".join(foreign_layers)
+            )
 
         if physics_write_layer is not None and not physics_write_layer.Save():
             raise RuntimeError(f"Failed to save the output physics layer: {physics_write_layer.realPath}")
         if solver_write_layer is not None and not solver_write_layer.Save():
             raise RuntimeError(f"Failed to save the output solver layer: {solver_write_layer.realPath}")
         await _next_updates(2)
-        saved = await _save_stage()
+        saved = await save_stage(stage)
         if not saved:
             raise RuntimeError(f"Failed to save the copied USD stage: {output_stage}")
 
@@ -299,16 +265,18 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
             _write_json(sidecar, summary)
         return summary
     finally:
-        cleanup_async = getattr(prepared.optimizer, "cleanup_bridge_async", None)
-        if callable(cleanup_async):
-            await cleanup_async(remove_clones=True)
-        else:
-            cleanup = getattr(prepared.optimizer, "cleanup_bridge", None)
-            if callable(cleanup):
-                cleanup(remove_clones=True)
+        await prepared.optimizer.cleanup_bridge_async(remove_clones=True)
 
 
 def main() -> int:  # noqa: D103
+    """Start a headless Isaac Sim app, apply theta to a copy of the stage and print the summary as JSON.
+
+    When ``isaacsim`` cannot be imported, the script is re-run with the bundled Isaac Sim Python launcher if one is
+    found.
+
+    Returns:
+        Process exit code. 0 on success and 1 on failure, or the exit code of the re-run.
+    """
     args = _parse_args()
     sys.path.insert(0, str(_extension_root()))
     try:

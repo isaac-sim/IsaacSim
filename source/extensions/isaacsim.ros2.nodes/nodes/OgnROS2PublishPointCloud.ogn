@@ -1,6 +1,6 @@
 {
     "isaacsim.ros2.bridge.ROS2PublishPointCloud": {
-        "version": 3,
+        "version": 4,
         "icon": "icons/isaac-sim.svg",
         "description": [
             "This node publishes LiDAR scans as a ROS2 PointCloud2 message"
@@ -51,6 +51,21 @@
                 "description": "ROS2 Timestamp in seconds",
                 "uiName": "Timestamp",
                 "default": 0.0
+            },
+            "height": {
+                "type": "uint",
+                "description": "Number of rows in the point cloud. Must be positive; height times width must match the input point count.",
+                "default": 1
+            },
+            "width": {
+                "type": "uint",
+                "description": "Number of points per row. Zero infers the width from the input point count divided by height.",
+                "default": 0
+            },
+            "isDense": {
+                "type": "bool",
+                "description": "Whether all points are valid. Set false for clouds containing missing returns, such as NaN XYZ values. Input point order and values are preserved.",
+                "default": true
             },
             "outputIntensity": {
                 "type": "bool",

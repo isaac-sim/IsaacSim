@@ -27,7 +27,7 @@ import math
 
 import numpy as np
 import warp as wp
-from isaacsim.physics.newton import NewtonConfig, configure_newton, get_newton_config
+from isaacsim.physics.newton import MuJoCoSolverConfig, NewtonConfig, configure_newton, get_newton_config
 from pxr import Gf, Sdf, UsdGeom, UsdPhysics
 
 from .test_helpers import (
@@ -66,9 +66,62 @@ class TestRigidContactForcesDisabled(NewtonTensorTestBase):
         from isaacsim.physics.newton.impl.extension import acquire_stage as acquire_newton_stage
 
         newton_stage = acquire_newton_stage()
-        self.assertIsNone(newton_stage.contacts.force)
+        self.assertIsNone(newton_stage.solver_adapter.contact_f)
         with self.assertRaisesRegex(Exception, "Failed to get net contact forces from backend"):
             contacts.get_net_contact_forces(self.get_sim_dt())
+
+
+class TestMujocoCPURigidContactNetForces(NewtonTensorTestBase):
+    """Box on ground: verify net contact forces ~ [0, 0, mg] after settling."""
+
+    NUM_ENVS = 4
+    BOX_MASS = 1.0
+    GRAVITY = 9.81
+
+    async def setUp(self) -> None:
+        """Disable contact forces before creating the Newton contacts object."""
+        self._saved_newton_config = copy.deepcopy(get_newton_config())
+        config = copy.deepcopy(self._saved_newton_config) if self._saved_newton_config else NewtonConfig()
+        config.solver_cfg = MuJoCoSolverConfig()
+        config.solver_cfg.use_mujoco_cpu = True
+        config.solver_cfg.use_mujoco_contacts = True
+        configure_newton(config)
+        await super().setUp()
+
+    async def tearDown(self) -> None:
+        """Restore the Newton solver-output configuration."""
+        await super().tearDown()
+        if self._saved_newton_config is not None:
+            configure_newton(self._saved_newton_config)
+
+    async def test_net_contact_forces(self) -> None:
+        """Verify settled box sensors report upward net contact force near ``mass * gravity``."""
+        self.setup_box_on_ground(num_envs=self.NUM_ENVS, mass=self.BOX_MASS, half_extent=0.3, height=0.3)
+
+        sim = await self.create_sim()
+        self.start_playing()
+        contacts = sim.create_rigid_contact_view(
+            ["/envs/env*/box"],
+        )
+        self.assertIsNotNone(contacts)
+        self.assertEqual(contacts.sensor_count, self.NUM_ENVS)
+
+        dt = self.get_sim_dt()
+        self.step(n=120, dt=dt)
+
+        net_forces = contacts.get_net_contact_forces(dt)
+        net_forces_np = net_forces.numpy().reshape(contacts.sensor_count, 3)
+
+        expected_z = self.BOX_MASS * self.GRAVITY
+        for i in range(contacts.sensor_count):
+            self.assertAlmostEqual(net_forces_np[i, 0], 0.0, delta=0.5, msg=f"Sensor {i}: X force should be ~0")
+            self.assertAlmostEqual(net_forces_np[i, 1], 0.0, delta=0.5, msg=f"Sensor {i}: Y force should be ~0")
+            self.assertAlmostEqual(
+                net_forces_np[i, 2],
+                expected_z,
+                delta=expected_z * 0.3,
+                msg=f"Sensor {i}: Z force should be ~{expected_z}",
+            )
 
 
 @run_on_device_configs()

@@ -17,14 +17,13 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
-import isaacsim.core.experimental.utils.prim as prim_utils
 import isaacsim.core.experimental.utils.stage as stage_utils
 import omni.usd
-from isaacsim.core.experimental.prims import Articulation
-from pxr import Sdf, Usd, UsdGeom, UsdPhysics
+from pxr import Sdf, Usd, UsdGeom
 
 from .controllers.grasp import load_grasp_config
 from .coordinate_utils import CoordinateSystem
@@ -36,6 +35,7 @@ from .retargeting_grasp import (
     parse_grasp_retargeter_kind,
     validate_trihand_joint_aliases,
 )
+from .stage_assessment import TeleopTargetAssessment, assess_teleop_target, shared_stage_topology
 from .teleop_profiles import TeleopProfile
 from .xr_anchor_manager import AnchorRotationMode
 
@@ -54,6 +54,9 @@ class TeleopResolverIssue:
     source: str
     severity: str
     message: str
+    code: str = ""
+    prim_path: str = ""
+    suggestion: str = ""
 
 
 @dataclass
@@ -63,6 +66,7 @@ class TeleopResolutionReport:
     stage_state: str
     stage_message: str
     issues: list[TeleopResolverIssue] = field(default_factory=list)
+    assessments: dict[str, TeleopTargetAssessment] = field(default_factory=dict)
 
     @property
     def error_count(self) -> int:
@@ -84,7 +88,7 @@ class TeleopResolutionReport:
 
     @property
     def ready(self) -> bool:
-        """Return whether the current stage is ready and no errors remain.
+        """Return whether the stage and structural checks pass; simulation remains unverified.
 
         Returns:
             The requested value.
@@ -118,12 +122,13 @@ def resolve_teleop_profile(profile: TeleopProfile) -> TeleopResolutionReport:
         stage_state=STAGE_STATE_READY,
         stage_message="Stage is ready.",
     )
-    _validate_session_settings(profile, stage, report)
-    _validate_floating_profile(profile, stage, report)
-    _validate_ik_profile(profile, report)
-    _validate_grasp_profile(profile, report)
-    _validate_locomotion_profile(profile, stage, report)
-    _validate_visual_cues_profile(profile, stage, report)
+    with shared_stage_topology():
+        _validate_session_settings(profile, stage, report)
+        _validate_floating_profile(profile, stage, report)
+        _validate_ik_profile(profile, stage, report)
+        _validate_grasp_profile(profile, stage, report)
+        _validate_locomotion_profile(profile, stage, report)
+        _validate_visual_cues_profile(profile, stage, report)
     return report
 
 
@@ -189,122 +194,42 @@ def _validate_session_settings(profile: TeleopProfile, stage: Usd.Stage, report:
         )
 
 
+def _add_assessment(report: TeleopResolutionReport, source: str, assessment: TeleopTargetAssessment) -> None:
+    """Retain the structural report and adapt findings to the profile issue API."""
+    report.assessments[source] = assessment
+    report.issues.extend(
+        TeleopResolverIssue(source, issue.severity, issue.message, issue.code, issue.prim_path, issue.suggestion)
+        for issue in assessment.issues
+    )
+
+
 def _validate_floating_profile(profile: TeleopProfile, stage: Usd.Stage, report: TeleopResolutionReport) -> None:
     for side_name, side in (("Left", profile.floating.left), ("Right", profile.floating.right)):
-        prim_path = str(side.settings.get("prim_path", "")).strip()
-        if not prim_path:
-            if side.enabled:
-                report.issues.append(
-                    TeleopResolverIssue(
-                        source=f"Floating {side_name}",
-                        severity=SEVERITY_ERROR,
-                        message="Controller is enabled but no rigid-body prim is configured.",
-                    )
-                )
+        if not side.enabled:
             continue
-
-        prim = _get_stage_prim(stage, prim_path, f"Floating {side_name}", report)
-        if prim is None:
-            continue
-        if not prim_utils.has_api(prim, UsdPhysics.RigidBodyAPI):
-            report.issues.append(
-                TeleopResolverIssue(
-                    source=f"Floating {side_name}",
-                    severity=SEVERITY_ERROR,
-                    message=f"'{prim_path}' must already have RigidBodyAPI.",
-                )
-            )
-            continue
-
-        rigid_body_api = UsdPhysics.RigidBodyAPI(prim)
-        kinematic_attr = rigid_body_api.GetKinematicEnabledAttr()
-        if kinematic_attr and bool(kinematic_attr.Get()):
-            report.issues.append(
-                TeleopResolverIssue(
-                    source=f"Floating {side_name}",
-                    severity=SEVERITY_ERROR,
-                    message=f"'{prim_path}' is kinematic. Use a dynamic rigid body handle.",
-                )
-            )
+        path = str(side.settings.get("prim_path", "")).strip()
+        _add_assessment(report, f"Floating {side_name}", assess_teleop_target(path, "floating", stage=stage))
 
 
-def _validate_ik_profile(profile: TeleopProfile, report: TeleopResolutionReport) -> None:
+def _validate_ik_profile(profile: TeleopProfile, stage: Usd.Stage, report: TeleopResolutionReport) -> None:
     for side_name, side in (("Left", profile.ik.left), ("Right", profile.ik.right)):
-        robot_path = str(side.settings.get("robot_path", "")).strip()
-        if not robot_path:
-            if side.enabled:
-                report.issues.append(
-                    TeleopResolverIssue(
-                        source=f"IK {side_name}",
-                        severity=SEVERITY_ERROR,
-                        message="Controller is enabled but no articulation prim is configured.",
-                    )
-                )
+        if not side.enabled:
             continue
-
-        try:
-            articulation_paths = Articulation.fetch_articulation_root_api_prim_paths(robot_path)
-        except Exception as exc:
-            report.issues.append(
-                TeleopResolverIssue(
-                    source=f"IK {side_name}",
-                    severity=SEVERITY_ERROR,
-                    message=f"Prim not found: {exc}",
-                )
-            )
-            continue
-
-        articulation_path = articulation_paths[0] if articulation_paths else None
-        if articulation_path is None:
-            report.issues.append(
-                TeleopResolverIssue(
-                    source=f"IK {side_name}",
-                    severity=SEVERITY_ERROR,
-                    message=f"No ArticulationRootAPI found at or under '{robot_path}'.",
-                )
-            )
-            continue
-
-        ee_link = str(side.settings.get("ee_link", "")).strip()
-        if not ee_link:
-            report.issues.append(
-                TeleopResolverIssue(
-                    source=f"IK {side_name}",
-                    severity=SEVERITY_WARNING,
-                    message="Articulation is resolved but no EE link is selected yet.",
-                )
-            )
-            continue
-
-        try:
-            robot = Articulation(articulation_path)
-        except Exception as exc:
-            report.issues.append(
-                TeleopResolverIssue(
-                    source=f"IK {side_name}",
-                    severity=SEVERITY_ERROR,
-                    message=f"Invalid articulation: {exc}",
-                )
-            )
-            continue
-
-        if ee_link not in list(robot.link_names):
-            report.issues.append(
-                TeleopResolverIssue(
-                    source=f"IK {side_name}",
-                    severity=SEVERITY_ERROR,
-                    message=f"EE link '{ee_link}' is not present on '{articulation_path}'.",
-                )
-            )
+        path = str(side.settings.get("robot_path", "")).strip()
+        ee_link = str(side.settings.get("ee_link", ""))
+        _add_assessment(
+            report,
+            f"IK {side_name}",
+            assess_teleop_target(path, "ik", search_children=True, ee_link=ee_link, stage=stage),
+        )
 
 
-def _validate_grasp_profile(profile: TeleopProfile, report: TeleopResolutionReport) -> None:
-    from .controllers.grasp import GraspController
-
-    validator = GraspController()
+def _validate_grasp_profile(profile: TeleopProfile, stage: Usd.Stage, report: TeleopResolutionReport) -> None:
     for side_name, side in (("Left", profile.grasp.left), ("Right", profile.grasp.right)):
+        if not side.enabled:
+            continue
         source = f"Grasp {side_name}"
-        severity = SEVERITY_ERROR if side.enabled else SEVERITY_WARNING
+        severity = SEVERITY_ERROR
         try:
             drive_mode = parse_grasp_drive_mode(side.drive_mode)
         except ValueError:
@@ -351,15 +276,8 @@ def _validate_grasp_profile(profile: TeleopProfile, report: TeleopResolutionRepo
                 )
             continue
 
-        validation = validator.validate_prim(prim_path)
-        if not validation.is_valid:
-            report.issues.append(
-                TeleopResolverIssue(
-                    source=source,
-                    severity=SEVERITY_ERROR,
-                    message="; ".join(validation.errors) if validation.errors else "Invalid grasp prim.",
-                )
-            )
+        assessment = assess_teleop_target(prim_path, "grasp", search_children=True, stage=stage)
+        _add_assessment(report, source, assessment)
 
         if has_config_path:
             config, errors = load_grasp_config(side.config_path)
@@ -378,8 +296,12 @@ def _validate_grasp_profile(profile: TeleopProfile, report: TeleopResolutionRepo
 
         if drive_mode == GraspDriveMode.RETARGETED:
             available_joint_names = None
-            if validation.is_valid:
-                available_joint_names = {Sdf.Path(path).name for path in validation.drive_joint_paths}
+            if assessment.structural_ready:
+                paths = [Sdf.Path(path) for path in assessment.controllable_joint_paths]
+                counts = Counter(path.name for path in paths)
+                available_joint_names = {str(path) for path in paths}
+                available_joint_names.update(path.name for path in paths if counts[path.name] == 1)
+                available_joint_names.update(str(path.MakeRelativePath(Sdf.Path(prim_path))) for path in paths)
             alias_errors = validate_trihand_joint_aliases(
                 config,
                 side.joint_aliases,
@@ -396,6 +318,8 @@ def _validate_grasp_profile(profile: TeleopProfile, report: TeleopResolutionRepo
 
 
 def _validate_locomotion_profile(profile: TeleopProfile, stage: Usd.Stage, report: TeleopResolutionReport) -> None:
+    if not profile.locomotion.enabled:
+        return
     prim_path = str(profile.locomotion.settings.get("prim_path", "")).strip()
     if not prim_path:
         if profile.locomotion.enabled:
@@ -408,11 +332,22 @@ def _validate_locomotion_profile(profile: TeleopProfile, stage: Usd.Stage, repor
             )
         return
 
-    _validate_xformable_path(stage, "Locomotion", prim_path, report)
+    try:
+        assessment = assess_teleop_target(
+            prim_path, "base", stage=stage, drive_mode=str(profile.locomotion.settings.get("drive_mode", "auto"))
+        )
+    except ValueError as exc:
+        report.issues.append(
+            TeleopResolverIssue("Locomotion", SEVERITY_ERROR, str(exc), "invalid_drive_mode", prim_path)
+        )
+        return
+    _add_assessment(report, "Locomotion", assessment)
 
 
 def _validate_visual_cues_profile(profile: TeleopProfile, stage: Usd.Stage, report: TeleopResolutionReport) -> None:
     for side_name, side in (("Left", profile.visual_cues.left), ("Right", profile.visual_cues.right)):
+        if not side.enabled:
+            continue
         prim_path = side.prim_path.strip()
         if not prim_path:
             continue

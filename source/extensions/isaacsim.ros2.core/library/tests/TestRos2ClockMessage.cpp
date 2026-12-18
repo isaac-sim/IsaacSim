@@ -24,6 +24,9 @@ Test is implemented using the doctest C++ testing framework:
 
 #include <doctest/doctest.h>
 
+#include <array>
+#include <cmath>
+#include <cstdint>
 #include <memory>
 #include <string>
 
@@ -31,6 +34,27 @@ Test is implemented using the doctest C++ testing framework:
 
 TEST_SUITE("isaacsim.ros2.core.clock_message_tests")
 {
+    TEST_CASE("Ros2ClockMessage: preserves adjacent nanosecond timestamps")
+    {
+        ROS2_TEST_SETUP();
+
+        auto clockMsg = testBase.getFactory()->createClockMessage();
+        REQUIRE(clockMsg != nullptr);
+
+        // The second adjacent value scales to 533333332.99999994 in binary double precision.
+        // Check serialized message values, including second boundaries and negative clock times.
+        const std::array<int64_t, 9> timestamps = {
+            0, 1, 533333332, 533333333, 999999999, 1000000000, 1000000001, -1, -533333333,
+        };
+        for (const int64_t nanoseconds : timestamps)
+        {
+            clockMsg->writeData(static_cast<double>(nanoseconds) / 1e9);
+            double actualSeconds = 0.0;
+            clockMsg->readData(actualSeconds);
+            CHECK(std::llround(actualSeconds * 1e9) == nanoseconds);
+        }
+    }
+
     TEST_CASE("Ros2ClockMessage: creation and validation")
     {
         ROS2_TEST_SETUP();

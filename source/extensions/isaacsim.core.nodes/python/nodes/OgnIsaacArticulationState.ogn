@@ -38,11 +38,11 @@
         "outputs": {
             "jointPositions":{
                 "type": "double[]",
-                "description": ["Joint positions", "Units:", "    linear (m)", "    angular (rad)"]
+                "description": ["Joint positions", "Units:", "    linear (stage units)", "    angular (rad)"]
             },
             "jointVelocities":{
                 "type": "double[]",
-                "description": ["Joint velocities", "Units:", "    linear (m/s)", "    angular (rad/s)"]
+                "description": ["Joint velocities", "Units:", "    linear (stage units/s)", "    angular (rad/s)"]
             },
             "measuredJointEfforts":{
                 "type": "double[]",

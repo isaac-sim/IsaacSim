@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.15] - 2026-12-13
+
+### Fixed
+
+- Include third-party license notices in the Linux ARM64 extension archive.
+
 ## [0.1.14] - 2026-09-29
 ### Fixed
 - `DifferentialController`: warn only once per reset for zero-delta updates while retaining invalid-step skipping and negative-delta warnings.

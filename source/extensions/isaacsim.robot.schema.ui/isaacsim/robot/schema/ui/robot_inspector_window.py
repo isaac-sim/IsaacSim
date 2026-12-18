@@ -40,6 +40,7 @@ from .selection_watch import SelectionWatch
 from .utils import (
     HierarchyMode,
     PathMap,
+    build_robot_hierarchy_snapshot,
     deserialize_hierarchy_result,
     generate_robot_hierarchy_stage,
     generate_robot_hierarchy_stage_in_background,
@@ -798,21 +799,26 @@ class RobotInspectorWindow(ui.Window):
         root_layer = stage.GetRootLayer()
         if not root_layer:
             return
-        root_layer_identifier = root_layer.identifier
         masking_layer_id = None
         if self._masking_state:
             masking_layer_id = self._masking_state.get_masking_layer_id()
+        active_root_str = self._active_robot_root_path.pathString
+        hierarchy_mode = self._hierarchy_mode
+        # The worker must never open the live root layer: that stage shares layers with the
+        # context stage, so reading or releasing it off the main thread races main-thread
+        # edits (bugs 6535199, 6535187). Hand it a private flattened snapshot instead.
+        snapshot = build_robot_hierarchy_snapshot(root_layer.identifier, active_root_str, masking_layer_id)
+        if snapshot is None:
+            return
         if self._hierarchy_executor is None:
             self._hierarchy_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="robot_hierarchy")
         loop = asyncio.get_event_loop()
-        active_root_str = self._active_robot_root_path.pathString
-        hierarchy_mode = self._hierarchy_mode
         # Propagate cancellation so the owner cannot consume a reopened window's refresh.
         data = await loop.run_in_executor(
             self._hierarchy_executor,
             generate_robot_hierarchy_stage_in_background,
-            root_layer_identifier,
-            masking_layer_id,
+            snapshot,
+            None,
             self._hierarchy_mode,
             active_root_str,
         )

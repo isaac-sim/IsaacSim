@@ -42,10 +42,14 @@ class GridCloner(Cloner):
 
     .. code-block:: python
 
+        >>> import omni.usd
         >>> from isaacsim.core.cloner import GridCloner
+        >>> from pxr import UsdGeom
         >>>
-        >>> cloner = GridCloner(spacing=2.0)
+        >>> stage = omni.usd.get_context().get_stage()
+        >>> cloner = GridCloner(spacing=2.0, stage=stage)
         >>> cloner.define_base_env("/World/envs")
+        >>> source = UsdGeom.Xform.Define(stage, "/World/envs/env_0")
         >>> prim_paths = cloner.generate_paths("/World/envs/env", 9)
         >>> positions = cloner.clone(
         ...     source_prim_path="/World/envs/env_0",
@@ -255,10 +259,14 @@ class GridCloner(Cloner):
 
         .. code-block:: python
 
+            >>> import omni.usd
             >>> from isaacsim.core.cloner import GridCloner
+            >>> from pxr import UsdGeom
             >>>
-            >>> cloner = GridCloner(spacing=2.0)
+            >>> stage = omni.usd.get_context().get_stage()
+            >>> cloner = GridCloner(spacing=2.0, stage=stage)
             >>> cloner.define_base_env("/World/envs")
+            >>> source = UsdGeom.Xform.Define(stage, "/World/envs/env_0")
             >>> prim_paths = cloner.generate_paths("/World/envs/env", 9)
             >>> positions = cloner.clone(
             ...     source_prim_path="/World/envs/env_0",

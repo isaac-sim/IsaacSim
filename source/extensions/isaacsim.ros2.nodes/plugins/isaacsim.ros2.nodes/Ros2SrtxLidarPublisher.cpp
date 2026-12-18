@@ -252,6 +252,10 @@ void Ros2SrtxLidarPublisher::publishData(const uint8_t* data, size_t dataSize, d
 
     size_t pointStep = m_message->getPointStep();
     size_t totalBytes = m_message->getTotalBytes();
+    if (totalBytes == 0)
+    {
+        return;
+    }
     uint8_t* bufPtr = reinterpret_cast<uint8_t*>(m_message->getBufferPtr());
 
     if (pointStep == 3 * sizeof(float))

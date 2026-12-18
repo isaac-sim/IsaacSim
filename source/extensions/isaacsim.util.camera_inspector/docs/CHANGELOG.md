@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.2.6] - 2026-10-30
+
+### Fixed
+- Keep the menu check mark in sync with window visibility.
+
 ## [1.2.5] - 2026-08-14
 ### Fixed
 - Reset cached camera wrappers on New Stage so the live stats callback does not raise.

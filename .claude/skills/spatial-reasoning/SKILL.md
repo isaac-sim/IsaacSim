@@ -1,6 +1,6 @@
 ---
 name: spatial-reasoning
-description: "USD spatial math: transforms, bbox, layouts, and planning helpers. Use when placing, scaling, or arranging scene assets."
+description: "Place, scale, rotate, and arrange assets in USD stages using world bounds and transforms. Use for shelf-centered placement or meter-to-stage-unit conversion in centimeter-authored stages."
 license: Apache-2.0
 metadata:
   author: Renato Gasoto <info@nvidia.com>
@@ -51,8 +51,9 @@ From a built Isaac Sim tree, run the same file with `./python.sh` (Linux) or `py
 
 ## Coordinate System
 
-- Stage: Z-up, metersPerUnit=1.0 (meters)
-- All placement coordinates are in meters
+- Read the active stage's up axis and metersPerUnit. The examples below use Z-up and a meter-authored stage.
+- Convert meter targets to stage units by dividing by the stage's metersPerUnit. In a centimeter-authored stage, a 1.1 m target height is 110 stage units.
+- For shelf-centered placement, read the shelf world bounds, align the asset's world-bound center in XY, and use the requested height for Z.
 - Rotations: always `AddRotateXYZOp()` — never individual axis ops
 
 ## metersPerUnit Conversion (CRITICAL)

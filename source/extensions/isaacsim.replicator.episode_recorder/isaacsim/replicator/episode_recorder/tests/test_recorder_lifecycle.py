@@ -244,6 +244,89 @@ class EpisodeRecorderLifecycleTests(omni.kit.test.AsyncTestCase):
 
     # ---- sampling / decimation / pause ------------------------------
 
+    def test_sampling_decimation_requires_a_positive_integer(self) -> None:
+        """Reject values that cannot represent a count of sampling callbacks."""
+        invalid_values = (
+            True,
+            False,
+            np.bool_(True),
+            0,
+            -1,
+            np.int64(0),
+            np.int64(-2),
+            1.0,
+            1.5,
+            np.float64(2.0),
+            float("nan"),
+            float("inf"),
+            -float("inf"),
+            "2",
+            None,
+            complex(2),
+            [],
+            {},
+        )
+        for mode in ("physics_post_step", "app_update"):
+            for value in invalid_values:
+                with self.subTest(mode=mode, decimation=repr(value)):
+                    with self.assertRaisesRegex(ValueError, "SamplingConfig.decimation must be a positive integer"):
+                        SamplingConfig(mode=mode, decimation=value)
+
+    def test_sampling_accepts_integer_counts_and_preserves_defaults(self) -> None:
+        """Support integer scalar inputs without tying sampling to a fixed frequency."""
+        default = SamplingConfig()
+        self.assertEqual(default.mode, "physics_post_step")
+        self.assertEqual(default.decimation, 1)
+        for mode in ("physics_post_step", "app_update"):
+            for value in (1, 3, 20, np.int32(2), np.int64(3), np.uint64(4)):
+                with self.subTest(mode=mode, decimation=value):
+                    config = SamplingConfig(mode=mode, decimation=value)
+                    self.assertEqual(config.mode, mode)
+                    self.assertEqual(config.decimation, value)
+                    self.assertIs(type(config.decimation), int)
+
+    def test_recorder_revalidates_sampling_before_creating_output(self) -> None:
+        """A config edited after construction cannot bypass recorder input validation."""
+        with tempfile.TemporaryDirectory(prefix="recorder_lifecycle_") as output_dir:
+            destination = os.path.join(output_dir, "not_created")
+            for value in (0, True, 2.5, float("nan")):
+                with self.subTest(decimation=value):
+                    config = SamplingConfig()
+                    config.decimation = value
+                    with self.assertRaisesRegex(ValueError, "SamplingConfig.decimation"):
+                        EpisodeRecorder(destination, sampling=config)
+                    self.assertFalse(os.path.exists(destination))
+            config = SamplingConfig()
+            config.mode = "unsupported"
+            with self.assertRaisesRegex(ValueError, "SamplingConfig.mode"):
+                EpisodeRecorder(destination, sampling=config)
+            self.assertFalse(os.path.exists(destination))
+
+    async def test_recorder_sampling_snapshot_matches_frames_and_manifest(self) -> None:
+        """Caller mutations cannot change capture cadence or contradict persisted sampling metadata."""
+        with tempfile.TemporaryDirectory(prefix="recorder_lifecycle_") as output_dir:
+            config = SamplingConfig(mode="app_update", decimation=np.int64(3))
+            rec = EpisodeRecorder(output_dir, sampling=config, auto_attach_sim_time=False, link_stage_snapshot=False)
+            rec.add(_CounterRecordable())
+            config.mode = "unsupported"
+            config.decimation = 0
+            hdf5_path = rec.open_session()
+            try:
+                rec.start_episode()
+                for _ in range(9):
+                    rec._tick()
+                self.assertEqual(rec.current_episode_frames, 3)
+                rec.end_episode()
+            finally:
+                rec.close_session()
+            reader = SessionReader(hdf5_path)
+            try:
+                self.assertEqual(reader.manifest().sampling, {"mode": "app_update", "decimation": 3})
+                self.assertEqual(reader.num_frames(0), 3)
+                np.testing.assert_array_equal(reader.read_channel(0, "state/counter", "count"), [0, 1, 2])
+            finally:
+                reader.close()
+
     async def test_decimation_produces_expected_frame_count(self) -> None:
         """Run the decimation produces expected frame count test."""
         with tempfile.TemporaryDirectory(prefix="recorder_lifecycle_") as output_dir:
@@ -289,6 +372,35 @@ class EpisodeRecorderLifecycleTests(omni.kit.test.AsyncTestCase):
                     rec._tick()
                 self.assertEqual(rec.current_episode_frames, 5)
                 rec.end_episode(success=True)
+            finally:
+                rec.close_session()
+
+    async def test_app_sampling_observer_follows_capture_lifecycle(self) -> None:
+        """Idle and paused sessions consume no app-update callbacks, and resume still captures frames."""
+        with tempfile.TemporaryDirectory(prefix="recorder_lifecycle_") as output_dir:
+            rec = self._make_recorder(output_dir)
+            rec.add(_CounterRecordable())
+            rec.open_session()
+            try:
+                self.assertIsNone(rec._app_update_sub)
+                rec.start_episode()
+                self.assertIsNotNone(rec._app_update_sub)
+                for _ in range(3):
+                    await omni.kit.app.get_app().next_update_async()
+                self.assertGreater(rec.current_episode_frames, 0)
+                rec.pause()
+                self.assertIsNone(rec._app_update_sub)
+                paused_frames = rec.current_episode_frames
+                for _ in range(3):
+                    await omni.kit.app.get_app().next_update_async()
+                self.assertEqual(rec.current_episode_frames, paused_frames)
+                rec.resume()
+                self.assertIsNotNone(rec._app_update_sub)
+                for _ in range(3):
+                    await omni.kit.app.get_app().next_update_async()
+                self.assertGreater(rec.current_episode_frames, paused_frames)
+                rec.end_episode(success=True)
+                self.assertIsNone(rec._app_update_sub)
             finally:
                 rec.close_session()
 

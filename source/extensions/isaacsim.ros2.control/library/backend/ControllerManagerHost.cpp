@@ -20,7 +20,7 @@
 
 #include <rclcpp/contexts/default_context.hpp>
 #include <rcutils/logging.h>
-#if defined(ROS2_BACKEND_HUMBLE)
+#if defined(ROS2_BACKEND_LYRICAL)
 #    include <rcl_yaml_param_parser/parser.h>
 #    include <rclcpp/parameter_map.hpp>
 #    include <rcutils/allocator.h>
@@ -31,7 +31,7 @@
 #include <iomanip>
 #include <memory>
 #include <sstream>
-#if defined(ROS2_BACKEND_HUMBLE)
+#if defined(ROS2_BACKEND_LYRICAL)
 #    include <unordered_map>
 #    include <unordered_set>
 #endif
@@ -67,7 +67,7 @@ void appendMetricObject(std::ostringstream& os, const char* name, double totalUs
        << "}";
 }
 
-#if defined(ROS2_BACKEND_HUMBLE)
+#if defined(ROS2_BACKEND_LYRICAL)
 std::string controllerManagerFqn(const std::string& nsName)
 {
     const size_t first = nsName.find_first_not_of('/');
@@ -77,11 +77,9 @@ std::string controllerManagerFqn(const std::string& nsName)
     return "/" + nsName.substr(first, last - first + 1) + "/controller_manager";
 }
 
-void addHumbleControllerParameterFiles(rclcpp::NodeOptions& options,
-                                       const std::string& yamlPath,
-                                       const std::string& managerFqn)
+void addControllerParameterFiles(rclcpp::NodeOptions& options, const std::string& yamlPath, const std::string& managerFqn)
 {
-    // Humble loads dynamically created controller parameters through
+    // Lyrical loads dynamically created controller parameters through
     // <controller>.params_file. Point each controller at the shared YAML unless
     // explicitly configured otherwise.
     struct ParamsDeleter
@@ -322,19 +320,18 @@ int ControllerManagerHost::createCm(const std::string& articulationPath,
     if (m_registry.count(articulationPath))
         return -2;
 
-    // Declares YAML overrides automatically; required by Humble's dynamic controllers.
     rclcpp::NodeOptions opts = controller_manager::get_cm_node_options();
     opts.context(m_rclcppContext);
     opts.arguments({ "--ros-args", "--params-file", yamlPath });
-#if defined(ROS2_BACKEND_HUMBLE)
+#if defined(ROS2_BACKEND_LYRICAL)
     try
     {
-        addHumbleControllerParameterFiles(opts, yamlPath, controllerManagerFqn(nsName));
+        addControllerParameterFiles(opts, yamlPath, controllerManagerFqn(nsName));
     }
     catch (const std::exception& ex)
     {
         CARB_LOG_ERROR(
-            "[ros2.control] failed to parse Humble controller parameters from %s: %s", yamlPath.c_str(), ex.what());
+            "[ros2.control] failed to parse Lyrical controller parameters from %s: %s", yamlPath.c_str(), ex.what());
         return -3;
     }
 #endif
@@ -345,13 +342,9 @@ int ControllerManagerHost::createCm(const std::string& articulationPath,
     std::shared_ptr<CheckedControllerManager> checkedCmNode;
     try
     {
-#ifdef ROS2_BACKEND_JAZZY
         ScopedLoggerLevel quietPalStatistics("pal_statistics", RCUTILS_LOG_SEVERITY_ERROR);
         checkedCmNode = std::make_shared<CheckedControllerManager>(
             m_executor, urdfXml, /*activate_all_hw_components=*/true, "controller_manager", nsName, opts);
-#else
-        checkedCmNode = std::make_shared<CheckedControllerManager>(m_executor, "controller_manager", nsName, opts);
-#endif
     }
     catch (const std::exception& ex)
     {
@@ -364,14 +357,12 @@ int ControllerManagerHost::createCm(const std::string& articulationPath,
             "[ros2.control] ControllerManager ctor failed for %s with a non-std exception", articulationPath.c_str());
         return -3;
     }
-#ifdef ROS2_BACKEND_JAZZY
     if (!checkedCmNode->is_resource_manager_initialized())
     {
         CARB_LOG_ERROR(
             "[ros2.control] ControllerManager resource manager failed to initialize for %s", articulationPath.c_str());
         return -3;
     }
-#endif
     if (!checkedCmNode->areHardwareComponentsActive(articulationPath))
         return -3;
     std::shared_ptr<controller_manager::ControllerManager> cmNode = checkedCmNode;
@@ -380,7 +371,6 @@ int ControllerManagerHost::createCm(const std::string& articulationPath,
     auto inst = std::make_shared<CmInstance>();
     inst->cm = cmNode;
     inst->articulationPath = articulationPath;
-    inst->useSimTime = useSimTime;
 
     if (publishRobotDescription)
     {
@@ -504,13 +494,8 @@ void ControllerManagerHost::onPhysicsStep(double simTimeSec, double physicsDtSec
 
     for (auto& inst : dueInstances)
     {
-#if defined(ROS2_BACKEND_JAZZY)
         // Match ros2_control_node: controller activation and updates must use the same trigger clock.
         const rclcpp::Time t = inst->cm->get_trigger_clock()->now();
-#else
-        const rclcpp::Time t =
-            inst->useSimTime ? rclcpp::Time(static_cast<int64_t>(simTimeSec * 1e9), RCL_ROS_TIME) : inst->cm->now();
-#endif
         const rclcpp::Duration dt = rclcpp::Duration::from_seconds(std::max(inst->updatePeriodSec, physicsDtSec));
         ++updatedInstances;
         // Isolate each CM: a throw must not cross the extern "C"/physics boundary.

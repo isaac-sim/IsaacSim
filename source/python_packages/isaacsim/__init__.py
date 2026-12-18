@@ -15,7 +15,7 @@
 
 import builtins
 import glob
-import multiprocessing
+import importlib.util
 import os
 import platform
 import sys
@@ -55,22 +55,30 @@ if platform.system() == "Windows":
         pass
 
 
-def _aarch_preload_checking(queue):
-    try:
-        import torch
-    except Exception as e:
-        queue.put(f"Unable to check for LD_PRELOAD state ({', '.join(platform.uname())}): {e}")
+def aarch_preload_checking() -> None:
+    machine = platform.machine().lower()
+    if sys.platform != "linux" or not ("arm" in machine or "aarch" in machine):
         return
 
-    message = None
+    # Only the package path is needed. Importing torch here would initialize its
+    # runtime before Kit; checking it in a multiprocessing child also fails in
+    # daemon workers and re-enters bootstrap when the start method is spawn.
+    try:
+        torch_spec = importlib.util.find_spec("torch")
+        if torch_spec is None or not torch_spec.submodule_search_locations:
+            raise ModuleNotFoundError("No module named 'torch'")
+        torch_path = next(iter(torch_spec.submodule_search_locations))
+    except Exception as e:
+        sys.exit(f"Unable to check for LD_PRELOAD state ({', '.join(platform.uname())}): {e}")
+
     shared_libraries = [
         *glob.glob("/lib/*/libgomp.so.1"),
-        *glob.glob(os.path.join(f"{torch.__path__[0]}.libs", "libgomp*")),
+        *glob.glob(os.path.join(f"{torch_path}.libs", "libgomp*")),
     ]
     preload_libraries = [item for item in os.environ.get("LD_PRELOAD", "").split(":") if item.strip()]
     paths = ":".join([item for item in shared_libraries if item not in preload_libraries])
     if paths:
-        message = f"""
+        sys.exit(f"""
 ========================================================================
 WARNING: For the application to run, some shared libraries must be
 loaded before others, using one of the following options.
@@ -85,20 +93,7 @@ loaded before others, using one of the following options.
     LD_PRELOAD="{paths}" <COMMAND>
 
 ========================================================================
-"""
-    queue.put(message)
-
-
-def aarch_preload_checking():
-    machine = platform.machine().lower()
-    if sys.platform == "linux" and ("arm" in machine or "aarch" in machine):
-        queue = multiprocessing.Queue()
-        process = multiprocessing.Process(target=_aarch_preload_checking, args=(queue,))
-        process.start()
-        process.join()
-        msg = queue.get()
-        if msg:
-            sys.exit(msg)
+""")
 
 
 def bootstrap_kernel():

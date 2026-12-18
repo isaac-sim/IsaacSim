@@ -1,6 +1,6 @@
 ---
 name: usd-pipeline
-description: "USD asset discovery, measurement, placement, and shader compatibility. Use for scene assembly and headless render prep."
+description: "Measure and place USD or SimReady assets and repair shader compatibility. Use when a specific asset renders black in headless capture or needs a material fallback before scene assembly."
 license: Apache-2.0
 metadata:
   author: Renato Gasoto <info@nvidia.com>
@@ -14,8 +14,7 @@ Discover assets, measure bounds and shaders, swap placeholders, correct offsets,
 
 ## Prerequisites
 
-- For standalone USD inspection/authoring: a completed `source/libraries` build
-  or matching installed foundation distributions.
+- For standalone USD inspection/authoring: matching published USD distributions.
 - For live Kit stages, asset services, MDL, or rendering: built Isaac Sim and
   the environment from `isaac-sim-orchestrator`; GPU needs are route-specific.
 
@@ -33,11 +32,8 @@ Discover assets, measure bounds and shaders, swap placeholders, correct offsets,
 
 ## Standalone USD versus live Kit stage
 
-Use `isaacsim.foundation.usd.openusd` or the standalone
-`isaacsim.foundation.usd.ovstage` backend, plus `isaacsim.foundation.objects`,
-`isaacsim.foundation.prims`, and `isaacsim.foundation.utils` from
-`source/libraries/isaacsim/foundation/` for supported standalone OpenUSD stage,
-object, prim, and utility work.
+Use the published standalone USD packages for native/OpenUSD stage work. Their implementation is external to
+this checkout; there is no local foundation-library build.
 
 Use `omni.usd`, Kit asset services, MDL, viewport/rendering, commands, and
 live-stage interaction only on the Kit route.

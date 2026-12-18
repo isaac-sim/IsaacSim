@@ -24,25 +24,18 @@ from contextlib import contextmanager
 import numpy as np
 import omni.kit.test
 import torch
-from isaacsim.robot_setup.sysid.env_bridge import SysIdEnvironmentBridgeError
-from isaacsim.robot_setup.sysid.optimizer_base import OptimizerConfig
-from isaacsim.robot_setup.sysid.optimizer_config import (
-    OptimizerBackend,
-    OptimizerBackendConfig,
-    recommend_backend,
-)
-from isaacsim.robot_setup.sysid.optimizer_factory import create_optimizer
-from isaacsim.robot_setup.sysid.optimizers.gradient_descent import (
-    GradientDescentOptimizer,
-)
-from isaacsim.robot_setup.sysid.parameter_types import (
-    SysIdParameterEntry,
-    SysIdParameterType,
-)
-from isaacsim.robot_setup.sysid.residual_config import ResidualWeightConfig
-from isaacsim.robot_setup.sysid.rollout_result import SysIdRolloutResult
-from isaacsim.robot_setup.sysid.runtime import set_yield_hook
-from isaacsim.robot_setup.sysid.trajectory_csv import TrajectoryDataset
+
+from ..calibration.optimizers import create_optimizer
+from ..calibration.optimizers.gradient_descent import GradientDescentOptimizer
+from ..calibration.optimizers.optimizer_base import OptimizerConfig
+from ..calibration.optimizers.optimizer_config import OptimizerBackend, OptimizerBackendConfig, recommend_backend
+from ..calibration.residual_config import ResidualWeightConfig
+from ..contracts.env_bridge import SysIdEnvironmentBridgeError
+from ..contracts.parameter_types import SysIdParameterEntry, SysIdParameterType
+from ..contracts.rollout_result import SysIdRolloutResult
+from ..contracts.scheduling import set_yield_hook
+from ..contracts.trajectory import TrajectoryDataset
+from ..ingest.trajectory_segments import TelemetryChunkRunSpec, TrajectoryChunk
 
 
 @contextmanager
@@ -74,7 +67,7 @@ def _config(
     theta_max: float = 1.0,
     max_iterations: int = 25,
     backend_config: OptimizerBackendConfig | None = None,
-    training_chunks: list[TrajectoryDataset] | None = None,
+    training_trajectories: list[TrajectoryDataset] | None = None,
 ) -> OptimizerConfig:
     return OptimizerConfig(
         trajectory=_trajectory(),
@@ -87,7 +80,17 @@ def _config(
         max_iterations=max_iterations,
         max_rollout_steps=2,
         backend_config=backend_config or OptimizerBackendConfig(gd_learning_rate=0.1),
-        training_chunks=training_chunks,
+        training_segments=[
+            TrajectoryChunk(
+                spec=TelemetryChunkRunSpec(
+                    name=f"train_{index}", role="train", start=float(chunk.times[0]), end=float(chunk.times[-1])
+                ),
+                trajectory=chunk,
+                sample_count=len(chunk.times),
+                duration_seconds=chunk.duration,
+            )
+            for index, chunk in enumerate(training_trajectories or [])
+        ],
     )
 
 
@@ -226,20 +229,6 @@ class GradientDescentOptimizerTests(omni.kit.test.AsyncTestCase):
         self.assertLess(abs(status.theta[0]), 0.15)
         self.assertGreaterEqual(status.theta[0], 0.0)
 
-    async def test_cost_decreases_from_initial(self) -> None:
-        optimizer = GradientDescentOptimizer()
-        bridge = _DiffThetaBridge()
-        optimizer.set_bridge(bridge)
-        config = _config(theta_initial=0.9, max_iterations=10)
-
-        with _patched_kit_app():
-            status = await optimizer.run_async(config)
-
-        # Cost at the initial theta of 0.9 is 0.5 * (0.9^2)^2 per sample scaling; the
-        # exact value is irrelevant — it must strictly improve.
-        initial_cost = 0.5 * (0.9**2) ** 2
-        self.assertLess(status.cost, initial_cost)
-
     async def test_bounds_projection_holds(self) -> None:
         # Gradient pushes theta below the lower bound; projection must clamp it.
         optimizer = GradientDescentOptimizer()
@@ -335,28 +324,6 @@ class GradientDescentOptimizerTests(omni.kit.test.AsyncTestCase):
         self.assertTrue(np.isfinite(status.cost))
         self.assertEqual(int(bridge.batches[0].shape[0]), 4)
 
-    async def test_restart_seed_reproduces_initial_population(self) -> None:
-        bridges = [_DiffThetaBridge(), _DiffThetaBridge()]
-        configs = [
-            _config(
-                max_iterations=1,
-                backend_config=OptimizerBackendConfig(
-                    gd_learning_rate=0.1,
-                    gd_num_restarts=4,
-                    gd_seed=73,
-                ),
-            )
-            for _ in range(2)
-        ]
-
-        with _patched_kit_app():
-            for bridge, config in zip(bridges, configs):
-                optimizer = GradientDescentOptimizer()
-                optimizer.set_bridge(bridge)
-                await optimizer.run_async(config)
-
-        torch.testing.assert_close(bridges[0].batches[0], bridges[1].batches[0])
-
     async def test_theta_fallback_runs_as_restart_row(self) -> None:
         # A presolve seed (row 0) that starts far from the optimum must not hide
         # the pre-presolve initials: the fallback runs as restart row 1 and the
@@ -377,27 +344,12 @@ class GradientDescentOptimizerTests(omni.kit.test.AsyncTestCase):
         # Cost at the fallback (0.1^4) beats the seed (0.9^4), so it must win.
         self.assertLess(abs(status.theta[0] - 0.1), 0.11)
 
-    async def test_theta_fallback_grows_single_restart_batch(self) -> None:
-        optimizer = GradientDescentOptimizer()
-        bridge = _DiffThetaBridge()
-        optimizer.set_bridge(bridge)
-        config = _config(
-            max_iterations=1,
-            backend_config=OptimizerBackendConfig(gd_learning_rate=0.1, gd_num_restarts=1),
-        )
-        config.theta_fallback = torch.tensor([0.2], dtype=torch.float32)
-
-        with _patched_kit_app():
-            await optimizer.run_async(config)
-
-        self.assertEqual(int(bridge.batches[0].shape[0]), 2)
-
     async def test_segmented_training_keeps_gradient(self) -> None:
         trajectory = _trajectory()
         optimizer = GradientDescentOptimizer()
         bridge = _SerialDiffThetaBridge()
         optimizer.set_bridge(bridge)
-        config = _config(max_iterations=2, training_chunks=[trajectory, trajectory])
+        config = _config(max_iterations=2, training_trajectories=[trajectory, trajectory])
 
         with _patched_kit_app():
             status = await optimizer.run_async(config)
@@ -427,13 +379,3 @@ class GradientDescentOptimizerTests(omni.kit.test.AsyncTestCase):
             recommend_backend(1, residuals, delay_entries, differentiable_bridge=True),
             OptimizerBackend.CMA_ES,
         )
-
-    async def test_cleanup_bridge_forwards_clone_retention(self) -> None:
-        """Forward clone-retention requests through synchronous bridge cleanup."""
-        optimizer = GradientDescentOptimizer()
-        bridge = _DiffThetaBridge()
-        optimizer.set_bridge(bridge)
-
-        optimizer.cleanup_bridge(remove_clones=False)
-
-        self.assertFalse(bridge.cleanup_remove_clones)

@@ -13,9 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Carter warehouse teleop — standalone ZMQ server for the Isaac Sim ZMQ bridge.
+"""DD100 warehouse teleop — standalone ZMQ server for the Isaac Sim ZMQ bridge.
 
-Drives a Nova Carter around the Simple Warehouse over ZMQ and shows its front-camera color
+Drives a Clearpath Dingo-D (DD100) around the Simple Warehouse over ZMQ and shows its front-camera color
 stream in an omni.ui (ovui) window.
 
   Receive (PULL 5561): image (front camera), clock, pose (robot world pose).
@@ -25,7 +25,7 @@ Setup: run with the build's Python from the build/install root:
 
   ./python.sh -m pip install -r tools/zmq_bridge/requirements.txt
 
-Run (first open /Isaac/Samples/ZeroMQ/carter_warehouse_zmq.usd in Isaac Sim and press Play):
+Run (first open /Isaac/Samples/ZeroMQ/dd100_warehouse_zmq.usda in Isaac Sim and press Play):
 
   ./python.sh tools/zmq_bridge/zmq_server.py
 
@@ -36,7 +36,7 @@ directory holding ``image_pb2.py`` (``<isaac_sim_root>/exts/isaacsim.zmq.protos/
 
 Controls (click the window to focus it): W/S drive forward/back, A/D turn left/right. The window
 shows the ZMQ camera-stream rate and the sim's render rate, plus a status bar with the sim clock,
-robot world position, and heading; commands publish only on change.
+robot world position, and heading; commands publish at 10 Hz.
 """
 
 from __future__ import annotations
@@ -180,14 +180,14 @@ TOPIC_CLOCK = "clock"
 TOPIC_POSE = "pose"
 TOPIC_JOINT_COMMAND = "joint_command"
 
-# Nova Carter's two drive wheels (the controller resolves them by name). Casters are passive.
-WHEEL_JOINT_NAMES = ("joint_wheel_left", "joint_wheel_right")
+# Clearpath Dingo-D (DD100)'s two drive wheels (the controller resolves them by name). Casters are passive.
+WHEEL_JOINT_NAMES = ("front_left_wheel_joint", "front_right_wheel_joint")
 
 # Rate at which wheel velocity commands are published.
 _SEND_HZ = 10.0
 
-# Teleop speeds, in wheel angular velocity (rad/s). Nova Carter wheel radius ~0.14 m, so
-# _DRIVE_SPEED=6 rad/s is ~0.85 m/s. Flip _DRIVE_SIGN / _TURN_SIGN if a key drives the wrong way.
+# Teleop speeds, in wheel angular velocity (rad/s). DD100 radius 0.049 m gives
+# 0.294 m/s forward; opposite 4 rad/s wheel targets give 0.867 rad/s yaw.
 _DRIVE_SPEED = 6.0
 _TURN_SPEED = 4.0
 _DRIVE_SIGN = 1.0
@@ -198,11 +198,11 @@ _TURN_SIGN = 1.0
 _KEY_W, _KEY_A, _KEY_S, _KEY_D = ord("W"), ord("A"), ord("S"), ord("D")
 
 
-class CarterWarehouse:
-    """Standalone client: shows Carter's front camera and teleops it with WASD."""
+class DD100Warehouse:
+    """Standalone client: shows DD100's front camera and teleops it with WASD."""
 
     def __init__(self) -> None:
-        parser = argparse.ArgumentParser(description="Carter warehouse teleop")
+        parser = argparse.ArgumentParser(description="DD100 warehouse teleop")
         parser.add_argument("--subscribe_only", type=int, default=0, help="1 = view only, send no commands")
         parser.add_argument("--debug", action="store_true", help="throttled telemetry to stdout")
         args = parser.parse_args()
@@ -378,7 +378,7 @@ class CarterWarehouse:
     def run(self) -> None:
         if wp.is_cuda_available():
             wp.init()
-        ui.init("Carter Warehouse", width=1280, height=760)
+        ui.init("DD100 Warehouse", width=1280, height=760)
         self._build_ui()
         self.create_network_iface()
         try:
@@ -395,7 +395,7 @@ class CarterWarehouse:
         # resize (the flags disable the window's own move/resize/title chrome).
         win_w, win_h = ui.standalone.get_window_size()
         self._window = ui.Window(
-            "Carter Warehouse",
+            "DD100 Warehouse",
             width=win_w,
             height=win_h,
             flags=(
@@ -529,4 +529,4 @@ class CarterWarehouse:
 
 
 if __name__ == "__main__":
-    CarterWarehouse().run()
+    DD100Warehouse().run()

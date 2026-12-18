@@ -110,7 +110,7 @@ Motivation behind its design and implementation
 * Streamline the integration of other Deep/Machine Learning frameworks (e.g., PyTorch, JAX, TensorFlow) and libraries.
 
   Although the Core Experimental API is implemented using Warp, it can
-  `interoperate <https://nvidia.github.io/warp/modules/interoperability.html>`_
+  `interoperate <https://nvidia.github.io/warp/latest/user_guide/interoperability.html>`_
   with other frameworks through standard interface protocols for exchanging data in a zero-copy manner.
 
   See the Isaac Sim's standalone example (``standalone_examples/api/isaacsim.core.experimental``)
@@ -133,8 +133,8 @@ The Experimental Core API is implemented using one or more of the backends liste
 The docstring of the API's functions, properties and methods indicates which backends are supported (in order of call).
 
 .. |OpenUSD| replace:: `OpenUSD <https://www.nvidia.com/en-us/omniverse/usd>`__
-.. |IFabricHierarchy| replace:: `Fabric Scene Delegate (FSD) and IFabricHierarchy <https://docs.omniverse.nvidia.com/kit/docs/usdrt/latest/docs/fabric_hierarchy.html>`__
-.. |Fabric| replace:: `USD, Fabric, and USDRT <https://docs.omniverse.nvidia.com/kit/docs/usdrt/latest/docs/usd_fabric_usdrt.html>`__
+.. |IFabricHierarchy| replace:: `Fabric Scene Delegate (FSD) and IFabricHierarchy <https://docs.omniverse.nvidia.com/kit/docs/usdrt.scenegraph/latest/fabricsd/fabric_hierarchy.html>`__
+.. |Fabric| replace:: `USD, Fabric, and USDRT <https://docs.omniverse.nvidia.com/kit/docs/usdrt.scenegraph/latest/usd_fabric_usdrt.html>`__
 .. |Omni Physics Tensors| replace:: `Omni Physics Tensors <https://docs.omniverse.nvidia.com/kit/docs/omni_physics/latest/extensions/runtime/source/omni.physics.tensors/docs/index.html>`__
 
 .. list-table::

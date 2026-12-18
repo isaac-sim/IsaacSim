@@ -1,0 +1,342 @@
+{
+  "benchmark_id": "benchmark_robots_nova_carter_ros2",
+  "expectations": {
+    "measured_physics_steps": {
+      "expected": 9.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.001
+      }
+    },
+    "product_0_range_mean_m": {
+      "expected": 12.2864819,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_0_range_q05_m": {
+      "expected": 5.46313033,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_0_range_q25_m": {
+      "expected": 6.34291708,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_0_range_q50_m": {
+      "expected": 9.99540377,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_0_range_q75_m": {
+      "expected": 15.6687937,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_0_valid_return_count": {
+      "expected": 2344.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.002
+      }
+    },
+    "product_1_range_mean_m": {
+      "expected": 17.3513649,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_1_range_q05_m": {
+      "expected": 7.91858816,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_1_range_q25_m": {
+      "expected": 10.4072933,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_1_range_q50_m": {
+      "expected": 16.6103973,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_1_range_q75_m": {
+      "expected": 25.1305847,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_1_valid_return_count": {
+      "expected": 2249.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.002
+      }
+    },
+    "product_2_range_mean_m": {
+      "expected": 13.06352,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_2_range_q05_m": {
+      "expected": 3.32801597,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_2_range_q25_m": {
+      "expected": 5.79520321,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_2_range_q50_m": {
+      "expected": 8.97221375,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_2_range_q75_m": {
+      "expected": 23.4925165,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_2_valid_return_count": {
+      "expected": 44989.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.002
+      }
+    },
+    "product_5_range_mean_m": {
+      "expected": 13.7933234,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_5_range_q05_m": {
+      "expected": 7.47124214,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_5_range_q25_m": {
+      "expected": 8.75585556,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_5_range_q50_m": {
+      "expected": 11.1291046,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_5_range_q75_m": {
+      "expected": 19.7581921,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_5_valid_return_count": {
+      "expected": 2397.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.002
+      }
+    },
+    "product_6_range_mean_m": {
+      "expected": 18.8564475,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_6_range_q05_m": {
+      "expected": 9.61413403,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_6_range_q25_m": {
+      "expected": 11.7147427,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_6_range_q50_m": {
+      "expected": 20.3601227,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_6_range_q75_m": {
+      "expected": 24.3457718,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_6_valid_return_count": {
+      "expected": 2377.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.002
+      }
+    },
+    "product_7_range_mean_m": {
+      "expected": 13.501065,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_7_range_q05_m": {
+      "expected": 3.3271482,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_7_range_q25_m": {
+      "expected": 6.12744808,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_7_range_q50_m": {
+      "expected": 10.0434656,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_7_range_q75_m": {
+      "expected": 23.5613284,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_7_valid_return_count": {
+      "expected": 45017.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.002
+      }
+    },
+    "robot_0_joint_position_native": {
+      "expected": [
+        -1.39823524e-05,
+        -0.00650450727,
+        0.0154768117,
+        -0.0867120326,
+        -0.084860824,
+        -0.00420820713,
+        0.0266805645
+      ],
+      "kind": "vector",
+      "limits": {
+        "max_abs": 0.0001
+      }
+    },
+    "robot_0_orientation_wxyz": {
+      "expected": [
+        0.999993652,
+        8.47192755e-07,
+        -0.000789131829,
+        0.0034745763
+      ],
+      "kind": "quaternion",
+      "limits": {
+        "angle_rad": 0.0001
+      }
+    },
+    "robot_0_position_m": {
+      "expected": [
+        0.000534400344,
+        4.88990918e-06,
+        -4.47034836e-08
+      ],
+      "kind": "position",
+      "limits": {
+        "distance_m": 0.0001
+      }
+    },
+    "robot_1_joint_position_native": {
+      "expected": [
+        -1.13392944e-05,
+        -0.00650647515,
+        0.015485812,
+        -0.0866044313,
+        -0.0855936632,
+        -0.00433894619,
+        0.0285023339
+      ],
+      "kind": "vector",
+      "limits": {
+        "max_abs": 0.0001
+      }
+    },
+    "robot_1_orientation_wxyz": {
+      "expected": [
+        0.999993662,
+        7.36216165e-07,
+        -0.00078956659,
+        0.00347176932
+      ],
+      "kind": "quaternion",
+      "limits": {
+        "angle_rad": 0.0001
+      }
+    },
+    "robot_1_position_m": {
+      "expected": [
+        -1.99946594,
+        4.90155071e-06,
+        7.4505806e-08
+      ],
+      "kind": "position",
+      "limits": {
+        "distance_m": 0.0001
+      }
+    }
+  },
+  "schema_version": 2,
+  "variant": "default"
+}

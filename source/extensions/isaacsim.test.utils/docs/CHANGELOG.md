@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.15.5] - 2026-12-02
+
+### Fixed
+
+- `menu_click_with_retry`: navigate menus by polling by default instead of trying `omni.kit.ui_test.menu_click` first, which logs an error that fails the test when the menubar is rebuilt during the click. Pass `use_direct_click=True` to restore the old order.
+
+## [0.15.4] - 2026-12-01
+
+### Fixed
+
+- Use valid camera, file, and UI fixtures in async capture and menu examples.
+- Run the 12 async utility docstrings as packaged extension tests.
+
+## [0.15.3] - 2026-11-30
+
+### Fixed
+
+- Provide temporary image files and widget fixtures for test utility API examples.
+
+## [0.15.2] - 2026-11-26
+### Fixed
+- Fix the `save_depth_image` grayscale success message to match its documented example.
+
+## [0.15.1] - 2026-10-13
+### Removed
+- Remove the NumPy monkeypatches that were applied when coverage.py collection was enabled.
+
 ## [0.15.0] - 2026-09-22
 ### Added
 - Add `trigger_menu_item` and `MenuUITestCase.trigger_menu_item` for headless-safe menu action testing.

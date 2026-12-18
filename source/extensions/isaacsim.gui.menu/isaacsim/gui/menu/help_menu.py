@@ -17,6 +17,7 @@
 
 from functools import partial
 
+import carb
 import omni.ext
 import omni.kit.actions.core
 import omni.kit.app
@@ -242,7 +243,13 @@ class HelpMenuExtension:
             webbrowser.open(url)
         else:
             # use native system level open, handles snap based browsers better
-            subprocess.Popen(["xdg-open", url])
+            try:
+                subprocess.Popen(["xdg-open", url])
+            except FileNotFoundError:
+                carb.log_warn(
+                    "xdg-open was not found. On Ubuntu, install xdg-utils to enable Help links. "
+                    f"Open this URL in your browser: {url}"
+                )
 
 
 def resolve_physics_ref_url() -> str:

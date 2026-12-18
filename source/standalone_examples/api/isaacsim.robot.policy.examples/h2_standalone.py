@@ -73,7 +73,6 @@ simulation_app = SimulationApp(
 )
 
 import carb
-import newton
 import numpy as np
 import omni.timeline
 from isaacsim.core.experimental.utils.stage import define_prim, get_current_stage
@@ -212,9 +211,6 @@ def main() -> None:
     env_config = PolicyEnvConfig.from_file(artifact.env_config_path)
 
     SimulationManager.set_physics_sim_device(args.device)
-    # ``ArticulationActuators`` exposes Newton's canonical target names (``joint_target_q`` and
-    # ``joint_target_qd``), while Newton otherwise defaults to its legacy target names.
-    newton.use_coord_layout_targets = True
     spec = PolicySpec(
         name="unitree_h2_velocity_history",
         engines={"physx": artifact},

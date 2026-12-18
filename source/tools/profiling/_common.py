@@ -69,7 +69,7 @@ METRICS_FOLDER_SETTING = "/exts/isaacsim.benchmark.services/metrics/metrics_outp
 KIT_LOG_FILE_SETTING = "/log/file"
 
 # ROS 2 environment defaults (respected only when not already set).
-_ROS2_DISTRO_DEFAULT = "humble"
+_ROS2_DISTRO_DEFAULT = "jazzy"
 _ROS2_RMW_DEFAULT = "rmw_fastrtps_cpp"
 # Bundled libs live under ``<release>/exts/isaacsim.ros2.core/<ROS_DISTRO>/lib``.
 _ROS2_CORE_EXT_REL = Path("exts") / "isaacsim.ros2.core"

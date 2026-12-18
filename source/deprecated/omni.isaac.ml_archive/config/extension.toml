@@ -4,7 +4,7 @@ order = -1000
 reloadable = false
 
 [package]
-version = "3.4.0"
+version = "3.4.3"
 category = "Internal"
 title = "Isaac Sim ML Pip Archive"
 description = "Pip packages needed by isaac sim extensions"

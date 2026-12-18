@@ -23,28 +23,13 @@ from unittest.mock import patch
 
 import numpy as np
 import omni.kit.test
-import torch
-from isaacsim.robot_setup.sysid.optimizer_config import (
-    OptimizerBackend,
-    OptimizerBackendConfig,
-)
-from isaacsim.robot_setup.sysid.parameter_space import ParameterSpace
-from isaacsim.robot_setup.sysid.parameter_types import (
-    SysIdParameterEntry,
-    SysIdParameterType,
-)
-from isaacsim.robot_setup.sysid.regressor import finite_difference_acceleration
-from isaacsim.robot_setup.sysid.run_controller import (
-    _apply_analytical_presolve,
-    _apply_multichunk_jacobian_policy,
-    _presolve_training_inputs,
-)
-from isaacsim.robot_setup.sysid.run_spec import SysIdRunSpec
-from isaacsim.robot_setup.sysid.trajectory_csv import TrajectoryDataset
-from isaacsim.robot_setup.sysid.trajectory_segments import (
-    TelemetryChunkRunSpec,
-    TrajectoryChunk,
-)
+
+from ..calibration.optimizers.optimizer_config import OptimizerBackendConfig
+from ..calibration.regressor import finite_difference_acceleration
+from ..contracts.trajectory import TrajectoryDataset
+from ..host.check_report import stack_presolve_training_data
+from ..host.controller import _apply_multichunk_jacobian_policy
+from ..ingest.trajectory_segments import TelemetryChunkRunSpec, TrajectoryChunk
 
 
 def _chunk(name: str, t0: float, steps: int, num_dof: int = 2, *, offset: float = 0.0, torques: bool = True):
@@ -72,7 +57,9 @@ class TestPresolveTrainingInputs(omni.kit.test.AsyncTestCase):
         # differences would smear the discontinuity into the boundary rows.
         chunk_a = _chunk("a", 0.0, 40)
         chunk_b = _chunk("b", 10.0, 40, offset=2.5)
-        stitched, accelerations, steps = _presolve_training_inputs([chunk_a, chunk_b], chunk_a.trajectory, 100)
+        stitched, accelerations, steps = stack_presolve_training_data(
+            chunk_a.trajectory, [chunk_a, chunk_b], max_steps_per_chunk=100
+        )
 
         self.assertEqual(steps, 80)
         self.assertEqual(stitched.positions.shape, (80, 2))
@@ -96,17 +83,50 @@ class TestPresolveTrainingInputs(omni.kit.test.AsyncTestCase):
     async def test_chunk_step_cap_and_missing_torques(self):
         chunk_a = _chunk("a", 0.0, 60)
         chunk_b = _chunk("b", 10.0, 60, torques=False)
-        stitched, accelerations, steps = _presolve_training_inputs([chunk_a, chunk_b], chunk_a.trajectory, 50)
+        stitched, accelerations, steps = stack_presolve_training_data(
+            chunk_a.trajectory, [chunk_a, chunk_b], max_steps_per_chunk=50
+        )
         self.assertEqual(steps, 100)
         self.assertEqual(accelerations.shape, (100, 2))
         self.assertIsNone(stitched.torques)
 
-    async def test_no_chunks_passes_trajectory_through(self):
-        trajectory = _chunk("a", 0.0, 30).trajectory
-        stitched, accelerations, steps = _presolve_training_inputs([], trajectory, 25)
-        self.assertIs(stitched, trajectory)
+    async def test_single_chunk_is_capped_and_differenced_like_any_other(self):
+        chunk = _chunk("only", 5.0, 60)
+        stitched, accelerations, steps = stack_presolve_training_data(chunk.trajectory, [chunk], max_steps_per_chunk=50)
+        self.assertEqual(steps, 50)
+        self.assertEqual(stitched.positions.shape, (50, 2))
+        np.testing.assert_allclose(stitched.times, np.arange(50) * 0.02, atol=1e-12)
+        np.testing.assert_allclose(
+            accelerations,
+            finite_difference_acceleration(
+                np.asarray(chunk.trajectory.times[:50]), np.asarray(chunk.trajectory.velocities[:50])
+            ),
+        )
+
+    async def test_rollout_sample_weights_are_applied_to_each_chunk(self):
+        """The weights have one value per rollout sample, so each stacked chunk gets its own copy."""
+        first = _chunk("a", 0.0, 30)
+        second = _chunk("b", 5.0, 30)
+        weights = np.linspace(0.5, 1.5, 30)
+
+        stitched, _accelerations, steps = stack_presolve_training_data(
+            first.trajectory, [first, second], max_steps_per_chunk=50, sample_weights=weights
+        )
+
+        self.assertEqual(steps, 60)
+        np.testing.assert_allclose(stitched.residual_sample_weights, np.concatenate([weights, weights]))
+        # A list that does not fit a chunk is refused instead of being applied to the wrong samples.
+        with self.assertRaisesRegex(ValueError, "exactly 30 values"):
+            stack_presolve_training_data(
+                first.trajectory, [first, second], max_steps_per_chunk=50, sample_weights=np.ones(60)
+            )
+
+    async def test_without_chunks_the_trajectory_passes_through(self):
+        chunk = _chunk("only", 0.0, 60)
+        stitched, accelerations, steps = stack_presolve_training_data(chunk.trajectory, [], max_steps_per_chunk=50)
+        self.assertIs(stitched, chunk.trajectory)
         self.assertIsNone(accelerations)
-        self.assertEqual(steps, 25)
+        self.assertEqual(steps, 50)
 
 
 class TestPresolveBackendGate(omni.kit.test.AsyncTestCase):
@@ -120,36 +140,3 @@ class TestPresolveBackendGate(omni.kit.test.AsyncTestCase):
         log_warn.assert_called_once_with(
             "SysId: analytical_jacobian disabled for multi-chunk training; falling back to numerical LM."
         )
-
-    def _run_backend(self, backend: OptimizerBackend):
-        chunk = _chunk("a", 0.0, 40)
-        entries = [
-            SysIdParameterEntry(param_type=SysIdParameterType.JOINT_FRICTION, dof_index=0),
-            SysIdParameterEntry(param_type=SysIdParameterType.JOINT_FRICTION, dof_index=1),
-        ]
-        theta = torch.ones(len(entries), dtype=torch.float32)
-        space = ParameterSpace.for_robot(2)
-        spec = SysIdRunSpec()
-        return _apply_analytical_presolve(
-            None,
-            space,
-            [],
-            [],
-            chunk.trajectory,
-            [chunk],
-            entries,
-            theta,
-            torch.zeros_like(theta),
-            theta * 10.0,
-            spec.residuals.to_config(),
-            backend,
-            max_rollout_steps=40,
-        )
-
-    async def test_gradient_descent_is_not_rejected(self):
-        result = self._run_backend(OptimizerBackend.GRADIENT_DESCENT)
-        self.assertFalse(any("applies only" in warning for warning in result.warnings))
-
-    async def test_levenberg_marquardt_stays_rejected(self):
-        result = self._run_backend(OptimizerBackend.LEVENBERG_MARQUARDT)
-        self.assertTrue(any("applies only" in warning for warning in result.warnings))

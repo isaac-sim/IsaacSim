@@ -13,33 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Reusable RobotState builders and one motion-generation controller step."""
-
-import isaacsim.robot_motion.experimental.motion_generation as mg
-import warp as wp
-
-
-def estimated_state(robot):
-    """Build a name-addressed state from an experimental Articulation."""
-    names = robot.dof_names
-    return mg.RobotState(
-        joints=mg.JointState.from_name(
-            robot_joint_space=names,
-            positions=(names, robot.get_dof_positions()),
-            velocities=(names, robot.get_dof_velocities()),
-        )
-    )
-
-
-def setpoint_state(site_space, tool_frame, position, orientation_wxyz):
-    """Build a single-site setpoint; orientation must use WXYZ ordering."""
-    return mg.RobotState(
-        sites=mg.SpatialState.from_name(
-            spatial_space=site_space,
-            positions=([tool_frame], wp.array([position.tolist()], dtype=wp.float32)),
-            orientations=([tool_frame], wp.array([orientation_wxyz.tolist()], dtype=wp.float32)),
-        )
-    )
+"""Apply joint targets returned by a motion-generation controller."""
 
 
 def apply_desired_joint_state(robot, desired):

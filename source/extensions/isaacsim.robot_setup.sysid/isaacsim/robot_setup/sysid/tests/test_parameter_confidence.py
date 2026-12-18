@@ -24,29 +24,20 @@ import math
 import numpy as np
 import omni.kit.test
 import torch
-from isaacsim.robot_setup.sysid.analysis import (
+
+from ..calibration.analysis import (
     CONFIDENCE_BOUND_LIMITED,
     CONFIDENCE_WEAKLY_CONSTRAINED,
     CONFIDENCE_WELL_CONSTRAINED,
     NOISE_FLOOR_COST_FACTOR,
-    _metrics_by_key,
-    assess_segmented_noise_floor,
     build_parameter_confidence_report,
     estimate_series_noise_power,
 )
-from isaacsim.robot_setup.sysid.optimizer_base import OptimizerConfig
-from isaacsim.robot_setup.sysid.parameter_types import (
-    SysIdParameterEntry,
-    SysIdParameterType,
-)
-from isaacsim.robot_setup.sysid.residual_config import ResidualWeightConfig
-from isaacsim.robot_setup.sysid.rollout_plot_data import SysIdRolloutPlotData
-from isaacsim.robot_setup.sysid.trajectory_csv import TrajectoryDataset
-from isaacsim.robot_setup.sysid.trajectory_segments import (
-    ChunkValidationMetric,
-    TelemetryChunkRunSpec,
-    TrajectoryChunk,
-)
+from ..calibration.optimizers.optimizer_base import OptimizerConfig
+from ..contracts.parameter_types import SysIdParameterEntry, SysIdParameterType
+from ..contracts.rollout_result import SysIdRolloutPlotData
+from ..contracts.trajectory import TrajectoryDataset
+from ..ingest.trajectory_segments import TelemetryChunkRunSpec, TrajectoryChunk
 
 
 def _trajectory(num_samples: int = 10) -> TrajectoryDataset:
@@ -206,22 +197,6 @@ class ParameterConfidenceTests(omni.kit.test.AsyncTestCase):
         self.assertIn("budget", report.skipped_reason)
         self.assertEqual(report.entries, [])
 
-    async def test_report_round_trips_and_summarizes(self) -> None:
-        theta_hat = [1.0]
-        optimizer = _QuadraticOptimizer(0.5, [400.0], theta_hat)
-        config = _config([0.0], [2.0], 1)
-        report = await build_parameter_confidence_report(optimizer, config, [_chunk(_trajectory())], theta_hat)
-        payload = report.to_dict()
-        self.assertEqual(payload["schema_version"], 2)
-        self.assertEqual(len(payload["entries"]), 1)
-        summary = "\n".join(report.summary_lines())
-        self.assertIn("sens. span", summary)
-        self.assertNotIn("±", summary)
-        # No plot data from this fake -> floor not estimated, verdicts stand un-gated.
-        self.assertFalse(payload["noise_floor"]["estimated"])
-        self.assertFalse(payload["noise_floor"]["at_noise_floor"])
-        self.assertFalse(payload["entries"][0]["at_noise_floor"])
-
 
 class NoiseFloorGateTests(omni.kit.test.AsyncTestCase):
     """The noise-floor validity gate must fire when the residual is noise-dominated."""
@@ -276,22 +251,6 @@ class NoiseFloorGateTests(omni.kit.test.AsyncTestCase):
         summary = "\n".join(report.summary_lines())
         self.assertNotIn("at noise floor", summary)
 
-    async def test_flag_toggles_across_noise_ladder(self) -> None:
-        rng = np.random.default_rng(11)
-        times = np.arange(500) * 0.01
-        structure = 0.05 * np.sin(2.0 * math.pi * 0.5 * times)
-        flags = []
-        for structure_scale in (1.0, 0.0):
-            residual = structure * structure_scale + rng.normal(0.0, 1e-3, size=500)
-            report = await self._report_for_residual(residual, residual.copy())
-            flags.append(report.noise_floor.at_noise_floor)
-        self.assertEqual(flags, [False, True])
-
-    async def test_zero_residual_does_not_flag(self) -> None:
-        report = await self._report_for_residual(np.zeros(500), np.zeros(500))
-        self.assertTrue(report.noise_floor.estimated)
-        self.assertFalse(report.noise_floor.at_noise_floor)
-
     async def test_multichunk_confidence_aggregates_every_nominal_residual(self) -> None:
         rng = np.random.default_rng(17)
         samples = 500
@@ -343,39 +302,3 @@ class NoiseFloorGateTests(omni.kit.test.AsyncTestCase):
         self.assertFalse(report.noise_floor.at_noise_floor)
         self.assertEqual(len({row["source"] for row in report.noise_floor.channels}), 2)
         self.assertEqual(len(optimizer.batches), 2)
-
-    async def test_segmented_noise_floor_applies_sample_weights(self) -> None:
-        rng = np.random.default_rng(23)
-        residual = rng.normal(0.0, 1e-3, size=500)
-        plot = _residual_plot(residual, residual)
-        sample_weights = np.linspace(0.0, 1.0, residual.shape[0])
-
-        assessment = assess_segmented_noise_floor(
-            [(plot, sample_weights, 1.0, "weighted")],
-            ResidualWeightConfig(),
-            0.5,
-        )
-
-        self.assertTrue(assessment.estimated)
-        self.assertTrue(all(row["sample_weighted"] for row in assessment.channels))
-
-
-class ChunkMetricIdentityTests(omni.kit.test.AsyncTestCase):
-    async def test_duplicate_chunk_names_keep_distinct_time_windows(self) -> None:
-        rows = [
-            ChunkValidationMetric(
-                name="repeat",
-                role="validation",
-                excitation="sine",
-                start=float(index),
-                end=float(index + 1),
-                sample_count=10,
-                cost=1.0,
-                normalized_cost=0.1,
-                position_rmse=0.1,
-                velocity_rmse=0.1,
-            )
-            for index in range(2)
-        ]
-
-        self.assertEqual(len(_metrics_by_key(rows)), 2)

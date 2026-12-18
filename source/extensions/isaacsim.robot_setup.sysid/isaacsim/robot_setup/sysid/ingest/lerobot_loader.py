@@ -25,10 +25,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import carb
 import numpy as np
 
-from ..trajectory_csv import TrajectoryDataset
+from ..contracts.log import log_warn
+from ..contracts.trajectory import TrajectoryDataset
 from .config_types import TrajectoryIngestError, TrajectoryLoadConfig
 from .trajectory_builder import build_trajectory_dataset
 
@@ -67,7 +67,7 @@ def _resolve_torque_semantics(info: dict[str, Any], has_torques: bool) -> str | 
             f"got {value!r}."
         )
     if has_torques:
-        carb.log_warn(
+        log_warn(
             "SysId: LeRobot dataset provides a torque column but meta/info.json declares no 'torque_semantics'; "
             'torque residuals will be rejected. Add "torque_semantics": "link_side" (or "external") to the '
             "dataset metadata."
@@ -76,6 +76,7 @@ def _resolve_torque_semantics(info: dict[str, Any], has_torques: bool) -> str | 
 
 
 def _prepare_pyarrow_dll_search_path() -> None:
+    """Register PyArrow's DLL directories on Windows, once per process."""
     if sys.platform != "win32" or _PYARROW_DLL_DIRECTORIES:
         return
     spec = importlib.util.find_spec("pyarrow")
@@ -88,6 +89,11 @@ def _prepare_pyarrow_dll_search_path() -> None:
 
 
 def _load_pyarrow_modules() -> tuple[Any, Any]:
+    """Import and return ``pyarrow.dataset`` and ``pyarrow.types``.
+
+    Raises:
+        TrajectoryIngestError: If PyArrow is not installed.
+    """
     _prepare_pyarrow_dll_search_path()
     try:
         dataset = importlib.import_module("pyarrow.dataset")
@@ -103,6 +109,11 @@ def _load_pyarrow_modules() -> tuple[Any, Any]:
 
 
 def _load_info(root: Path) -> dict[str, Any]:
+    """Read ``meta/info.json`` of a LeRobot dataset and return its JSON object.
+
+    Raises:
+        TrajectoryIngestError: If the file is missing, unreadable or does not contain a JSON object.
+    """
     info_path = root / "meta" / "info.json"
     if not info_path.is_file():
         raise TrajectoryIngestError(f"LeRobot info.json not found at {info_path}")
@@ -116,10 +127,17 @@ def _load_info(root: Path) -> dict[str, Any]:
 
 
 def _find_column(names: set[str], candidates: tuple[str, ...]) -> str | None:
+    """Return the first candidate name that is present in ``names``, or None when there is none."""
     return next((name for name in candidates if name in names), None)
 
 
 def _column_to_matrix(table: Any, name: str, arrow_types: Any) -> np.ndarray:
+    """Convert a scalar or vector Arrow column to a float64 array with shape (rows, width).
+
+    Raises:
+        TrajectoryIngestError: If the column has nulls, an unsupported type, vectors of inconsistent length or
+            non-finite values.
+    """
     column = table.column(name).combine_chunks()
     if column.null_count:
         raise TrajectoryIngestError(f"LeRobot column '{name}' contains null values.")
@@ -155,6 +173,7 @@ def _column_to_matrix(table: Any, name: str, arrow_types: Any) -> np.ndarray:
 
 
 def _column_to_vector(table: Any, name: str, arrow_types: Any) -> np.ndarray:
+    """Convert a scalar Arrow column to a 1-D float64 array; raise TrajectoryIngestError for vector columns."""
     matrix = _column_to_matrix(table, name, arrow_types)
     if matrix.shape[1] != 1:
         raise TrajectoryIngestError(f"LeRobot column '{name}' must contain scalar values.")
@@ -167,6 +186,7 @@ def _optional_matrix(
     candidates: tuple[str, ...],
     arrow_types: Any,
 ) -> tuple[np.ndarray | None, str | None]:
+    """Convert the first candidate column that is present and return (matrix, column name), or (None, None)."""
     name = _find_column(names, candidates)
     return (_column_to_matrix(table, name, arrow_types), name) if name is not None else (None, None)
 
@@ -212,6 +232,21 @@ def _read_episode_table(
     *,
     parquet_files: list[Path] | None = None,
 ) -> Any:
+    """Read the rows of one episode from the dataset's parquet files, ordered by frame when an order column exists.
+
+    Args:
+        root: Dataset root directory.
+        episode_index: Episode to read.
+        arrow_dataset: The ``pyarrow.dataset`` module.
+        parquet_files: Parquet files to read. They are discovered under ``root`` when omitted.
+
+    Returns:
+        Arrow table with the episode's recognized columns.
+
+    Raises:
+        TrajectoryIngestError: If the data cannot be opened or read, lacks ``episode_index``, or does not contain
+            the episode.
+    """
     data_root = root / "data"
     parquet_files = parquet_files if parquet_files is not None else _find_parquet_files(root)
     try:

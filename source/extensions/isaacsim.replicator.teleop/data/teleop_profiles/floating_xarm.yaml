@@ -13,6 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+schema_version: 2
+
 session:
   coordinate_system: isaac_sim
   tracking_space_enabled: false
@@ -45,5 +47,15 @@ locomotion:
   enabled: true
   settings:
     prim_path: /Teleop/Markers/TrackingOrigin
-    linear_step: 0.003333333333333333
-    angular_step: 0.003333333333333333
+    linear_speed: 0.2
+    angular_speed: 0.2
+visual_cues:
+  reference_z: 0.0
+  opacity: 0.5
+  size: 0.025
+  left:
+    enabled: false
+    prim_path: ''
+  right:
+    enabled: true
+    prim_path: /World/teleop_xarm/gripper_origin_xform/xarm_gripper_root_xform/xarm_gripper/xarm_gripper_base_link/link_tcp

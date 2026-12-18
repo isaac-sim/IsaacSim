@@ -32,6 +32,7 @@ Layout:
 
 from __future__ import annotations
 
+import asyncio
 import math
 from collections.abc import Callable
 
@@ -335,6 +336,8 @@ class _RangeSlider:
         self._suppress = False
         self._lo_placer: ui.Placer | None = None
         self._hi_placer: ui.Placer | None = None
+        self._pending_handle_refresh: set[ui.Placer] = set()
+        self._handle_refresh_task: asyncio.Task | None = None
 
     # ---- value <-> pixel mapping ------------------------------------------
     @property
@@ -388,19 +391,43 @@ class _RangeSlider:
                 self._hi_placer.set_offset_y_changed_fn(lambda *_: self._on_drag(is_hi=True))
                 self._lo_placer.set_offset_y_changed_fn(lambda *_: self._on_drag(is_hi=False))
         else:
-            with ui.ZStack(width=self._length, height=self.HANDLE):
+            self._track = ui.ZStack(width=ui.Fraction(1), height=self.HANDLE)
+            self._track.set_computed_content_size_changed_fn(self._on_track_resized)
+            with self._track:
                 with ui.VStack():
                     ui.Spacer()
                     ui.Rectangle(height=2, style={"background_color": CHART_SLIDER_TRACK})
                     ui.Spacer()
-                self._lo_placer = ui.Placer(draggable=True, drag_axis=ui.Axis.X, offset_x=self._val_to_px(self._lo))
+                self._lo_placer = ui.Placer(
+                    width=self.HANDLE,
+                    height=self.HANDLE,
+                    draggable=True,
+                    stable_size=True,
+                    drag_axis=ui.Axis.X,
+                    offset_x=self._val_to_px(self._lo),
+                )
                 with self._lo_placer:
                     self._make_handle()
-                self._hi_placer = ui.Placer(draggable=True, drag_axis=ui.Axis.X, offset_x=self._val_to_px(self._hi))
+                self._hi_placer = ui.Placer(
+                    width=self.HANDLE,
+                    height=self.HANDLE,
+                    draggable=True,
+                    stable_size=True,
+                    drag_axis=ui.Axis.X,
+                    offset_x=self._val_to_px(self._hi),
+                )
                 with self._hi_placer:
                     self._make_handle()
                 self._lo_placer.set_offset_x_changed_fn(lambda *_: self._on_drag(is_hi=False))
                 self._hi_placer.set_offset_x_changed_fn(lambda *_: self._on_drag(is_hi=True))
+
+    def _on_track_resized(self) -> None:
+        """Keep the selected values fixed when the horizontal track changes width."""
+        width = max(self._track.computed_width, self.HANDLE)
+        if width == self._length:
+            return
+        self._length = width
+        self.set_values(self._lo, self._hi)
 
     def _placer_px(self, placer: ui.Placer) -> float:
         off = placer.offset_y if self._vertical else placer.offset_x
@@ -412,6 +439,24 @@ class _RangeSlider:
             placer.offset_y = px
         else:
             placer.offset_x = px
+        # Offset assignment leaves Kit's retained handle geometry stale. Refresh
+        # the visual after layout, preserving the placer that owns the drag.
+        self._pending_handle_refresh.add(placer)
+        if self._handle_refresh_task is None:
+            self._handle_refresh_task = asyncio.ensure_future(self._refresh_handle_visuals())
+
+    async def _refresh_handle_visuals(self) -> None:
+        await omni.kit.app.get_app().next_update_async()
+        placers = self._pending_handle_refresh
+        self._pending_handle_refresh = set()
+        self._handle_refresh_task = None
+        for placer in placers:
+            # Destroyed windows have already detached their children.
+            if not ui.Inspector.get_children(placer):
+                continue
+            placer.clear()
+            with placer:
+                self._make_handle()
 
     def _on_drag(self, is_hi: bool):
         if self._suppress:
@@ -475,7 +520,6 @@ class JointGraphWidget:
 
     VIEWPORT_H = 220
     Y_SLIDER_H = 160
-    X_SLIDER_W = 200
     FIELD_W = 72
 
     READOUT_TITLE = "Value Readout: hover the chart to read every joint"
@@ -1475,9 +1519,8 @@ class JointGraphWidget:
             ui.Spacer(width=99)
             self._x_min_model = self._value_field(self._x_min, self._x_unit, self._on_x_min_commit)
             with ui.HStack():
-                ui.Spacer()
                 self._x_slider = _RangeSlider(
-                    length_px=self.X_SLIDER_W,
+                    length_px=0,
                     vertical=False,
                     data_min=self._x_data_min,
                     data_max=self._x_data_max,
@@ -1486,7 +1529,6 @@ class JointGraphWidget:
                     on_change=self._on_x_slider,
                 )
                 self._x_slider.build()
-                ui.Spacer()
             self._x_max_model = self._value_field(self._x_max, self._x_unit, self._on_x_max_commit)
             ui.Spacer(width=6)
 

@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import argparse
+import uuid
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--num-robots", type=int, default=1, help="Number of robots")
@@ -46,9 +47,6 @@ parser.add_argument(
     help="Benchmarking backend, defaults",
 )
 parser.add_argument(
-    "--async-render-handshake", action="store_true", help="Run with async rendering and handshake enabled"
-)
-parser.add_argument(
     "--tick-rate", type=float, default=0.0, help="Tick rate for camera sensors (Hz). 0.0 means default rate."
 )
 parser.add_argument(
@@ -68,18 +66,8 @@ n_frames = args.num_frames
 gpu_frametime = args.gpu_frametime
 headless = args.non_headless
 viewport_updates = args.viewport_updates
-async_render_handshake = args.async_render_handshake
 tick_rate = args.tick_rate
 mgpu_optimize = args.mgpu_optimize
-
-extra_args = []
-if async_render_handshake:
-    async_render_handshake_args = [
-        "--/app/asyncRendering=true",
-        "--/app/omni.usd/asyncHandshake=true",
-        "--/omni/replicator/asyncRendering=true",
-    ]
-    extra_args.extend(async_render_handshake_args)
 
 import numpy as np
 from isaacsim import SimulationApp
@@ -89,7 +77,6 @@ simulation_app = SimulationApp(
         "headless": headless,
         "max_gpu_count": n_gpu,
         "disable_viewport_updates": viewport_updates,
-        "extra_args": extra_args,
     }
 )
 
@@ -106,7 +93,24 @@ from pxr import Usd, UsdGeom
 
 enable_extension("isaacsim.benchmark.services")
 
+from benchmark_workloads.robots import check_robot_inventory, measured_physics_steps
+from benchmark_workloads.ros import check_ros_driven
 from isaacsim.benchmark.services import DEFAULT_RECORDERS, BaseIsaacBenchmark
+from isaacsim.benchmark.services.fixed_step_start import play_fixed_updates
+from isaacsim.benchmark.services.validation_capture import (
+    CaptureSession,
+    capture_point_clouds,
+    check_products,
+    collect_robot_endpoints,
+    describe_product,
+)
+from isaacsim.benchmark.services.validation_report import ValidationReport, finish_validation
+from isaacsim.benchmark.services.workload_setup import (
+    prime_twist_command,
+    read_graph_render_products,
+    sequence_drive_graph,
+    viewport_products,
+)
 
 # Create the benchmark
 # Define recorders to use, use default set, other combinations, or custom data recorders
@@ -161,10 +165,12 @@ from geometry_msgs.msg import Twist
 
 omni.kit.app.get_app().update()
 
-# Create publisher for move commands
+# The move-command publisher is created at the measurement boundary (prime_twist_command).
 rclpy.init()
 node = rclpy.create_node("cmd_vel_publisher")
-cmd_vel_pub = node.create_publisher(Twist, "cmd_vel", 1)
+cmd_vel_pub = None
+# A run-scoped command topic isolates the drive graphs from other publishers, including CI jobs sharing a ROS domain.
+command_topic = "benchmark_" + uuid.uuid4().hex + "/cmd_vel"
 
 # TODO: May eventually want to use a different rig when using multi-tick rendering?
 robot_path = "/Isaac/Samples/ROS2/Robots/Nova_Carter_ROS.usd"
@@ -222,6 +228,9 @@ UNUSED_RENDER_PRODUCT_NODES = [
 ]
 
 robots = []
+positions = []
+robot_paths = []
+sensor_nodes = []
 for i in range(n_robot):
     robot_prim_path = "/Robots/Robot_" + str(i)
     robot_usd_path = benchmark.assets_root_path + robot_path
@@ -239,26 +248,42 @@ for i in range(n_robot):
     omni.kit.app.get_app().update()
     omni.kit.app.get_app().update()
 
+    # Every robot consumes the same command on the run topic; subscribe, control, then write the wheels each tick.
+    drive_graph = robot_prim_path + "/differential_drive"
+    og.Controller.attribute(drive_graph + "/ros2_subscribe_twist.inputs:topicName").set(command_topic)
+    og.Controller.attribute(drive_graph + "/node_namespace.inputs:value").set("/")
+    sequence_drive_graph(
+        drive_graph, ("ros2_subscribe_twist", "differential_controller_01", "articulation_controller_01")
+    )
+
     for lidar_idx, render_product_node in enumerate(LIDAR_2D_RENDER_PRODUCT_NODES):
         og.Controller.attribute(f"{robot_prim_path}{render_product_node}.inputs:enabled").set(
             lidar_idx < enable_2d_lidar
         )
+        if lidar_idx < enable_2d_lidar:
+            sensor_nodes.append(robot_prim_path + render_product_node)
 
     for lidar_idx, render_product_node in enumerate(LIDAR_3D_RENDER_PRODUCT_NODES):
         og.Controller.attribute(f"{robot_prim_path}{render_product_node}.inputs:enabled").set(
             lidar_idx < enable_3d_lidar
         )
+        if lidar_idx < enable_3d_lidar:
+            sensor_nodes.append(robot_prim_path + render_product_node)
 
     for hawk_idx, hawk_render_product_nodes in enumerate(HAWK_RENDER_PRODUCT_NODES):
         for render_product_node in hawk_render_product_nodes:
             og.Controller.attribute(f"{robot_prim_path}{render_product_node}.inputs:enabled").set(
                 hawk_idx < enable_hawks
             )
+            if hawk_idx < enable_hawks:
+                sensor_nodes.append(robot_prim_path + render_product_node)
 
     for render_product_node in UNUSED_RENDER_PRODUCT_NODES:
         og.Controller.attribute(f"{robot_prim_path}{render_product_node}.inputs:enabled").set(False)
 
     robots.append(current_robot)
+    positions.append(robot_position)
+    robot_paths.append(robot_prim_path)
 
 if tick_rate > 0:
     for robot_idx in range(n_robot):
@@ -273,19 +298,23 @@ if tick_rate > 0:
 carb.settings.get_settings().set_bool("/exts/isaacsim.ros2.bridge/publish_without_verification", True)
 
 timeline = omni.timeline.get_timeline_interface()
-timeline.play()
-omni.kit.app.get_app().update()
+# Rig and drive graphs are created on playback ticks. Play an exact number of
+# setup updates, then keep physics paused while loading drains.
+play_fixed_updates(2)
 
-for robot in robots:
+for robot, position in zip(robots, positions):
     robot.initialize()
-    # start the robot rotating in place so not to run into each
-    move_cmd = move_cmd_msg(0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
-    cmd_vel_pub.publish(move_cmd)
+    robot.set_default_state(position=position)
+    robot.set_joints_default_state(
+        positions=robot.get_joint_positions(), velocities=np.zeros(robot.num_dof), efforts=np.zeros(robot.num_dof)
+    )
+    # Hold the robots at rest through readiness and the fixed warmup.
+    robot.post_reset()
+    robot.set_linear_velocity(np.zeros(3))
+    robot.set_angular_velocity(np.zeros(3))
 
 omni.kit.app.get_app().update()
 omni.kit.app.get_app().update()
-
-benchmark.store_measurements()
 
 if mgpu_optimize:
     from isaacsim.core.rendering_manager import ViewportManager
@@ -294,17 +323,83 @@ if mgpu_optimize:
     for render_product_path, device_ids in assignments.items():
         carb.log_info(f"Assigned {render_product_path} to deviceIds={device_ids}")
 
-# perform benchmark
-benchmark.set_phase("benchmark", warmup_frames=15)
 
-for _ in range(1, n_frames):
-    omni.kit.app.get_app().update()
+def start_commands() -> None:
+    """Queue the rotate-in-place command, so the robots do not run into each other, for the first measured tick."""
+    global cmd_vel_pub
+    cmd_vel_pub, _ = prime_twist_command(
+        node,
+        [path + "/differential_drive/ros2_subscribe_twist" for path in robot_paths],
+        move_cmd_msg(0.0, 0.0, 0.0, 0.0, 0.0, 1.0),
+        topic=command_topic,
+    )
 
-benchmark.store_measurements()
-benchmark.stop()
 
-node.destroy_node()
-rclpy.shutdown()
+def collect_validation(report: ValidationReport) -> None:
+    """Record robot end states and ROS drive, then the rig sensors and the scans their lidars completed.
 
-timeline.stop()
-simulation_app.close()
+    Args:
+        report: Validation report.
+    """
+    collect_robot_endpoints(report, robots, n_robot)
+    check_ros_driven(
+        report,
+        [path + "/differential_drive/ros2_subscribe_twist" for path in robot_paths],
+        [path + "/differential_drive/differential_controller_01" for path in robot_paths],
+        linear=[0.0, 0.0, 0.0],
+        angular=[0.0, 0.0, 1.0],
+    )
+    steps = measured_physics_steps(benchmark)
+    report.metrics["measured_physics_steps"] = steps
+    report.check("physics_executed", steps > 0, "No physics step during measurement")
+    check_robot_inventory(report, stage, "/Robots", robot_paths)
+    # Rig sensors keep their pose relative to the moving chassis.
+    check_products(report, stage, rig_products)
+    lidars = [index for index, product in enumerate(rig_products) if product["sensor_type"] == "OmniLidar"]
+    if lidars:
+        with CaptureSession(report) as session:
+            capture_point_clouds(report, session, [rig_products[index] for index in lidars], lidars)
+
+
+exit_code = 1
+try:
+    rig_paths = read_graph_render_products(sensor_nodes)
+    rig_products = [
+        describe_product(stage, path, node.split("/chassis_link/")[0] + "/chassis_link")
+        for node, path in zip(sensor_nodes, rig_paths)
+    ]
+    expected_products = rig_paths + viewport_products(not (headless and viewport_updates))
+    # perform benchmark
+    benchmark.finish_loading(expected_products, before_benchmark=start_commands)
+
+    for _ in range(1, n_frames):
+        omni.kit.app.get_app().update()
+
+    finish_validation(
+        benchmark,
+        {
+            "scene": scene_path,
+            "robot": robot_path,
+            "num_robots": n_robot,
+            "num_frames": n_frames,
+            "num_3d_lidars": enable_3d_lidar,
+            "num_2d_lidars": enable_2d_lidar,
+            "num_hawks": enable_hawks,
+            "tick_rate": tick_rate,
+            "products": rig_products,
+        },
+        collect_validation,
+    )
+    exit_code = 0
+finally:
+    node.destroy_node()
+    rclpy.shutdown()
+
+    # Close the stage before stopping the timeline. A stop rebuilds every camera view and renders it once more while
+    # the previous views are still allocated, about 200 MiB per Hawk camera: with 2 robots this runs a 16 GB GPU out
+    # of memory. Metrics and validation are written by now.
+    context = omni.usd.get_context()
+    if context.can_close_stage():
+        context.close_stage()
+    timeline.stop()
+    simulation_app.close(exit_code=exit_code)

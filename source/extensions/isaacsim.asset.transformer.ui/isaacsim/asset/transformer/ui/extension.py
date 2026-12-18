@@ -18,9 +18,16 @@
 __all__ = ["AssetTransformerUiExtension"]
 
 import carb
+import carb.settings
 import omni.ext
-from omni.kit.menu.utils import MenuHelperExtensionFull
+import omni.kit.menu.utils
+from omni.kit.menu.utils import MenuHelperExtensionFull, MenuItemDescription
+from omni.kit.window.preferences import get_page_list, register_page, unregister_page
 
+from .authoring_inspector import LayerStackInspector, register_authoring_commands, unregister_authoring_commands
+from .save_preferences import AssetTransformerSavePreferences
+from .save_review import SaveCoordinator, _built_in_profile_path
+from .save_settings import DEFAULT_SAVE_PROFILE_SETTING, PROFILE_DRIVEN_SAVE, SAVE_BEHAVIOR_SETTING
 from .window import AssetTransformerWindow
 
 BROWSER_MENU_ROOT = "Window"
@@ -41,12 +48,25 @@ class AssetTransformerUiExtension(omni.ext.IExt, MenuHelperExtensionFull):
         Args:
             ext_id: Extension identifier provided by the extension manager.
         """
+        register_authoring_commands()
+        carb.settings.get_settings().set_default_string(SAVE_BEHAVIOR_SETTING, PROFILE_DRIVEN_SAVE)
+        carb.settings.get_settings().set_default_string(DEFAULT_SAVE_PROFILE_SETTING, str(_built_in_profile_path()))
         self.menu_startup(
             lambda: AssetTransformerWindow(),
             AssetTransformerUiExtension.EXTENSION_NAME,
             AssetTransformerUiExtension.EXTENSION_NAME,
-            "Tools/Robotics/Asset Editors",
+            "Tools/Robotics",
         )
+
+        self._save_coordinator = SaveCoordinator()
+        self._original_stage_preferences = next(page for page in get_page_list() if page._title == "Stage")
+        unregister_page(self._original_stage_preferences)
+        self._preferences_page = register_page(AssetTransformerSavePreferences())
+        self._layer_stack = LayerStackInspector()
+        self._layer_stack_menu = [
+            MenuItemDescription(name="Layer Stack", onclick_fn=lambda: self._layer_stack.show(True))
+        ]
+        omni.kit.menu.utils.add_menu_items(self._layer_stack_menu, "Window")
 
         visible = carb.settings.get_settings().get_as_bool(SETTING_VISIBLE_AFTER_STARTUP)
         if visible:
@@ -54,4 +74,11 @@ class AssetTransformerUiExtension(omni.ext.IExt, MenuHelperExtensionFull):
 
     def on_shutdown(self) -> None:
         """Clean up resources and unregister the menu entry."""
+        omni.kit.menu.utils.remove_menu_items(self._layer_stack_menu, "Window")
+        unregister_page(self._preferences_page)
+        self._preferences_page.destroy()
+        register_page(self._original_stage_preferences)
+        self._layer_stack.destroy()
+        self._save_coordinator.destroy()
+        unregister_authoring_commands()
         self.menu_shutdown()

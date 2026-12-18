@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.0.5] - 2026-12-13
+
+### Fixed
+
+- Include third-party license notices in the extension archives.
+
+## [2.0.4] - 2026-12-10
+### Fixed
+- Link custom AOV registration guidance directly to the Replicator API method reference.
+
+## [2.0.3] - 2026-11-06
+### Fixed
+- `draw_annotator_data_to_image`: fix `TypeError` with NumPy 2.4, which removed the `newshape` keyword of `np.reshape`.
+
+## [2.0.2] - 2026-10-29
+### Changed
+- `CameraSensor.get_data` and `TiledCameraSensor.get_data`: document that CUDA image arrays require `data.numpy()` before NumPy use.
+
 ## [2.0.1] - 2026-09-22
 ### Changed
 - `StructuredLightCamera`: document the anti-aliasing modes that preserve projected pattern detail.

@@ -14,14 +14,19 @@
 -- limitations under the License.
 
 local ext = get_current_extension_info()
-dofile(root .. "/tools/isaac_build/extension_wheel.lua")
 
 project_ext(ext)
-stage_isaacsim_extension_wheel(ext, "isaacsim.robot.schema", true)
 
 repo_build.prebuild_link {
     { "config", ext.target_dir .. "/config" },
     { "docs", ext.target_dir .. "/docs" },
     { "data", ext.target_dir .. "/data" },
     { "python/tests", ext.target_dir .. "/isaacsim/robot/schema/tests" },
+}
+
+local schemas = "%{root}/_build/generated/usd-schemas/%{config}/isaacsim.robot.schema"
+repo_build.prebuild_link {
+    { schemas .. "/usd", ext.target_dir .. "/usd" },
+    { schemas .. "/omni", ext.target_dir .. "/omni" },
+    { "include", ext.target_dir .. "/include" },
 }

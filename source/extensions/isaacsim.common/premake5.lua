@@ -14,27 +14,15 @@
 -- limitations under the License.
 
 local ext = get_current_extension_info()
-dofile(root .. "/tools/isaac_build/extension_wheel.lua")
-
 project_ext(ext)
-stage_isaacsim_extension_wheel(ext, "isaacsim.common")
-
-project_ext_plugin(ext, "isaacsim.common.plugin")
-add_files("source", "plugins")
-use_isaacsim_module_sdk("isaacsim.common", true)
-links {
-    "isaacsim-common-logging",
-    "isaacsim-common-profiling",
-}
-
-filter { "configurations:debug" }
-defines { "_DEBUG" }
-filter { "configurations:release" }
-defines { "NDEBUG" }
-filter {}
 
 repo_build.prebuild_link {
     { "data", ext.target_dir .. "/data" },
     { "docs", ext.target_dir .. "/docs" },
+    -- Link each package on its own, because builds of extension 7.x keep a real isaacsim/common directory.
+    { "python/impl", ext.target_dir .. "/isaacsim/common/impl" },
+    { "python/exceptions", ext.target_dir .. "/isaacsim/common/exceptions" },
+    { "python/logging", ext.target_dir .. "/isaacsim/common/logging" },
+    { "python/profiling", ext.target_dir .. "/isaacsim/common/profiling" },
     { "python/tests", ext.target_dir .. "/isaacsim/common/tests" },
 }

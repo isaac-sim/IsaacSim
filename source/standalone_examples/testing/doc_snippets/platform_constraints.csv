@@ -1,3 +1,4 @@
 # snippet path relative to docs/isaacsim/snippets, allowed platform(s)
 omniverse_usd/open_usd/working_with_multiple_layers.py,linux-x86_64
 replicator_tutorials/tutorial_replicator_teleop/sdg_teleop_replay_script_editor.py,linux-x86_64
+assets/asset_utilities/tutorial_static_assets/retrieve_asset.py,linux-x86_64,windows-x86_64

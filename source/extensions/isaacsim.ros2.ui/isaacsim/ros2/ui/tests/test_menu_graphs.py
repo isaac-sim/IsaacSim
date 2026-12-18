@@ -23,14 +23,14 @@ import numpy as np
 import omni.graph.core as og
 import omni.kit.app
 import omni.kit.test
+import omni.ui as ui
 import rclpy
 import usdrt.Sdf
 from isaacsim.core.experimental.objects import Cube, GroundPlane
-from isaacsim.core.experimental.prims import XformPrim
-from isaacsim.core.experimental.utils.stage import add_reference_to_stage, define_prim, get_current_stage
+from isaacsim.core.experimental.utils.stage import add_reference_to_stage, get_current_stage
 from isaacsim.test.utils import menu_click_with_retry
 from nav_msgs.msg import Odometry
-from pxr import Gf, Sdf, UsdRender
+from pxr import Gf, Sdf, UsdGeom, UsdRender
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import Image, JointState, PointCloud2
 from std_msgs.msg import Float32, Header
@@ -50,19 +50,19 @@ class ROS2MenuTestBase(ROS2UITestCase):
     async def setup_test_environment(
         self, robot_path: str = "/World/test_robot", add_test_cubes: bool = False
     ) -> tuple[Any, str, str]:
-        """Set up a standard test environment with a Nova Carter robot.
+        """Set up a standard test environment with a Clearpath DD100 robot.
 
         Args:
             robot_path: Path where the robot should be placed.
             add_test_cubes: Whether to add test cube prims to the environment.
 
         Returns:
-            The robot prim and base_link path.
+            The robot prim, rigid chassis path and articulation root path.
 
         """
         from pxr import UsdLux
 
-        # Creating environment and Carter Robot
+        # Creating environment and DD100 Robot
         stage = get_current_stage()
         distant_light = UsdLux.DistantLight.Define(stage, "/World/DistantLight")
         distant_light.CreateIntensityAttr(3000)
@@ -77,21 +77,20 @@ class ROS2MenuTestBase(ROS2UITestCase):
 
         await omni.kit.app.get_app().next_update_async()
 
-        asset_path = self._assets_root_path + "/Isaac/Robots/NVIDIA/NovaCarter/nova_carter.usd"
+        # Test only the shortcut graphs, not the robot asset's bundled ROS graphs.
+        stage.GetRootLayer().expressionVariables = {"ROS": False}
+        asset_path = self._assets_root_path + "/Isaac/Robots/Clearpath/DD100/dd100.usda"
         robot = add_reference_to_stage(asset_path, robot_path)
         robot.GetVariantSet("Physics").SetVariantSelection("physx")
-        robot.GetVariantSet("Sensors").SetVariantSelection("All_Sensors")
+        robot.GetVariantSet("Sensors").SetVariantSelection("Enabled")
 
-        # Create base_link in chassis_link using XformPrim
-        articulation_root_path = f"{robot_path}/chassis_link"
-        xform_path = f"{articulation_root_path}/base_link"
-        define_prim(xform_path)
-
-        XformPrim(xform_path, positions=np.array([[0.0, 0.0, 0.0]]), reset_xform_op_properties=True)
+        chassis_path = f"{robot_path}/Geometry/base_link/chassis_link"
+        articulation_root_path = chassis_path
 
         await self.wait_for_stage_loading()
-
-        return robot, xform_path, articulation_root_path
+        self.assertTrue(stage.GetPrimAtPath(articulation_root_path).IsValid())
+        self.assertTrue(stage.GetPrimAtPath(chassis_path).IsValid())
+        return robot, chassis_path, articulation_root_path
 
     async def create_reusable_render_product(
         self, render_product_path: str, sensor_path: str, resolution: tuple[int, int] = (320, 240)
@@ -134,9 +133,26 @@ class ROS2MenuTestBase(ROS2UITestCase):
 class TestMenuROS2CameraGraph(ROS2MenuTestBase):
     """Test ROS2 Camera OmniGraph creation from menu."""
 
+    async def _camera_widget(self, widget_type: str, name: str) -> Any:
+        """Find a control in the Camera shortcut by its persistent widget identifier."""
+        query = f"ROS2 Camera Graph//Frame/**/{widget_type}[*].identifier=='ros2_camera_{name}'"
+        return await self.find_widget_with_retry(query)
+
+    async def _camera_path_field(self, name: str) -> Any:
+        """Find the editable path inside a named prim picker."""
+        picker = await self._camera_widget("Frame", name)
+        return await self.find_widget_with_retry("**/StringField[*]", parent=picker)
+
+    async def _click_ok(self) -> None:
+        """Submit the Camera shortcut once the action is enabled."""
+        button = await self.find_enabled_widget_with_retry(
+            "ROS2 Camera Graph//Frame/**/Button[*].identifier=='ros2_camera_ok'"
+        )
+        await button.click()
+
     async def test_camera_graph_creation(self) -> None:
         """Test creation of camera graph structure via menu."""
-        # Creating environment and Carter Robot
+        # Creating environment and DD100 Robot
         robot, base_link_path, art_root_path = await self.setup_test_environment()
 
         # Click through the menu to create the graph
@@ -148,70 +164,39 @@ class TestMenuROS2CameraGraph(ROS2MenuTestBase):
 
         await omni.kit.app.get_app().next_update_async()
 
-        # Find and set the graph root prim
-        root_widget_path = f"{window_name}//Frame/VStack[0]"
-
         # Find and set the camera prim
-        camera_prim = await self.find_widget_with_retry(root_widget_path + "/HStack[2]/StringField[0]")
-        camera_prim.model.set_value("/World/test_robot/chassis_link/sensors/front_hawk/left/camera_left")
+        camera_prim = await self._camera_path_field("prim")
+        camera_prim.model.set_value(
+            "/World/test_robot/Geometry/base_link/chassis_link/front_0_mount/post_0_link/post_0_mount/camera_0_camera_link/zed_x_mount/zed_x/base_link/ZED_X/CameraLeft"
+        )
 
         # Publish RGB as HEVC compressed images.
-        rgb_compression_dropdown = await self.find_widget_with_retry(
-            root_widget_path + "/**/ComboBox[*].identifier=='ros2_camera_rgb_compression'"
-        )
+        rgb_compression_dropdown = await self._camera_widget("ComboBox", "rgb_compression")
         self.assertIsNotNone(rgb_compression_dropdown, "RGB compression dropdown not found")
         rgb_compression_dropdown.model.get_item_value_model().set_value(2)
 
-        # Enable Depth Point Clouds
-        depth_checkbox = await self.find_widget_with_retry(
-            root_widget_path + "/HStack[8]/HStack[0]/VStack[0]/ToolButton[0]"
-        )
-        depth_checkbox.model.set_value(True)
-
-        # Enable Instance Segmentation
-        instance_checkbox = await self.find_widget_with_retry(
-            root_widget_path + "/HStack[9]/HStack[0]/VStack[0]/ToolButton[0]"
-        )
-        instance_checkbox.model.set_value(True)
-
-        # Enable Semantic Segmentation
-        semantic_checkbox = await self.find_widget_with_retry(
-            root_widget_path + "/HStack[10]/HStack[0]/VStack[0]/ToolButton[0]"
-        )
-        semantic_checkbox.model.set_value(True)
-
-        # Enable BoundingBox2D Tight
-        bbox2d_tight_checkbox = await self.find_widget_with_retry(
-            root_widget_path + "/HStack[11]/HStack[0]/VStack[0]/ToolButton[0]"
-        )
-        bbox2d_tight_checkbox.model.set_value(True)
-
-        # Enable BoundingBox2D Loose
-        bbox2d_loose_checkbox = await self.find_widget_with_retry(
-            root_widget_path + "/HStack[12]/HStack[0]/VStack[0]/ToolButton[0]"
-        )
-        bbox2d_loose_checkbox.model.set_value(True)
-
-        # Enable BoundingBox3D
-        bbox3d_checkbox = await self.find_widget_with_retry(
-            root_widget_path + "/HStack[13]/HStack[0]/VStack[0]/ToolButton[0]"
-        )
-        bbox3d_checkbox.model.set_value(True)
+        outputs = {
+            "depth_pcl": "depth_pcl",
+            "instance": "instance_segmentation",
+            "semantic": "semantic_segmentation",
+            "bbox2d_tight": "bbox_2d_tight",
+            "bbox2d_loose": "bbox_2d_loose",
+            "bbox3d": "bbox_3d",
+        }
+        for name in outputs:
+            checkbox = await self._camera_widget("CheckBox", name)
+            checkbox.model.set_value(True)
 
         await omni.kit.app.get_app().next_update_async()
 
         # Click OK button
-        ok_button = await self.find_enabled_widget_with_retry(root_widget_path + "/HStack[14]/Button[0]")
-        self.assertIsNotNone(ok_button, "OK button not found")
-        await ok_button.click()
+        await self._click_ok()
         await omni.kit.app.get_app().next_update_async()
 
         # Verify graph creation
         graph = og.get_graph_by_path("/Graph/ROS_Camera")
         self.assertIsNotNone(graph, "Graph was not created")
 
-        # Exhaustive node-set verification lives in the isaacsim.ros2.nodes graph_api tests.
-        # Here we only confirm the menu applied the UI-driven RGB-compression dropdown.
         nodes = graph.get_nodes()
 
         camera_helper_topics = {}
@@ -222,16 +207,153 @@ class TestMenuROS2CameraGraph(ROS2MenuTestBase):
                 if type_attr and topic_attr:
                     camera_helper_topics[og.Controller.get(type_attr)] = og.Controller.get(topic_attr)
 
+        self.assertEqual(set(camera_helper_topics), {"rgb_hevc", "depth", *outputs.values()})
         self.assertEqual(
             camera_helper_topics.get("rgb_hevc"),
             "/rgb/compressed",
             "The RGB compression dropdown should configure an HEVC compressed image helper",
         )
 
+    async def _check_camera_graph_format_from_menu(
+        self, pixel_format: str, codec: str, helper_type: str, expected_topic: str, *, custom_topic: str = ""
+    ) -> None:
+        """Create a graph from the Camera shortcut and check the selected pixel format, codec, and topic.
+
+        Args:
+            pixel_format: Pixel format to select in the menu.
+            codec: Compression to select in the menu.
+            helper_type: Expected Camera Helper type.
+            expected_topic: Expected ROS topic after both selections.
+            custom_topic: Optional topic entered before changing the controls.
+        """
+        camera_path = "/World/TestCamera"
+        UsdGeom.Camera.Define(get_current_stage(), camera_path)
+
+        window_name = "ROS2 Camera Graph"
+        param_window = await menu_click_with_retry(
+            "Tools/Robotics/ROS 2 OmniGraphs/Camera", window_name=window_name, use_direct_click=False
+        )
+        self.assertIsNotNone(param_window, "Parameter window not found")
+        camera_prim = await self._camera_path_field("prim")
+        camera_prim.model.set_value(camera_path)
+        pixel_dropdown = await self._camera_widget("ComboBox", "pixel_format")
+        codec_dropdown = await self._camera_widget("ComboBox", "rgb_compression")
+        if custom_topic:
+            topic = await self._camera_widget("StringField", "color_topic")
+            topic.model.set_value(custom_topic)
+
+        def select(model: ui.AbstractItemModel, label: str) -> None:
+            labels = [model.get_item_value_model(item).as_string for item in model.get_item_children()]
+            model.get_item_value_model().set_value(labels.index(label))
+
+        # Switching away from a compressed format must clear the codec for raw-only formats.
+        select(codec_dropdown.model, "HEVC")
+        select(pixel_dropdown.model, "NV12")
+        self.assertFalse(codec_dropdown.widget.enabled)
+        self.assertEqual(codec_dropdown.model.get_item_value_model().as_int, 0)
+        select(pixel_dropdown.model, pixel_format)
+        can_compress = pixel_format == "RGB8"
+        self.assertEqual(codec_dropdown.widget.enabled, can_compress)
+        if not can_compress:
+            self.assertEqual(codec_dropdown.model.get_item_value_model().as_int, 0)
+        else:
+            select(codec_dropdown.model, codec)
+
+        await omni.kit.app.get_app().next_update_async()
+
+        await self._click_ok()
+        await omni.kit.app.get_app().next_update_async()
+
+        helper = og.Controller.node("/Graph/ROS_Camera/RGBPublish")
+        self.assertEqual(og.Controller.get(helper.get_attribute("inputs:type")), helper_type)
+        self.assertEqual(og.Controller.get(helper.get_attribute("inputs:topicName")), expected_topic)
+
+    async def test_camera_graph_rgb8_format_from_menu(self) -> None:
+        """Select RGB8 in the Camera shortcut."""
+        await self._check_camera_graph_format_from_menu("RGB8", "None", "rgb", "/rgb")
+
+    async def test_camera_graph_h264_format_from_menu(self) -> None:
+        """Select H.264 in the Camera shortcut."""
+        await self._check_camera_graph_format_from_menu("RGB8", "H.264", "rgb_h264", "/rgb/compressed")
+
+    async def test_camera_graph_hevc_format_from_menu(self) -> None:
+        """Select HEVC in the Camera shortcut."""
+        await self._check_camera_graph_format_from_menu("RGB8", "HEVC", "rgb_hevc", "/rgb/compressed")
+
+    async def test_camera_graph_nv12_format_from_menu(self) -> None:
+        """Select NV12 in the Camera shortcut."""
+        await self._check_camera_graph_format_from_menu("NV12", "None", "nv12", "/nv12")
+
+    async def test_camera_graph_nv21_format_from_menu(self) -> None:
+        """Select NV21 in the Camera shortcut."""
+        await self._check_camera_graph_format_from_menu("NV21", "None", "nv21", "/nv21")
+
+    async def test_camera_graph_nv24_format_from_menu(self) -> None:
+        """Select NV24 in the Camera shortcut."""
+        await self._check_camera_graph_format_from_menu("NV24", "None", "nv24", "/nv24")
+
+    async def test_camera_graph_custom_topic_format_from_menu(self) -> None:
+        """Preserve a user-entered topic when both the pixel format and compression change."""
+        await self._check_camera_graph_format_from_menu(
+            "RGB8", "H.264", "rgb_h264", "/front/video", custom_topic="/front/video"
+        )
+
+    async def test_camera_graph_depth_only_from_menu(self) -> None:
+        """Unchecking Color image disables both selectors and creates a depth-only image graph."""
+        UsdGeom.Camera.Define(get_current_stage(), "/World/TestCamera")
+        window_name = "ROS2 Camera Graph"
+        await menu_click_with_retry(
+            "Tools/Robotics/ROS 2 OmniGraphs/Camera", window_name=window_name, use_direct_click=False
+        )
+        camera = await self._camera_path_field("prim")
+        camera.model.set_value("/World/TestCamera")
+        color = await self._camera_widget("CheckBox", "color")
+        settings = await self._camera_widget("HStack", "color_settings")
+        topic = await self._camera_widget("StringField", "color_topic")
+        topic.model.set_value("/front/color")
+        color.model.set_value(False)
+        self.assertFalse(settings.widget.enabled)
+        self.assertFalse(topic.widget.enabled)
+        color.model.set_value(True)
+        self.assertTrue(topic.widget.enabled)
+        self.assertEqual(topic.model.as_string, "/front/color")
+        color.model.set_value(False)
+        await self._click_ok()
+        await omni.kit.app.get_app().next_update_async()
+        stage = get_current_stage()
+        self.assertFalse(stage.GetPrimAtPath("/Graph/ROS_Camera/RGBPublish").IsValid())
+        self.assertTrue(stage.GetPrimAtPath("/Graph/ROS_Camera/DepthPublish").IsValid())
+
+    async def test_cancel_camera_graph_after_switching_mode(self) -> None:
+        """Switch the primary action between creating and extending a graph, then cancel the valid form."""
+        stage = get_current_stage()
+        camera_path = "/World/TestCamera"
+        UsdGeom.Camera.Define(stage, camera_path)
+        window_name = "ROS2 Camera Graph"
+        await menu_click_with_retry(
+            "Tools/Robotics/ROS 2 OmniGraphs/Camera", window_name=window_name, use_direct_click=False
+        )
+        camera = await self._camera_path_field("prim")
+        camera.model.set_value(camera_path)
+        existing = await self._camera_widget("CheckBox", "existing")
+        confirm = await self._camera_widget("Button", "ok")
+        self.assertEqual(confirm.widget.text, "Create graph")
+        existing.model.set_value(True)
+        self.assertEqual(confirm.widget.text, "Add to graph")
+        existing.model.set_value(False)
+        self.assertEqual(confirm.widget.text, "Create graph")
+
+        cancel = await self._camera_widget("Button", "cancel")
+        await cancel.click()
+        await omni.kit.app.get_app().next_update_async()
+        window = ui.Workspace.get_window(window_name)
+        self.assertFalse(window and window.visible)
+        self.assertFalse(stage.GetPrimAtPath("/Graph/ROS_Camera").IsValid())
+
     async def test_camera_graph_reuses_existing_render_product_from_menu(self) -> None:
         """Test camera graph menu can reuse an existing render product without creating one."""
         robot, base_link_path, art_root_path = await self.setup_test_environment()
-        camera_path = "/World/test_robot/chassis_link/sensors/front_hawk/left/camera_left"
+        camera_path = "/World/test_robot/Geometry/base_link/chassis_link/front_0_mount/post_0_link/post_0_mount/camera_0_camera_link/zed_x_mount/zed_x/base_link/ZED_X/CameraLeft"
         render_product_path = "/Render/ReusableCameraRP"
         render_product = await self.create_reusable_render_product(render_product_path, camera_path)
 
@@ -241,18 +363,15 @@ class TestMenuROS2CameraGraph(ROS2MenuTestBase):
         )
         self.assertIsNotNone(param_window, "Parameter window not found")
 
-        root_widget_path = f"{window_name}//Frame/VStack[0]"
-        camera_prim = await self.find_widget_with_retry(root_widget_path + "/HStack[2]/StringField[0]")
-        render_product_prim = await self.find_widget_with_retry(root_widget_path + "/HStack[3]/StringField[0]")
+        camera_prim = await self._camera_path_field("prim")
+        render_product_prim = await self._camera_path_field("render_product")
         self.assertIsNotNone(render_product_prim, "Render product prim field not found")
         camera_prim.model.set_value(camera_path)
         render_product_prim.model.set_value(render_product_path)
 
         await omni.kit.app.get_app().next_update_async()
 
-        ok_button = await self.find_enabled_widget_with_retry(root_widget_path + "/HStack[14]/Button[0]")
-        self.assertIsNotNone(ok_button, "OK button not found")
-        await ok_button.click()
+        await self._click_ok()
         await omni.kit.app.get_app().next_update_async()
 
         self.assert_graph_reuses_render_product("/Graph/ROS_Camera", render_product_path)
@@ -264,7 +383,7 @@ class TestMenuROS2CameraGraph(ROS2MenuTestBase):
 
     async def test_camera_null_conditions(self) -> None:
         """Test camera graph with null target prim."""
-        # Creating environment and Carter Robot
+        # Creating environment and DD100 Robot
         robot, base_link_path, art_root_path = await self.setup_test_environment()
 
         # Click through the menu to create the graph
@@ -274,16 +393,12 @@ class TestMenuROS2CameraGraph(ROS2MenuTestBase):
         )
         self.assertIsNotNone(param_window, "Parameter window not found")
 
-        root_widget_path = f"{window_name}//Frame/VStack[0]"
-
         # Leave camera path empty (null condition)
-        camera_prim_field = await self.find_widget_with_retry(root_widget_path + "/HStack[2]/StringField[0]")
+        camera_prim_field = await self._camera_path_field("prim")
         camera_prim_field.model.set_value("")
 
         # Click OK button
-        ok_button = await self.find_enabled_widget_with_retry(root_widget_path + "/HStack[14]/Button[0]")
-        self.assertIsNotNone(ok_button, "OK button not found")
-        await ok_button.click()
+        await self._click_ok()
 
         await omni.kit.app.get_app().next_update_async()
 
@@ -299,7 +414,7 @@ class TestMenuROS2CameraGraph(ROS2MenuTestBase):
 
     async def test_camera_data_flow(self) -> None:
         """Test camera data is being properly published to ROS2 topics."""
-        # Creating environment and Carter Robot
+        # Creating environment and DD100 Robot
         robot, base_link_path, art_root_path = await self.setup_test_environment(add_test_cubes=True)
 
         await omni.kit.app.get_app().next_update_async()
@@ -335,24 +450,20 @@ class TestMenuROS2CameraGraph(ROS2MenuTestBase):
         )
         self.assertIsNotNone(param_window, "Parameter window not found")
 
-        root_widget_path = f"{window_name}//Frame/VStack[0]"
-
         # Set camera path
-        camera_prim_field = await self.find_widget_with_retry(root_widget_path + "/HStack[2]/StringField[0]")
-        camera_prim_field.model.set_value("/World/test_robot/chassis_link/sensors/front_hawk/left/camera_left")
+        camera_prim_field = await self._camera_path_field("prim")
+        camera_prim_field.model.set_value(
+            "/World/test_robot/Geometry/base_link/chassis_link/front_0_mount/post_0_link/post_0_mount/camera_0_camera_link/zed_x_mount/zed_x/base_link/ZED_X/CameraLeft"
+        )
 
         # Enable Depth Point Clouds
-        depth_checkbox = await self.find_widget_with_retry(
-            root_widget_path + "/HStack[8]/HStack[0]/VStack[0]/ToolButton[0]"
-        )
+        depth_checkbox = await self._camera_widget("CheckBox", "depth_pcl")
         depth_checkbox.model.set_value(True)
 
         await omni.kit.app.get_app().next_update_async()
 
         # Click OK button
-        ok_button = await self.find_enabled_widget_with_retry(root_widget_path + "/HStack[14]/Button[0]")
-        self.assertIsNotNone(ok_button, "OK button not found")
-        await ok_button.click()
+        await self._click_ok()
 
         await omni.kit.app.get_app().next_update_async()
 
@@ -428,7 +539,9 @@ class TestMenuROS2LidarGraph(ROS2MenuTestBase):
 
         # Find and set RTX Lidar prim
         lidar_prim = await self.find_widget_with_retry(root_widget_path + "/HStack[2]/StringField[0]")
-        lidar_prim.model.set_value("/World/test_robot/chassis_link/sensors/XT_32/PandarXT_32_10hz")
+        lidar_prim.model.set_value(
+            "/World/test_robot/Geometry/base_link/chassis_link/front_0_mount/front_1_mount/front_2_mount/bracket_0_link/bracket_0_mount/lidar2d_0_link/lidar2d_0_laser/lidar"
+        )
 
         # Enable Point Cloud
         point_cloud_checkbox = await self.find_widget_with_retry(
@@ -460,7 +573,7 @@ class TestMenuROS2LidarGraph(ROS2MenuTestBase):
 
     async def test_lidar_null_conditions(self) -> None:
         """Test lidar graph with null target prim."""
-        # Creating environment and Carter Robot
+        # Creating environment and DD100 Robot
         robot, base_link_path, art_root_path = await self.setup_test_environment()
 
         # Click through the menu to create the graph
@@ -498,10 +611,10 @@ class TestMenuROS2LidarGraph(ROS2MenuTestBase):
 
     async def test_lidar_data_flow(self) -> None:
         """Test RTX Lidar data is being properly published to ROS2 topics with detailed data validation."""
-        # Creating environment and Carter Robot
+        # Creating environment and DD100 Robot
         robot, base_link_path, art_root_path = await self.setup_test_environment(add_test_cubes=True)
 
-        lidar_path = "/World/test_robot/chassis_link/sensors/XT_32/PandarXT_32_10hz"
+        lidar_path = "/World/test_robot/Geometry/base_link/chassis_link/front_0_mount/front_1_mount/front_2_mount/bracket_0_link/bracket_0_mount/lidar2d_0_link/lidar2d_0_laser/lidar"
 
         # Store actual message data for validation, not just counts
         self.point_cloud_data = None
@@ -535,7 +648,7 @@ class TestMenuROS2LidarGraph(ROS2MenuTestBase):
         lidar_prim = await self.find_widget_with_retry(root_widget_path + "/HStack[2]/StringField[0]")
         lidar_prim.model.set_value(lidar_path)
 
-        # Disable LaserScan as the lidar is 3D
+        # Test PointCloud2 output from the DD100 planar RTX lidar.
         laser_scan_checkbox = await self.find_widget_with_retry(
             root_widget_path + "/HStack[6]/HStack[0]/VStack[0]/ToolButton[0]"
         )
@@ -560,19 +673,6 @@ class TestMenuROS2LidarGraph(ROS2MenuTestBase):
         graph = og.get_graph_by_path("/Graph/ROS_LidarRTX")
         self.assertIsNotNone(graph, "Graph was not created")
 
-        # Double-check 3D lidar detection - use the actual prim path that was configured
-        lidar_prim_obj = prim_utils.get_prim_at_path(lidar_path)
-        is_3d_lidar = False
-
-        if lidar_prim_obj.IsValid():
-            # Check for elevation attributes that would indicate a 3D lidar
-            if lidar_prim_obj.HasAttribute("elevationDeg") and lidar_prim_obj.GetAttribute("elevationDeg").Get() != 0:
-                is_3d_lidar = True
-            elif lidar_prim_obj.HasAttribute("elevation") and lidar_prim_obj.GetAttribute("elevation").Get() != 0:
-                is_3d_lidar = True
-            elif lidar_prim_obj.HasAttribute("verticalFov") and lidar_prim_obj.GetAttribute("verticalFov").Get() > 0:
-                is_3d_lidar = True
-
         # Run simulation to generate lidar data
         self._timeline.play()
 
@@ -589,28 +689,13 @@ class TestMenuROS2LidarGraph(ROS2MenuTestBase):
         self._timeline.stop()
         await omni.kit.app.get_app().next_update_async()
 
-        if is_3d_lidar:
-            # For 3D lidars, validate PointCloud2
-            self.assertIsNotNone(self.point_cloud_data, "No PointCloud2 message received for 3D lidar")
+        self.assertIsNotNone(self.point_cloud_data, "No PointCloud2 message received for DD100 lidar")
+        from sensor_msgs_py.point_cloud2 import read_points
 
-            if self.point_cloud_data:
-                # Check point cloud data content
-                from sensor_msgs_py.point_cloud2 import read_points
-
-                # Convert ROS PointCloud2 message to numpy array
-                points_array = read_points(self.point_cloud_data)
-
-                # Validate point cloud structure and content
-                self.assertGreater(len(points_array), 10, "PointCloud should have at least 10 points")
-
-                # Print first 10 points for debugging
-                if len(points_array) > 0:
-
-                    # Check field names
-                    field_names = [field.name for field in self.point_cloud_data.fields]
-                    self.assertIn("x", field_names, "PointCloud missing 'x' field")
-                    self.assertIn("y", field_names, "PointCloud missing 'y' field")
-                    self.assertIn("z", field_names, "PointCloud missing 'z' field")
+        points_array = read_points(self.point_cloud_data)
+        self.assertGreater(len(points_array), 10, "PointCloud should have at least 10 points")
+        for field in ("x", "y", "z"):
+            self.assertIn(field, [item.name for item in self.point_cloud_data.fields])
 
     async def test_lidar_point_cloud_with_metadata(self) -> None:
         """Test creation of RTX Lidar graph with point cloud metadata config node."""
@@ -628,7 +713,9 @@ class TestMenuROS2LidarGraph(ROS2MenuTestBase):
 
         # Find and set RTX Lidar prim
         lidar_prim = await self.find_widget_with_retry(root_widget_path + "/HStack[2]/StringField[0]")
-        lidar_prim.model.set_value("/World/test_robot/chassis_link/sensors/XT_32/PandarXT_32_10hz")
+        lidar_prim.model.set_value(
+            "/World/test_robot/Geometry/base_link/chassis_link/front_0_mount/front_1_mount/front_2_mount/bracket_0_link/bracket_0_mount/lidar2d_0_link/lidar2d_0_laser/lidar"
+        )
 
         # Disable Laser Scan
         laser_scan_checkbox = await self.find_widget_with_retry(
@@ -726,7 +813,9 @@ class TestMenuROS2LidarGraph(ROS2MenuTestBase):
 
         # Find and set RTX Lidar prim
         lidar_prim = await self.find_widget_with_retry(root_widget_path + "/HStack[2]/StringField[0]")
-        lidar_prim.model.set_value("/World/test_robot/chassis_link/sensors/XT_32/PandarXT_32_10hz")
+        lidar_prim.model.set_value(
+            "/World/test_robot/Geometry/base_link/chassis_link/front_0_mount/front_1_mount/front_2_mount/bracket_0_link/bracket_0_mount/lidar2d_0_link/lidar2d_0_laser/lidar"
+        )
 
         # Leave Laser Scan enabled (default)
         # Keep Point Cloud disabled (default)
@@ -1004,12 +1093,36 @@ class TestMenuROS2RadarGraph(ROS2MenuTestBase):
         self.assertEqual(og.Controller.get(frame_attr), "radar")
 
 
+class TestJointStatesValidation(omni.kit.test.AsyncTestCase):
+    """Test Joint States validation without loading robot assets."""
+
+    async def test_joint_states_requires_articulation_root(self) -> None:
+        """Reject empty roots where robot publishing or control needs them."""
+        from isaacsim.ros2.ui.og_utils import Ros2JointStatesGraph
+
+        window = Ros2JointStatesGraph()
+        try:
+            self.assertFalse(window._check_params())
+            window._publisher = True
+            self.assertFalse(window._check_params())
+            window._art_root_path = "/World/Robot"
+            self.assertTrue(window._check_params())
+            window._publisher = False
+            window._subscriber = True
+            window._art_root_path = ""
+            self.assertFalse(window._check_params())
+            window._sub_move_robot = False
+            self.assertTrue(window._check_params())
+        finally:
+            window.destroy()
+
+
 class TestMenuROS2JointStatesGraph(ROS2MenuTestBase):
     """Test ROS2 Joint States OmniGraph creation from menu."""
 
     async def test_joint_states_graph_creation(self) -> None:
         """Test creation of Joint States graph structure via menu."""
-        # Creating environment and Carter Robot
+        # Creating environment and DD100 Robot
         robot, _base_link_path, art_root_path = await self.setup_test_environment()
 
         # Click through the menu to create the graph
@@ -1074,10 +1187,7 @@ class TestMenuROS2JointStatesGraph(ROS2MenuTestBase):
         )
 
     async def test_joint_states_null_conditions(self) -> None:
-        """Test robot state graph with null target prim."""
-        # Creating environment and Carter Robot
-        robot, base_link_path, art_root_path = await self.setup_test_environment()
-
+        """Test robot state graph with null target prim on an empty stage."""
         # Click through the menu to create the graph
         window_name = "ROS2 Joint States Graph"
         param_window = await menu_click_with_retry(
@@ -1101,6 +1211,8 @@ class TestMenuROS2JointStatesGraph(ROS2MenuTestBase):
 
         await omni.kit.app.get_app().next_update_async()
 
+        self.assertIsNone(og.get_graph_by_path("/Graph/ROS_JointStates"))
+
         # Run simulation to test (should not crash)
         self._timeline.play()
         await omni.kit.app.get_app().next_update_async()
@@ -1113,7 +1225,7 @@ class TestMenuROS2JointStatesGraph(ROS2MenuTestBase):
 
     async def test_joint_states_data_flow(self) -> None:
         """Test Joint States data is being properly published to ROS2 topics."""
-        # Creating environment and Carter Robot
+        # Creating environment and DD100 Robot
         robot, base_link_path, art_root_path = await self.setup_test_environment()
 
         await omni.kit.app.get_app().next_update_async()
@@ -1128,7 +1240,7 @@ class TestMenuROS2JointStatesGraph(ROS2MenuTestBase):
         # Setup ROS2 subscribers
         # Store actual message data for validation
         self.joint_state_data = None
-        expected_joints = ("joint_wheel_left", "joint_wheel_right")
+        expected_joints = ("front_left_wheel_joint", "front_right_wheel_joint")
 
         # Define topic names
         joint_states_topic = "/joint_states"
@@ -1150,7 +1262,7 @@ class TestMenuROS2JointStatesGraph(ROS2MenuTestBase):
 
         root_widget_path = f"{window_name}//Frame/VStack[0]"
 
-        # Set Articulation Root to the actual articulation root prim (chassis_link)
+        # Set Articulation Root to the actual articulation root prim (Geometry/base_link/chassis_link)
         articulation_root_field = await self.find_widget_with_retry(root_widget_path + "/HStack[3]/StringField[0]")
         articulation_root_field.model.set_value(art_root_path)
 
@@ -1208,7 +1320,7 @@ class TestMenuROS2JointStatesGraph(ROS2MenuTestBase):
                 "Joint names and positions count mismatch",
             )
 
-            # Nova Carter has specific joints we can check for
+            # Clearpath DD100 has specific joints we can check for
             for joint in expected_joints:
                 self.assertIn(joint, self.joint_state_data.name, f"Expected joint '{joint}' not found")
 
@@ -1223,7 +1335,7 @@ class TestMenuROS2JointStatesGraph(ROS2MenuTestBase):
             command_msg.header = Header()
 
             # Find wheel joints
-            wheel_indices = [i for i, name in enumerate(self.joint_state_data.name) if "wheel" in name]
+            wheel_indices = [i for i, name in enumerate(self.joint_state_data.name) if name in expected_joints]
             if wheel_indices:
                 command_msg.name = [self.joint_state_data.name[i] for i in wheel_indices]
                 command_msg.position = [0.0] * len(wheel_indices)  # Set to zero position
@@ -1276,7 +1388,7 @@ class TestMenuROS2TFGraph(ROS2MenuTestBase):
 
     async def test_tf_graph_creation(self) -> None:
         """Test creation of TF graph structure via menu."""
-        # Creating environment and Carter Robot
+        # Creating environment and DD100 Robot
         robot, base_link_path, art_root_path = await self.setup_test_environment()
 
         # Click through the menu to create the graph
@@ -1291,7 +1403,7 @@ class TestMenuROS2TFGraph(ROS2MenuTestBase):
 
         # Set Target Prim
         target_prim_field = await self.find_widget_with_retry(root_widget_path + "/HStack[5]/StringField[0]")
-        target_prim_field.model.set_value("/World/test_robot/chassis_link/base_link")
+        target_prim_field.model.set_value("/World/test_robot/Geometry/base_link")
 
         await omni.kit.app.get_app().next_update_async()
 
@@ -1312,9 +1424,7 @@ class TestMenuROS2TFGraph(ROS2MenuTestBase):
         self.assertIn("isaacsim.ros2.bridge.ROS2PublishTransformTree", node_types)
 
     async def test_tf_null_conditions(self) -> None:
-        """Test TF graph with null target prim."""
-        # Creating environment and Carter Robot
-        robot, base_link_path, art_root_path = await self.setup_test_environment()
+        """Test TF graph with null target prim on an empty stage."""
 
         # Click through the menu to create the graph
         window_name = "ROS2 TF Publisher Graph"
@@ -1338,6 +1448,7 @@ class TestMenuROS2TFGraph(ROS2MenuTestBase):
         await ok_button.click()
 
         await omni.kit.app.get_app().next_update_async()
+        self.assertIsNone(og.get_graph_by_path("/Graph/ROS_TF"))
 
         # Run simulation to test (should not crash)
         self._timeline.play()
@@ -1351,7 +1462,7 @@ class TestMenuROS2TFGraph(ROS2MenuTestBase):
 
     async def test_tf_data_flow(self) -> None:
         """Test TF transform data is being properly published to ROS2 topics."""
-        # Creating environment and Carter Robot
+        # Creating environment and DD100 Robot
         robot, base_link_path, art_root_path = await self.setup_test_environment()
 
         self.tf_data = None
@@ -1446,7 +1557,7 @@ class TestMenuROS2OdometryGraph(ROS2MenuTestBase):
 
     async def test_odometry_graph_creation(self) -> None:
         """Test creation of Odometry graph structure via menu."""
-        # Creating environment and Carter Robot
+        # Creating environment and DD100 Robot
         robot, base_link_path, art_root_path = await self.setup_test_environment()
 
         # Click through the menu to create the graph
@@ -1461,11 +1572,11 @@ class TestMenuROS2OdometryGraph(ROS2MenuTestBase):
 
         # Set Articulation Root
         articulation_root_field = await self.find_widget_with_retry(root_widget_path + "/HStack[4]/StringField[0]")
-        articulation_root_field.model.set_value("/World/test_robot/chassis_link/base_link")
+        articulation_root_field.model.set_value(art_root_path)
 
         # Set Chassis Link Prim
         chassis_link_prim_field = await self.find_widget_with_retry(root_widget_path + "/HStack[5]/StringField[0]")
-        chassis_link_prim_field.model.set_value("/World/test_robot/chassis_link")
+        chassis_link_prim_field.model.set_value(base_link_path)
 
         await omni.kit.app.get_app().next_update_async()
 
@@ -1487,7 +1598,7 @@ class TestMenuROS2OdometryGraph(ROS2MenuTestBase):
 
     async def test_odometry_null_conditions(self) -> None:
         """Test odometry graph with null chassis prim."""
-        # Creating environment and Carter Robot
+        # Creating environment and DD100 Robot
         robot, base_link_path, art_root_path = await self.setup_test_environment()
 
         # Click through the menu to create the graph
@@ -1530,7 +1641,7 @@ class TestMenuROS2OdometryGraph(ROS2MenuTestBase):
 
     async def test_odometry_data_flow(self) -> None:
         """Test odometrydata is being properly published to ROS2 topics."""
-        # Creating environment and Carter Robot
+        # Creating environment and DD100 Robot
         robot, base_link_path, art_root_path = await self.setup_test_environment()
 
         # Setup ROS2 subscribers for both TF and Odometry messages
@@ -1574,7 +1685,7 @@ class TestMenuROS2OdometryGraph(ROS2MenuTestBase):
         if publish_tf_checkbox:
             publish_tf_checkbox.model.set_value(True)
 
-        # Set Robot Articulation Root to the actual articulation root prim (chassis_link)
+        # Set Robot Articulation Root to the actual articulation root prim (Geometry/base_link/chassis_link)
         articulation_root_field = await self.find_widget_with_retry(odom_root_widget_path + "/HStack[4]/StringField[0]")
         articulation_root_field.model.set_value(art_root_path)
 
@@ -1635,18 +1746,18 @@ class TestMenuROS2OdometryGraph(ROS2MenuTestBase):
         frame_ids = set()
         child_frame_ids = set()
 
-        def check_base_link_received() -> bool:
+        def check_chassis_link_received() -> bool:
             if self.tf_data and self.odom_data:
                 frame_ids.update(transform.header.frame_id for transform in self.tf_data.transforms)
                 child_frame_ids.update(transform.child_frame_id for transform in self.tf_data.transforms)
-                return "base_link" in frame_ids or "base_link" in child_frame_ids
+                return "chassis_link" in frame_ids or "chassis_link" in child_frame_ids
             return False
 
-        await self.simulate_until_condition(check_base_link_received, max_frames=600, per_frame_callback=spin_ros)
+        await self.simulate_until_condition(check_chassis_link_received, max_frames=600, per_frame_callback=spin_ros)
 
         # Validate TF data
         self.assertIsNotNone(self.tf_data, "No TF messages received")
-        self.assertTrue("base_link" in frame_ids or "base_link" in child_frame_ids, "No base_link frame found")
+        self.assertTrue("chassis_link" in frame_ids or "chassis_link" in child_frame_ids, "No chassis_link frame found")
         if self.tf_data:
             # Validate TF data content
             self.assertGreater(len(self.tf_data.transforms), 0, "TF message should contain transforms")
@@ -1662,7 +1773,7 @@ class TestMenuROS2OdometryGraph(ROS2MenuTestBase):
             all_frames = frame_ids.union(child_frame_ids)
 
             # Check for base_link frames
-            self.assertIn("base_link", all_frames, "No base_link frame found")
+            self.assertIn("chassis_link", all_frames, "No chassis_link frame found")
 
         # Validate Odometry data
         self.assertIsNotNone(self.odom_data, "No odometry messages received")
@@ -1697,7 +1808,7 @@ class TestMenuROS2ClockGraph(ROS2MenuTestBase):
 
     async def test_clock_graph_creation(self) -> None:
         """Test creation of Clock graph structure via menu."""
-        # Create environment and Carter Robot
+        # Create environment and DD100 Robot
         robot, base_link_path, art_root_path = await self.setup_test_environment()
 
         # Click through the menu to create the graph
@@ -1730,7 +1841,7 @@ class TestMenuROS2ClockGraph(ROS2MenuTestBase):
 
     async def test_clock_data_flow(self) -> None:
         """Test Clock data is being properly published to ROS2 topics with data validation."""
-        # Create environment and Carter Robot
+        # Create environment and DD100 Robot
         robot, base_link_path, art_root_path = await self.setup_test_environment()
 
         await omni.kit.app.get_app().next_update_async()
@@ -1849,7 +1960,7 @@ class TestMenuROS2GenericPublisherGraph(ROS2MenuTestBase):
 
     async def test_generic_publisher_graph_creation(self) -> None:
         """Test generic publisher graph creation from menu."""
-        # Creating environment and Carter Robot
+        # Creating environment and DD100 Robot
         robot, base_link_path, art_root_path = await self.setup_test_environment()
 
         # Click through the menu to create the graph
@@ -1882,7 +1993,7 @@ class TestMenuROS2GenericPublisherGraph(ROS2MenuTestBase):
 
     async def test_generic_publisher_data_flow(self) -> None:
         """Test Generic Publisher data is properly publishing RTF as Float32 to ROS2 topics."""
-        # Create environment and Carter Robot
+        # Create environment and DD100 Robot
         robot, base_link_path, art_root_path = await self.setup_test_environment()
 
         # Setup ROS2 subscribers

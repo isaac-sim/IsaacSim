@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.11] - 2026-12-13
+
+### Fixed
+
+- Include third-party license notices in the Linux ARM64 extension archive.
+
 ## [1.1.10] - 2026-08-13
 ### Fixed
 - Fixed issues for deprecated sensors consistent with the test in their experimental counterparts

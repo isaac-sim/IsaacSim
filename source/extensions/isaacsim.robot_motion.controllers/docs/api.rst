@@ -12,6 +12,9 @@ Python API
     AckermannController
     DifferentialDriveController
     HolonomicController
+    JointImpedanceController
+    DifferentialIKController
+    OperationalSpaceController
 
 |
 
@@ -33,6 +36,24 @@ Controllers
     :show-inheritance:
 
 .. autoclass:: isaacsim.robot_motion.controllers.HolonomicController
+    :members:
+    :undoc-members:
+    :inherited-members:
+    :show-inheritance:
+
+.. autoclass:: isaacsim.robot_motion.controllers.JointImpedanceController
+    :members:
+    :undoc-members:
+    :inherited-members:
+    :show-inheritance:
+
+.. autoclass:: isaacsim.robot_motion.controllers.DifferentialIKController
+    :members:
+    :undoc-members:
+    :inherited-members:
+    :show-inheritance:
+
+.. autoclass:: isaacsim.robot_motion.controllers.OperationalSpaceController
     :members:
     :undoc-members:
     :inherited-members:

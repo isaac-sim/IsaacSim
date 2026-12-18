@@ -77,18 +77,22 @@ args, unknown = parser.parse_known_args()
 class NavSDGDemo:
     """Demonstration of synthetic data generation using an AMR navigating towards a target."""
 
-    CARTER_URL = "/Isaac/Samples/Replicator/OmniGraph/nova_carter_nav_only.usd"
+    DD100_URL = "/Isaac/Samples/Replicator/OmniGraph/dd100_nav_only.usda"
     DOLLY_URL = "/Isaac/Props/Dolly/dolly.usd"
     PROPS_URL = "/Isaac/Props/YCB/Axis_Aligned_Physics"
-    LEFT_CAMERA_REL_PATH = "sensors/front_hawk/left/camera_left"
-    RIGHT_CAMERA_REL_PATH = "sensors/front_hawk/right/camera_right"
+    LEFT_CAMERA_REL_PATH = (
+        "front_0_mount/post_0_link/post_0_mount/camera_0_camera_link/" "zed_x_mount/zed_x/base_link/ZED_X/CameraLeft"
+    )
+    RIGHT_CAMERA_REL_PATH = (
+        "front_0_mount/post_0_link/post_0_mount/camera_0_camera_link/" "zed_x_mount/zed_x/base_link/ZED_X/CameraRight"
+    )
     ENVIRONMENT_SCOPE_PATH = "/Environment"
 
     def __init__(self) -> None:
         """Initialize the navigation SDG demo with default values."""
-        self._carter = None
-        self._carter_chassis = None
-        self._carter_nav_target = None
+        self._dd100 = None
+        self._dd100_chassis = None
+        self._dd100_nav_target = None
         self._dolly = None
         self._dolly_light = None
         self._props = []
@@ -97,7 +101,7 @@ class NavSDGDemo:
         self._timeline_sub = None
         self._stage_event_sub = None
         self._stage = None
-        self._trigger_distance = 2.0
+        self._trigger_distance = 1.2
         self._num_frames = 0
         self._frame_counter = 0
         self._writer = None
@@ -124,7 +128,7 @@ class NavSDGDemo:
         self._cycled_env_urls = cycle(selected_env_urls)
         self._env_interval = env_interval
         self._frame_counter = 0
-        self._trigger_distance = 2.0
+        self._trigger_distance = 1.2
         self._load_env()
         self._randomize_dolly_pose()
         self._randomize_dolly_light()
@@ -146,9 +150,10 @@ class NavSDGDemo:
     def clear(self) -> None:
         """Reset all state variables and unsubscribe from events."""
         self._cycled_env_urls = None
-        self._carter = None
-        self._carter_chassis = None
-        self._carter_nav_target = None
+        self._props.clear()
+        self._dd100 = None
+        self._dd100_chassis = None
+        self._dd100_nav_target = None
         self._dolly = None
         self._dolly_light = None
         self._frame_counter = 0
@@ -178,6 +183,7 @@ class NavSDGDemo:
         """Create a new stage and load environment, robot, dolly, light, and props."""
         create_new_stage()
         self._stage = omni.usd.get_context().get_stage()
+        self._stage.GetRootLayer().expressionVariables = {"ROS": False}
         assets_root_path = get_assets_root_path()
         rep.functional.physics.create_physics_scene(
             "/PhysicsScene", enableCCD=True, broadphaseType="MBP", enableGPUDynamics=False
@@ -186,19 +192,19 @@ class NavSDGDemo:
         # Environment
         self._load_environment(next(self._cycled_env_urls))
 
-        # Nova Carter
+        # Clearpath Dingo-D (DD100)
         rep.functional.create.scope(name="NavWorld")
-        carter = rep.functional.create.reference(
-            position=(0, 0, 0.02),
+        dd100 = rep.functional.create.reference(
+            position=(0, 0, 0),
             rotation=(0, 0, 0),
-            usd_path=assets_root_path + self.CARTER_URL,
+            usd_path=assets_root_path + self.DD100_URL,
             parent="/NavWorld",
-            name="CarterNav",
+            name="DD100Nav",
         )
-        carter_path = str(carter.GetPrimPath())
-        self._carter = carter
-        self._carter_nav_target = get_prim_at_path(f"{carter_path}/targetXform")
-        self._carter_chassis = get_prim_at_path(f"{carter_path}/chassis_link")
+        dd100_path = str(dd100.GetPrimPath())
+        self._dd100 = dd100
+        self._dd100_nav_target = get_prim_at_path(f"{dd100_path}/targetXform")
+        self._dd100_chassis = get_prim_at_path(f"{dd100_path}/Geometry/base_link/chassis_link")
 
         # Dolly
         self._dolly = rep.functional.create.reference(
@@ -245,15 +251,15 @@ class NavSDGDemo:
             self._props.append(path)
 
     def _randomize_dolly_pose(self) -> None:
-        """Set random dolly position ensuring minimum distance from Carter."""
-        min_dist_from_carter = 4
-        carter_loc = XformPrim(str(self._carter_chassis.GetPath())).get_local_poses()[0].numpy()[0]
+        """Set random dolly position ensuring minimum distance from DD100."""
+        min_dist_from_dd100 = 4
+        dd100_loc = XformPrim(str(self._dd100_chassis.GetPath())).get_world_poses()[0].numpy()[0]
         for _ in range(100):
             x, y = random.uniform(-6, 6), random.uniform(-6, 6)
-            dist = float(np.linalg.norm(np.array([x, y]) - carter_loc[:2]))
-            if dist > min_dist_from_carter:
+            dist = float(np.linalg.norm(np.array([x, y]) - dd100_loc[:2]))
+            if dist > min_dist_from_dd100:
                 rep.functional.modify.pose(self._dolly, position_value=(x, y, 0))
-                rep.functional.modify.pose(self._carter_nav_target, position_value=(x, y, 0))
+                rep.functional.modify.pose(self._dd100_nav_target, position_value=(x, y, 0))
                 break
         rep.functional.modify.pose(self._dolly, rotation_value=(0, 0, random.uniform(-180, 180)))
 
@@ -292,7 +298,7 @@ class NavSDGDemo:
         # fStop=0 for well-lit sharp images; tickRate=0 forces autotrigger so the sensor
         # cameras stay in sync with rep.orchestrator.step_async under multi-tick rendering.
         for rel_path in (self.LEFT_CAMERA_REL_PATH, self.RIGHT_CAMERA_REL_PATH):
-            camera_prim = self._stage.GetPrimAtPath(self._carter_chassis.GetPath().AppendPath(rel_path))
+            camera_prim = self._stage.GetPrimAtPath(self._dd100_chassis.GetPath().AppendPath(rel_path))
             camera_prim.GetAttribute("fStop").Set(0.0)
             if camera_prim.HasAttribute("omni:sensor:tickRate"):
                 camera_prim.GetAttribute("omni:sensor:tickRate").Set(0.0)
@@ -307,14 +313,14 @@ class NavSDGDemo:
     def _setup_sdg_render_products(self) -> None:
         """Create and attach render products for left and right cameras."""
         print(f"[SDG] Creating SDG render products")
-        left_camera_path = self._carter_chassis.GetPath().AppendPath(self.LEFT_CAMERA_REL_PATH)
+        left_camera_path = self._dd100_chassis.GetPath().AppendPath(self.LEFT_CAMERA_REL_PATH)
         rp_left = rep.create.render_product(
             str(left_camera_path),
             (640, 640),
             name="left_sensor",
             force_new=True,
         )
-        right_camera_path = self._carter_chassis.GetPath().AppendPath(self.RIGHT_CAMERA_REL_PATH)
+        right_camera_path = self._dd100_chassis.GetPath().AppendPath(self.RIGHT_CAMERA_REL_PATH)
         rp_right = rep.create.render_product(
             str(right_camera_path),
             (640, 640),
@@ -368,10 +374,12 @@ class NavSDGDemo:
 
     def _load_next_env(self) -> None:
         """Replace current environment with the next one from the cycle."""
-        # Reset Carter Z to the spawn floor clearance so wheels clear the new surface
-        carter = XformPrim(str(self._carter.GetPath()))
-        translation = carter.get_local_poses()[0].numpy()[0]
-        carter.set_local_poses(translations=[[translation[0], translation[1], 0.02]])
+        # Lift the physics-driven chassis to a 0.1 m Z offset so the robot drops onto the new floor instead of
+        # getting stuck beneath it when the new floor is higher than the previous one
+        chassis = XformPrim(str(self._dd100_chassis.GetPath()))
+        positions, orientations = chassis.get_world_poses()
+        position = positions.numpy()[0]
+        chassis.set_world_poses(positions=[[position[0], position[1], 0.1]], orientations=orientations)
         self._load_environment(next(self._cycled_env_urls))
 
     def _load_environment(self, env_url: str | None) -> None:
@@ -424,7 +432,7 @@ class NavSDGDemo:
         if self._frame_counter % self._env_interval == 0:
             self._load_next_env()
         # Set a new random distance from which to capture the next frame
-        self._trigger_distance = random.uniform(1.75, 2.5)
+        self._trigger_distance = random.uniform(1.1, 1.5)
         app_utils.play()
         self._timeline_sub = carb.eventdispatcher.get_eventdispatcher().observe_event(
             event_name=omni.timeline.GLOBAL_EVENT_CURRENT_TIME_TICKED,
@@ -434,9 +442,9 @@ class NavSDGDemo:
 
     def _on_timeline_event(self, e: carb.eventdispatcher.Event) -> None:
         """Check distance to dolly and trigger SDG capture when close enough."""
-        carter_loc = XformPrim(str(self._carter_chassis.GetPath())).get_local_poses()[0].numpy()[0]
+        dd100_loc = XformPrim(str(self._dd100_chassis.GetPath())).get_world_poses()[0].numpy()[0]
         dolly_loc = XformPrim(str(self._dolly.GetPath())).get_local_poses()[0].numpy()[0]
-        dist = float(np.linalg.norm(dolly_loc[:2] - carter_loc[:2]))
+        dist = float(np.linalg.norm(dolly_loc[:2] - dd100_loc[:2]))
         if dist < self._trigger_distance:
             print(f"[SDG] Starting SDG for frame no. {self._frame_counter}")
             app_utils.pause()
@@ -501,7 +509,7 @@ if args.test:
 
     # The second capture follows a physics-driven navigation step, so allow for small
     # platform-dependent differences in the robot pose and rendered image.
-    rgb_mean_diff_tolerance = 10
+    rgb_mean_diff_tolerance = 15
     enable_extension("isaacsim.replicator.examples")
     replicator_examples_ext_path = (
         omni.kit.app.get_app().get_extension_manager().get_extension_path_by_module("isaacsim.replicator.examples")

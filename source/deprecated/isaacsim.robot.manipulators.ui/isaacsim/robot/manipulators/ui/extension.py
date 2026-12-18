@@ -28,7 +28,7 @@ class Extension(omni.ext.IExt, MenuHelperExtensionFull):
     It creates menu entries and windows for three different types of robot controllers: articulation position control,
     articulation velocity control, and gripper control.
 
-    The extension adds the following UI components to the Tools/Robotics/OmniGraph Controllers menu:
+    The extension adds the following UI components to the Tools/Robotics menu:
 
     - Articulation Position Controller: Provides joint position control interface
     - Articulation Velocity Controller: Provides joint velocity control interface
@@ -42,7 +42,7 @@ class Extension(omni.ext.IExt, MenuHelperExtensionFull):
         """Initializes the extension by creating menu entries for OmniGraph robot controllers.
 
         Sets up menu items for Articulation Position Controller, Articulation Velocity Controller,
-        and Gripper Controller under the Tools/Robotics/OmniGraph Controllers menu path.
+        and Gripper Controller under the Tools/Robotics menu path.
 
         Args:
             ext_id: The extension identifier.
@@ -52,17 +52,15 @@ class Extension(omni.ext.IExt, MenuHelperExtensionFull):
             lambda: ArticulationPositionWindow(),
             "Articulation Position Controller",
             "Joint Position",
-            "Tools/Robotics/OmniGraph Controllers",
+            "Tools/Robotics",
         )
         self.menu_startup(
             lambda: ArticulationVelocityWindow(),
             "Articulation Velocity Controller",
             "Joint Velocity",
-            "Tools/Robotics/OmniGraph Controllers",
+            "Tools/Robotics",
         )
-        self.menu_startup(
-            lambda: GripperWindow(), "Gripper Controller", "Open Loop Gripper", "Tools/Robotics/OmniGraph Controllers"
-        )
+        self.menu_startup(lambda: GripperWindow(), "Gripper Controller", "Open Loop Gripper", "Tools/Robotics")
 
     def on_shutdown(self) -> None:
         """Cleans up the extension by removing all menu entries."""

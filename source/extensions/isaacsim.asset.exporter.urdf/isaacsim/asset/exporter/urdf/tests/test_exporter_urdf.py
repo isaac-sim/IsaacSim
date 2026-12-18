@@ -17,11 +17,14 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import hashlib
 import math
 import os
 import re
 import tempfile
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator
 from typing import Any
 from unittest import mock
 
@@ -36,8 +39,46 @@ from isaacsim.asset.exporter.urdf.converter.inertia_utils import (
 )
 from isaacsim.asset.exporter.urdf.converter.joint_reader import _read_joint_velocity_limit
 from isaacsim.asset.exporter.urdf.converter.material_reader import copy_texture_payload
+from isaacsim.asset.exporter.urdf.converter.mesh_exporter import _read_material_data
 from isaacsim.storage.native import get_assets_root_path
 from pxr import Ar, Gf, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade
+
+
+@contextlib.contextmanager
+def _carb_records(source: str) -> Iterator[list[tuple[int, str]]]:
+    """Collect the level and message of each Carbonite log record that ``source`` emits.
+
+    Args:
+        source: Log source to observe; Python ``carb.log_*`` calls use the calling module's name.
+
+    Yields:
+        The ``(level, message)`` records observed while the context is open.
+    """
+    records: list[tuple[int, str]] = []
+
+    def _capture(record_source: str, level: int, filename: str, line_number: int, message: str) -> None:
+        if record_source == source:
+            records.append((level, message))
+
+    kit_logging = carb.logging.acquire_logging()
+    handle = kit_logging.add_logger(_capture)
+    try:
+        yield records
+    finally:
+        kit_logging.remove_logger(handle)
+
+
+def _warned(records: list[tuple[int, str]], text: str) -> bool:
+    """Return whether a warning-level record contains ``text``.
+
+    Args:
+        records: Records collected by :func:`_carb_records`.
+        text: Substring to look for.
+
+    Returns:
+        True if a record at warning level contains ``text``.
+    """
+    return any(level == carb.logging.LEVEL_WARN and text in message for level, message in records)
 
 
 class TestUrdfExporter(omni.kit.test.AsyncTestCase):
@@ -168,6 +209,11 @@ class TestUrdfExporter(omni.kit.test.AsyncTestCase):
         tree = ET.parse(output_path)
         root = tree.getroot()
         self.assertEqual(root.tag, "robot", "Root element should be <robot>")
+        self.assertEqual(
+            root.get("version"),
+            kwargs.get("urdf_version", "1.2"),
+            "Exporter should declare the requested URDF version",
+        )
         return output_path, root
 
     @staticmethod
@@ -226,13 +272,36 @@ class TestUrdfExporter(omni.kit.test.AsyncTestCase):
         self.assertAlmostEqual(float(limit.get("effort")), 42.0)
         self.assertAlmostEqual(float(limit.get("velocity")), 3.5, places=6)
 
-    async def test_partial_continuous_limits_require_velocity(self) -> None:
-        """Reject a partial continuous limit instead of writing invalid URDF."""
-        stage, _ = self._create_continuous_joint_stage()
+    async def test_urdf_1_2_extended_joint_limits_are_exported(self) -> None:
+        """Export authored acceleration, deceleration, and jerk limits."""
+        from pxr import Sdf
+
+        stage, unbounded = self._create_continuous_joint_stage()
+        expected = {"acceleration": 2.0, "deceleration": 3.0, "jerk": 4.0}
+        for name, value in expected.items():
+            unbounded.GetPrim().CreateAttribute(f"urdf:limit:{name}", Sdf.ValueTypeNames.Float).Set(value)
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
-            with self.assertRaisesRegex(ValueError, "velocity"):
-                await self._export_to_urdf(stage, temp_dir)
+            _, root = await self._export_to_urdf(stage, temp_dir)
+
+        limit = root.find("joint[@name='continuous_joint']/limit")
+        self.assertIsNotNone(limit)
+        for name, value in expected.items():
+            self.assertEqual(float(limit.get(name)), value)
+
+    async def test_partial_continuous_limits_use_urdf_1_2_defaults(self) -> None:
+        """Omit an unavailable continuous velocity limit under URDF 1.2."""
+        stage, _ = self._create_continuous_joint_stage()
+
+        with _carb_records("isaacsim.asset.exporter.urdf.converter.urdf_writer") as logs:
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
+                _, root = await self._export_to_urdf(stage, temp_dir)
+
+        self.assertEqual(root.get("version"), "1.2")
+        limit = root.find("joint[@name='continuous_joint']/limit")
+        self.assertIsNotNone(limit)
+        self.assertIsNone(limit.get("velocity"))
+        self.assertTrue(_warned(logs, "continuous_joint: velocity"), logs)
 
     async def test_joint_velocity_falls_back_to_legacy_urdf(self) -> None:
         """Use the legacy URDF velocity when Newton has no authored value."""
@@ -241,11 +310,11 @@ class TestUrdfExporter(omni.kit.test.AsyncTestCase):
         stage, unbounded = self._create_continuous_joint_stage()
         unbounded.GetPrim().CreateAttribute("urdf:limit:velocity", Sdf.ValueTypeNames.Float).Set(2.5)
 
-        with self.assertLogs("isaacsim.asset.exporter.urdf.converter.joint_reader", level="WARNING") as logs:
+        with _carb_records("isaacsim.asset.exporter.urdf.converter.joint_reader") as logs:
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
                 _, root = await self._export_to_urdf(stage, temp_dir)
 
-        self.assertTrue(any("uses legacy attribute urdf:limit:velocity" in message for message in logs.output))
+        self.assertTrue(_warned(logs, "uses legacy attribute urdf:limit:velocity"), logs)
 
         continuous_joint = root.find("joint[@name='continuous_joint']")
         self.assertIsNotNone(continuous_joint)
@@ -265,9 +334,14 @@ class TestUrdfExporter(omni.kit.test.AsyncTestCase):
         physx_joint = PhysxSchema.PhysxJointAPI.Apply(unbounded.GetPrim())
         physx_joint.CreateMaxJointVelocityAttr().Set(math.degrees(1.0))
 
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
-            with self.assertRaisesRegex(ValueError, "velocity"):
-                await self._export_to_urdf(stage, temp_dir)
+        with _carb_records("isaacsim.asset.exporter.urdf.converter.urdf_writer") as logs:
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
+                _, root = await self._export_to_urdf(stage, temp_dir)
+        self.assertTrue(_warned(logs, "continuous_joint: velocity"), logs)
+
+        limit = root.find("joint[@name='continuous_joint']/limit")
+        self.assertIsNotNone(limit)
+        self.assertIsNone(limit.get("velocity"))
 
     async def test_prismatic_velocity_uses_linear_units(self) -> None:
         """Read a Newton prismatic velocity without angular conversion."""
@@ -396,7 +470,12 @@ class TestUrdfExporter(omni.kit.test.AsyncTestCase):
                     child_counts[cname] = child_counts.get(cname, 0) + 1
             for name, count in child_counts.items():
                 if count != 1:
-                    errors.append(f"Link '{name}' appears as child in {count} joints (expected 1)")
+                    parent_joints = [
+                        joint.get("name")
+                        for joint in joints
+                        if joint.find("child") is not None and joint.find("child").get("link") == name
+                    ]
+                    errors.append(f"Link '{name}' appears as child in {count} joints (expected 1): {parent_joints}")
 
             # ---- Joint types ----
             valid_types = {"revolute", "continuous", "prismatic", "fixed", "floating", "planar"}
@@ -817,8 +896,10 @@ class TestUrdfExporter(omni.kit.test.AsyncTestCase):
 
         stage.GetPrimAtPath("/robot/base/child/joint").RemoveProperty("urdf:limit:effort")
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
-            with self.assertRaisesRegex(ValueError, "effort"):
-                self._export_mjc_stage(stage, temp_dir)
+            root = self._export_mjc_stage(stage, temp_dir)
+
+        self.assertEqual(root.get("version"), "1.2")
+        self.assertIsNone(root.find("joint[@type='revolute']/limit").get("effort"))
 
     async def test_mjc_ref_calibration_export(self) -> None:
         """Verify that mjc:ref is exported as URDF <calibration reference_position>."""
@@ -1137,25 +1218,36 @@ class TestUrdfExporter(omni.kit.test.AsyncTestCase):
             self.assertIsNotNone(limit)
             self.assertAlmostEqual(float(limit.get("effort")), 50.0, places=4)
 
-    async def test_drive_effort_limit_replaces_unauthored_fallback(self) -> None:
-        """Export finite effort with provenance for an unauthored drive force limit."""
+    async def test_drive_effort_limit_uses_version_fallback(self) -> None:
+        """Omit unauthored effort in URDF 1.2 and generate the URDF 1.0 compatibility value."""
         from isaacsim.asset.importer.urdf.impl.drive_reconstruction import parse_source_drive_breadcrumbs
 
-        stage = self._build_drive_stage(max_force=None)
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
-            output, root = await self._export_to_urdf(stage, temp_dir)
-            limit = root.find("./joint[@type='revolute']/limit")
-            self.assertEqual(float(limit.get("effort")), 1e6)
-            record = next(record for record in parse_source_drive_breadcrumbs(output) if record.joint_name == "joint1")
-            self.assertTrue(record.unauthored_effort)
+        for urdf_version, expected_effort in (
+            ("1.2", None),
+            ("1.0", "100000"),
+        ):
+            with (
+                self.subTest(urdf_version=urdf_version),
+                tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir,
+            ):
+                stage = self._build_drive_stage(max_force=None)
+                output_path, root = await self._export_to_urdf(stage, temp_dir, urdf_version=urdf_version)
+
+                limit = root.find("joint[@type='revolute']/limit")
+                self.assertEqual(limit.get("effort"), expected_effort)
+                record = next(
+                    record for record in parse_source_drive_breadcrumbs(output_path) if record.joint_name == "joint1"
+                )
+                self.assertTrue(record.unauthored_effort)
 
     async def test_drive_effort_limit_ignores_authored_infinity(self) -> None:
         """Do not export an infinite DriveAPI maxForce as a URDF effort limit."""
         stage = self._build_drive_stage(max_force=math.inf)
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
-            with self.assertRaisesRegex(ValueError, "effort"):
-                await self._export_to_urdf(stage, temp_dir)
+            _, root = await self._export_to_urdf(stage, temp_dir)
+
+        self.assertIsNone(root.find("joint[@type='revolute']/limit").get("effort"))
 
     async def test_drive_effort_limit_falls_back_to_legacy_urdf_attr(self) -> None:
         """Use a finite legacy URDF effort limit when DriveAPI maxForce is not authored."""
@@ -1386,6 +1478,7 @@ class TestUrdfExporter(omni.kit.test.AsyncTestCase):
 
         root_prim = robot.GetPrim()
         vset = root_prim.GetVariantSets().AddVariantSet("EndEffector")
+        vset.AddVariant("none")
         vset.AddVariant("gripper")
         vset.AddVariant("suction")
 
@@ -1407,30 +1500,126 @@ class TestUrdfExporter(omni.kit.test.AsyncTestCase):
             jnt.CreateBody0Rel().SetTargets([Sdf.Path("/robot/base")])
             jnt.CreateBody1Rel().SetTargets([Sdf.Path("/robot/suction_cup")])
 
-        vset.SetVariantSelection("")
+        vset.ClearVariantSelection()
 
         UsdGeom.Scope.Define(stage, "/robot/Physics")
         return stage
 
     async def test_variant_selections_gripper(self) -> None:
-        """Selecting the 'gripper' variant produces a URDF with the gripper link."""
+        """Explicitly select the gripper variant without changing the source stage."""
         stage = self._build_variant_stage()
+        variant_set = stage.GetDefaultPrim().GetVariantSet("EndEffector")
+        session_before = stage.GetSessionLayer().ExportToString()
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
             _, root = await self._export_to_urdf(stage, temp_dir, variant_selections={"EndEffector": "gripper"})
             link_names = {link.get("name") for link in root.findall("link")}
             self.assertIn("gripper_link", link_names)
             self.assertNotIn("suction_cup", link_names)
+        self.assertEqual(variant_set.GetVariantSelection(), "")
+        self.assertEqual(stage.GetSessionLayer().ExportToString(), session_before)
 
     async def test_variant_selections_suction(self) -> None:
-        """Selecting the 'suction' variant produces a URDF with the suction cup link."""
+        """Explicitly select the suction variant without changing the source stage."""
         stage = self._build_variant_stage()
+        variant_set = stage.GetDefaultPrim().GetVariantSet("EndEffector")
+        with Usd.EditContext(stage, stage.GetSessionLayer()):
+            variant_set.SetVariantSelection("gripper")
+        session_before = stage.GetSessionLayer().ExportToString()
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
             _, root = await self._export_to_urdf(stage, temp_dir, variant_selections={"EndEffector": "suction"})
             link_names = {link.get("name") for link in root.findall("link")}
             self.assertIn("suction_cup", link_names)
             self.assertNotIn("gripper_link", link_names)
+        self.assertEqual(variant_set.GetVariantSelection(), "gripper")
+        self.assertEqual(stage.GetSessionLayer().ExportToString(), session_before)
+
+    async def test_current_stage_variant_selection_is_respected(self) -> None:
+        """Export the current stage selection when no explicit override is provided."""
+        stage = self._build_variant_stage()
+        variant_set = stage.GetDefaultPrim().GetVariantSet("EndEffector")
+        variant_set.SetVariantSelection("suction")
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
+            _, root = await self._export_to_urdf(stage, temp_dir)
+
+        link_names = {link.get("name") for link in root.findall("link")}
+        self.assertIn("suction_cup", link_names)
+        self.assertNotIn("gripper_link", link_names)
+        self.assertEqual(variant_set.GetVariantSelection(), "suction")
+
+    async def test_unselected_variant_set_uses_first_non_none_fallback(self) -> None:
+        """Temporarily use the first non-none variant when the stage has no selection."""
+        stage = self._build_variant_stage()
+        variant_set = stage.GetDefaultPrim().GetVariantSet("EndEffector")
+        expected = next(name for name in variant_set.GetVariantNames() if name.lower() != "none")
+        session_before = stage.GetSessionLayer().ExportToString()
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
+            _, root = await self._export_to_urdf(stage, temp_dir)
+
+        link_names = {link.get("name") for link in root.findall("link")}
+        expected_link = "gripper_link" if expected == "gripper" else "suction_cup"
+        self.assertIn(expected_link, link_names)
+        self.assertEqual(variant_set.GetVariantSelection(), "")
+        self.assertEqual(stage.GetSessionLayer().ExportToString(), session_before)
+
+    async def test_blocked_variant_selection_does_not_use_fallback(self) -> None:
+        """Respect an authored variant-selection block as the current stage state."""
+        stage = self._build_variant_stage()
+        variant_set = stage.GetDefaultPrim().GetVariantSet("EndEffector")
+        variant_set.BlockVariantSelection()
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
+            _, root = await self._export_to_urdf(stage, temp_dir)
+
+        link_names = {link.get("name") for link in root.findall("link")}
+        self.assertNotIn("gripper_link", link_names)
+        self.assertNotIn("suction_cup", link_names)
+        self.assertIsNotNone(variant_set.HasAuthoredVariantSelection())
+        self.assertEqual(variant_set.GetVariantSelection(), "")
+
+    async def test_explicit_variant_overrides_and_restores_session_block(self) -> None:
+        """Temporarily override a session-layer block and restore it after export."""
+        stage = self._build_variant_stage()
+        variant_set = stage.GetDefaultPrim().GetVariantSet("EndEffector")
+        with Usd.EditContext(stage, stage.GetSessionLayer()):
+            variant_set.BlockVariantSelection()
+        session_before = stage.GetSessionLayer().ExportToString()
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
+            _, root = await self._export_to_urdf(
+                stage,
+                temp_dir,
+                variant_selections={"EndEffector": "gripper"},
+            )
+
+        link_names = {link.get("name") for link in root.findall("link")}
+        self.assertIn("gripper_link", link_names)
+        self.assertIsNotNone(variant_set.HasAuthoredVariantSelection())
+        self.assertEqual(variant_set.GetVariantSelection(), "")
+        self.assertEqual(stage.GetSessionLayer().ExportToString(), session_before)
+
+    async def test_explicit_variant_selection_is_restored_after_failure(self) -> None:
+        """Restore the source selection when conversion raises an exception."""
+        stage = self._build_variant_stage()
+        variant_set = stage.GetDefaultPrim().GetVariantSet("EndEffector")
+        variant_set.SetVariantSelection("gripper")
+        converter = UsdToUrdfConverter(stage, variant_selections={"EndEffector": "suction"})
+        session_before = stage.GetSessionLayer().ExportToString()
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
+            output_path = os.path.join(temp_dir, "robot.urdf")
+
+            def raise_from_postprocess(_root: ET.Element) -> None:
+                raise RuntimeError("postprocess failed")
+
+            with self.assertRaisesRegex(RuntimeError, "postprocess failed"):
+                converter.convert(output_path, postprocess=raise_from_postprocess)
+
+        self.assertEqual(variant_set.GetVariantSelection(), "gripper")
+        self.assertEqual(stage.GetSessionLayer().ExportToString(), session_before)
 
     @staticmethod
     def _build_scaled_primitive_stage() -> Usd.Stage:
@@ -1517,17 +1706,12 @@ class TestUrdfExporter(omni.kit.test.AsyncTestCase):
             self.assertAlmostEqual(float(cylinder_x.get("radius")), 5.0)
             self.assertAlmostEqual(float(cylinder_x.get("length")), 12.0)
 
-            capsule_body = root.find("./link/visual[@name='capsule_x_body']/geometry/cylinder")
-            self.assertIsNotNone(capsule_body)
-            self.assertAlmostEqual(float(capsule_body.get("radius")), 2.0)
-            self.assertAlmostEqual(float(capsule_body.get("length")), 6.0)
-
-            capsule_top = root.find("./link/visual[@name='capsule_x_top_cap']")
-            capsule_bottom = root.find("./link/visual[@name='capsule_x_bottom_cap']")
-            self.assertIsNotNone(capsule_top)
-            self.assertIsNotNone(capsule_bottom)
-            self.assertAlmostEqual(self._parse_xyz(capsule_top.find("origin").get("xyz"))[0], 3.0)
-            self.assertAlmostEqual(self._parse_xyz(capsule_bottom.find("origin").get("xyz"))[0], -3.0)
+            capsule = root.find("./link/visual[@name='capsule_x']/geometry/capsule")
+            self.assertIsNotNone(capsule)
+            self.assertAlmostEqual(float(capsule.get("radius")), 2.0)
+            self.assertAlmostEqual(float(capsule.get("length")), 6.0)
+            self.assertIsNone(root.find("./link/visual[@name='capsule_x_top_cap']"))
+            self.assertIsNone(root.find("./link/visual[@name='capsule_x_bottom_cap']"))
 
             cone = root.find("./link/visual[@name='cone_y']/geometry/mesh")
             self.assertIsNotNone(cone)
@@ -1554,17 +1738,20 @@ class TestUrdfExporter(omni.kit.test.AsyncTestCase):
 
             cylinder_x = root.find("./link/visual[@name='cylinder_x']/origin")
             cylinder_y = root.find("./link/visual[@name='cylinder_y']/origin")
-            capsule_body = root.find("./link/visual[@name='capsule_x_body']/origin")
+            capsule = root.find("./link/visual[@name='capsule_x']/origin")
             self.assertIsNotNone(cylinder_x)
             self.assertIsNotNone(cylinder_y)
-            self.assertIsNotNone(capsule_body)
+            self.assertIsNotNone(capsule)
 
-            cylinder_x_rpy = self._parse_xyz(cylinder_x.get("rpy", ""))
-            cylinder_y_rpy = self._parse_xyz(cylinder_y.get("rpy", ""))
-            capsule_body_rpy = self._parse_xyz(capsule_body.get("rpy", ""))
-            self.assertAlmostEqual(cylinder_x_rpy[1], math.pi / 2.0, places=6)
-            self.assertAlmostEqual(cylinder_y_rpy[0], -math.pi / 2.0, places=6)
-            self.assertAlmostEqual(capsule_body_rpy[1], math.pi / 2.0, places=6)
+            expected_rotations = (
+                (cylinder_x, (0.0, math.pi / 2.0, 0.0)),
+                (cylinder_y, (-math.pi / 2.0, 0.0, 0.0)),
+                (capsule, (0.0, math.pi / 2.0, 0.0)),
+            )
+            for origin, expected in expected_rotations:
+                for actual, expected_value in zip(self._parse_xyz(origin.get("rpy", "")), expected):
+                    self.assertAlmostEqual(actual, expected_value, places=6)
+                self.assertIsNone(origin.get("quat_xyzw"))
 
     # ------------------------------------------------------------------
     # Mesh scale on instanceable geometry (regression)
@@ -2160,8 +2347,8 @@ class TestUrdfExporter(omni.kit.test.AsyncTestCase):
             joint_rpy = self._parse_xyz(joint_origin.get("rpy", ""))
             for actual, expected in zip(joint_xyz, child_offset):
                 self.assertAlmostEqual(actual, expected, places=6)
-            for actual in joint_rpy:
-                self.assertAlmostEqual(actual, 0.0, places=6)
+            for actual, expected in zip(joint_rpy, (0.0, 0.0, 0.0)):
+                self.assertAlmostEqual(actual, expected, places=6)
 
     async def test_non_rigid_ancestor_frames_are_rebased_into_rigid_root(self) -> None:
         """Verify that non-rigid ancestor frames do not leak into child joints."""
@@ -2224,8 +2411,66 @@ class TestUrdfExporter(omni.kit.test.AsyncTestCase):
             joint_rpy = self._parse_xyz(joint_origin.get("rpy", ""))
             for actual, expected in zip(joint_xyz, sensor_offset):
                 self.assertAlmostEqual(actual, expected, places=6)
-            for actual in joint_rpy:
-                self.assertAlmostEqual(actual, 0.0, places=6)
+            for actual, expected in zip(joint_rpy, (0.0, 0.0, 0.0)):
+                self.assertAlmostEqual(actual, expected, places=6)
+
+    async def test_joint_descendant_target_resolves_to_rigid_body_ancestor(self) -> None:
+        """Preserve a rigid hand connected through a non-rigid descendant frame."""
+        stage = Usd.Stage.CreateInMemory()
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
+        UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+
+        robot = UsdGeom.Xform.Define(stage, "/robot")
+        stage.SetDefaultPrim(robot.GetPrim())
+        UsdPhysics.ArticulationRootAPI.Apply(robot.GetPrim())
+
+        link7 = UsdGeom.Xform.Define(stage, "/robot/link7")
+        UsdPhysics.RigidBodyAPI.Apply(link7.GetPrim())
+        UsdPhysics.MassAPI.Apply(link7.GetPrim()).CreateMassAttr().Set(1.0)
+        UsdGeom.Cube.Define(stage, "/robot/link7/visual")
+        UsdGeom.Xform.Define(stage, "/robot/link7/world_anchor")
+
+        link8 = UsdGeom.Xform.Define(stage, "/robot/link7/link8")
+        link8.AddTranslateOp().Set(Gf.Vec3d(0.0, 0.0, 0.107))
+
+        hand_rotation = Gf.Quatf(math.cos(math.pi / 8.0), 0.0, 0.0, -math.sin(math.pi / 8.0))
+        hand = UsdGeom.Xform.Define(stage, "/robot/link7/link8/hand")
+        hand.AddOrientOp().Set(hand_rotation)
+        UsdPhysics.RigidBodyAPI.Apply(hand.GetPrim())
+        UsdPhysics.MassAPI.Apply(hand.GetPrim()).CreateMassAttr().Set(0.5)
+        UsdGeom.Cube.Define(stage, "/robot/link7/link8/hand/visual")
+        UsdGeom.Xform.Define(stage, "/robot/link7/link8/hand/joint_frame")
+
+        world_joint = UsdPhysics.FixedJoint.Define(stage, "/robot/world_joint")
+        world_joint.CreateBody1Rel().SetTargets([Sdf.Path("/robot/link7/world_anchor")])
+
+        hand_joint = UsdPhysics.FixedJoint.Define(stage, "/robot/hand_joint")
+        hand_joint.CreateBody0Rel().SetTargets([Sdf.Path("/robot/link7/link8")])
+        hand_joint.CreateBody1Rel().SetTargets([Sdf.Path("/robot/link7/link8/hand/joint_frame")])
+        hand_joint.CreateLocalRot0Attr().Set(hand_rotation)
+
+        UsdGeom.Scope.Define(stage, "/robot/Physics")
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
+            _, root = await self._export_to_urdf(stage, temp_dir)
+
+            self.assertIsNone(root.find("./link[@name='link8']"))
+            self.assertIsNone(root.find("./link[@name='world']"))
+            self.assertIsNone(root.find("./joint[@name='floating_base']"))
+            self.assertIsNotNone(root.find("./link[@name='link7']"))
+            self.assertIsNotNone(root.find("./link[@name='hand']"))
+
+            exported_joint = root.find("./joint[@name='hand_joint']")
+            self.assertIsNotNone(exported_joint)
+            self.assertEqual(exported_joint.find("parent").get("link"), "link7")
+            self.assertEqual(exported_joint.find("child").get("link"), "hand")
+            origin = exported_joint.find("origin")
+            self.assertIsNotNone(origin)
+            xyz = self._parse_xyz(origin.get("xyz", ""))
+            rpy = self._parse_xyz(origin.get("rpy", ""))
+            for actual, expected in zip(xyz, (0.0, 0.0, 0.107)):
+                self.assertAlmostEqual(actual, expected, places=6)
+            self.assertAlmostEqual(rpy[2], -math.pi / 4.0, places=6)
 
     @staticmethod
     def _build_collision_role_stage() -> Usd.Stage:
@@ -2426,6 +2671,152 @@ class TestUrdfExporter(omni.kit.test.AsyncTestCase):
                         sorted(reference for _, reference in references),
                         expected_references,
                     )
+
+    async def test_material_interface_inputs_are_exported(self) -> None:
+        """Resolve PreviewSurface values connected through material inputs."""
+        stage = Usd.Stage.CreateInMemory()
+        material = UsdShade.Material.Define(stage, "/Looks/material")
+        material_api = material.ConnectableAPI()
+        interface_values = {
+            "diffuseColor": (Sdf.ValueTypeNames.Color3f, Gf.Vec3f(1.0, 0.0, 0.0)),
+            "emissiveColor": (Sdf.ValueTypeNames.Color3f, Gf.Vec3f(0.0, 1.0, 0.0)),
+            "metallic": (Sdf.ValueTypeNames.Float, 0.4),
+            "roughness": (Sdf.ValueTypeNames.Float, 0.25),
+            "opacity": (Sdf.ValueTypeNames.Float, 0.75),
+        }
+        shader = UsdShade.Shader.Define(stage, "/Looks/material/PreviewSurface")
+        shader.CreateIdAttr("UsdPreviewSurface")
+        for name, (value_type, value) in interface_values.items():
+            material_input = material_api.CreateInput(name, value_type)
+            material_input.Set(value)
+            shader_input = shader.CreateInput(name, value_type)
+            shader_input.Set(Gf.Vec3f(0.5) if value_type == Sdf.ValueTypeNames.Color3f else 0.9)
+            shader_input.ConnectToSource(material_input)
+        material.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
+
+        data = _read_material_data(material)
+
+        for actual, expected in zip(data.kd, (1.0, 0.0, 0.0)):
+            self.assertAlmostEqual(actual, expected)
+        for actual, expected in zip(data.ke, (0.0, 1.0, 0.0)):
+            self.assertAlmostEqual(actual, expected)
+        self.assertAlmostEqual(data.metallic, 0.4)
+        self.assertAlmostEqual(data.roughness, 0.25)
+        self.assertAlmostEqual(data.opacity, 0.75)
+
+    async def test_material_interface_texture_exports_map_kd(self) -> None:
+        """Resolve a relative UDIM interface texture from its authoring layer."""
+        png_bytes = bytes.fromhex(
+            "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+            "0000000d4944415408996360000002000154a24f5d0000000049454e44ae426082"
+        )
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
+            source_dir = os.path.join(temp_dir, "source")
+            material_dir = os.path.join(source_dir, "materials")
+            texture_dir = os.path.join(material_dir, "textures")
+            output_dir = os.path.join(temp_dir, "export")
+            os.makedirs(texture_dir)
+            os.makedirs(output_dir)
+
+            for tile in (1001, 1002):
+                with open(os.path.join(texture_dir, f"albedo_{tile}.png"), "wb") as stream:
+                    stream.write(png_bytes)
+
+            material_path = os.path.join(material_dir, "material.usda")
+            material_stage = Usd.Stage.CreateNew(material_path)
+            referenced_material = UsdShade.Material.Define(material_stage, "/Material")
+            referenced_material.ConnectableAPI().CreateInput("albedo", Sdf.ValueTypeNames.Asset).Set(
+                Sdf.AssetPath("textures/albedo_<UDIM>.png")
+            )
+            material_stage.GetRootLayer().Save()
+
+            stage = self._build_udim_stage("stale.png", os.path.join(source_dir, "robot.usda"))
+            material = UsdShade.Material(stage.GetPrimAtPath("/robot/Looks/material"))
+            texture = UsdShade.Shader(stage.GetPrimAtPath("/robot/Looks/material/albedo_texture"))
+            material.GetPrim().GetReferences().AddReference(material_path, "/Material")
+            material_api = material.ConnectableAPI()
+            texture.GetInput("file").ConnectToSource(material_api.GetInput("albedo"))
+            stage.GetRootLayer().Save()
+
+            await self._export_to_urdf(stage, output_dir)
+
+            references = self._map_kd_references(os.path.join(output_dir, "meshes"))
+            self.assertEqual(
+                sorted(reference for _, reference in references),
+                ["albedo_1001.png", "albedo_1002.png"],
+            )
+            for tile in (1001, 1002):
+                self.assertTrue(os.path.isfile(os.path.join(output_dir, "meshes", f"albedo_{tile}.png")))
+
+    async def test_udim_material_variant_name_collision_is_uniquified(self) -> None:
+        """Keep generated UDIM variants distinct from authored materials."""
+        png_bytes = bytes.fromhex(
+            "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+            "0000000d4944415408996360000002000154a24f5d0000000049454e44ae426082"
+        )
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
+            source_dir = os.path.join(temp_dir, "source")
+            output_dir = os.path.join(temp_dir, "export")
+            os.makedirs(source_dir)
+            os.makedirs(output_dir)
+            with open(os.path.join(source_dir, "albedo_1001.png"), "wb") as stream:
+                stream.write(png_bytes)
+
+            stage = self._build_udim_stage(
+                "albedo_<UDIM>.png",
+                os.path.join(source_dir, "robot.usda"),
+            )
+            mesh = stage.GetPrimAtPath("/robot/base/udim_mesh")
+            subset = UsdGeom.Subset.Define(stage, mesh.GetPath().AppendChild("authored_material"))
+            subset.CreateElementTypeAttr(UsdGeom.Tokens.face)
+            subset.CreateFamilyNameAttr("materialBind")
+            subset.CreateIndicesAttr([1])
+
+            group = "0123456789abcdef"
+            colliding_name = f"material_udim_{group}_1001"
+            authored = UsdShade.Material.Define(stage, f"/robot/Looks/{colliding_name}")
+            shader = UsdShade.Shader.Define(stage, f"/robot/Looks/{colliding_name}/preview_surface")
+            shader.CreateIdAttr("UsdPreviewSurface")
+            shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0.1, 0.2, 0.3))
+            authored.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
+            UsdShade.MaterialBindingAPI.Apply(subset.GetPrim()).Bind(authored)
+            stage.GetRootLayer().Save()
+
+            real_sha256 = hashlib.sha256
+
+            def _deterministic_udim_group(data: bytes = b"") -> Any:  # noqa: ANN401
+                if data:
+                    digest = mock.Mock()
+                    digest.hexdigest.return_value = group
+                    return digest
+                return real_sha256()
+
+            with mock.patch(
+                "isaacsim.asset.exporter.urdf.converter.mesh_exporter.hashlib.sha256",
+                side_effect=_deterministic_udim_group,
+            ):
+                await self._export_to_urdf(stage, output_dir)
+
+            material_names = set()
+            used_materials = set()
+            for root_dir, _, file_names in os.walk(os.path.join(output_dir, "meshes")):
+                for file_name in file_names:
+                    path = os.path.join(root_dir, file_name)
+                    if file_name.endswith(".mtl"):
+                        with open(path, encoding="utf-8") as stream:
+                            material_names.update(
+                                line.split(maxsplit=1)[1].strip() for line in stream if line.startswith("newmtl ")
+                            )
+                    elif file_name.endswith(".obj"):
+                        with open(path, encoding="utf-8") as stream:
+                            used_materials.update(
+                                line.split(maxsplit=1)[1].strip() for line in stream if line.startswith("usemtl ")
+                            )
+
+            self.assertIn(colliding_name, material_names)
+            self.assertIn(f"{colliding_name}_1", material_names)
+            self.assertIn(colliding_name, used_materials)
+            self.assertIn(f"{colliding_name}_1", used_materials)
 
     async def test_collision_only_geometry_respects_visualization_option(self) -> None:
         """Keep hidden and guide collisions out of visuals unless visualization is enabled."""

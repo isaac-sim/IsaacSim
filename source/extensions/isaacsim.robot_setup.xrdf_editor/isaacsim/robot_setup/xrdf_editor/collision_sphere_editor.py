@@ -834,10 +834,10 @@ class CollisionSphereEditor:
                 # Coerce numpy scalars to Python floats before rounding:
                 # `numpy.float32` / `numpy.ndarray` returned by `get_radii()`
                 # do not implement `__round__`, so calling round() on them
-                # directly raises TypeError. Going through float() also keeps
-                # the YAML output free of `!!python/object` tags.
+                # directly raises TypeError. Going through float() or `.item()`
+                # also keeps the YAML output free of `!!python/object` tags.
                 sphere_pose = [round(float(x), 5) for x in sphere.get_local_poses()[0].numpy()[0]]
-                link_spheres.append({"center": sphere_pose, "radius": round(float(sphere.get_radii().numpy()[0]), 5)})
+                link_spheres.append({"center": sphere_pose, "radius": round(sphere.get_radii().numpy()[0].item(), 5)})
                 link_to_spheres[link_name] = link_spheres
 
         f.write("collision_spheres:\n")

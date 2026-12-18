@@ -18,15 +18,15 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import omni.kit.test
-from isaacsim.robot_setup.sysid.articulation_utils import (
+from pxr import Usd, UsdPhysics
+
+from ..usd.articulation_utils import (
     collect_robot_link_and_joint_paths,
     find_articulation_root,
     order_joint_paths_for_trajectory,
 )
-from pxr import Usd, UsdPhysics
 
 
 class ArticulationUtilsTests(omni.kit.test.AsyncTestCase):
@@ -60,20 +60,6 @@ class ArticulationUtilsTests(omni.kit.test.AsyncTestCase):
         UsdPhysics.ArticulationRootAPI.Apply(right)
 
         self.assertIsNone(find_articulation_root(stage, "/World/Robots"))
-
-    async def test_geometry_named_ancestor_does_not_demote_nearest_root(self) -> None:
-        """Choose by hierarchy depth without assigning semantics to prim names."""
-        stage = Usd.Stage.CreateInMemory()
-        stage.DefinePrim("/World/Container")
-        nearest = stage.DefinePrim("/World/Container/Geometry/Robot")
-        farther = stage.DefinePrim("/World/Container/Assembly/Nested/Robot")
-        UsdPhysics.ArticulationRootAPI.Apply(nearest)
-        UsdPhysics.ArticulationRootAPI.Apply(farther)
-
-        self.assertEqual(
-            find_articulation_root(stage, "/World/Container"),
-            "/World/Container/Geometry/Robot",
-        )
 
     async def test_collect_robot_paths_finds_rigid_links_and_scalar_joints(self) -> None:
         """Collect supported links and joints below the resolved articulation root."""
@@ -134,22 +120,3 @@ class ArticulationUtilsTests(omni.kit.test.AsyncTestCase):
         ordered = order_joint_paths_for_trajectory(paths, trajectory)
 
         self.assertEqual(ordered, ["/Robot/Joints/B", "/Robot/Joints/A", "/Robot/Joints/C"])
-
-    async def test_joint_order_without_names_keeps_traversal_order(self) -> None:
-        """Keep the input ordering when telemetry has no joint-name metadata."""
-        paths = ["/Robot/Joints/A", "/Robot/Joints/B"]
-        trajectory = SimpleNamespace(metadata=SimpleNamespace(extra={}))
-
-        self.assertIs(order_joint_paths_for_trajectory(paths, trajectory), paths)
-
-    async def test_duplicate_joint_leaf_names_warn_and_keep_traversal_order(self) -> None:
-        """Reject ambiguous telemetry ordering when USD joint leaf names collide."""
-        paths = ["/Robot/Arm/Joint", "/Robot/Leg/Joint"]
-        trajectory = SimpleNamespace(metadata=SimpleNamespace(extra={"joint_names": ["Joint"]}))
-
-        with patch("carb.log_warn") as log_warn:
-            ordered = order_joint_paths_for_trajectory(paths, trajectory)
-
-        self.assertEqual(ordered, paths)
-        messages = [call.args[0] for call in log_warn.call_args_list]
-        self.assertTrue(any("multiple joint prims share leaf name" in message for message in messages))

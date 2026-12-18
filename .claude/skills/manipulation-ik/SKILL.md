@@ -14,8 +14,7 @@ Control manipulator arms with differential IK, schema-native poser workflows, gr
 
 ## Prerequisites
 
-- For the verified robot-motion library route: a completed `source/libraries`
-  build or matching installed distributions.
+- For robot-motion workflows: a matching built Isaac Sim extension environment.
 - For RobotPoser, live articulation, grasp/contact, or interactive work: built
   Isaac Sim and the shell environment from `isaac-sim-orchestrator`.
 
@@ -34,9 +33,8 @@ Control manipulator arms with differential IK, schema-native poser workflows, gr
 ## Library versus Kit route
 
 The `isaacsim.robot_motion.controllers`, `isaacsim.robot_motion.cumotion`, and
-`isaacsim.robot_motion.experimental.motion_generation` modules are library-owned
-under `source/libraries/isaacsim/robot_motion/`; route their proven standalone
-behavior through `motion-generation` and `source/examples/series/motion_generation/`.
+`isaacsim.robot_motion.experimental.motion_generation` live under their respective directories in `source/extensions/`.
+Use `motion-generation` and the Repo/Premake extension tests.
 RobotPoser, live `Articulation` control, contact/grasp integration, and UI stay
 on the Kit route.
 
@@ -236,8 +234,8 @@ After executing, validate **object state** (not just tool pose) at three gates, 
 5. Run standalone scripts with `$ISAAC_SIM_DIR/python.sh`, not `isaaclab.sh -p`, when using `SimulationApp` directly.
 6. Jacobian column layout: `[virtual base DOFs | real DOFs]` for fixed-base robots. Always slice past the virtual base.
 7. Store reusable poses with `store_named_pose`; do not re-solve IK from scratch every session.
-8. Use `isaacsim.common.logging.Logger` for library diagnostics and `carb.log_*`
-   in Kit adapters. Reserve `print()` for intentional result output; writing an
+8. Use `carb.log_*` for diagnostics; do not use the deprecated `isaacsim.common`
+   extension. Reserve `print()` for intentional result output; writing an
    evidence artifact is not a substitute for diagnostic logging.
 9. Validate visually at every phase. Smooth motion is not successful manipulation.
 10. Hybrid IK + joint-space is the pragmatic default for arms with < 6 DOF.

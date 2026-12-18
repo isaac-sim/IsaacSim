@@ -15,6 +15,7 @@
 
 """Tests for UrdfToMjcPhysxConversionRule."""
 
+import math
 import shutil
 import tempfile
 
@@ -117,43 +118,39 @@ class TestUrdfToMjcPhysxConversionRule(omni.kit.test.AsyncTestCase):
         self._success = True
 
     async def test_legacy_velocity_limit_does_not_set_max_velocity(self) -> None:
-        """Legacy URDF velocity limits should not author PhysX max joint velocity."""
+        """Leave the Newton velocity limit unauthored when no canonical value is supplied."""
         stage = _build_urdf_stage()
 
         rule = self._create_rule(stage)
         rule.process_rule()
 
         joint = stage.GetPrimAtPath("/robot/revolute_j")
-        from pxr import PhysxSchema
-
-        physx_joint = PhysxSchema.PhysxJointAPI(joint)
-        self.assertFalse(physx_joint.GetMaxJointVelocityAttr().HasAuthoredValue())
+        self.assertFalse(joint.GetAttribute("newton:velocityLimit").HasAuthoredValue())
+        self.assertNotIn("PhysxJointAPI", joint.GetAppliedSchemas())
         self._success = True
 
-    async def test_damping_set_on_drive(self) -> None:
-        """URDF dynamics damping should be set on the drive API."""
+    async def test_damping_set_on_newton_joint(self) -> None:
+        """Author URDF passive damping on the Newton joint API."""
         stage = _build_urdf_stage()
 
         rule = self._create_rule(stage)
         rule.process_rule()
 
         joint = stage.GetPrimAtPath("/robot/revolute_j")
-        drive = UsdPhysics.DriveAPI(joint, "angular")
-        self.assertAlmostEqual(drive.GetDampingAttr().Get(), 10.0)
+        self.assertTrue(joint.HasAPI("NewtonJointAPI"))
+        self.assertAlmostEqual(joint.GetAttribute("newton:damping").Get(), 10.0)
         self._success = True
 
-    async def test_friction_to_physx_joint_friction(self) -> None:
-        """URDF dynamics friction should become PhysX joint friction."""
+    async def test_friction_to_newton_joint_friction(self) -> None:
+        """Author URDF dynamics friction on the Newton joint API."""
         stage = _build_urdf_stage()
 
         rule = self._create_rule(stage)
         rule.process_rule()
 
         joint = stage.GetPrimAtPath("/robot/revolute_j")
-        from pxr import PhysxSchema
-
-        physx_joint = PhysxSchema.PhysxJointAPI(joint)
-        self.assertAlmostEqual(physx_joint.GetJointFrictionAttr().Get(), 0.1)
+        self.assertTrue(joint.HasAPI("NewtonJointAPI"))
+        self.assertAlmostEqual(joint.GetAttribute("newton:friction").Get(), 0.1)
         self._success = True
 
     async def test_reference_position_to_target_position(self) -> None:
@@ -195,9 +192,9 @@ class TestUrdfToMjcPhysxConversionRule(omni.kit.test.AsyncTestCase):
         gain_prm = list(actuator.GetAttribute("mjc:gainPrm").Get())
         bias_prm = list(actuator.GetAttribute("mjc:biasPrm").Get())
 
-        self.assertAlmostEqual(gain_prm[0], 100.0)
-        self.assertAlmostEqual(bias_prm[1], -100.0)
-        self.assertAlmostEqual(bias_prm[2], -10.0)
+        self.assertAlmostEqual(gain_prm[0], math.degrees(100.0), delta=1e-3)
+        self.assertAlmostEqual(bias_prm[1], math.degrees(-100.0), delta=1e-3)
+        self.assertAlmostEqual(bias_prm[2], math.degrees(-10.0), delta=1e-3)
         self.assertEqual(actuator.GetAttribute("mjc:gainType").Get(), "fixed")
         self.assertEqual(actuator.GetAttribute("mjc:biasType").Get(), "affine")
         self._success = True

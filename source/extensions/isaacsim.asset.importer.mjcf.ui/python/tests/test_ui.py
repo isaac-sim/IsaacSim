@@ -63,13 +63,15 @@ class TestImporterUI(MenuUITestCase):
         await super().setUp()
 
         ext_manager = omni.kit.app.get_app().get_extension_manager()
-        ext_id = ext_manager.get_enabled_extension_id("isaacsim.asset.importer.mjcf.ui")
         mjcf_ext_id = ext_manager.get_enabled_extension_id("isaacsim.asset.importer.mjcf")
-        self._extension_path = ext_manager.get_extension_path(ext_id)
         self._mjcf_extension_path = ext_manager.get_extension_path(mjcf_ext_id)
-        self._mjcf_data_dir = os.path.normpath(os.path.join(self._mjcf_extension_path, "data", "mjcf"))
+        # Windows TEMP can be an 8.3 short path, while the importer reports the long path.
+        self._tmpdir = os.path.realpath(tempfile.mkdtemp(prefix="mjcf_ui_test_"))
+        # Default imports write beside their source; keep generated files outside the installation.
+        self._mjcf_data_dir = shutil.copytree(
+            os.path.join(self._mjcf_extension_path, "data", "mjcf"), os.path.join(self._tmpdir, "mjcf")
+        )
         self._mjcf_path = os.path.normpath(os.path.join(self._mjcf_data_dir, "nv_ant.xml"))
-        self._tmpdir = tempfile.mkdtemp(prefix="mjcf_ui_test_")
         # Redirect tempfile's default directory to self._tmpdir so any
         # mkdtemp() calls made during the test (e.g. the MJCF importer's
         # private scratch dir in non-debug mode) are rooted inside
@@ -186,6 +188,28 @@ class TestImporterUI(MenuUITestCase):
             except OSError as e:
                 carb.log_warn(f"Warning: unable to delete {output_path} : {e.strerror}")
 
+    async def test_import_ant_generates_thumbnail(self) -> None:
+        """Generate a thumbnail of the imported USD in a background worker when the option is on."""
+        extension = mjcf_ui_extension.get_instance()
+        extension.reset_config()
+        stage_utils.create_new_stage()
+
+        extension.build_new_options([self._mjcf_path])
+        state = extension._per_file_state[mjcf_ui_extension._normalize_path_key(self._mjcf_path)]
+        self.assertIn("generate_thumbnail", state.models)
+        self.assertFalse(state.models["generate_thumbnail"].get_value_as_bool())
+        state.models["dst_path"].set_value(self._tmpdir)
+        state.models["generate_thumbnail"].set_value(True)
+
+        output_path = extension._start_import(self._mjcf_path)
+        self.assertIsNotNone(output_path)
+        self.assertIsNotNone(extension._thumbnail_future)
+        result = await asyncio.wait_for(extension._thumbnail_future, timeout=1200)
+        self.assertEqual(result.status.value, "captured", result.message)
+        expected = os.path.join(os.path.dirname(output_path), ".thumbs", "256x256", os.path.basename(output_path))
+        self.assertEqual(str(result.output_path), expected + ".png")
+        self.assertTrue(os.path.isfile(result.output_path))
+
     async def test_import_ant_adds_reference_to_current_stage(self) -> None:
         """Add the imported ant USD as a reference to the current stage."""
         extension = mjcf_ui_extension.get_instance()
@@ -251,7 +275,8 @@ class TestImporterUI(MenuUITestCase):
         output_path_field = await self.find_widget_with_retry(
             "Select File//Frame/**/StringField[*].identifier=='mjcf_output_path'"
         )
-        output_path_field.model.set_value(os.path.join(self._extension_path, "data", "mjcf", "temp/"))
+        os.makedirs(os.path.join(self._tmpdir, "output"))
+        output_path_field.model.set_value(os.path.join(self._tmpdir, "output"))
 
         # As option widgets grow, lower controls get pushed below the file
         # picker's scrolling viewport. Always scroll the target into view
@@ -319,10 +344,12 @@ class TestImporterUI(MenuUITestCase):
         )
         self.assertEqual(
             os.path.normpath(config.usd_path.lower()),
-            os.path.normpath(os.path.join(self._extension_path, "data", "mjcf", "temp")).lower(),
+            os.path.normpath(os.path.join(self._tmpdir, "output")).lower(),
         )
         self.assertEqual(config.import_scene, False)
         self.assertEqual(config.merge_mesh, True)
+        self.assertEqual(config.decimate_meshes, False)
+        self.assertEqual(config.mesh_decimation_max_mean_error_mm, 1.0)
         self.assertEqual(config.debug_mode, True)
         self.assertEqual(config.collision_from_visuals, True)
         self.assertEqual(config.collision_type, "Bounding Sphere")
@@ -330,7 +357,7 @@ class TestImporterUI(MenuUITestCase):
         self.assertEqual(config.fix_base, True)
 
         await omni.kit.app.get_app().next_update_async()
-        output_path = os.path.normpath(os.path.join(self._extension_path, "data", "mjcf", "temp"))
+        output_path = os.path.normpath(os.path.join(self._tmpdir, "output"))
         gc.collect()
         try:
             shutil.rmtree(output_path)

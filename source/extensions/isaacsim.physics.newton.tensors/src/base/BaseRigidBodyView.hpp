@@ -307,6 +307,8 @@ protected:
      * @brief Evaluates the inverse kinematics.
      */
     void _evalInverseKinematics();
+    /// Refreshes solver-owned inertia, geometry offsets, and joint frames after tensor edits.
+    void _notifyBodyInertialPropertiesChanged();
     /**
      * @brief Updates the inverse masses.
      */

@@ -26,15 +26,22 @@ import isaacsim.core.experimental.utils.prim as prim_utils
 import isaacsim.core.experimental.utils.stage as stage_utils
 import numpy as np
 from isaacsim.core.experimental.prims import RigidPrim
-from pxr import PhysxSchema, Usd, UsdPhysics
+from pxr import PhysxSchema, Usd
 
+from .._controller_offsets import offset_target_position
 from .._xform_utils import read_world_pose_arrays
 from ..coordinate_utils import CoordinateSystem
+from ..stage_assessment import assess_teleop_target
 from ._utils import (
     DEFAULT_ROTATION_OFFSET_DEG,
     quat_mul_xyzw,
     rotation_offset_quat_xyzw,
 )
+
+DEFAULT_POSITION_KP = 15.0
+DEFAULT_POSITION_KD = 0.5
+DEFAULT_ORIENTATION_KP = 15.0
+DEFAULT_ORIENTATION_KD = 0.2
 
 
 class FloatingRigidBodyController:
@@ -53,15 +60,17 @@ class FloatingRigidBodyController:
         self._left_end_effector_path: str | None = None
         self._right_end_effector_path: str | None = None
         self._enabled = False
+        self._target_position_offsets = dict.fromkeys(("left", "right"), (0.0, 0.0, 0.0))
+        self._absolute_target_rotation = dict.fromkeys(("left", "right"), False)
 
-        self._left_position_kp: float = 15.0
-        self._left_position_kd: float = 0.5
-        self._left_orientation_kp: float = 15.0
-        self._left_orientation_kd: float = 0.2
-        self._right_position_kp: float = 15.0
-        self._right_position_kd: float = 0.5
-        self._right_orientation_kp: float = 15.0
-        self._right_orientation_kd: float = 0.2
+        self._left_position_kp: float = DEFAULT_POSITION_KP
+        self._left_position_kd: float = DEFAULT_POSITION_KD
+        self._left_orientation_kp: float = DEFAULT_ORIENTATION_KP
+        self._left_orientation_kd: float = DEFAULT_ORIENTATION_KD
+        self._right_position_kp: float = DEFAULT_POSITION_KP
+        self._right_position_kd: float = DEFAULT_POSITION_KD
+        self._right_orientation_kp: float = DEFAULT_ORIENTATION_KP
+        self._right_orientation_kd: float = DEFAULT_ORIENTATION_KD
         self._left_target_rot_x_deg: float = DEFAULT_ROTATION_OFFSET_DEG
         self._left_target_rot_y_deg: float = DEFAULT_ROTATION_OFFSET_DEG
         self._left_target_rot_z_deg: float = DEFAULT_ROTATION_OFFSET_DEG
@@ -131,6 +140,29 @@ class FloatingRigidBodyController:
             self._left_target_rot_y_deg = float(y_deg)
             self._left_target_rot_z_deg = float(z_deg)
 
+    def set_absolute_target_rotation(self, side: str, enabled: bool) -> None:
+        """Use an absolute aim-to-body rotation without the captured spawn rotation.
+
+        Args:
+            side: Left or right controller.
+            enabled: Whether the target offset supplies the complete rotation.
+        """
+        self._absolute_target_rotation[side] = bool(enabled)
+
+    def set_target_position_offset(self, side: str, translation: tuple[float, float, float]) -> None:
+        """Set the controller-local target translation in stage units.
+
+        Args:
+            side: Left or right controller.
+            translation: Three finite distances in the incoming aim frame.
+
+        Raises:
+            ValueError: If the side or translation is invalid.
+        """
+        if side not in self._target_position_offsets or len(translation) != 3 or not np.isfinite(translation).all():
+            raise ValueError("Choose left or right and three finite position offsets.")
+        self._target_position_offsets[side] = tuple(float(value) for value in translation)
+
     def _get_target_rotation_offsets(self, side: str) -> tuple[float, float, float]:
         if side == "right":
             return self._right_target_rot_x_deg, self._right_target_rot_y_deg, self._right_target_rot_z_deg
@@ -198,18 +230,29 @@ class FloatingRigidBodyController:
         rotation_offset = rotation_offset_quat_xyzw(rot_x_deg, rot_y_deg, rot_z_deg)
         return quat_mul_xyzw(orient, rotation_offset)
 
-    def _compose_target_orientation(
+    def compose_target_orientation(
         self, orient: tuple[float, float, float, float] | None, side: str
     ) -> tuple[float, float, float, float] | None:
+        """Return a controller orientation after this side's target-rotation offset.
+
+        Args:
+            orient: Controller orientation as ``xyzw``, or None.
+            side: ``"left"`` or ``"right"``.
+
+        Returns:
+            The offset target orientation as ``xyzw``, or None when ``orient`` is None.
+        """
         rotated_orient = self._apply_target_rotation_offsets(orient, side)
+        if self._absolute_target_rotation[side]:
+            return rotated_orient
         return self._apply_rotation_offset(rotated_orient, side)
 
     def set_gains(
         self,
-        position_kp: float = 15.0,
-        position_kd: float = 0.5,
-        orientation_kp: float = 15.0,
-        orientation_kd: float = 0.2,
+        position_kp: float = DEFAULT_POSITION_KP,
+        position_kd: float = DEFAULT_POSITION_KD,
+        orientation_kp: float = DEFAULT_ORIENTATION_KP,
+        orientation_kd: float = DEFAULT_ORIENTATION_KD,
         side: str | None = None,
     ) -> None:
         """Set the PD control gains.
@@ -419,31 +462,12 @@ class FloatingRigidBodyController:
         if not path or not path.strip():
             return False, "Set prim path first."
 
-        stage = stage_utils.get_current_stage()
-        if not stage:
-            return False, "No stage available."
-
-        prim = stage.GetPrimAtPath(path)
-        if not prim or not prim.IsValid():
-            return False, f"Prim not found: {path}"
-
-        if not prim_utils.has_api(prim, UsdPhysics.RigidBodyAPI):
-            return False, f"'{path}' must already have RigidBodyAPI."
-
-        rigid_body_api = UsdPhysics.RigidBodyAPI(prim)
-        kinematic_attr = rigid_body_api.GetKinematicEnabledAttr()
-        if kinematic_attr and bool(kinematic_attr.Get()):
-            return False, f"'{path}' is kinematic. Use a dynamic rigid body handle."
-
-        warnings: list[str] = []
-        if not self._has_required_xform_ops(prim):
-            warnings.append("xformOps will be normalized on enable")
-        if prim_utils.has_api(prim, UsdPhysics.ArticulationRootAPI):
-            warnings.append("selected rigid body is also an articulation root; driving the rigid body directly")
-
-        if warnings:
-            return True, f"Valid ({'; '.join(warnings)}): {path}"
-        return True, f"Valid: {path}"
+        report = assess_teleop_target(path, "floating")
+        errors = [issue.message for issue in report.issues if issue.severity == "error"]
+        if errors:
+            return False, "; ".join(errors)
+        warnings = [issue.message for issue in report.issues if issue.severity == "warning"]
+        return True, f"Valid ({'; '.join(warnings)}): {path}" if warnings else f"Valid: {path}"
 
     def configure(self, side: str) -> bool:
         """Prepare a side by validating and caching the rigid-body handle pose.
@@ -615,12 +639,16 @@ class FloatingRigidBodyController:
             return
 
         if left_wrist_position is not None:
-            self._left_target_pos = left_wrist_position
-            self._left_target_orient = self._compose_target_orientation(left_wrist_orientation, "left")
+            self._left_target_pos = offset_target_position(
+                left_wrist_position, left_wrist_orientation, self._target_position_offsets["left"]
+            )
+            self._left_target_orient = self.compose_target_orientation(left_wrist_orientation, "left")
 
         if right_wrist_position is not None:
-            self._right_target_pos = right_wrist_position
-            self._right_target_orient = self._compose_target_orientation(right_wrist_orientation, "right")
+            self._right_target_pos = offset_target_position(
+                right_wrist_position, right_wrist_orientation, self._target_position_offsets["right"]
+            )
+            self._right_target_orient = self.compose_target_orientation(right_wrist_orientation, "right")
 
     # =========================================================================
     # Control application
@@ -825,13 +853,15 @@ class FloatingRigidBodyController:
         return (math.degrees(roll), math.degrees(pitch), math.degrees(yaw))
 
     def reset_targets(self) -> None:
-        """Reset all controller targets to origin/identity."""
-        self._left_target_pos = (0.0, 0.0, 0.0)
-        self._left_target_orient = (0.0, 0.0, 0.0, 1.0)
-        self._right_target_pos = (0.0, 0.0, 0.0)
-        self._right_target_orient = (0.0, 0.0, 0.0, 1.0)
-        if self._enabled:
-            self.apply_tracking()
+        """Clear tracking targets and stop motion without changing body poses."""
+        self._left_target_pos = None
+        self._left_target_orient = None
+        self._right_target_pos = None
+        self._right_target_orient = None
+        for side in ("left", "right"):
+            control_prim = self._get_runtime_handle(side)
+            if self.is_running(side) and control_prim is not None and control_prim.valid:
+                control_prim.set_velocities(linear_velocities=self._zero_vel_buf, angular_velocities=self._zero_vel_buf)
 
     def set_side_enabled(self, side: str, enabled: bool) -> None:
         """Marks whether a side is assigned to this floating controller.

@@ -1,5 +1,11 @@
 # Changelog
 
+## [4.1.10] - 2026-12-13
+
+### Fixed
+
+- Include third-party license notices in the Linux ARM64 extension archive.
+
 ## [4.1.9] - 2026-07-20
 ### Changed
 - Renamed C++ headers from `.h` to `.hpp`; update downstream include directives.

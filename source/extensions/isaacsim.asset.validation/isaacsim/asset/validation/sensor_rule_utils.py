@@ -198,6 +198,7 @@ def register_stage_check(
             "CheckStage": check_stage,
             "CheckPrim": check_prim,
             "REQUIREMENT": requirement,
+            "CATEGORY": category,
         },
     )
     checker = usd_validation_nvidia.register_requirements(requirement, override=True)(checker)

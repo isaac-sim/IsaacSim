@@ -8,6 +8,10 @@
     "ok": { "type": "boolean" },
     "report_schema_version": { "type": "integer" },
     "backend": { "type": "string" },
+    "cancelled": {
+      "type": "boolean",
+      "description": "True when the run was stopped after its last rollout; nothing was written."
+    },
     "parameters_written": {
       "type": "boolean",
       "description": "True when selected values were authored to the requested USD edit targets; saving and fresh-process composition are separate evidence."
@@ -28,17 +32,8 @@
       "items": { "type": "object" },
       "description": "Metrics for the selected accepted optimizer output."
     },
-    "validation_metrics": {
-      "type": "array",
-      "items": { "type": "object" },
-      "description": "Backward-compatible alias of tuned_validation_metrics."
-    },
     "untuned_validation_summary": { "type": "object", "description": "Untuned metric aggregates." },
     "tuned_validation_summary": { "type": "object", "description": "Tuned metric aggregates." },
-    "validation_summary": {
-      "type": "object",
-      "description": "Backward-compatible alias of tuned_validation_summary."
-    },
     "validation_comparison": {
       "type": "object",
       "description": "Paired untuned-versus-tuned comparison and thresholded verdict."

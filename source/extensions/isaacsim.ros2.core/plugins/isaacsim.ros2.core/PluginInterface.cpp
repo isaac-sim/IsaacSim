@@ -70,7 +70,6 @@ std::shared_ptr<isaacsim::ros2::core::Ros2ContextHandle> g_defaultContextHandle;
 std::shared_ptr<isaacsim::core::includes::LibraryLoader> g_factoryLoader;
 isaacsim::core::includes::MultiLibraryLoader g_backupLibraryLoader;
 std::unique_ptr<isaacsim::ros2::core::Ros2Factory> g_factory = nullptr;
-std::string g_extensionPath;
 std::unordered_map<uint64_t, void*> g_handleMap;
 std::mutex g_handleMutex;
 
@@ -182,15 +181,6 @@ CARB_EXPORT void carbOnPluginStartup()
 
     char* rosDistro = getenv("ROS_DISTRO");
 
-    // Humble-specific extra libraries (safe check for unknown distros)
-    auto knownDistro = isaacsim::ros2::core::stringToRos2Distro(rosDistro ? rosDistro : "");
-    if (knownDistro.has_value() && *knownDistro == isaacsim::ros2::core::Ros2Distro::eHumble)
-    {
-        libraryList.insert(libraryList.begin() + 5, std::string("ament_index_cpp"));
-        libraryList.insert(libraryList.begin() + 8, std::string("rcl_logging_interface"));
-        libraryList.insert(libraryList.end(), std::string("rcl_lifecycle"));
-    }
-
     // ROS_DISTRO must be set (either by user or by Python auto-detection)
     if (!rosDistro || !isaacsim::ros2::core::isRos2DistroSupported(rosDistro))
     {
@@ -232,12 +222,12 @@ CARB_EXPORT void carbOnPluginStartup()
         std::experimental::filesystem::path p = carb::tokens::resolveString(tokens, "${isaacsim.ros2.core}");
 #endif
 
-        g_extensionPath = (p / std::string(rosDistro) / "lib").string();
+        const std::string libraryPrefix = (p / rosDistro / "lib/").string();
 
         // Try and load internal lib, this will fail if ENV vars are not set correctly due to dependency tree.
         // Do not print lib specific errors
         auto internalLoader =
-            std::make_shared<isaacsim::core::includes::LibraryLoader>("rosidl_runtime_c", g_extensionPath, false);
+            std::make_shared<isaacsim::core::includes::LibraryLoader>("rosidl_runtime_c", libraryPrefix, false);
         if (!internalLoader->isValid())
         {
             CARB_LOG_WARN(
@@ -247,25 +237,17 @@ CARB_EXPORT void carbOnPluginStartup()
         }
         for (const std::string& lib : libraryList)
         {
-            g_backupLibraryLoader.loadLibrary(lib, g_extensionPath);
+            g_backupLibraryLoader.loadLibrary(lib, libraryPrefix);
         }
     }
 
-    // Load the factory library for the current distro.
-    // For known distros (humble, jazzy) this loads the matching factory.
-    // For unknown distros, fall back to the jazzy factory since the factory source code
-    // is usually identical across distros (only the linked ROS 2 C API libs differ, and those
-    // resolve from the system LD_LIBRARY_PATH at runtime).
+    // ROSIDL layouts are distribution-specific, so always load the matching backend.
     g_factoryLoader =
         std::make_shared<isaacsim::core::includes::LibraryLoader>("isaacsim.ros2.core." + std::string(rosDistro));
     if (!g_factoryLoader->isValid())
     {
-        std::string fallbackMsg = "[Experimental] ROS 2 '" + std::string(rosDistro) +
-                                  "' sourced successfully. Isaac Sim's ROS 2 Bridge does not yet have a dedicated build "
-                                  "for this distro. The existing bridge backend will be used, which is expected to work "
-                                  "due to ROS 2 C API compatibility across distributions, but is currently untested.";
-        app->printAndLog(fallbackMsg.c_str());
-        g_factoryLoader = std::make_shared<isaacsim::core::includes::LibraryLoader>("isaacsim.ros2.core.jazzy");
+        CARB_LOG_ERROR("Could not load the ROS 2 %s backend", rosDistro);
+        return;
     }
 
     g_stageUpdate = carb::getCachedInterface<omni::kit::IStageUpdate>()->getStageUpdate();
@@ -317,7 +299,7 @@ CARB_EXPORT void carbOnPluginShutdown()
         g_stageUpdateNode = nullptr;
     }
 
-    if (g_defaultContextHandle->isValid())
+    if (g_defaultContextHandle && g_defaultContextHandle->isValid())
     {
         CARB_LOG_INFO("rcl::shutdown()");
         g_defaultContextHandle->shutdown();

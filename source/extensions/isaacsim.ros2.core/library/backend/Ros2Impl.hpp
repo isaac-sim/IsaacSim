@@ -23,7 +23,9 @@
  */
 #pragma once
 
-#if !defined(_WIN32)
+#include "Ros2BufferImpl.hpp"
+
+#if !defined(_WIN32) && !defined(ROS2_BACKEND_LYRICAL)
 #    include "isaac_ros_nitros_bridge_interfaces/msg/nitros_bridge_image.h"
 #endif
 
@@ -207,6 +209,25 @@ public:
     virtual void writeDistortionParameters(std::vector<double>& array, const std::string& distortionModel);
 };
 
+/** Internal storage shared by the native-buffer-capable message implementations. */
+class Ros2NativeBufferStorage : public Ros2NativeBufferMessage
+{
+public:
+    void setBufferAllocationDevice(int device) override
+    {
+        m_bufferAllocationDevice = device;
+    }
+
+    std::shared_ptr<Ros2Buffer> getNativeBuffer() const override
+    {
+        return m_nativeBuffer;
+    }
+
+protected:
+    int m_bufferAllocationDevice = -1;
+    std::shared_ptr<Ros2Buffer> m_nativeBuffer;
+};
+
 /**
  * @class Ros2ImageMessageImpl
  * @brief Implementation of ROS 2 Image message
@@ -214,7 +235,7 @@ public:
  * Handles the creation and manipulation of sensor_msgs/msg/Image messages,
  * which contain raw or compressed image data.
  */
-class Ros2ImageMessageImpl : public Ros2ImageMessage, Ros2MessageInterfaceImpl
+class Ros2ImageMessageImpl : public Ros2ImageMessage, Ros2MessageInterfaceImpl, public Ros2NativeBufferStorage
 {
 public:
     Ros2ImageMessageImpl();
@@ -547,7 +568,7 @@ public:
  * Handles the creation and manipulation of sensor_msgs/msg/PointCloud2 messages,
  * which contain 3D point cloud data with customizable fields.
  */
-class Ros2PointCloudMessageImpl : public Ros2PointCloudMessage, Ros2MessageInterfaceImpl
+class Ros2PointCloudMessageImpl : public Ros2PointCloudMessage, Ros2MessageInterfaceImpl, public Ros2NativeBufferStorage
 {
 public:
     Ros2PointCloudMessageImpl();
@@ -571,6 +592,7 @@ public:
      * @param[in] echoIdPtr Pointer to the echo ID data
      * @param[in] tickStatePtr Pointer to the tick states data
      * @param[in] radialVelocityMSPtr Pointer to the radial velocity data
+     * @note Invalid dimensions or buffer sizes clear the payload; getTotalBytes() returns zero.
      */
     virtual void generateBuffer(const double& timeStamp,
                                 const std::string& frameId,
@@ -587,6 +609,13 @@ public:
                                 uint8_t* echoIdPtr,
                                 uint8_t* tickStatePtr,
                                 float* radialVelocityMSPtr);
+
+    /** @copydoc Ros2PointCloudMessage::setDimensions */
+    void setDimensions(uint32_t height, uint32_t width) override;
+
+private:
+    uint32_t m_height{ 1 };
+    uint32_t m_width{ 0 };
 };
 
 /**
@@ -787,7 +816,7 @@ private:
  * Manages a ROS 2 publisher instance, providing functionality
  * for publishing messages and monitoring subscriber count.
  */
-class Ros2PublisherImpl : public Ros2Publisher
+class Ros2PublisherImpl : public Ros2Publisher, public Ros2NativeBufferPublisher
 {
 public:
     /**
@@ -805,6 +834,7 @@ public:
     {
         return m_publisher != nullptr;
     }
+    bool supportsNativeBuffers() const override;
 
 private:
     Ros2NodeHandle* m_nodeHandle;

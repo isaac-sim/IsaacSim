@@ -192,6 +192,7 @@ class EpisodeRecorder:
         output_dir: Directory for the session HDF5 file and any stage snapshot sidecar.
         file_prefix: Filename prefix; full name is ``{prefix}_{ISO-UTC-timestamp}.hdf5``.
         sampling: :class:`SamplingConfig` controlling the tick source and decimation.
+            The recorder retains a validated copy; later edits to this argument do not change capture.
         session_metadata: Extra session attributes persisted in the manifest.
         session_id: Opaque id used by :func:`dispatch_episode_command` filtering. Auto-
             generated UUID when omitted.
@@ -224,7 +225,11 @@ class EpisodeRecorder:
     ) -> None:
         self._output_dir = os.path.abspath(os.path.expanduser(output_dir))
         self._file_prefix = file_prefix
-        self._sampling = sampling or SamplingConfig()
+        self._sampling = (
+            SamplingConfig(mode=sampling.mode, decimation=sampling.decimation)
+            if sampling is not None
+            else SamplingConfig()
+        )
         self._session_metadata = dict(session_metadata or {})
         self._session_id: str = session_id if session_id is not None else f"session_{uuid.uuid4().hex[:12]}"
         self._buffer_frames = int(buffer_frames)
@@ -418,7 +423,6 @@ class EpisodeRecorder:
 
             self._build_pose_batch()
 
-            self._subscribe_sampling()
             self._subscribe_command_bus()
 
             carb.log_info(f"[EpisodeRecorder] Session opened: {output_path} (session_id={self._session_id})")
@@ -500,6 +504,7 @@ class EpisodeRecorder:
             self._paused = False
             self._tick_counter = 0
             self._state = _State.EPISODE_ACTIVE
+            self._subscribe_sampling()
             carb.log_info(f"[EpisodeRecorder] Episode started: episode_{episode_index:05d}")
             self._events._fire_episode_started(episode_index)
             return episode_index
@@ -528,6 +533,7 @@ class EpisodeRecorder:
         idx = self._episode_index
         self._storage.end_episode(success=success, metadata=metadata)
         self._state = _State.SESSION_OPEN
+        self._unsubscribe_sampling()
         self._paused = False
         self._episode_frames_this = 0
         carb.log_info(f"[EpisodeRecorder] Episode ended: episode_{idx:05d} ({frames} frames)")
@@ -541,6 +547,7 @@ class EpisodeRecorder:
                 return
             if not self._paused:
                 self._paused = True
+                self._unsubscribe_sampling()
                 self._events._fire_paused()
 
     def resume(self) -> None:
@@ -551,6 +558,7 @@ class EpisodeRecorder:
                 return
             if self._paused:
                 self._paused = False
+                self._subscribe_sampling()
                 self._events._fire_resumed()
 
     # ------------------------------------------------------------------ stage snapshot

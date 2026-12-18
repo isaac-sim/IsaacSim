@@ -21,7 +21,7 @@ echo "Script dir: ${SCRIPT_DIR}"
 EULA_STATUS=$?
 
 if [ $EULA_STATUS -ne 0 ]; then
-    echo "Error: NVIDIA Software License Agreement and Product-Specific Terms for NVIDIA Omniverse must be accepted to proceed."
+    echo "Error: Accept the governing terms to proceed."
     exit 1
 fi
 

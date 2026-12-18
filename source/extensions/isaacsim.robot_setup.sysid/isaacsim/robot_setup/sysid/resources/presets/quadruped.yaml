@@ -28,9 +28,6 @@ residual_weights:
   torque_weight: 0.2
   end_effector_pose_weight: 0.0
   contact_force_weight: 0.8
-recommended_scenes:
-  - data/scenes/contact_probing.usda
-  - data/scenes/gravity_comp.usda
 notes:
   - Start with damping and friction before expanding to inertia terms.
   - Prefer CMA-ES when contact force residuals dominate.

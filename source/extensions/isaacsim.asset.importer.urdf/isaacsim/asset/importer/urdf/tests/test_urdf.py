@@ -266,6 +266,41 @@ class TestUrdf(omni.kit.test.AsyncTestCase):
         self.assertAlmostEqual(UsdGeom.GetStageMetersPerUnit(self._stage), 1.0)
         self._success = True
 
+    async def test_urdf_kdl_dummy_inertia(self) -> None:
+        """Transfer a fixed inertial-only child's mass and offset inertia to its parent."""
+        urdf_path = os.path.join(self._tmpdir, "kdl_dummy_inertia.urdf")
+        with open(urdf_path, "w", encoding="utf-8") as stream:
+            stream.write("""<robot name="kdl_dummy_inertia">
+  <link name="base_link">
+    <visual><geometry><box size="1 1 1"/></geometry></visual>
+    <collision><geometry><box size="1 1 1"/></geometry></collision>
+  </link>
+  <link name="dummy_inertia">
+    <inertial>
+      <origin xyz="0.1 0 0"/>
+      <mass value="2"/>
+      <inertia ixx="0.1" iyy="0.2" izz="0.3" ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+  </link>
+  <joint name="dummy_inertia_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="dummy_inertia"/>
+    <origin xyz="0 0 0.25"/>
+  </joint>
+</robot>""")
+        _, prim_path = self._import_urdf(urdf_path, merge_fixed_joints=False)
+        variants = self._stage.GetPrimAtPath(prim_path).GetVariantSet("Physics")
+        self.assertIn("physics", variants.GetVariantNames())
+        variants.SetVariantSelection("physics")
+        bodies = [prim for prim in self._stage.Traverse() if prim.HasAPI(UsdPhysics.RigidBodyAPI)]
+        self.assertEqual([prim.GetName() for prim in bodies], ["base_link"])
+        mass = UsdPhysics.MassAPI(bodies[0])
+        self.assertAlmostEqual(mass.GetMassAttr().Get(), 2.0)
+        np.testing.assert_allclose(mass.GetCenterOfMassAttr().Get(), (0.1, 0.0, 0.25))
+        np.testing.assert_allclose(mass.GetDiagonalInertiaAttr().Get(), (0.1, 0.2, 0.3))
+        self.assertFalse(self._stage.GetPrimAtPath(f"{prim_path}/Physics/dummy_inertia_joint"))
+        self._success = True
+
     async def test_urdf_save_to_file(self) -> None:
         """Import URDF and save to a specified file path."""
         urdf_path = os.path.normpath(
@@ -428,7 +463,7 @@ class TestUrdf(omni.kit.test.AsyncTestCase):
         mesh = self._stage.GetPrimAtPath("/test_advanced/Geometry/root_link/base_link/box")
         self.assertNotEqual(mesh.GetPath(), Sdf.Path.emptyPath)
         mat, rel = UsdShade.MaterialBindingAPI(mesh).ComputeBoundMaterial()
-        self.assertTrue(Gf.IsClose(mat.GetInput("diffuseColor").Get(), Gf.Vec3f(0.0, 0.0, 0.60383), 1e-5))
+        self.assertTrue(Gf.IsClose(mat.GetInput("color").Get(), Gf.Vec3f(0.0, 0.0, 0.60383), 1e-5))
 
         elbowPrim = self._stage.GetPrimAtPath("/test_advanced/Physics/elbow_joint")
         self.assertNotEqual(elbowPrim.GetPath(), Sdf.Path.emptyPath)
@@ -458,7 +493,7 @@ class TestUrdf(omni.kit.test.AsyncTestCase):
         mesh = self._stage.GetPrimAtPath("/test_mtl/Geometry/cube/test_mtl")
         self.assertTrue(UsdShade.MaterialBindingAPI(mesh) is not None)
         mat, rel = UsdShade.MaterialBindingAPI(mesh).ComputeBoundMaterial()
-        self.assertTrue(Gf.IsClose(mat.GetInput("diffuseColor").Get(), Gf.Vec3f(0.60383, 0.0, 0.0), 1e-5))
+        self.assertTrue(Gf.IsClose(mat.GetInput("color").Get(), Gf.Vec3f(0.60383, 0.0, 0.0), 1e-5))
         self._success = True
 
     async def test_urdf_material(self) -> None:
@@ -471,7 +506,7 @@ class TestUrdf(omni.kit.test.AsyncTestCase):
         mesh = stage.GetPrimAtPath("/test_material/Geometry/base/box")
         self.assertTrue(UsdShade.MaterialBindingAPI(mesh) is not None)
         mat, rel = UsdShade.MaterialBindingAPI(mesh).ComputeBoundMaterial()
-        self.assertTrue(Gf.IsClose(mat.GetInput("diffuseColor").Get(), Gf.Vec3f(1.0, 0.0, 0.0), 1e-5))
+        self.assertTrue(Gf.IsClose(mat.GetInput("color").Get(), Gf.Vec3f(1.0, 0.0, 0.0), 1e-5))
         self._success = True
 
     async def test_urdf_mtl_stl(self) -> None:
@@ -485,7 +520,7 @@ class TestUrdf(omni.kit.test.AsyncTestCase):
         mesh = self._stage.GetPrimAtPath("/test_mtl_stl/Geometry/cube/cube")
         self.assertTrue(UsdShade.MaterialBindingAPI(mesh) is not None)
         mat, rel = UsdShade.MaterialBindingAPI(mesh).ComputeBoundMaterial()
-        self.assertTrue(Gf.IsClose(mat.GetInput("diffuseColor").Get(), Gf.Vec3f(0.60383, 0.0, 0.0), 1e-5))
+        self.assertTrue(Gf.IsClose(mat.GetInput("color").Get(), Gf.Vec3f(0.60383, 0.0, 0.0), 1e-5))
         self._success = True
 
     async def test_urdf_carter(self) -> None:
@@ -890,9 +925,10 @@ class TestUrdf(omni.kit.test.AsyncTestCase):
         self.assertAlmostEqual(drive.GetMaxForceAttr().Get(), 89.0)
         self.assertAlmostEqual(drive.GetTargetPositionAttr().Get(), 0.125)
 
-        armature = joint_prim.GetAttribute("physxJoint:armature")
+        armature = joint_prim.GetAttribute("newton:armature")
         self.assertTrue(armature.IsValid())
         self.assertAlmostEqual(armature.Get(), 0.25)
+        self.assertNotIn("PhysxJointAPI", joint_prim.GetAppliedSchemas())
 
         merged_urdf = os.path.join(self._tmpdir, "_debug_test_roundtrip_drive", "test_roundtrip_drive_merged.urdf")
         self.assertTrue(os.path.isfile(merged_urdf))

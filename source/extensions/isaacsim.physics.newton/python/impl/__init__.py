@@ -31,7 +31,9 @@ from .solver_config import (
     VBDSolverConfig,
     XPBDSolverConfig,
 )
-from .utils import get_newton_solver, get_newton_solver_to_physics_scene_object, newton_solver_to_api_schema
+from .utils import get_newton_solver as get_newton_solver
+from .utils import get_newton_solver_to_physics_scene_object as get_newton_solver_to_physics_scene_object
+from .utils import newton_solver_to_api_schema as newton_solver_to_api_schema
 
 __all__ = [
     "NewtonStage",

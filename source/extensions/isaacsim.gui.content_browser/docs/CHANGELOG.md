@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.5.2] - 2026-12-09
+### Fixed
+- Restore the Isaac Sim collection when the Content Browser is rebuilt after startup.
+
 ## [0.5.1] - 2026-08-26
 ### Fixed
 - Show configured folders with the same final name in the Isaac Sim collection.

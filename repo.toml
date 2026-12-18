@@ -89,15 +89,19 @@ fetch.pip.files_to_pull = [
   "${root}/deps/pip_cumotion.toml",
   "${root}/deps/pip_pink.toml",
   "${root}/deps/pip_compute.toml",
-  "${root}/deps/pip_urdf_usd.toml",
+  "${root}/deps/pip_asset.toml",
+  "${root}/deps/pip_schema_build.toml",
   "${root}/deps/pip_cloud.toml",
   "${root}/deps/pip_ucx.toml",
   "${root}/deps/pip_newton.toml",
   "${root}/deps/pip_onnx.toml",
+  "${root}/deps/pip_leapp.toml",
   "${root}/deps/pip_episode_recorder.toml",
   "${root}/deps/pip_teleop.toml",
   "${root}/deps/pip_zmq.toml",
   "${root}/deps/pip_simready.toml",
+  "${root}/deps/pip_simready_thumbnail.toml",
+  "${root}/deps/pip_simready_retrieve.toml",
   "${root}/deps/pip_sysid_telemetry.toml",
 ]
 
@@ -133,7 +137,6 @@ vscode.python_env.PYTHONPATH = [
   "$root/_build/$platform/$config/extsDeprecated/isaacsim.robot_motion.lula/pip_prebundle",
   "$root/_build/$platform/$config/exts/isaacsim.robot_motion.cumotion/pip_prebundle",
   "$root/_build/$platform/$config/exts/isaacsim.robot_motion.pink/pip_prebundle",
-  "$root/_build/$platform/$config/exts/isaacsim.asset.exporter.urdf/pip_prebundle",
   "$root/_build/$platform/$config/extscache/omni.kit.pip_archive*/pip_prebundle",
   "$root/_build/$platform/$config/kit/exts/omni.kit.pip_archive*/pip_prebundle",
   "$root/_build/$platform/$config/exts/omni.isaac.core_archive/pip_prebundle",
@@ -144,11 +147,9 @@ vscode.python_env.PYTHONPATH = [
 vscode.python_env.PATH = [
   "$$$${PATH}",
   "$root/_build/$platform/$config",
-  "$root/_build/$platform/$config/exts/isaacsim.robot.schema/plugins/lib",
   "$root/_build/$platform/$config/extsDeprecated/isaacsim.robot_motion.lula/pip_prebundle",
   "$root/_build/$platform/$config/exts/isaacsim.robot_motion.cumotion/pip_prebundle",
   "$root/_build/$platform/$config/exts/isaacsim.robot_motion.pink/pip_prebundle",
-  "$root/_build/$platform/$config/exts/isaacsim.asset.exporter.urdf/pip_prebundle",
   "$root/_build/$platform/$config/kit",
   "$root/_build/$platform/$config/kit/kernel/plugins",
   "$root/_build/$platform/$config/kit/libs/iray",
@@ -184,6 +185,12 @@ fetch.after_pull_commands = [
 # Extensions precache before build to pick up headers/binaries for linking
 post_build.commands = [
   [
+    "${root}/tools/packman/python${shell_ext}",
+    "${root}/tools/isaac_build/stage_extension_notices.py",
+    "${platform}",
+    "${root}/_build/${platform}/${config}",
+  ],
+  [
     "${root}/repo${shell_ext}",
     "generate_vscode_settings",
     "-c",
@@ -194,6 +201,13 @@ post_build.commands = [
     "edit_sysconfig",
     "-c",
     "${config}",
+  ],
+  # Ubuntu 26.04 has no libxml2.so.2; omni.kit.asset_converter's libfbxsdk.so needs it (see tool).
+  [
+    "${root}/repo${shell_ext}",
+    "fix_extscache_libxml2",
+    "--extscache-dir",
+    "${root}/_build/${platform}/${config}/extscache",
   ],
   # [
   #   "${root}/repo${shell_ext}",
@@ -289,6 +303,16 @@ ext_folders = [
 apps = [
     "${root}/_build/$platform/$config/apps/isaacsim.exp.extscache.kit"
 ]
+# Precache the separate worker app on supported x86_64 platforms for offline startup.
+"platform:linux-x86_64".apps = [
+    "${root}/_build/$platform/$config/apps/isaacsim.exp.extscache.kit",
+    "${root}/_build/$platform/$config/exts/isaacsim.asset.retrieve/data/worker.kit",
+]
+"platform:windows-x86_64".apps = [
+    "${root}/_build/$platform/$config/apps/isaacsim.exp.extscache.kit",
+    "${root}/_build/$platform/$config/exts/isaacsim.asset.retrieve/data/worker.kit",
+]
+
 
 # Link selected extensions into a separate folder without a version. Used for build-time referencing extensions.
 # Wildcards are supported in the list.
@@ -790,6 +814,25 @@ name = "replicator"
 [[repo_test.suites.nativepythontests.bucket]]
 include = ["tests-nativepython-testing*${shell_ext}"]
 name = "testing"
+
+# The api_* buckets split the former catch-all "api" bucket so it no longer
+# dominates the pipeline critical path. Buckets are first-match, so these must
+# stay before the "api" catch-all below.
+[[repo_test.suites.nativepythontests.bucket]]
+include = ["tests-nativepython-isaacsim.replicator.*${shell_ext}"]
+name = "api_replicator"
+
+[[repo_test.suites.nativepythontests.bucket]]
+include = ["tests-nativepython-isaacsim.robot*${shell_ext}"]
+name = "api_robot"
+
+[[repo_test.suites.nativepythontests.bucket]]
+include = ["tests-nativepython-isaacsim.ros2.*${shell_ext}"]
+name = "api_ros2"
+
+[[repo_test.suites.nativepythontests.bucket]]
+include = ["tests-nativepython-isaacsim.sensors.*${shell_ext}"]
+name = "api_sensors"
 
 [[repo_test.suites.nativepythontests.bucket]]
 include = ["*"]

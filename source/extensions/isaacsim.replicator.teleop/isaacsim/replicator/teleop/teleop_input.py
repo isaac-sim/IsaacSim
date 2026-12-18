@@ -167,20 +167,20 @@ class TeleopFrameProvider(ABC):
 
 
 def _load_deviceio() -> Any:
-    """Load the optional Isaac Teleop session/tracker modules lazily."""
+    """Load the optional Isaac Capture session/tracker modules lazily."""
     capabilities = get_teleop_capabilities()
     if not capabilities.live_input:
         raise TeleopInputUnavailableError(capabilities.native_input_unavailable_reason)
     try:
-        from isaacteleop.deviceio_session import (
+        from isaaccapture.deviceio_session import (
             DeviceIOSession,
             McapRecordingConfig,
             McapReplayConfig,
             ReplaySession,
         )
-        from isaacteleop.deviceio_trackers import ControllerTracker, HeadTracker
+        from isaaccapture.deviceio_trackers import ControllerTracker, HeadTracker
     except (ImportError, OSError) as exc:
-        raise TeleopInputUnavailableError(f"Isaac Teleop native input failed to load: {exc}") from exc
+        raise TeleopInputUnavailableError(f"Isaac Capture native input failed to load: {exc}") from exc
 
     return SimpleNamespace(
         ControllerTracker=ControllerTracker,
@@ -193,28 +193,28 @@ def _load_deviceio() -> Any:
 
 
 def _load_oxr() -> Any:
-    """Load the optional Isaac Teleop OpenXR facade lazily."""
+    """Load the optional Isaac Capture OpenXR facade lazily."""
     capabilities = get_teleop_capabilities()
     if not capabilities.live_input:
         raise TeleopInputUnavailableError(capabilities.native_input_unavailable_reason)
     try:
-        import isaacteleop.oxr as oxr
+        import isaaccapture.oxr as oxr
     except (ImportError, OSError) as exc:
-        raise TeleopInputUnavailableError(f"Isaac Teleop OpenXR support failed to load: {exc}") from exc
+        raise TeleopInputUnavailableError(f"Isaac Capture OpenXR support failed to load: {exc}") from exc
 
     return oxr
 
 
 def _get_kit_xr_session_handles(oxr: object) -> object | None:
-    """Build Isaac Teleop handles for Kit's active OpenXR session.
+    """Build Isaac Capture handles for Kit's active OpenXR session.
 
     The 2D application returns None so the live provider owns a headless
-    Isaac Teleop OpenXR session. An active Kit XR display must share Kit's
+    Isaac Capture OpenXR session. An active Kit XR display must share Kit's
     session because this Kit and CloudXR integration supports one active
     OpenXR session per process.
 
     Args:
-        oxr: Loaded Isaac Teleop OpenXR module.
+        oxr: Loaded Isaac Capture OpenXR module.
 
     Returns:
         Shared Kit OpenXR handles, or None when Kit XR is unavailable or inactive.
@@ -235,7 +235,7 @@ def _get_kit_xr_session_handles(oxr: object) -> object | None:
         )
     except (AttributeError, ImportError, ModuleNotFoundError, OSError, RuntimeError, TypeError, ValueError) as exc:
         raise TeleopInputUnavailableError(
-            "Kit XR is active, but its Isaac Teleop handle bridge is unavailable. "
+            "Kit XR is active, but its Isaac Capture handle bridge is unavailable. "
             "Launch the isaacsim.exp.base.xr.vr.kit experience with isaacsim.kit.xr.teleop.bridge enabled."
         ) from exc
 
@@ -251,36 +251,20 @@ def _get_kit_xr_session_handles(oxr: object) -> object | None:
             handles_type = importlib.import_module("teleopcore.oxr").OpenXRSessionHandles
         except (AttributeError, ImportError, ModuleNotFoundError, OSError) as exc:
             raise TeleopInputUnavailableError(
-                "Isaac Teleop does not expose OpenXRSessionHandles required to share Kit's XR session."
+                "Isaac Capture does not expose OpenXRSessionHandles required to share Kit's XR session."
             ) from exc
     try:
         return handles_type(*raw_handles)
     except (RuntimeError, TypeError, ValueError) as exc:
         raise TeleopInputUnavailableError(
-            "Isaac Teleop rejected the OpenXR handles supplied by Kit XR. "
-            "Check that the Isaac Teleop and XR bridge versions are compatible."
+            "Isaac Capture rejected the OpenXR handles supplied by Kit XR. "
+            "Check that the Isaac Capture and XR bridge versions are compatible."
         ) from exc
 
 
-def _tracked_data(tracked: object | None) -> object | None:
-    """Return a tracker's payload without manufacturing data for an inactive source."""
-    return getattr(tracked, "data", None) if tracked is not None else None
-
-
-def _tracked_source_time_ns(*tracked_values: object | None) -> int | None:
-    """Return the newest comparable device sample time exposed by tracked wrappers."""
-    values: list[int] = []
-    for tracked in tracked_values:
-        timestamp = getattr(tracked, "timestamp", None)
-        value = getattr(timestamp, "sample_time_local_common_clock", None)
-        if isinstance(value, int) and value > 0:
-            values.append(value)
-    return max(values) if values else None
-
-
-def _pose_from_tracked_value(value: object | None) -> TeleopPose:
+def _pose_from_payload(value: object | None) -> TeleopPose:
     """Extract a pose from a controller-pose or head-pose value."""
-    if value is None or not bool(getattr(value, "is_valid", False)):
+    if value is None or not bool(getattr(value, "is_valid", False)) or not bool(getattr(value, "is_tracked", True)):
         return TeleopPose()
     pose = getattr(value, "pose", None)
     if pose is None:
@@ -302,30 +286,26 @@ def _device_frame(
     *,
     sequence_id: int,
     input_mode: TeleopInputMode,
-    left_tracked: object | None,
-    right_tracked: object | None,
-    head_tracked: object | None,
+    left_snapshot: object | None,
+    right_snapshot: object | None,
+    head_snapshot: object | None,
 ) -> TeleopFrame:
     """Build one lossless source-space frame from DeviceIO tracker outputs."""
-    left_snapshot = _tracked_data(left_tracked)
-    right_snapshot = _tracked_data(right_tracked)
-    head_snapshot = _tracked_data(head_tracked)
     return TeleopFrame(
         sequence_id=sequence_id,
         monotonic_time_ns=time.monotonic_ns(),
-        source_time_ns=_tracked_source_time_ns(left_tracked, right_tracked, head_tracked),
         input_mode=input_mode,
         left=TeleopControllerState(
             snapshot=left_snapshot,
-            source_aim_pose=_pose_from_tracked_value(getattr(left_snapshot, "aim_pose", None)),
+            source_aim_pose=_pose_from_payload(getattr(left_snapshot, "aim_pose", None)),
         ),
         right=TeleopControllerState(
             snapshot=right_snapshot,
-            source_aim_pose=_pose_from_tracked_value(getattr(right_snapshot, "aim_pose", None)),
+            source_aim_pose=_pose_from_payload(getattr(right_snapshot, "aim_pose", None)),
         ),
         head=TeleopHeadState(
             snapshot=head_snapshot,
-            source_pose=_pose_from_tracked_value(head_snapshot),
+            source_pose=_pose_from_payload(head_snapshot),
         ),
     )
 
@@ -418,18 +398,18 @@ class LiveTeleopFrameProvider(TeleopFrameProvider):
         # Tracker payloads, not the return value, carry the current state.
         self._session.update()
 
-        left_tracked = self._controller_tracker.get_left_controller(self._session)
-        right_tracked = self._controller_tracker.get_right_controller(self._session)
-        head_tracked = self._head_tracker.get_head(self._session)
+        left_snapshot = self._controller_tracker.get_left_controller(self._session)
+        right_snapshot = self._controller_tracker.get_right_controller(self._session)
+        head_snapshot = self._head_tracker.get_head(self._session)
         self._sequence_id += 1
         return TeleopPollResult(
             TeleopPollStatus.FRAME,
             _device_frame(
                 sequence_id=self._sequence_id,
                 input_mode=self.input_mode,
-                left_tracked=left_tracked,
-                right_tracked=right_tracked,
-                head_tracked=head_tracked,
+                left_snapshot=left_snapshot,
+                right_snapshot=right_snapshot,
+                head_snapshot=head_snapshot,
             ),
         )
 
@@ -446,7 +426,7 @@ class LiveTeleopFrameProvider(TeleopFrameProvider):
 
 
 class McapTeleopFrameProvider(TeleopFrameProvider):
-    """Read controller/head frames from an Isaac Teleop MCAP without OpenXR."""
+    """Read controller/head frames from an Isaac Capture MCAP without OpenXR."""
 
     def __init__(
         self,
@@ -521,18 +501,18 @@ class McapTeleopFrameProvider(TeleopFrameProvider):
         if self._session is None or self._controller_tracker is None or self._head_tracker is None:
             raise RuntimeError("MCAP teleop input provider is not open")
         self._session.update()
-        left_tracked = self._controller_tracker.get_left_controller(self._session)
-        right_tracked = self._controller_tracker.get_right_controller(self._session)
-        head_tracked = self._head_tracker.get_head(self._session)
+        left_snapshot = self._controller_tracker.get_left_controller(self._session)
+        right_snapshot = self._controller_tracker.get_right_controller(self._session)
+        head_snapshot = self._head_tracker.get_head(self._session)
         self._sequence_id += 1
         return TeleopPollResult(
             TeleopPollStatus.FRAME,
             _device_frame(
                 sequence_id=self._sequence_id,
                 input_mode=self.input_mode,
-                left_tracked=left_tracked,
-                right_tracked=right_tracked,
-                head_tracked=head_tracked,
+                left_snapshot=left_snapshot,
+                right_snapshot=right_snapshot,
+                head_snapshot=head_snapshot,
             ),
         )
 

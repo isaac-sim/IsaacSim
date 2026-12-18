@@ -16,10 +16,21 @@
 
 PRIVACY_EMAIL="${PRIVACY_EMAIL:-user@example.com}"  # Allow override via environment
 
+entrypoint_args=(--entrypoint bash)
+user_args=()
+command_args=("$@")
+if [[ "${1:-}" == "--host-user" ]]; then
+  shift
+  entrypoint_args=()
+  user_args=(--user 0:0 -e "LOCAL_UID=$(id -u)" -e "LOCAL_GID=$(id -g)")
+  command_args=(bash "$@")
+fi
+
 docker run --name isaac-sim --rm -it --gpus all --network=host \
-  --entrypoint bash \
+  "${entrypoint_args[@]}" \
+  "${user_args[@]}" \
   -e ACCEPT_EULA=Y \
   -e PRIVACY_CONSENT=Y \
   -e PRIVACY_USERID="${PRIVACY_EMAIL}" \
   isaac-sim-docker:latest \
-  "$@"
+  "${command_args[@]}"

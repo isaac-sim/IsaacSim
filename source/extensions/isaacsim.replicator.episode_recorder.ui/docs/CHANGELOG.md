@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.2.0] - 2026-10-30
+
+### Added
+- Show recorded channels, live input availability, frame counts, and the full output path.
+
+### Changed
+- Use shared Isaac Sim controls, clearer recording actions, and a separate Advanced section for backend settings.
+- Separate recording and replay resource ownership from widget rendering, including cancellation and stale-event handling.
+
+### Fixed
+- Count episodes from recorder events and ignore updates that arrive after the window is destroyed; log, rather than swallow, replay and recorder cleanup failures.
+- Dispatch recorder lifecycle updates to the UI loop even when events arrive from worker threads.
+
 ## [0.1.5] - 2026-08-23
 ### Changed
 - Subscribe to stage closing through Events 2.0 instead of the deprecated stage event stream.

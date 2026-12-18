@@ -53,8 +53,15 @@ def get_widget_screen_center(widget: object) -> tuple[float, float]:
 
     .. code-block:: python
 
+        >>> from types import SimpleNamespace
+
+        >>> widget = SimpleNamespace(
+        ...     screen_position_x=10, screen_position_y=20, computed_width=80, computed_height=40
+        ... )
         >>> from isaacsim.test.utils.button_utils import get_widget_screen_center
-        >>> x, y = get_widget_screen_center(some_button)
+
+        >>> get_widget_screen_center(widget)
+        (50.0, 40.0)
     """
     return (
         widget.screen_position_x + widget.computed_width / 2,
@@ -109,8 +116,19 @@ def deferred_click_widget(widget: object) -> tuple[float, float]:
 
     .. code-block:: python
 
+        >>> from types import SimpleNamespace
+
+        >>> widget = SimpleNamespace(
+        ...     screen_position_x=10, screen_position_y=20, computed_width=80, computed_height=40
+        ... )
+        >>> from unittest.mock import patch
         >>> from isaacsim.test.utils.button_utils import deferred_click_widget
-        >>> x, y = deferred_click_widget(load_button)
+
+        >>> with patch("isaacsim.test.utils.button_utils.deferred_click") as click:
+        ...     position = deferred_click_widget(widget)
+        ...     click.assert_called_once_with(*position)
+        >>> position
+        (50.0, 40.0)
     """
     pos = get_widget_screen_center(widget)
     deferred_click(*pos)
@@ -135,13 +153,13 @@ def discover_template_buttons(template: object) -> dict[str, object]:
 
     .. code-block:: python
 
+        >>> from types import SimpleNamespace
         >>> from isaacsim.test.utils.button_utils import discover_template_buttons
-        >>> buttons = discover_template_buttons(template)
-        >>> for name in buttons:
-        ...     print(name)
-        Load World
-        Reset
-        Follow Target
+
+        >>> button = SimpleNamespace(screen_position_x=10)
+        >>> template = SimpleNamespace(task_ui_elements={"Follow Target": button, "Status": "Ready"})
+        >>> sorted(discover_template_buttons(template))
+        ['Follow Target']
     """
     buttons: dict[str, object] = {}
     if hasattr(template, "_buttons") and template._buttons:

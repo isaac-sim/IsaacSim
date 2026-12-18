@@ -4,6 +4,13 @@ The isaacsim.physics.newton.ui extension provides UI integration for Newton and 
 
 ## Key Components
 
+### Runtime transform gizmos
+
+While Newton simulation is playing, select a rigid body or robot and use the viewport translate or rotate gizmo.
+Selecting a robot container, an articulation link, or its visual geometry moves the whole articulation while preserving
+its joint configuration. These edits affect the running simulation; the normal reset-on-stop behavior still applies.
+Scaling remains an authoring operation.
+
 ### Schema Registration
 
 The extension provides functions to retrieve schema type names for both physics systems:

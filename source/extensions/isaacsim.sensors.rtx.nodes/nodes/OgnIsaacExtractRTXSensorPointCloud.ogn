@@ -6,7 +6,7 @@
             "Extracts a Cartesian point cloud and auxiliary data from the GenericModelOutput buffer",
             "produced by RTX Lidar or Radar sensors. Converts spherical coordinates to Cartesian when",
             "necessary. Outputs are automatically wired based on the data available in the GMO buffer",
-            "(modality, auxType, and filled auxiliary members)."
+            "(modality, auxType, and filled auxiliary members). Invalid lidar returns retain their slots with zero XYZ."
         ],
         "metadata": {
             "uiName": "Isaac Extract RTX Sensor Point Cloud"

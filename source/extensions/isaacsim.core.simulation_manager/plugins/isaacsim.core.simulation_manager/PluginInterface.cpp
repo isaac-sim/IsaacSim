@@ -14,8 +14,10 @@
 // limitations under the License.
 
 #include <carb/PluginUtils.h>
+#include <carb/dictionary/IDictionary.h>
 #include <carb/eventdispatcher/IEventDispatcher.h>
 #include <carb/events/EventsUtils.h>
+#include <carb/settings/ISettings.h>
 
 #include <isaacsim/core/simulation_manager/ISimulationManager.hpp>
 #include <isaacsim/core/simulation_manager/TimeSampleStorage.hpp>
@@ -46,8 +48,16 @@
 #endif
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <cerrno>
+#include <charconv>
 #include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <limits>
 #include <memory>
+#include <string>
 
 /**
  * @brief Plugin descriptor for the simulation manager plugin.
@@ -66,11 +76,23 @@ omni::physics::SubscriptionId g_physicsOnStepSubscription = omni::physics::kInva
 omni::physics::SubscriptionId g_simulationRegistrySubscription = omni::physics::kInvalidSubscriptionId;
 carb::events::ISubscriptionPtr g_physicsEventSubscription;
 omni::kit::StageUpdatePtr g_stageUpdate = nullptr;
+omni::kit::StageUpdateNode* g_stageUpdateNode = nullptr;
 omni::kit::IRunLoopRunnerImpl* g_runLoopRunnerInterface = nullptr;
 
 omni::fabric::UsdStageId g_stageId;
 double g_simulationTime = 0.0;
 double g_simulationTimeMonotonic = 0.0;
+/// User-defined origin added to published timestamps by the time-reading nodes. The clocks above stay origin-free.
+/// Atomic: set from the main/Python thread and read from OmniGraph compute (including post-render graphs).
+std::atomic<double> g_simulationTimeOrigin{ 0.0 };
+/// True from the timeline's play/resume until stop; the origin cannot be changed while set (paused counts as active).
+std::atomic<bool> g_timelineActive{ false };
+/// Setting path used to configure the simulation time origin.
+constexpr char g_kSimulationTimeOriginSettingPath[] = "/exts/isaacsim.core.simulation_manager/simulation_time_origin";
+/// Largest accepted origin: ROS 2 time seconds are int32, so a larger origin would wrap published stamps.
+constexpr double g_kMaxSimulationTimeOrigin = 2147483647.0;
+carb::dictionary::SubscriptionId* g_simulationTimeOriginSettingSubscription = nullptr;
+std::atomic<bool> g_simulationTimeOriginSettingUpdateInProgress{ false };
 double g_systemTime = 0.0;
 size_t g_numPhysicsSteps = 0;
 bool g_simulating = false;
@@ -93,6 +115,89 @@ uint32_t g_lastStepsPerSecond = 0;
 uint64_t g_stepsPerSecondCacheScenePath = 0;
 omni::physics::SimulationId g_stepsPerSecondCacheSimId = omni::physics::kInvalidSimulationId;
 uint32_t g_stepsPerSecondCached = 0;
+
+bool applySimulationTimeOrigin(double origin)
+{
+    if (g_timelineActive.load(std::memory_order_relaxed))
+    {
+        CARB_LOG_WARN("Simulation time origin can only be set while the simulation is stopped");
+        return false;
+    }
+    if (!std::isfinite(origin) || origin < 0.0 || origin > g_kMaxSimulationTimeOrigin)
+    {
+        CARB_LOG_WARN("Simulation time origin must be finite and within [0, 2^31) seconds");
+        return false;
+    }
+    g_simulationTimeOrigin.store(origin, std::memory_order_relaxed);
+    return true;
+}
+
+bool readSimulationTimeOriginSetting(double& origin)
+{
+    carb::settings::ISettings* settings = carb::getCachedInterface<carb::settings::ISettings>();
+    const char* configuredOrigin = settings ? settings->getStringBuffer(g_kSimulationTimeOriginSettingPath) : nullptr;
+    if (!configuredOrigin)
+    {
+        return false;
+    }
+
+    char* end = nullptr;
+    errno = 0;
+    const double parsedOrigin = std::strtod(configuredOrigin, &end);
+    if (errno == ERANGE || end == configuredOrigin || *end != '\0')
+    {
+        return false;
+    }
+    origin = parsedOrigin;
+    return true;
+}
+
+void updateSimulationTimeOriginSetting(double origin)
+{
+    carb::settings::ISettings* settings = carb::getCachedInterface<carb::settings::ISettings>();
+    double configuredOrigin = 0.0;
+    if (!settings || (readSimulationTimeOriginSetting(configuredOrigin) && configuredOrigin == origin))
+    {
+        return;
+    }
+
+    std::array<char, 32> originBuffer{};
+    const std::to_chars_result conversion =
+        std::to_chars(originBuffer.data(), originBuffer.data() + originBuffer.size(), origin,
+                      std::chars_format::general, std::numeric_limits<double>::max_digits10);
+    if (conversion.ec != std::errc())
+    {
+        CARB_LOG_ERROR("Failed to serialize the simulation time origin setting");
+        return;
+    }
+
+    g_simulationTimeOriginSettingUpdateInProgress.store(true, std::memory_order_relaxed);
+    settings->setString(g_kSimulationTimeOriginSettingPath, std::string(originBuffer.data(), conversion.ptr).c_str());
+    g_simulationTimeOriginSettingUpdateInProgress.store(false, std::memory_order_relaxed);
+}
+
+void onSimulationTimeOriginSettingChanged(const carb::dictionary::Item*,
+                                          carb::dictionary::ChangeEventType changeEventType,
+                                          void*)
+{
+    if (changeEventType != carb::dictionary::ChangeEventType::eChanged ||
+        g_simulationTimeOriginSettingUpdateInProgress.load(std::memory_order_relaxed))
+    {
+        return;
+    }
+
+    double configuredOrigin = 0.0;
+    const double currentOrigin = g_simulationTimeOrigin.load(std::memory_order_relaxed);
+    const bool settingIsValid = readSimulationTimeOriginSetting(configuredOrigin);
+    if (settingIsValid && configuredOrigin == currentOrigin)
+    {
+        return;
+    }
+    if (!settingIsValid || !applySimulationTimeOrigin(configuredOrigin))
+    {
+        updateSimulationTimeOriginSetting(currentOrigin);
+    }
+}
 
 void invalidateStepsPerSecondCache()
 {
@@ -290,6 +395,30 @@ public:
     double getSimulationTimeMonotonic() override
     {
         return g_simulationTimeMonotonic;
+    }
+
+    /**
+     * @brief Sets the simulation time origin applied to published timestamps.
+     * @param[in] origin The origin in seconds. Must be finite and in [0, 2^31).
+     * @return True if applied, false if rejected (invalid value, or the simulation is running or paused).
+     */
+    bool setSimulationTimeOrigin(double origin) override
+    {
+        if (!applySimulationTimeOrigin(origin))
+        {
+            return false;
+        }
+        updateSimulationTimeOriginSetting(origin);
+        return true;
+    }
+
+    /**
+     * @brief Gets the simulation time origin.
+     * @return The origin in seconds (0.0 by default).
+     */
+    double getSimulationTimeOrigin() override
+    {
+        return g_simulationTimeOrigin.load(std::memory_order_relaxed);
     }
 
     /**
@@ -692,6 +821,7 @@ private:
  */
 void onResume(float currentTime, void* userData)
 {
+    g_timelineActive.store(true, std::memory_order_relaxed);
     invalidateStepsPerSecondCache();
     // Only write initial time data if storage exists
     if (g_timeStorage)
@@ -801,6 +931,7 @@ void onSimulationRegistryEvent(omni::physics::SimulationRegistryEventType::Enum 
  */
 void onStop(void* userData)
 {
+    g_timelineActive.store(false, std::memory_order_relaxed);
     invalidateStepsPerSecondCache();
     // Clear time samples but keep storage object alive
     if (g_timeStorage)
@@ -907,12 +1038,26 @@ public:
             g_physicsInterface->subscribeSimulationRegistryEvents(onSimulationRegistryEvent, nullptr);
 
         g_systemTime = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+        g_simulationTimeOrigin.store(0.0, std::memory_order_relaxed);
+        g_timelineActive.store(false, std::memory_order_relaxed);
         g_simulationTime = 0;
         g_simulationTimeMonotonic = 0;
         g_numPhysicsSteps = 0;
         g_monotonicTimeAccumulated = 0.0;
         g_monotonicStepCount = 0;
         g_lastStepsPerSecond = 0;
+
+        carb::settings::ISettings* settings = carb::getCachedInterface<carb::settings::ISettings>();
+        if (settings)
+        {
+            double configuredOrigin = 0.0;
+            if (!readSimulationTimeOriginSetting(configuredOrigin) || !applySimulationTimeOrigin(configuredOrigin))
+            {
+                updateSimulationTimeOriginSetting(0.0);
+            }
+            g_simulationTimeOriginSettingSubscription = settings->subscribeToNodeChangeEvents(
+                g_kSimulationTimeOriginSettingPath, onSimulationTimeOriginSettingChanged, nullptr);
+        }
 
         // Set the initial simulation time to zero
         updateMultiTickExternalSimulationTime();
@@ -948,7 +1093,7 @@ public:
         desc.onAttach = onAttach;
         desc.onDetach = onDetach;
         desc.onResume = onResume;
-        g_stageUpdate->createStageUpdateNode(desc);
+        g_stageUpdateNode = g_stageUpdate->createStageUpdateNode(desc);
 
         g_runLoopRunnerInterface = carb::getCachedInterface<omni::kit::IRunLoopRunnerImpl>();
     }
@@ -960,6 +1105,22 @@ public:
      */
     void onShutdown() override
     {
+        // Release Kit-owned callbacks and references before their plugins unload.
+        if (g_stageUpdateNode)
+        {
+            g_stageUpdate->destroyStageUpdateNode(g_stageUpdateNode);
+            g_stageUpdateNode = nullptr;
+        }
+        g_stageUpdate.reset();
+        g_physicsEventSubscription.reset();
+
+        if (g_simulationTimeOriginSettingSubscription)
+        {
+            carb::getCachedInterface<carb::settings::ISettings>()->unsubscribeToChangeEvents(
+                g_simulationTimeOriginSettingSubscription);
+            g_simulationTimeOriginSettingSubscription = nullptr;
+        }
+
         // Unsubscribe from simulation registry events
         if (g_simulationRegistrySubscription != omni::physics::kInvalidSubscriptionId)
         {

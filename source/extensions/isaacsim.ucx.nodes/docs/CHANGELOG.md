@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.8.3] - 2026-12-13
+
+### Fixed
+
+- Include third-party license notices in the Linux ARM64 extension archive.
+
+## [1.8.2] - 2026-11-16
+### Fixed
+- `UCXCameraHelper`: detach Replicator writers when the node or its graph is removed during playback.
+
 ## [1.8.1] - 2026-09-29
 ### Fixed
 - Tests wait for deferred Replicator writer detach after stopping the timeline, before the next test opens a new stage.

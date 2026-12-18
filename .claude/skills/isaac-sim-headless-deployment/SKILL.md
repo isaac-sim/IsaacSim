@@ -126,13 +126,17 @@ does not need a `--no-window` flag.
 
 | Config File | Use Case |
 |-------------|----------|
-| `isaacsim.exp.full.kit` | Full simulation (default) |
-| `isaacsim.exp.full.newton.kit` | Newton physics engine |
+| `isaacsim.exp.full.kit` | Full simulation; PhysX selected by default, Newton available |
+| `isaacsim.exp.full.streaming.kit` | Full simulation with WebRTC streaming; either physics backend |
 | `isaacsim.exp.full.fabric.kit` | Fabric scene delegate |
 | `isaacsim.exp.base.kit` | Minimal base (faster startup) |
 | `isaacsim.exp.base.python.kit` | Python-only base |
 | `isaacsim.exp.base.python.physics.headless.kit` | Physics-only headless (CI nightly) |
 | `isaacsim.exp.base.zero_delay.kit` | Zero-delay base |
+
+Select Newton in the standard full or streaming application with
+`SimulationManager.switch_physics_engine("newton")`, or pass
+`--/exts/isaacsim.physics.newton/auto_switch_on_startup=true` to select it at startup.
 
 ## CI Physics-Only Nightly Runs
 

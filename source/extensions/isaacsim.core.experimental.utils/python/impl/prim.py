@@ -570,6 +570,41 @@ def ensure_api(prim: str | Usd.Prim, api: type, *args: Any, **kwargs: Any) -> An
     return api(prim, *args, **kwargs) if prim.HasAPI(api) else api.Apply(prim, *args, **kwargs)
 
 
+def get_api(prim: str | Usd.Prim, api: type, *args: Any, **kwargs: Any) -> Any | None:
+    """Get an already applied API schema instance on a prim.
+
+    Backends: :guilabel:`usd`.
+
+    The schema is never applied to the prim.
+
+    Args:
+        prim: Prim path or prim instance.
+        api: The API schema type to get.
+        *args: Additional positional arguments passed to the API schema instance.
+        **kwargs: Additional keyword arguments passed to the API schema instance.
+
+    Returns:
+        API schema object, or None if the prim does not have the API schema applied.
+
+    Example:
+
+    .. code-block:: python
+
+        >>> import isaacsim.core.experimental.utils.prim as prim_utils
+        >>> import isaacsim.core.experimental.utils.stage as stage_utils
+        >>> from pxr import UsdPhysics
+        >>>
+        >>> prim = stage_utils.define_prim("/World/Joint", "PhysicsRevoluteJoint")
+        >>> prim_utils.get_api(prim, UsdPhysics.DriveAPI, "angular") is None
+        True
+    """
+    prim = stage_utils.get_current_stage().GetPrimAtPath(prim) if isinstance(prim, str) else prim
+    instance_name = args[0] if args else None
+    if not has_api(prim, api, instance_name=instance_name):
+        return None
+    return api(prim, *args, **kwargs)
+
+
 def create_prim_attribute(
     prim: str | Usd.Prim | usdrt.Usd.Prim,
     *,

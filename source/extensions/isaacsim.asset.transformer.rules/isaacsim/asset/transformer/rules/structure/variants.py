@@ -20,7 +20,10 @@ from __future__ import annotations
 import os
 
 from isaacsim.asset.transformer import RuleConfigurationParam, RuleInterface
-from pxr import Sdf, UsdUtils
+from isaacsim.asset.transformer.authoring.layer_cleanup import remove_empty_overrides
+from isaacsim.asset.transformer.authoring.schema_list_ops import set_schema_list_op
+from isaacsim.asset.transformer.mimic_joints import derive_mimic_limits, disable_mimic_drives
+from pxr import Pcp, Sdf, Usd, UsdUtils
 
 from .. import utils
 from ..utils import (
@@ -104,6 +107,13 @@ class VariantRoutingRule(RuleInterface):
                 param_type=bool,
                 description="If True, collect external dependencies into a dependencies folder.",
                 default_value=True,
+            ),
+            RuleConfigurationParam(
+                name="repair_mimic_joints",
+                display_name="Repair Mimic Joints",
+                param_type=bool,
+                description="Repair variant-owned mimic limits and angular drives using the complete source composition.",
+                default_value=False,
             ),
             RuleConfigurationParam(
                 name="excluded_variants",
@@ -862,6 +872,9 @@ class VariantRoutingRule(RuleInterface):
             variant_file_map: Map from original variant paths to new variant paths.
             collected_deps: Map from original dependency paths to collected paths.
 
+        Raises:
+            ValueError: If stronger child schema list operations cannot be composed with the copied source.
+
         """
         dest_prim_spec = dest_layer.GetPrimAtPath(dest_path)
         if not dest_prim_spec:
@@ -879,6 +892,15 @@ class VariantRoutingRule(RuleInterface):
 
         # Copy metadata, attributes, and relationships using utilities
         copy_prim_metadata(src_spec, dest_prim_spec)
+        # The metadata helper excludes composition fields. Keep the stronger
+        # child's API list operation, composing it with any copied source APIs.
+        if src_spec.HasInfo("apiSchemas"):
+            schemas = src_spec.GetInfo("apiSchemas")
+            if dest_prim_spec.HasInfo("apiSchemas"):
+                schemas = schemas.ApplyOperations(dest_prim_spec.GetInfo("apiSchemas"))
+                if schemas is None:
+                    raise ValueError(f"Cannot compose child apiSchemas at {dest_path}")
+            set_schema_list_op(dest_prim_spec, schemas)
         copy_attributes_to_prim_spec(src_spec, dest_prim_spec)
         copy_relationships_to_prim_spec(src_spec, dest_prim_spec)
 
@@ -1138,6 +1160,7 @@ class VariantRoutingRule(RuleInterface):
                     dest_prim_spec.payloadList.ClearEdits()
                 if dest_prim_spec.hasReferences:
                     dest_prim_spec.referenceList.ClearEdits()
+            remove_empty_overrides(variant_layer)
             variant_layer.Save()
             return variant_file_path
 
@@ -1197,6 +1220,7 @@ class VariantRoutingRule(RuleInterface):
             self._strip_inherited_root_opinions(variant_spec, dest_prim_spec)
 
         variant_layer.defaultPrim = default_prim_name
+        remove_empty_overrides(variant_layer)
         variant_layer.Save()
         self.log_operation(f"Created variant layer: {variant_file_path}")
         return variant_file_path
@@ -1289,6 +1313,137 @@ class VariantRoutingRule(RuleInterface):
             f"Completed dependency remapping: {files_processed} files processed, {paths_remapped} total paths remapped"
         )
 
+    @staticmethod
+    def _get_variant_mimic_paths(stage: Usd.Stage, variant_path: Sdf.Path) -> tuple[set[str], set[str]]:
+        """Find mimic/gain opinions contributed through the selected variant.
+
+        Walk composition nodes rather than layer names so referenced grippers
+        count as variant content while visible common robot joints do not.
+
+        Args:
+            stage: Complete source composition with the target variant selected.
+            variant_path: Source spec path containing the selected variant.
+
+        Returns:
+            Joint paths owning mimic opinions, and paths owning mimic or gains.
+        """
+        mimic_paths: set[str] = set()
+        drive_paths: set[str] = set()
+
+        def inspect(node: Pcp.NodeRef, inside_variant: bool, prim_path: str) -> None:
+            """Inspect authored physics opinions below one variant arc.
+
+            Args:
+                node: Composition node whose specs and descendants are inspected.
+                inside_variant: Whether an ancestor belongs to the selected variant.
+                prim_path: Composed joint path to record when an opinion is found.
+            """
+            inside_variant = inside_variant or node.path.HasPrefix(variant_path)
+            if inside_variant and node.hasSpecs:
+                for layer in node.layerStack.layers:
+                    spec = layer.GetPrimAtPath(node.path)
+                    if spec is None:
+                        continue
+                    schemas = spec.GetInfo("apiSchemas") if spec.HasInfo("apiSchemas") else None
+                    tokens = schemas.GetAppliedItems() if schemas else []
+                    has_mimic = any(
+                        token == "NewtonMimicAPI" or token.startswith("PhysxMimicJointAPI:") for token in tokens
+                    ) or any(prop.name.startswith(("physxMimicJoint:", "newton:mimic")) for prop in spec.properties)
+                    if has_mimic:
+                        mimic_paths.add(prim_path)
+                        drive_paths.add(prim_path)
+                    if any(
+                        prop.name in {"drive:angular:physics:stiffness", "drive:angular:physics:damping"}
+                        for prop in spec.properties
+                    ):
+                        drive_paths.add(prim_path)
+            for child in node.children:
+                inspect(child, inside_variant, prim_path)
+
+        for prim in stage.Traverse():
+            inspect(prim.GetPrimIndex().rootNode, False, str(prim.GetPath()))
+        return mimic_paths, drive_paths
+
+    def _repair_variant_mimics(self, variant_spec: Sdf.VariantSpec, output_path: str, default_prim_path: str) -> None:
+        """Repair variant followers in full context without changing source layers.
+
+        Only the selected variant is changed from the source's current
+        configuration. Interactions needing other variant combinations remain
+        unresolved and are reported by the conservative mimic helpers.
+
+        Args:
+            variant_spec: Original source variant being exported.
+            output_path: Routed variant layer receiving only owned repair values.
+            default_prim_path: Root prim path in the source composition.
+        """
+        try:
+            # Earlier property routing may already have moved shared Newton
+            # relationships out of the working stage. Read the complete input,
+            # keeping both its root and caller-owned session strictly read-only.
+            context_stage = self.args.get("input_stage") or self.source_stage
+            session = Sdf.Layer.CreateAnonymous("variant_mimic_repairs.usda")
+            session.subLayerPaths.append(context_stage.GetSessionLayer().identifier)
+            stage = Usd.Stage.Open(context_stage.GetRootLayer(), session)
+            stage.SetEditTarget(session)
+            root = stage.GetPrimAtPath(default_prim_path)
+            variant_set = root.GetVariantSet(variant_spec.owner.name)
+            if not variant_set.SetVariantSelection(variant_spec.name):
+                self.log_operation(f"Mimic variant repair skipped: cannot select {variant_spec.primSpec.path}")
+                return
+            mimic_paths, drive_paths = self._get_variant_mimic_paths(stage, variant_spec.primSpec.path)
+            limits = derive_mimic_limits(stage, self.log_operation, prim_paths=mimic_paths)
+            drives = disable_mimic_drives(stage, self.log_operation, prim_paths=drive_paths)
+            if not limits and not drives:
+                return
+
+            output = Sdf.Layer.FindOrOpen(output_path)
+            if not output or not output.defaultPrim:
+                self.log_operation(f"Mimic variant repair skipped: missing output root in {output_path}")
+                return
+            # Copy into a scratch layer first, so unresolved mapping never leaves
+            # a partially repaired output. Keep authored session selections out.
+            repaired = Sdf.Layer.CreateAnonymous("repaired_variant.usda")
+            repaired.TransferContent(output)
+            source_root = Sdf.Path(default_prim_path)
+            output_root = Sdf.Path.absoluteRootPath.AppendChild(output.defaultPrim)
+            repaired_properties = 0
+            for path in mimic_paths | drive_paths:
+                spec = session.GetPrimAtPath(path)
+                if spec is None or not Sdf.Path(path).HasPrefix(source_root):
+                    continue
+                for prop in spec.properties:
+                    if prop.name not in {
+                        "physics:lowerLimit",
+                        "physics:upperLimit",
+                        "drive:angular:physics:stiffness",
+                        "drive:angular:physics:damping",
+                    }:
+                        continue
+                    target = prop.path.ReplacePrefix(source_root, output_root)
+                    Sdf.CreatePrimInLayer(repaired, target.GetPrimPath())
+                    existing = repaired.GetAttributeAtPath(target)
+                    if existing is not None:
+                        # Repairs own values, not attribute metadata, type or
+                        # connections. Preserve unchanged zero-valued samples.
+                        if prop.HasInfo("default"):
+                            existing.SetInfo("default", prop.GetInfo("default"))
+                        if prop.HasInfo("timeSamples"):
+                            for time in session.ListTimeSamplesForPath(prop.path):
+                                repaired.SetTimeSample(target, time, session.QueryTimeSample(prop.path, time))
+                    elif not Sdf.CopySpec(session, prop.path, repaired, target):
+                        self.log_operation(f"Mimic variant repair skipped: cannot map repaired property {prop.path}")
+                        return
+                    repaired_properties += 1
+            if repaired_properties:
+                output.TransferContent(repaired)
+                remove_empty_overrides(output)
+                output.Save()
+                self.log_operation(
+                    f"Repaired {limits} mimic limits and {drives} angular drives in variant {variant_spec.name}"
+                )
+        except Exception as exc:
+            self.log_operation(f"Mimic variant repair skipped for {variant_spec.name}: {exc}")
+
     def process_rule(self) -> str | None:
         """Process variant sets and extract each variant to separate layer files.
 
@@ -1312,6 +1467,7 @@ class VariantRoutingRule(RuleInterface):
         case_insensitive: bool = params.get("case_insensitive", True)
         collect_dependencies: bool = params.get("collect_dependencies", True)
         excluded_variants_list: list[str] = params.get("excluded_variants") or []
+        repair_mimic_joints: bool = params.get("repair_mimic_joints", False)
         # Normalize excluded variants to lowercase if case_insensitive is enabled
         excluded_variants: set[str]
         if case_insensitive:
@@ -1414,6 +1570,11 @@ class VariantRoutingRule(RuleInterface):
                 )
 
                 if output_path:
+                    excluded_name = variant_name.lower() if case_insensitive else variant_name
+                    if repair_mimic_joints and excluded_name not in excluded_variants:
+                        self._repair_variant_mimics(
+                            variant_set_spec.variants[variant_name], output_path, default_prim_path
+                        )
                     all_variant_outputs.append(output_path)
                     self.add_affected_stage(output_path)
 

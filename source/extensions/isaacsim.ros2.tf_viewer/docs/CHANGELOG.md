@@ -1,5 +1,25 @@
 # Changelog
 
+## [2.4.2] - 2026-12-13
+
+### Fixed
+
+- Include third-party license notices in the Linux ARM64 extension archive.
+
+## [2.4.1] - 2026-11-30
+### Fixed
+- Release both TF subscribers before destroying their ROS 2 node.
+
+## [2.4.0] - 2026-10-09
+### Added
+- Build the TF Viewer backend for ROS 2 Lyrical.
+
+### Changed
+- Accept both the current TF2 `.hpp` headers and legacy `.h` headers.
+
+### Removed
+- Remove the ROS 2 Humble backend.
+
 ## [2.3.8] - 2026-07-21
 ### Changed
 - Migrated robot asset references from `Isaac/Robots/` to `Isaac/Robots_Multiphysics/` for the new multiphysics-ready USDA assets.

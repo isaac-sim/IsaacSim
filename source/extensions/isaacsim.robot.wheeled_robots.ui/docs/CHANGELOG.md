@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.3.6] - 2026-10-30
+
+### Changed
+- Open the tool directly from Tools > Robotics under its section separator.
+
 ## [2.3.5] - 2026-07-21
 ### Changed
 - Migrated robot asset references from `Isaac/Robots/` to `Isaac/Robots_Multiphysics/` for the new multiphysics-ready USDA assets.

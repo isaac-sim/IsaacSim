@@ -17,15 +17,52 @@
 
 from __future__ import annotations
 
+import copy
+import inspect
 import os
 from collections.abc import Callable, Sequence
+from itertools import product
 from typing import Any, Literal
 
 import carb
 import numpy as np
 import omni.kit.test
+import omni.usd
 import warp as wp
 from isaacsim.core.simulation_manager import SimulationManager
+
+NEWTON_TEST_SOLVERS: tuple[Literal["mujoco", "kamino"], ...] = ("mujoco", "kamino")
+
+
+def select_test_newton_solver(solver: Literal["mujoco", "kamino"] | None) -> None:
+    """Select the solver supplied by a test's fixed Newton solver matrix.
+
+    Args:
+        solver: Solver for this test case, or None when testing another physics engine.
+    """
+    if not solver or SimulationManager.get_active_physics_engine() != "newton":
+        return
+    from isaacsim.physics.newton import (
+        KaminoSolverConfig,
+        MuJoCoSolverConfig,
+        NewtonConfig,
+        configure_newton,
+        get_newton_config,
+        switch_newton_solver,
+    )
+    from pxr import UsdPhysics
+
+    current_config = get_newton_config()
+    config = copy.deepcopy(current_config) if current_config is not None else NewtonConfig()
+    config.solver_cfg = MuJoCoSolverConfig() if solver == "mujoco" else KaminoSolverConfig()
+    configure_newton(config)
+    stage = omni.usd.get_context().get_stage()
+    scenes = [prim for prim in stage.Traverse() if prim.IsA(UsdPhysics.Scene)]
+    if not scenes:
+        scenes = [UsdPhysics.Scene.Define(stage, "/World/PhysicsScene").GetPrim()]
+    for scene in scenes:
+        if not switch_newton_solver(solver, scene):
+            raise ValueError(f"Unknown Newton test solver: {solver}")
 
 
 def cprint(message: str) -> None:
@@ -41,23 +78,37 @@ def cprint(message: str) -> None:
 # simple decorator to skip test if default engine is not in supported engines
 def requires_engines(
     supported_engines: Sequence[Literal["physx", "newton"]] = ("physx", "newton"),
+    *,
+    supported_newton_solvers: Sequence[Literal["mujoco", "kamino"]] = NEWTON_TEST_SOLVERS,
 ) -> Callable:
-    """Requires engines.
+    """Run a test on supported engines and Newton solvers.
+
+    Methods declaring a ``newton_solver`` parameter receive the selected solver
+    and run with both Newton solvers by default. Other methods run once without extra arguments.
 
     Args:
         supported_engines: Physics engines supported by the decorated test.
+        supported_newton_solvers: Supported Newton solvers to enumerate before creating subtests.
 
     Returns:
-        Decorator that skips tests when the active engine is unsupported.
+        Decorator that filters engines and parametrizes methods requesting a solver.
     """
 
     def decorator(func: Callable) -> Callable:
-        async def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        accepts_solver = "newton_solver" in inspect.signature(func).parameters
+
+        async def wrapper(self: Any, *args: Any, **kwargs: Any) -> None:
             default_engine = SimulationManager.get_default_engine()
             if default_engine and default_engine.lower() not in supported_engines:
                 cprint(f"  |-- Skipping test: engine '{default_engine}' not in supported engines {supported_engines}")
-                return None
-            return await func(self, *args, **kwargs)
+                return
+            if not accepts_solver:
+                await func(self, *args, **kwargs)
+                return
+            solvers = supported_newton_solvers if SimulationManager.get_active_physics_engine() == "newton" else (None,)
+            for solver in solvers:
+                with self.subTest(newton_solver=solver):
+                    await func(self, *args, newton_solver=solver, **kwargs)
 
         return wrapper
 
@@ -92,7 +143,7 @@ def parametrize(
         max_num_prims: Maximum number of prims to create for a test case.
 
     Returns:
-        Decorator that runs a test over the requested prim configurations.
+        Decorator that runs the requested prim configurations with each supported Newton solver.
     """
     prim_class_kwargs = {} if prim_class_kwargs is None else prim_class_kwargs
     populate_stage_func_kwargs = {} if populate_stage_func_kwargs is None else populate_stage_func_kwargs
@@ -115,39 +166,49 @@ def parametrize(
                     await omni.kit.app.get_app().next_update_async()
                 cprint(f"  |-- Testing with engine: {default_engine}")
             current_engine = SimulationManager.get_active_physics_engine()
-            for device in devices:
-                for backend in backends:
-                    for instance in instances:
-                        for operation in operations:
-                            assert backend in ["usd", "usdrt", "fabric", "tensor"], f"Invalid backend: {backend}"
-                            assert instance in ["one", "many"], f"Invalid instance: {instance}"
-                            assert operation in ["wrap", "create"], f"Invalid operation: {operation}"
-                            cprint(
-                                f"      |-- engine: {current_engine} |-- device: {device}, backend: {backend}, instance: {instance}, operation: {operation}"
+            solvers = NEWTON_TEST_SOLVERS if current_engine == "newton" else (None,)
+            for solver, device, backend, instance, operation in product(
+                solvers, devices, backends, instances, operations
+            ):
+                with self.subTest(
+                    newton_solver=solver, device=device, backend=backend, instance=instance, operation=operation
+                ):
+                    try:
+                        assert backend in ["usd", "usdrt", "fabric", "tensor"], f"Invalid backend: {backend}"
+                        assert instance in ["one", "many"], f"Invalid instance: {instance}"
+                        assert operation in ["wrap", "create"], f"Invalid operation: {operation}"
+                        cprint(
+                            f"      |-- engine: {current_engine}, solver: {solver} |-- device: {device}, backend: {backend}, instance: {instance}, operation: {operation}"
+                        )
+                        # populate stage
+                        await populate_stage_func(max_num_prims, operation, **populate_stage_func_kwargs)
+                        select_test_newton_solver(solver)
+                        # configure simulation manager
+                        SimulationManager.set_physics_sim_device(device)
+                        # parametrize test
+                        if operation == "wrap":
+                            paths = "/World/A_0" if instance == "one" else "/World/A_.*"
+                        elif operation == "create":
+                            paths = (
+                                "/World/A_0" if instance == "one" else [f"/World/A_{i}" for i in range(max_num_prims)]
                             )
-                            # populate stage
-                            await populate_stage_func(max_num_prims, operation, **populate_stage_func_kwargs)
-                            # configure simulation manager
-                            SimulationManager.set_physics_sim_device(device)
-                            # parametrize test
-                            if operation == "wrap":
-                                paths = "/World/A_0" if instance == "one" else "/World/A_.*"
-                            elif operation == "create":
-                                paths = (
-                                    "/World/A_0"
-                                    if instance == "one"
-                                    else [f"/World/A_{i}" for i in range(max_num_prims)]
-                                )
-                            prim = prim_class(paths, **prim_class_kwargs)
-                            num_prims = 1 if instance == "one" else max_num_prims
-                            # call test method according to backend
-                            if backend == "tensor":
-                                omni.timeline.get_timeline_interface().play()
-                                await omni.kit.app.get_app().next_update_async()
-                                await func(self, prim=prim, num_prims=num_prims, device=device, backend=backend)
-                                omni.timeline.get_timeline_interface().stop()
-                            elif backend in ["usd", "usdrt", "fabric"]:
-                                await func(self, prim=prim, num_prims=num_prims, device=device, backend=backend)
+                        prim = prim_class(paths, **prim_class_kwargs)
+                        num_prims = 1 if instance == "one" else max_num_prims
+                        # call test method according to backend
+                        if backend == "tensor":
+                            omni.timeline.get_timeline_interface().play()
+                            await omni.kit.app.get_app().next_update_async()
+                            if current_engine == "newton":
+                                from isaacsim.physics.newton.impl.extension import acquire_stage
+
+                                stage = acquire_stage()
+                                self.assertTrue(stage.initialized, "Newton solver failed to initialize")
+                                self.assertEqual(stage.cfg.solver_cfg.solver_type, solver)
+                            await func(self, prim=prim, num_prims=num_prims, device=device, backend=backend)
+                        elif backend in ["usd", "usdrt", "fabric"]:
+                            await func(self, prim=prim, num_prims=num_prims, device=device, backend=backend)
+                    finally:
+                        omni.timeline.get_timeline_interface().stop()
 
         return wrapper
 

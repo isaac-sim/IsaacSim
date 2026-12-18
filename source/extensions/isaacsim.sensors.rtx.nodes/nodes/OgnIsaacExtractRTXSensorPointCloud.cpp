@@ -184,6 +184,7 @@ public:
             const float* xData = gmo->elements.x;
             const float* yData = gmo->elements.y;
             const float* zData = gmo->elements.z;
+            const uint8_t* validityFlags = modality == omni::sensors::Modality::LIDAR ? gmo->elements.flags : nullptr;
             float3* pcOut = state.m_pcBuffer.data();
             constexpr float kDegToRad = static_cast<float>(M_PI) / 180.0f;
             constexpr float kMinDistance = 1e-6f;
@@ -197,7 +198,11 @@ public:
             tasking->parallelFor(size_t(0), numElements,
                                  [=](size_t idx)
                                  {
-                                     if (isSpherical)
+                                     if (validityFlags && !(validityFlags[idx] & omni::sensors::ElementFlags::VALID))
+                                     {
+                                         pcOut[idx] = make_float3(0.f, 0.f, 0.f);
+                                     }
+                                     else if (isSpherical)
                                      {
                                          const float r = zData[idx];
                                          if (r < kMinDistance)

@@ -1035,8 +1035,19 @@ def load_snippet_module(
     """
     import gc
 
+    import carb.settings
     import isaacsim.core.utils.stage as stage_utils
 
+    # Radar snippets change which Hydra engines use motion BVH. Those settings outlive the USD stage.
+    settings = carb.settings.get_settings()
+    motion_settings = {
+        path: settings.get(path)
+        for path in (
+            "/renderer/raytracingMotion/enabled",
+            "/renderer/raytracingMotion/enableHydraEngineMasking",
+            "/renderer/raytracingMotion/enabledForHydraEngines",
+        )
+    }
     unique_module_name = f"_snippet_test_{index}"
     exceptions = []
     module = None
@@ -1223,6 +1234,13 @@ def load_snippet_module(
             else:
                 message = context.get("message", "Unhandled asyncio loop exception.")
                 exceptions.append(RuntimeError(message))
+
+        for path, original in motion_settings.items():
+            if settings.get(path) != original:
+                if original is None:
+                    settings.destroy_item(path)
+                else:
+                    settings.set(path, original)
 
         # Some modules monkey-patch global runtime state (e.g. asyncio loop internals).
         # Unloading them can leave patched callables referencing cleared module globals.
@@ -1595,9 +1613,9 @@ def _print_summary() -> None:
 atexit.register(_print_summary)
 _print_summary()
 
-# Close the single SimulationApp after the summary has been printed.
+# Fast shutdown can terminate the process inside close(), so pass it the test result.
+_exit_code = 0 if _result.wasSuccessful() else 1
 if _simulation_app is not None:
-    _simulation_app.close()
+    _simulation_app.close(exit_code=_exit_code)
 
-if not _result.wasSuccessful():
-    sys.exit(1)
+sys.exit(_exit_code)

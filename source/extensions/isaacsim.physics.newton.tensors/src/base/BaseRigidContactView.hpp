@@ -184,7 +184,6 @@ protected:
     mutable int* m_cachedShape0 = nullptr; ///< Cached pointer to the shape 0 data.
     mutable int* m_cachedShape1 = nullptr; ///< Cached pointer to the shape 1 data.
     mutable float* m_cachedContactNormal = nullptr; ///< Cached pointer to the contact normal data.
-    mutable float* m_cachedContactForce = nullptr; ///< Cached pointer to the contact force data.
     mutable float* m_cachedContactPoint0 = nullptr; ///< Cached pointer to the contact point 0 data.
     mutable float* m_cachedContactPoint1 = nullptr; ///< Cached pointer to the contact point 1 data.
     mutable float* m_cachedThickness0 = nullptr; ///< Cached pointer to the thickness 0 data.
@@ -193,7 +192,6 @@ protected:
     mutable float* m_cachedBodyQ = nullptr; ///< Cached pointer to the body q data.
 
     mutable float* m_cachedSpatialForce = nullptr; ///< Cached pointer to the spatial force data.
-    mutable bool m_hasSpatialForce = false; ///< Has spatial force.
 
     std::vector<std::string> m_bodyLabels; ///< Body labels.
 

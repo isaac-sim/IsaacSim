@@ -15,15 +15,20 @@
 
 """Verifies SimulationManager backend selection, physics scene settings, callbacks, lifecycle state, engine switching, Fabric handlers, stage transitions, and multi-tick rendering behavior. The tests ensure stale scene references are invalidated and simulation state remains consistent across stage changes."""
 
+import gc
+import weakref
 from typing import Any
 from unittest import mock
 
 import carb
+import isaacsim.core.experimental.utils.app as app_utils
 import isaacsim.core.experimental.utils.stage as stage_utils
 import omni.kit.app
 import omni.kit.test
 import omni.timeline
 from isaacsim.core.simulation_manager import IsaacEvents, SimulationManager
+from isaacsim.core.simulation_manager.impl.simulation_manager import _make_weak_callback
+from omni.physics.core import Simulation, k_invalid_simulation_id
 from pxr import PhysxSchema, UsdPhysics
 
 
@@ -612,6 +617,103 @@ class TestSimulationManagerCallbacks(omni.kit.test.AsyncTestCase):
         # Test deregistering invalid callback (log a warning and do nothing)
         self.assertFalse(SimulationManager.deregister_callback(999999))
 
+    async def test_bound_method_callback_does_not_keep_owner_alive(self) -> None:
+        """Test that registering bound methods does not prevent their owner from being garbage collected."""
+
+        class CallbackHolder:
+            def __init__(self, calls: list[str]) -> None:
+                self.calls = calls
+
+            def on_physics_ready(self, event: Any) -> None:
+                self.calls.append("ready")
+
+            def on_post_physics_step(self, dt: float, context: Any) -> None:
+                self.calls.append("step")
+
+            def on_timeline_stop(self, event: Any) -> None:
+                self.calls.append("stop")
+
+        calls = []
+        holder = CallbackHolder(calls)
+        self._registered_callbacks.extend(
+            [
+                SimulationManager.register_callback(holder.on_physics_ready, event=IsaacEvents.PHYSICS_READY),
+                SimulationManager.register_callback(holder.on_post_physics_step, event=IsaacEvents.POST_PHYSICS_STEP),
+                SimulationManager.register_callback(holder.on_timeline_stop, event=IsaacEvents.TIMELINE_STOP),
+            ]
+        )
+        holder_ref = weakref.ref(holder)
+        del holder
+        gc.collect()
+        self.assertIsNone(holder_ref(), "Registered bound-method callbacks must not keep their owner alive")
+
+        # dispatching events to the dead owner's callbacks must be a no-op
+        timeline = omni.timeline.get_timeline_interface()
+        timeline.play()
+        await omni.kit.app.get_app().next_update_async()
+        await omni.kit.app.get_app().next_update_async()
+        timeline.stop()
+        await omni.kit.app.get_app().next_update_async()
+        self.assertEqual(calls, [])
+
+    async def test_bound_method_callback_dispatch(self) -> None:
+        """Test that bound-method callbacks are dispatched while their owner is alive."""
+
+        class CallbackHolder:
+            def __init__(self) -> None:
+                self.calls = []
+
+            def on_physics_ready(self, event: Any) -> None:
+                self.calls.append("ready")
+
+            def on_post_physics_step(self, dt: float, context: Any) -> None:
+                self.calls.append("step")
+
+        holder = CallbackHolder()
+        self._registered_callbacks.extend(
+            [
+                SimulationManager.register_callback(holder.on_physics_ready, event=IsaacEvents.PHYSICS_READY),
+                SimulationManager.register_callback(holder.on_post_physics_step, event=IsaacEvents.POST_PHYSICS_STEP),
+            ]
+        )
+        timeline = omni.timeline.get_timeline_interface()
+        timeline.play()
+        for _ in range(20):
+            await omni.kit.app.get_app().next_update_async()
+            if "step" in holder.calls:
+                break
+        self.assertIn("ready", holder.calls)
+        self.assertIn("step", holder.calls)
+
+    async def test_make_weak_callback(self) -> None:
+        """Test the weak callback wrapper for bound methods and plain callables."""
+
+        class Holder:
+            def method(self, *args: Any) -> tuple:
+                return args
+
+            def fail(self) -> None:
+                raise ZeroDivisionError
+
+        # plain callables are returned unchanged
+        def plain(x: Any) -> Any:
+            return x
+
+        self.assertIs(_make_weak_callback(plain), plain)
+        # bound methods are forwarded while the owner is alive and become a no-op once it is collected
+        holder = Holder()
+        wrapped = _make_weak_callback(holder.method)
+        self.assertEqual(wrapped(1, 2), (1, 2))
+        holder_ref = weakref.ref(holder)
+        del holder
+        gc.collect()
+        self.assertIsNone(holder_ref())
+        self.assertIsNone(wrapped(1, 2))
+        # exceptions raised by the callback itself are propagated
+        holder = Holder()
+        with self.assertRaises(ZeroDivisionError):
+            _make_weak_callback(holder.fail)()
+
     async def test_event_dispatch(self) -> None:
         """Test that all events are dispatched correctly."""
         warmup_received = []
@@ -771,14 +873,14 @@ class TestSimulationManagerPhysicsEngines(omni.kit.test.AsyncTestCase):
 
     async def tearDown(self) -> None:
         """Method called immediately after the test method has been called."""
+        timeline = omni.timeline.get_timeline_interface()
+        timeline.stop()
+        await omni.kit.app.get_app().next_update_async()
         if self._original_engine:
             try:
                 SimulationManager.switch_physics_engine(self._original_engine, verbose=False)
             except Exception:
                 pass
-        timeline = omni.timeline.get_timeline_interface()
-        timeline.stop()
-        await omni.kit.app.get_app().next_update_async()
         super().tearDown()
 
     async def test_engine_query_and_switching(self) -> None:
@@ -841,6 +943,181 @@ class TestSimulationManagerPhysicsEngines(omni.kit.test.AsyncTestCase):
         # Restore original values
         SimulationManager.set_broadphase_type(broadphase_before)
         SimulationManager.set_solver_type(solver_before)
+
+    def _switch_physics_engine_from_ui(self, engine_name: str, *, exclusive: bool = True) -> None:
+        """Invoke the unmodified viewport selector callback without drawing its menu.
+
+        Args:
+            engine_name: Physics engine identifier passed to the viewport selector.
+            exclusive: Whether to clear other simulation-engine selectors.
+        """
+        from omni.physics.ui.scripts import simulation_config
+
+        physics = SimulationManager._physics_interface
+        menu = mock.Mock()
+        menu._simulators = [
+            simulation_config.Simulator(
+                sim_id, physics.get_simulation_name(sim_id), physics.is_simulation_active(sim_id)
+            )
+            for sim_id in physics.get_simulation_ids()
+        ]
+        menu._setting_toggle_exclusive_model.get_value_as_bool.return_value = exclusive
+        with (
+            mock.patch.object(simulation_config.menubar, "SelectableMenuItem") as menu_item,
+            mock.patch.object(simulation_config.ui, "Separator"),
+        ):
+            simulation_config.SimulationConfigViewportMenu._build_menu(menu, {})
+        for call in menu_item.call_args_list:
+            if call.args[0].lower() == engine_name:
+                call.kwargs["triggered_fn"]()
+                return
+        self.fail(f"Physics engine {engine_name} was not in the viewport menu")
+
+    async def _assert_running_switch_stops_timeline(self, *, paused: bool, via_ui: bool = False) -> None:
+        """Stop playback during engine changes and leave the new engine ready to play.
+
+        Args:
+            paused: Whether to pause the timeline before switching engines.
+            via_ui: Whether to invoke the viewport selector rather than the manager API.
+        """
+        timeline = omni.timeline.get_timeline_interface()
+        targets = [name for name, _ in SimulationManager.get_available_physics_engines()]
+        if via_ui:
+            if len(targets) < 2:
+                self.skipTest("Viewport switching requires two registered physics engines")
+            original_engine = SimulationManager.get_active_physics_engine()
+            targets = [name for name in targets if name != original_engine] + [original_engine]
+        for target_engine in targets:
+            timeline.play()
+            await omni.kit.app.get_app().next_update_async()
+            if paused:
+                timeline.pause()
+                await omni.kit.app.get_app().next_update_async()
+            self.assertFalse(timeline.is_stopped())
+            engine_before = SimulationManager.get_active_physics_engine()
+            view = SimulationManager.get_physics_simulation_view()
+            self.assertIsNotNone(view)
+            stopped_engines = []
+
+            def on_stop(event: carb.events.IEvent) -> None:
+                if event.type == int(omni.timeline.TimelineEventType.STOP):
+                    stopped_engines.append(SimulationManager.get_active_physics_engine())
+
+            stop_subscription = timeline.get_timeline_event_stream().create_subscription_to_pop(on_stop)
+            try:
+                if via_ui:
+                    with mock.patch.object(carb, "log_warn", wraps=carb.log_warn) as log_warn:
+                        self._switch_physics_engine_from_ui(target_engine)
+                    messages = [call.args[0] for call in log_warn.call_args_list]
+                    self.assertEqual(
+                        messages.count(f"Simulation engine switched from {engine_before} to {target_engine}"), 1
+                    )
+                else:
+                    self.assertTrue(SimulationManager.switch_physics_engine(target_engine))
+                self.assertTrue(timeline.is_stopped())
+                self.assertEqual(stopped_engines, [engine_before])
+                self.assertEqual(SimulationManager.get_active_physics_engine(), target_engine)
+                active_engines = [name for name, active in SimulationManager.get_available_physics_engines() if active]
+                self.assertEqual(active_engines, [target_engine])
+                self.assertFalse(view.is_valid)
+            finally:
+                stop_subscription.unsubscribe()
+
+            await omni.kit.app.get_app().next_update_async()
+            self.assertTrue(timeline.is_stopped())
+            timeline.play()
+            await omni.kit.app.get_app().next_update_async()
+            self.assertTrue(SimulationManager.get_physics_simulation_view().is_valid)
+            timeline.stop()
+            timeline.commit()
+            await omni.kit.app.get_app().next_update_async()
+
+    async def test_switch_while_playing_stops_timeline(self) -> None:
+        """Stop playback before switching physics engines."""
+        await self._assert_running_switch_stops_timeline(paused=False)
+
+    async def test_switch_while_paused_stops_timeline(self) -> None:
+        """Fully stop a paused simulation before switching physics engines."""
+        await self._assert_running_switch_stops_timeline(paused=True)
+
+    async def test_ui_switch_while_playing_stops_timeline(self) -> None:
+        """Stop playback and synchronize state when the viewport changes engines."""
+        await self._assert_running_switch_stops_timeline(paused=False, via_ui=True)
+
+    async def test_ui_switch_while_paused_stops_timeline(self) -> None:
+        """Stop a paused simulation when the viewport changes engines."""
+        await self._assert_running_switch_stops_timeline(paused=True, via_ui=True)
+
+    async def test_ui_deactivation_stops_timeline(self) -> None:
+        """Disabling the active backend must stop playback even without a replacement."""
+        timeline = omni.timeline.get_timeline_interface()
+        engine = SimulationManager.get_active_physics_engine()
+        timeline.play()
+        await omni.kit.app.get_app().next_update_async()
+        view = SimulationManager.get_physics_simulation_view()
+        self._switch_physics_engine_from_ui(engine)
+        self.assertTrue(timeline.is_stopped())
+        self.assertFalse(view.is_valid)
+        self.assertFalse(any(active for _, active in SimulationManager.get_available_physics_engines()))
+
+    async def test_ui_activation_stops_timeline(self) -> None:
+        """Stop on activation even when the viewport does not deactivate the previous backend."""
+        targets = [name for name, active in SimulationManager.get_available_physics_engines() if not active]
+        if not targets:
+            self.skipTest("Nonexclusive activation requires an inactive physics engine")
+        timeline = omni.timeline.get_timeline_interface()
+        timeline.play()
+        await omni.kit.app.get_app().next_update_async()
+        view = SimulationManager.get_physics_simulation_view()
+        self._switch_physics_engine_from_ui(targets[0], exclusive=False)
+        self.assertTrue(timeline.is_stopped())
+        self.assertFalse(view.is_valid)
+        self.assertEqual(SimulationManager.get_active_physics_engine(), targets[0])
+        self.assertEqual(sum(active for _, active in SimulationManager.get_available_physics_engines()), 2)
+
+    async def test_registration_deactivation_preserves_playback(self) -> None:
+        """Registering an unselected backend and leaving it inactive must preserve playback and views."""
+        physics = SimulationManager._physics_interface
+        engine = SimulationManager.get_active_physics_engine()
+        app_utils.play()
+        await app_utils.update_app_async()
+        for paused in (False, True):
+            if paused:
+                app_utils.pause()
+            view = SimulationManager.get_physics_simulation_view()
+            simulation_id = physics.register_simulation(Simulation(), "Unselected test backend")
+            self.assertNotEqual(simulation_id, k_invalid_simulation_id)
+            try:
+                physics.deactivate_simulation(simulation_id)
+                self.assertFalse(physics.is_simulation_active(simulation_id))
+                self.assertEqual(SimulationManager.get_active_physics_engine(), engine)
+                self.assertFalse(app_utils.is_stopped())
+                self.assertEqual(app_utils.is_playing(), not paused)
+                self.assertIs(SimulationManager.get_physics_simulation_view(), view)
+                self.assertTrue(view.is_valid)
+                await app_utils.update_app_async()
+                self.assertFalse(app_utils.is_stopped())
+            finally:
+                physics.unregister_simulation(simulation_id)
+
+    async def test_invalid_switch_preserves_timeline(self) -> None:
+        """An invalid engine request must not stop a playing or paused simulation."""
+        timeline = omni.timeline.get_timeline_interface()
+        timeline.play()
+        await omni.kit.app.get_app().next_update_async()
+        for paused in (False, True):
+            if paused:
+                timeline.pause()
+                await omni.kit.app.get_app().next_update_async()
+            engines = SimulationManager.get_available_physics_engines()
+            view = SimulationManager.get_physics_simulation_view()
+            with mock.patch.object(carb, "log_error"):
+                self.assertFalse(SimulationManager.switch_physics_engine("invalid_engine"))
+            self.assertFalse(timeline.is_stopped())
+            self.assertEqual(timeline.is_playing(), not paused)
+            self.assertEqual(SimulationManager.get_available_physics_engines(), engines)
+            self.assertIs(SimulationManager.get_physics_simulation_view(), view)
+            self.assertTrue(view.is_valid)
 
 
 class TestSimulationManagerFabricAndNoticeHandlers(omni.kit.test.AsyncTestCase):

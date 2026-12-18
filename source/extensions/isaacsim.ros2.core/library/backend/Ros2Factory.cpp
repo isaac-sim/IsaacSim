@@ -120,7 +120,7 @@ std::shared_ptr<Ros2CompressedImageMessage> Ros2FactoryImpl::createCompressedIma
 
 std::shared_ptr<Ros2NitrosBridgeImageMessage> Ros2FactoryImpl::createNitrosBridgeImageMessage()
 {
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(ROS2_BACKEND_LYRICAL)
     return nullptr;
 #else
     return std::make_shared<Ros2NitrosBridgeImageMessageImpl>();

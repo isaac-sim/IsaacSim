@@ -207,8 +207,7 @@ class TestUCXCamera(UCXTestCase):
             raise
 
         # Start timeline FIRST so the UCX node executes and creates its listener
-        timeline = omni.timeline.get_timeline_interface()
-        timeline.play()
+        app_utils.play()
 
         # Now setup UCX client to connect to the listener
         await self.setup_ucx_client_with_listener(self.port)
@@ -270,8 +269,7 @@ class TestUCXCamera(UCXTestCase):
         await omni.kit.app.get_app().next_update_async()
 
         # Start timeline FIRST so the UCX node executes and creates its listener
-        timeline = omni.timeline.get_timeline_interface()
-        timeline.play()
+        app_utils.play()
 
         # Now setup UCX client to connect to the listener
         await self.setup_ucx_client_with_listener(self.port)
@@ -338,8 +336,7 @@ class TestUCXCamera(UCXTestCase):
             raise
 
         # Start timeline FIRST so the UCX node executes and creates its listener
-        timeline = omni.timeline.get_timeline_interface()
-        timeline.play()
+        app_utils.play()
 
         # Now setup UCX client to connect to the listener
         await self.setup_ucx_client_with_listener(self.port)
@@ -401,8 +398,7 @@ class TestUCXCamera(UCXTestCase):
                 raise
 
             # Start timeline FIRST so the UCX node executes and creates its listener
-            timeline = omni.timeline.get_timeline_interface()
-            timeline.play()
+            app_utils.play()
 
             # Setup client for this resolution
             await self.setup_ucx_client_with_listener(port=port)
@@ -425,7 +421,7 @@ class TestUCXCamera(UCXTestCase):
             # Verify Tensor.shape contract: [height, width, bytes_per_pixel].
             self.assertEqual(shape, (height, width, 3), f"Shape mismatch for resolution {width}x{height}")
 
-            timeline.stop()
+            app_utils.stop()
             await omni.kit.app.get_app().next_update_async()
 
             # Clean up UCX client for next iteration
@@ -441,3 +437,57 @@ class TestUCXCamera(UCXTestCase):
             # Important: Clean up the graph to avoid interference with next resolution
             graph_path = f"/ActionGraph_{idx}"
             omni.kit.commands.execute("DeletePrims", paths=[graph_path])
+
+    async def test_release_instance_detaches_writers(self) -> None:
+        """Verify removing the camera helper graph while playing detaches its Replicator writers."""
+        import omni.replicator.core as rep
+        from pxr import UsdGeom
+
+        def get_sdg_writer_node_paths() -> list[str]:
+            return sorted(
+                node.get_prim_path()
+                for graph in og.get_all_graphs()
+                if "SDGPipeline" in graph.get_path_to_graph()
+                for node in graph.get_nodes()
+                if "Writer" in node.get_prim_path()
+            )
+
+        async def update(num_frames: int = 30) -> None:
+            for _ in range(num_frames):
+                await omni.kit.app.get_app().next_update_async()
+
+        stage = omni.usd.get_context().get_stage()
+        UsdGeom.Camera.Define(stage, "/World/camera")
+        render_product = rep.create.render_product("/World/camera", resolution=(64, 64))
+
+        og.Controller.edit(
+            {"graph_path": "/ActionGraph", "evaluator_name": "execution"},
+            {
+                og.Controller.Keys.CREATE_NODES: [
+                    ("OnPlaybackTick", "omni.graph.action.OnPlaybackTick"),
+                    ("RGBPublish", "isaacsim.ucx.nodes.UCXCameraHelper"),
+                ],
+                og.Controller.Keys.SET_VALUES: [
+                    ("RGBPublish.inputs:renderProductPath", render_product.path),
+                    ("RGBPublish.inputs:port", self.port),
+                    ("RGBPublish.inputs:tag", 10),
+                ],
+                og.Controller.Keys.CONNECT: [
+                    ("OnPlaybackTick.outputs:tick", "RGBPublish.inputs:execIn"),
+                ],
+            },
+        )
+
+        app_utils.play()
+        await update()
+        self.assertTrue(get_sdg_writer_node_paths(), "Expected the helper to attach a writer to the SDG pipeline")
+
+        stage.RemovePrim("/ActionGraph")
+        await update()
+        self.assertEqual(
+            get_sdg_writer_node_paths(), [], "Writers still attached after removing the helper graph while playing"
+        )
+
+        app_utils.stop()
+        await update()
+        self.assertEqual(get_sdg_writer_node_paths(), [], "Writers still attached after stopping the timeline")

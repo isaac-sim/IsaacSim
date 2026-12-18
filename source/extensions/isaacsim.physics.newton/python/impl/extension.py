@@ -20,10 +20,12 @@ from __future__ import annotations
 from typing import Any
 
 import carb
+import isaacsim.core.experimental.utils.app as app_utils
 import omni.ext
-from isaacsim.core.simulation_manager import SimulationManager
-from omni.physics.core import get_physics_interface, k_invalid_simulation_id
+import omni.usd
+from omni.physics.core import SimulationId, get_physics_interface, k_invalid_simulation_id
 
+from .interaction_functions import NewtonInteraction
 from .interface import NewtonPhysicsInterface
 from .newton_config import NewtonConfig
 from .newton_stage import NewtonStage
@@ -55,6 +57,15 @@ def acquire_stage() -> NewtonStage | None:
     return _newton_stage
 
 
+def acquire_interaction() -> NewtonInteraction | None:
+    """Get the interaction provider shared with the physics registry.
+
+    Returns:
+        The provider for the current runtime, or None when the extension is unloaded.
+    """
+    return _newton_stage.interaction if _newton_stage is not None else None
+
+
 def configure_newton(cfg: NewtonConfig) -> None:
     """Set the Newton runtime configuration.
 
@@ -69,6 +80,7 @@ def configure_newton(cfg: NewtonConfig) -> None:
     _pending_newton_config = cfg
     if _newton_stage is None:
         return
+    _newton_stage.interaction.reset()
     _newton_stage.cfg = cfg
     _newton_stage.initialized = False
     carb.settings.get_settings().set("/exts/isaacsim.physics.newton/capture_graph_physics_step", cfg.use_cuda_graph)
@@ -189,6 +201,36 @@ def _install_texture_policy() -> None:
     carb.log_info("[isaacsim.physics.newton] texture policy installed")
 
 
+def _set_simulation_active(simulation_id: SimulationId, active: bool) -> None:
+    """Update registry activation and stage attachment without higher-level dependencies.
+
+    Args:
+        simulation_id: Registered backend to update.
+        active: Whether the backend should be active and attached to the current stage.
+    """
+    physics = get_physics_interface()
+    if physics.is_simulation_active(simulation_id) == active:
+        return
+
+    simulation = physics.get_simulation(simulation_id)
+    stage_update_fns = simulation.stage_update_fns if simulation else None
+    if active:
+        physics.activate_simulation(simulation_id)
+        stage_id = omni.usd.get_context().get_stage_id()
+        if stage_id and stage_update_fns and stage_update_fns.on_attach:
+            try:
+                stage_update_fns.on_attach(stage_id)
+            except Exception as exception:
+                carb.log_warn(f"[isaacsim.physics.newton] Failed to attach physics backend: {exception}")
+    else:
+        if stage_update_fns and stage_update_fns.on_detach:
+            try:
+                stage_update_fns.on_detach()
+            except Exception as exception:
+                carb.log_warn(f"[isaacsim.physics.newton] Failed to detach physics backend: {exception}")
+        physics.deactivate_simulation(simulation_id)
+
+
 class NewtonSimExtension(omni.ext.IExt):
     """Newton physics simulation extension for Isaac Sim."""
 
@@ -211,51 +253,56 @@ class NewtonSimExtension(omni.ext.IExt):
         self._newton_registry = NewtonSimulationRegistry()
         simulation_id = self._newton_registry.register_newton(_newton_stage)
 
-        if simulation_id != k_invalid_simulation_id:
-            carb.log_info(
-                f"[isaacsim.physics.newton] Newton registered with unified physics interface (solver: {cfg.solver_cfg.solver_type})"
-            )
-
-            # Check if auto-switching is enabled (default: False)
-            settings = carb.settings.get_settings()
-            auto_switch = settings.get("/exts/isaacsim.physics.newton/auto_switch_on_startup")
-
-            # Explicitly check for True (not just truthy)
-            if auto_switch is True:
-                success = SimulationManager.switch_physics_engine("newton")
-                if success:
-                    self._auto_switched = True
-                    carb.log_warn("[isaacsim.physics.newton] Auto-switched to newton on startup via SimulationManager")
-                else:
-                    self._auto_switched = False
-                    carb.log_error("[isaacsim.physics.newton] Failed to auto-switch to newton")
-            else:
-                self._auto_switched = False
-                carb.log_warn(
-                    "[isaacsim.physics.newton] newton registered but not auto-activated (auto_switch_on_startup=false)"
-                )
-                carb.log_warn(
-                    "[isaacsim.physics.newton] Use isaacsim.physics.newton.switch_physics_engine('newton') to activate"
-                )
-        else:
+        if simulation_id is None or simulation_id == k_invalid_simulation_id:
             carb.log_error(
                 f"[isaacsim.physics.newton] Failed to register Newton (solver: {cfg.solver_cfg.solver_type})"
             )
+            return
+
+        # Registration activates a backend by default. Keep Newton inactive until
+        # selected, so merely loading the extension does not enable two engines.
+        _set_simulation_active(simulation_id, False)
+        carb.log_info(f"[isaacsim.physics.newton] Newton registered (solver: {cfg.solver_cfg.solver_type})")
+        settings = carb.settings.get_settings()
+        if settings.get("/exts/isaacsim.physics.newton/auto_switch_on_startup") is not True:
+            return
+
+        if not app_utils.is_stopped():
+            carb.log_warn("[isaacsim.physics.newton] Stop the simulation before selecting Newton; leaving it inactive")
+            return
+
+        physics = get_physics_interface()
+        for other_id in physics.get_simulation_ids():
+            if other_id != simulation_id:
+                _set_simulation_active(other_id, False)
+        _set_simulation_active(simulation_id, True)
+        carb.log_info("[isaacsim.physics.newton] Selected Newton on startup")
 
     def on_shutdown(self) -> None:
         """Clean up resources when the extension is unloaded."""
-        global _newton_stage
+        global _newton_stage, _newton_physics_interface
 
-        # Switch back to physx if we auto-switched to newton on startup
-        success = SimulationManager.switch_physics_engine("physx")
-        if success:
-            carb.log_warn("[isaacsim.physics.newton] Switched back to physx on shutdown")
-        else:
-            carb.log_warn("[isaacsim.physics.newton] Failed to switch back to physx on shutdown")
-
-        # Unregister Newton from unified physics interface
         if hasattr(self, "_newton_registry"):
+            simulation_id = self._newton_registry.get_simulation_id()
+            physics = get_physics_interface()
+            if (
+                simulation_id is not None
+                and simulation_id != k_invalid_simulation_id
+                and physics.is_simulation_active(simulation_id)
+            ):
+                # An active backend must stop before its runtime is unloaded.
+                if not app_utils.is_stopped():
+                    app_utils.stop(commit=True)
+                _set_simulation_active(simulation_id, False)
+                for other_id in physics.get_simulation_ids():
+                    if physics.get_simulation_name(other_id).lower() == "physx":
+                        _set_simulation_active(other_id, True)
+                        break
             self._newton_registry.unregister_newton()
+            del self._newton_registry
 
-        if _newton_stage:
+        if _newton_stage is not None:
+            _newton_stage.timeline_event_sub = None
             _newton_stage.init()
+        _newton_stage = None
+        _newton_physics_interface = None

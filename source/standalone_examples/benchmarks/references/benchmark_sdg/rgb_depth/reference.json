@@ -1,0 +1,35 @@
+{
+  "benchmark_id": "benchmark_sdg",
+  "expectations": {
+    "camera_0_distance_to_camera_valid_fraction": {
+      "expected": 0.159092882,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.01
+      }
+    },
+    "camera_1_distance_to_camera_valid_fraction": {
+      "expected": 0.185687934,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.01
+      }
+    },
+    "dataset_records": {
+      "expected": 40.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.001
+      }
+    },
+    "writer_frames": {
+      "expected": 10.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.001
+      }
+    }
+  },
+  "schema_version": 2,
+  "variant": "rgb_depth"
+}

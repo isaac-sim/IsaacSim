@@ -9,12 +9,13 @@ packages = [
     "azure-storage-blob==12.17.0",  # SWIPAT filed under: https://nvbugs/4221315 # Used by: (none found)
     "azure-identity==1.13.0",       # SWIPAT filed under: https://nvbugs/4221323 # Used by: (none found)
     "requests==2.32.3",             # SWIPAT filed under: https://nvbugs/3430668 # Used by: isaacsim.gui.menu, omni.cuopt.examples
-    "oauthlib==3.2.2",              # SWIPAT filed under: https://nvbugs/3433846 # Used by: (dependency of requests-oauthlib)
+    "oauthlib==4.0.1",              # SWIPAT filed under: https://nvbugs/3433846 # Used by: (dependency of requests-oauthlib)
     "requests-oauthlib==1.3.1",     # SWIPAT filed under: https://nvbugs/3433849 # Used by: (none found)
     "isodate==0.6.1",               # SWIPAT filed under: https://nvbugs/5326903 # Used by: (dependency of azure-storage-blob)
     "cryptography==50.0.1",         # SWIPAT filed under: https://nvbugs/5326914 # Used by: (dependency of azure-identity, azure-storage-blob, msal)
     "azure-core==1.38.0",           # SWIPAT filed under: https://nvbugs/5326927 # Used by: (dependency of azure-identity, azure-storage-blob)
     "msal==1.38.0",                 # SWIPAT filed under: https://nvbugs/5326933 # Used by: (dependency of azure-identity, msal-extensions)
+    "PyJWT[crypto]==2.15.1",        # Used by: msal
     "msal-extensions==1.3.1",       # SWIPAT filed under: https://nvbugs/5326943 # Used by: (dependency of azure-identity)
     "portalocker==2.7.0",           # SWIPAT filed under: https://nvbugs/5326953 # Used by: (dependency of msal-extensions)
     "jmespath==1.0.1",              # SWIPAT filed under: https://nvbugs/5303117 # Used by: (dependency of aiobotocore, boto3, botocore)
@@ -34,11 +35,12 @@ gather_licenses_path = "../_build/PACKAGE-LICENSES/PIP-prebundled-LICENSES.txt"
 [[dependency]]
 python = "../_build/target-deps/python"
 packages = [
-    "pywin32==306", # SWIPAT filed under: # Used by: (none found)
+    "pywin32==306", # SWIPAT filed under: # Used by: portalocker
 ]
 
 target = "../_build/target-deps/pip_cloud_prebundle"
 platforms = ["windows-x86_64"]
+post_install_fn = "../tools/isaac_build/prepare_cloud_prebundle.py:remove_pythonwin_scintilla"
 download_only = false
 install_dependencies = false
 append_to_install_folder = true

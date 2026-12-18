@@ -799,6 +799,39 @@ void ImuSensorImpl::_processSensor(ImplData& impl, const std::string& primPath, 
     omni::math::linalg::vec3d wB = rWb.TransformDir(wW);
     sensor.gravitySensorFrame = rWb.TransformDir(sensor.gravity);
 
+    // Move the velocity from the parent body's centre of mass out to the sensor mount. The view
+    // reports the centre-of-mass velocity of the parent rigid body, so a sensor mounted away from
+    // that point is missing the rigid-body term w x r over the lever arm between them. Without it
+    // the reading loses the centripetal and tangential acceleration of its own mount: the error
+    // grows with |w|^2 * |r| and is zero only for a sensor sitting on the centre of mass.
+    // The centre of mass comes from the physics view, so it is the point PhysX actually reports velocity at,
+    // including one computed from collision geometry when physics:centerOfMass is unauthored.
+    float parentPosition[3] = {};
+    float parentOrientation[4] = {}; // [qw, qx, qy, qz]
+    int centerOfMassCount = 0;
+    const float* centerOfMassPointer = sensor.rigidBodyView->getCenterOfMassPositionsHost(&centerOfMassCount);
+    if (centerOfMassPointer && centerOfMassCount >= 3 &&
+        sensor.rigidBodyView->getPrimWorldTransform(sensor.parentRigidBodyPath.c_str(), parentPosition, parentOrientation))
+    {
+        usdrt::GfMatrix4d parentRotation(1.0);
+        parentRotation.SetRotate(
+            usdrt::GfQuatd(static_cast<double>(parentOrientation[0]), static_cast<double>(parentOrientation[1]),
+                           static_cast<double>(parentOrientation[2]), static_cast<double>(parentOrientation[3])));
+        // Both endpoints are world positions, so their difference is the lever arm in the world
+        // frame already; only the centre-of-mass offset has to be rotated out of the body frame.
+        const omni::math::linalg::vec3d centerOfMassWorld =
+            omni::math::linalg::vec3d(static_cast<double>(parentPosition[0]), static_cast<double>(parentPosition[1]),
+                                      static_cast<double>(parentPosition[2])) +
+            parentRotation.TransformDir(omni::math::linalg::vec3d(static_cast<double>(centerOfMassPointer[0]),
+                                                                  static_cast<double>(centerOfMassPointer[1]),
+                                                                  static_cast<double>(centerOfMassPointer[2])));
+        const omni::math::linalg::vec3d sensorWorld(
+            static_cast<double>(sensorPos[0]), static_cast<double>(sensorPos[1]), static_cast<double>(sensorPos[2]));
+        const omni::math::linalg::vec3d leverArm = sensorWorld - centerOfMassWorld;
+        vW.Set(vW[0] + wW[1] * leverArm[2] - wW[2] * leverArm[1], vW[1] + wW[2] * leverArm[0] - wW[0] * leverArm[2],
+               vW[2] + wW[0] * leverArm[1] - wW[1] * leverArm[0]);
+    }
+
     sensor.pushRaw();
     ImuRawData& raw = sensor.rawAt(0);
     raw.time = static_cast<float>(sensor.timeSeconds);

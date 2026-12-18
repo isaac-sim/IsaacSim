@@ -18,6 +18,10 @@
   - def setup(self, articulation: Articulation, joint_indices: list[int], joint_modes: dict[int, int], test_params: dict)
   - def run(self) -> Generator[None, None, TestResult]
 
+- class GainCandidate
+  - name: str
+  - parameters: Mapping[str, float]
+
 - class GainLabels
   - kp_label: str
   - kd_label: str
@@ -43,6 +47,15 @@
   - value: object
   - apply_api: str | None
 
+- class GainTrial(Protocol)
+  - joint_names: Sequence[str]
+  - position_units: Sequence[str]
+  - initial_positions: Sequence[float]
+  - initial_velocities: Sequence[float]
+  - metadata: Mapping[str, object]
+  - def read_parameters(self) -> Mapping[str, float]
+  - def step(self) -> JointSample
+
 - class GainTuner
   - def __init__(self)
   - def reset(self)
@@ -58,6 +71,11 @@
   - def get_dof_engine_armature(self, dof_index: int) -> float | None
   - def invalidate_physics_views(self)
   - def initialize(self)
+  - def get_home_positions(self) -> np.ndarray | None
+  - def set_home_positions(self, positions: list[float] | np.ndarray)
+  - def capture_home_pose(self)
+  - def store_home_pose(self)
+  - def get_home_pose_warnings(self, test_params: dict) -> list[str]
   - [property] def initialized(self) -> bool
   - [initialized.setter] def initialized(self, value: bool)
   - [property] def joint_range_maximum(self) -> float
@@ -143,6 +161,9 @@
   - effective_schema: str | None
   - effective_value: float | None
   - unlimited: bool
+  - drive_axis: str | None
+  - unsupported_reason: str
+  - def attr_name(self, schema: str) -> str | None
   - [property] def determined(self) -> bool
   - [property] def newton_value(self) -> float | None
   - [property] def physx_value(self) -> float | None
@@ -158,6 +179,7 @@
   - [property] def other_effective_value(self) -> float | None
   - [property] def other_backend_agrees(self) -> bool
   - [property] def backends_diverge(self) -> bool
+  - [property] def resolved_from_fallback_schema(self) -> bool
   - [property] def unread_schemas(self) -> tuple[str, Ellipsis]
   - [property] def shadowed_schemas(self) -> tuple[str, Ellipsis]
   - [property] def any_authored(self) -> bool
@@ -173,8 +195,17 @@
   - newton_default: float
   - physx_default: float
   - def engine_default(self, backend: str) -> float | None
-  - def attr_for_schema(self, schema: str) -> str | None
+  - def attr_for_schema(self, schema: str, drive_axis: str | None = None) -> str | None
+  - def axis_attrs(self, drive_axis: str | None) -> tuple[str, Ellipsis]
   - [property] def schemas(self) -> tuple[str, Ellipsis]
+
+- class JointSample
+  - time: float
+  - positions: Sequence[float]
+  - velocities: Sequence[float]
+  - targets: Sequence[float]
+  - efforts: Sequence[float] | None
+  - saturated: Sequence[bool] | None
 
 - class MjcGainParams
   - gain_prm: list[float]
@@ -269,21 +300,22 @@
 
 - def aggregate_dt_sweep(per_joint_sweep: dict[int, list[dict]], target_dt: float, settle_threshold: float, error_threshold: float, tolerance: float) -> dict[int, dict]
 - def apply_gain_save_plan(plan: dict[str, list[GainSpecEdit]]) -> list[str]
-- def author_joint_param(joint: object, spec: JointParamSpec, value: float, backend: str) -> Usd.Attribute | None
+- def author_joint_param(joint: object, spec: JointParamSpec, value: float, backend: str, drive_axis: str | None = None) -> Usd.Attribute | None
 - def author_mjc_gains(mjc_source: object, kp: float, kd: float) -> bool
 - def authored_joint_param_attrs(joint: object, spec: JointParamSpec) -> tuple[Usd.Attribute | None, Usd.Attribute | None]
-- def authored_joint_param_values(joint: object, spec: JointParamSpec) -> dict
+- def authored_joint_param_values(joint: object, spec: JointParamSpec, drive_axis: str | None = None) -> dict
 - def available_viewed_sources(has_pd: bool, has_mjc: bool, has_act: bool) -> list[GainSource]
 - def backend_display_label(backend: str) -> str
 - def backend_reads_usd_while_playing(backend: str) -> bool
 - def backend_supported(backend: str) -> bool
-- def backend_write_schema(backend: str) -> str | None
+- def backend_write_schema(backend: str, drive_axis: str | None = None) -> str | None
 - def build_actuator_gain_map(stage: Usd.Stage, articulation_root_path: str) -> dict[str, ActuatorGains]
 - def build_gain_save_plan(joint_entries: list, stage: Usd.Stage | None, drive_target_identifier: str | None = None) -> dict[str, list[GainSpecEdit]]
 - def build_mjc_gain_map(stage: Usd.Stage) -> dict[str, MjcGainSource]
-- def candidate_param_chains(spec: JointParamSpec, backend: str, solver: str = '') -> tuple[tuple[str, Ellipsis], Ellipsis]
+- def candidate_param_chains(spec: JointParamSpec, backend: str, solver: str = '', drive_axis: str | None = None) -> tuple[tuple[str, Ellipsis], Ellipsis]
 - def clip_series_to_valid(x_data: list[np.ndarray], y_data: list[np.ndarray]) -> tuple[list[np.ndarray], list[np.ndarray]]
 - def collect_gain_save_edits(joint_gains: list, stage: Usd.Stage | None) -> tuple[dict[str, list[tuple[Sdf.Path, object]]], Sdf.Layer | None]
+- def compare_gains(candidates: Sequence[GainCandidate], trial_factory: Callable[[GainCandidate], AbstractContextManager[GainTrial]], output_dir: str | Path) -> dict
 - def copy_joint_param_to_backend(joint: object, spec: JointParamSpec, value: float, backend: str) -> Usd.Attribute | None
 - def damping_from_damping_ratio_position_drive(damping_ratio: float, stiffness_stored: float) -> float
 - def damping_ratio_from_stiffness_damping_position_drive(damping_stored: float, stiffness_stored: float) -> float
@@ -294,6 +326,7 @@
 - def find_layer_by_save_identifier(layer_id: str) -> Sdf.Layer | None
 - def gain_labels_for_source(source: GainSource) -> GainLabels
 - def get_damping_attr(joint: object, drive_axis: object = None) -> pxr.Usd.Attribute | None
+- def format_gain_report(report: Mapping[str, object]) -> str
 - def get_defining_layer(attr: pxr.Usd.Attribute | None) -> Sdf.Layer | None
 - def get_joint_drive_mode(joint: object) -> int
 - def get_joint_drive_type_attr(joint: object, drive_axis: object = None) -> pxr.Usd.Attribute | None
@@ -303,8 +336,10 @@
 - def is_layer_savable(layer: Sdf.Layer | None) -> bool
 - def is_physx_layer(layer_identifier: str) -> bool
 - def is_viewed_source_editable(viewed_source: GainSource, active_source: GainSource) -> bool
-- def joint_param_attrs(joint: object, spec: JointParamSpec) -> tuple[Usd.Attribute | None, Usd.Attribute | None]
+- def joint_param_attrs(joint: object, spec: JointParamSpec, drive_axis: str | None = None) -> tuple[Usd.Attribute | None, Usd.Attribute | None]
+- def joint_param_axis(joint: object, drive_axis: str | None = None) -> str | None
 - def joint_param_spec(key: str) -> JointParamSpec | None
+- def joint_param_support_reason(joint: object, backend: str, drive_axis: str | None = None) -> str
 - def list_gain_save_target_layers(attrs: pxr.Usd.Attribute | list[pxr.Usd.Attribute] | None) -> SaveTargetOptions
 - def max_velocity_agrees(usd_value: float | None, engine_value: float | None) -> bool
 - def meq_for_drive_frequency() -> float
@@ -314,14 +349,14 @@
 - def newton_mujoco_solver_active(stage: Usd.Stage | None = None) -> bool
 - def newton_solver_type(stage: Usd.Stage | None = None) -> str
 - def other_backend(backend: str) -> str | None
-- def param_resolver_chain(spec: JointParamSpec, backend: str, solver: str = '') -> tuple[str, ...] | None
+- def param_resolver_chain(spec: JointParamSpec, backend: str, solver: str = '', drive_axis: str | None = None) -> tuple[str, ...] | None
 - def peak_bound(series: np.ndarray | None, headroom: float = DIVERGENCE_HEADROOM) -> float | None
 - def plan_stage_layer_save(layers: Iterable[Sdf.Layer]) -> StageSaveDecision
 - def resolve_gain_write_targets(joint_entries: list, stage: Usd.Stage | None, articulation_root_path: str | None = None) -> GainWriteTargets
 - def resolve_joint_gains(joint: object, drive_axis: object, ctx: GainReadContext, viewed_source: GainSource | None = None) -> ResolvedGains
-- def resolve_joint_param(joint: object, spec: JointParamSpec, backend: str, solver: str = '') -> JointParamResolution
-- def resolve_joint_params(joint: object, backend: str, solver: str = '') -> list[JointParamResolution]
-- def resolver_chain(backend: str, solver: str = '') -> tuple[str, ...] | None
+- def resolve_joint_param(joint: object, spec: JointParamSpec, backend: str, solver: str = '', drive_axis: str | None = None) -> JointParamResolution
+- def resolve_joint_params(joint: object, backend: str, solver: str = '', drive_axis: str | None = None) -> list[JointParamResolution]
+- def resolver_chain(backend: str, solver: str = '', drive_axis: str | None = None) -> tuple[str, ...] | None
 - def select_target_level_index(dt_levels, target_dt: float) -> int
 - def stiffness_and_damping_from_natural_frequency_position_drive(natural_freq_hz: float, damping_ratio: float) -> tuple[float, float]
 - def stored_gain_scale() -> float
@@ -341,11 +376,14 @@
 - NEWTON_JOINT_API: str
 - NEWTON_SOLVER_TYPES: tuple[str, Ellipsis]
 - PHYSX_JOINT_API: str
+- PHYSX_JOINT_AXIS_API: str
+- PHYSX_ROTATIONAL_AXES: Tuple
 - SCHEMA_JOINT_APIS: Dict
 - SCHEMA_LABELS: Dict
 - SCHEMA_MJC: str
 - SCHEMA_NEWTON: str
 - SCHEMA_PHYSX: str
+- SCHEMA_PHYSX_AXIS: str
 - SOLVER_MUJOCO: str
 - SOLVER_VBD: str
 - SOLVER_XPBD: str

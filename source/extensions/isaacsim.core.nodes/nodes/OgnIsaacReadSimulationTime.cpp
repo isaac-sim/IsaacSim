@@ -74,6 +74,9 @@ public:
                 db.outputs.simulationTime() = state.m_simulationManagerFramework->getSimulationTimeMonotonic();
             }
         }
+        // Publishable timestamps include the user-defined simulation time origin; the simulation manager clocks
+        // themselves stay origin-free so deltas, sensors and multi-tick sample storage keep full precision.
+        db.outputs.simulationTime() += state.m_simulationManagerFramework->getSimulationTimeOrigin();
         return true;
     }
 

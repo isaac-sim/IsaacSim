@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.6] - 2026-12-09
+### Fixed
+- Release the Robotics Examples show-window callback on shutdown, while Python is still running. A callback left in `omni.ui.Workspace` makes a graceful shutdown (`fast_shutdown=False`) abort with `Fatal Python error: gilstate_tss_set` at process exit.
+
+## [0.3.5] - 2026-10-30
+
+### Fixed
+- Keep the menu check mark in sync with window visibility.
+
 ## [0.3.4] - 2026-06-26
 ### Changed
 - Replace package-root star imports with explicit public API imports.

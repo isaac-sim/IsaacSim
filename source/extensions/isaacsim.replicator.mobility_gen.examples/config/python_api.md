@@ -2,6 +2,24 @@
 
 ## Classes
 
+- class DD100Robot(WheeledMobilityGenRobot)
+  - usd_url: str = "/Isaac/Robots/Clearpath/DD100/dd100.usda"
+  - articulation_path: str = "Geometry/base_link/chassis_link"
+  - wheel_dof_names: list[str] = ["front_left_wheel_joint", "front_right_wheel_joint"]
+  - wheel_radius: float = 0.049
+  - wheel_base: float = 0.4523
+  - front_camera_base_path: str (existing ZED_X/CameraLeft under the chassis front mount)
+  - class def build_front_camera(cls, prim_path: str) -> MobilityGenCamera
+  - Binds the existing ZED X left camera at 960×600 without changing its optical transform.
+
+- class DD100MultiSensorRobot(WheeledMultiSensorRobot)
+  - robot_config_path: str = "data/robots/dd100.yaml"
+  - sensor_configs: list[SensorConfig] (zed_x_left and zed_x_right, 960×600)
+  - class def build_sensor_rig(cls, prim_path: str) -> Module | None
+  - Selects Sensors=Enabled and binds the existing stereo cameras.
+
+Carter classes below remain supported benchmark APIs. The converted tutorial uses DD100.
+
 - class HawkCamera(Module)
   - usd_path: str
   - resolution: tuple[int, int]

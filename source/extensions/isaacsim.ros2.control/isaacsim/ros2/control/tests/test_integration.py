@@ -27,7 +27,9 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from collections.abc import Callable
 
+import numpy as np
 import omni
 import omni.graph.core as og
 import omni.kit.app
@@ -355,6 +357,7 @@ class TestRos2ControlFullRun(ROS2TestCase):
             self.assertTrue(res.ok, f"configure_controller({name}) failed")
 
         req = SwitchController.Request(activate_controllers=controllers, strictness=SwitchController.Request.STRICT)
+        req.timeout.sec = 5
         res = await self._call_service(SwitchController, f"{cm}/switch_controller", req)
         self.assertTrue(res.ok, f"switch_controller(activate={controllers}) failed")
 
@@ -379,6 +382,7 @@ class TestRos2ControlFullRun(ROS2TestCase):
             deactivate_controllers=deactivate,
             strictness=SwitchController.Request.STRICT,
         )
+        req.timeout.sec = 5
         res = await self._call_service(SwitchController, f"{self._controller_manager(ns)}/switch_controller", req)
         self.assertTrue(res.ok, f"switch_controller(activate={activate}, deactivate={deactivate}) failed")
 
@@ -652,6 +656,141 @@ class TestRos2ControlFullRun(ROS2TestCase):
             per_frame_callback=self._spin,
         )
         self.assertTrue(converged, f"joint did not reach {target} after action goal (last={latest.get('pos')})")
+
+    async def test_unclaimed_joint_preserves_external_effort(self) -> None:
+        """Check that an idle manager preserves external effort."""
+        from isaacsim.core.experimental.prims import Articulation
+        from isaacsim.ros2.control.bindings import _isaacsim_ros2_control as backend
+
+        self.assertEqual(await self._play_and_setup(use_sim_time=False), 0)
+        arm = Articulation("/World/Arm")
+        commanded_effort = 0.05
+        applied_efforts = []
+        backend.reset_profiling()
+        backend.set_profiling_enabled(True)
+        try:
+            for _ in range(20):
+                arm.set_dof_efforts(commanded_effort)
+                await omni.kit.app.get_app().next_update_async()
+                applied_efforts.append(float(arm.get_dof_efforts().numpy()[0, 0]))
+        finally:
+            arm.set_dof_efforts(0.0)
+            backend.set_profiling_enabled(False)
+
+        self.assertGreater(json.loads(backend.get_profiling_json())["updated_instances"], 0)
+        for applied_effort in applied_efforts:
+            self.assertAlmostEqual(applied_effort, commanded_effort)
+
+    async def test_idle_manager_keeps_physx_articulation_asleep(self) -> None:
+        """Check that an idle manager leaves a sleeping articulation asleep."""
+        from isaacsim.ros2.control.bindings import _isaacsim_ros2_control as backend
+        from omni.physx import get_physx_simulation_interface
+        from pxr import PhysicsSchemaTools, Sdf
+
+        self.assertEqual(await self._play_and_setup(use_sim_time=False), 0)
+        physx = get_physx_simulation_interface()
+        stage_id = omni.usd.get_context().get_stage_id()
+        body_id = PhysicsSchemaTools.sdfPathToInt(Sdf.Path("/World/Arm/link1"))
+        physx.put_to_sleep(stage_id, body_id)
+        self.assertTrue(physx.is_sleeping(stage_id, body_id), "failed to put the test articulation to sleep")
+        backend.reset_profiling()
+        backend.set_profiling_enabled(True)
+        try:
+            for _ in range(20):
+                await omni.kit.app.get_app().next_update_async()
+                self.assertTrue(physx.is_sleeping(stage_id, body_id), "idle manager woke the articulation")
+        finally:
+            backend.set_profiling_enabled(False)
+        self.assertGreater(json.loads(backend.get_profiling_json())["updated_instances"], 0)
+
+    async def test_live_teardown_clears_only_manager_effort(self) -> None:
+        """Check that live teardown clears only the manager's effort."""
+        from isaacsim.core.experimental.prims import Articulation
+        from isaacsim.ros2.control import Ros2ControlManager
+
+        link = UsdGeom.Xform.Define(self._stage, "/World/Arm/external_link").GetPrim()
+        UsdPhysics.RigidBodyAPI.Apply(link)
+        mass = UsdPhysics.MassAPI.Apply(link)
+        mass.CreateMassAttr(1.0)
+        mass.CreateDiagonalInertiaAttr(Gf.Vec3f(0.1, 0.1, 0.1))
+        joint = UsdPhysics.RevoluteJoint.Define(self._stage, "/World/Arm/external_joint")
+        joint.CreateBody0Rel().SetTargets(["/World/Arm/base"])
+        joint.CreateBody1Rel().SetTargets([link.GetPath()])
+        joint.CreateAxisAttr("Z")
+
+        self.assertEqual(await self._play_and_setup(use_sim_time=False), 0)
+        arm = Articulation("/World/Arm")
+        controlled, external = map(int, arm.get_dof_indices([_JOINT, "external_joint"]).numpy())
+        await self._command_nonzero_effort(lambda: float(arm.get_dof_efforts().numpy()[0, controlled]))
+
+        def efforts() -> np.ndarray:
+            return arm.get_dof_efforts().numpy()[0]
+
+        external_effort = 0.05
+        arm.set_dof_efforts(external_effort, dof_indices=external)
+        self.assertGreater(abs(efforts()[controlled]), 0.1)
+        Ros2ControlManager.teardown("/World/Arm")
+        self.assertTrue(self._timeline.is_playing())
+        self.assertAlmostEqual(float(efforts()[controlled]), 0.0)
+        self.assertAlmostEqual(float(efforts()[external]), external_effort)
+
+        self.assertEqual(await self._play_and_setup(use_sim_time=False), 0)
+        for _ in range(5):
+            await omni.kit.app.get_app().next_update_async()
+        self.assertAlmostEqual(float(efforts()[controlled]), 0.0)
+
+    async def _command_nonzero_effort(self, read_effort: Callable[[], float]) -> None:
+        """Command the joint until the controller writes nonzero effort.
+
+        Args:
+            read_effort: Function that reads the joint effort in newton-metres.
+        """
+        from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
+
+        await self._activate(["effort_controller"])
+        publisher = self.create_publisher(self._node, JointTrajectory, "/effort_controller/joint_trajectory")
+        command = JointTrajectory(joint_names=[_JOINT])
+        point = JointTrajectoryPoint(positions=[0.5])
+        point.time_from_start.sec = 1
+        command.points = [point]
+        await self._publish_trajectory_once(publisher, command)
+
+        self.assertTrue(
+            await self.simulate_until_condition(
+                lambda: abs(read_effort()) > 0.1, max_frames=300, per_frame_callback=self._spin
+            ),
+            "effort controller never wrote nonzero torque",
+        )
+
+    async def test_released_effort_joint_accepts_external_effort(self) -> None:
+        """Check that a released joint clears controller effort and accepts external effort."""
+        from isaacsim.core.experimental.prims import Articulation
+        from isaacsim.ros2.control.bindings import _isaacsim_ros2_control as backend
+
+        self.assertEqual(await self._play_and_setup(use_sim_time=False), 0)
+        arm = Articulation("/World/Arm")
+
+        def read_effort() -> float:
+            return float(arm.get_dof_efforts().numpy()[0, 0])
+
+        await self._command_nonzero_effort(read_effort)
+        await self._switch_controllers(activate=[], deactivate=["effort_controller"])
+        self.assertTrue(
+            await self.simulate_until_condition(lambda: read_effort() == 0.0, max_frames=20),
+            "the released joint retained its old effort",
+        )
+        external_effort = 0.05
+        backend.reset_profiling()
+        backend.set_profiling_enabled(True)
+        try:
+            for _ in range(20):
+                arm.set_dof_efforts(external_effort)
+                await omni.kit.app.get_app().next_update_async()
+                self.assertAlmostEqual(read_effort(), external_effort)
+        finally:
+            arm.set_dof_efforts(0.0)
+            backend.set_profiling_enabled(False)
+        self.assertGreater(json.loads(backend.get_profiling_json())["updated_instances"], 0)
 
     async def test_bridge_clock_advances_and_stop_allows_resetup(self):
         from rosgraph_msgs.msg import Clock
@@ -992,6 +1131,7 @@ controller_manager:
             activate_controllers=["position_controller", "velocity_controller"],
             strictness=SwitchController.Request.STRICT,
         )
+        req.timeout.sec = 5
         res = await self._call_service(SwitchController, f"{self._controller_manager()}/switch_controller", req)
         self.assertFalse(res.ok, "activating two command interfaces on one joint should be rejected")
 

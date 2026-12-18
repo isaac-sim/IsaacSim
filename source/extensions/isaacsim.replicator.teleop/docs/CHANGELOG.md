@@ -1,5 +1,66 @@
 # Changelog
 
+## [0.7.2] - 2026-12-07
+
+### Changed
+- Bundle Isaac Capture `isaaccapture==1.7.135` (CloudXR runtime 6.4.1) and point the CloudXR start hint and docs to the Isaac Capture 1.7 web client.
+
+## [0.7.1] - 2026-12-03
+
+### Changed
+- Bundle Isaac Capture `isaaccapture==1.6.152` (CloudXR runtime 6.4.0) instead of `isaacteleop==1.5.175`, picking up OpenSSL 3.5.9 and libexpat 2.9.0 in the embedded CloudXR libraries.
+- Import from `isaaccapture` instead of the deprecated `isaacteleop` alias, and start CloudXR with `python -m isaaccapture.cloudxr.service`.
+- Point the CloudXR start hint and docs to the matching Isaac Capture 1.6 web client.
+
+## [0.7.0] - 2026-11-04
+
+### Added
+- Add read-only stage assessment and stale-result tracking.
+- Add typed scripted reports and a shared interactive runtime with transactional profile configuration.
+- Support controller-local position offsets and record resolved world input poses with validity and frame provenance.
+
+### Changed
+- Apply input before physics steps and express IK filtering, target rates, PINK response, locomotion, and replay timing in physical units.
+- Validate profiles before loading and atomic saving; check only enabled controllers and cues, with tutorial TCP cues enabled.
+- Use consistent stage-check terminology and preserve original input-mesh materials.
+
+### Removed
+- **Breaking:** Remove step-based timing APIs: `RobotIKController.set_vr_target_filter`, `set_max_joint_step`, `set_pink_task_gain` / `get_pink_task_gain`; the `vr_target_filter` and `max_joint_step_rad` solver arguments and properties; and `LocomotionController.linear_step` / `angular_step`, `set_linear_step` / `set_angular_step`, `DEFAULT_LINEAR_STEP` / `DEFAULT_ANGULAR_STEP`. Use `IKTiming` and the physical-unit setters.
+- **Breaking:** Reject profiles without `schema_version: 2` or with legacy step-based settings. See the Overview for replacement names, units, and defaults.
+
+### Fixed
+- Restore omitted controller defaults and failed profile changes; support configuration before a stage opens.
+- Resolve assembled-robot ownership and repeated joint names consistently; group equivalent roots in structural checks and isolate live binding failures.
+- Retain controller lifecycle observers across stage replacement, activate late input, and prepare generated locomotion origins before profile binding.
+- Correct IK Jacobian frames, nonlinear iteration, rotation errors, target filtering, velocity feedforward, and live solver tuning.
+- Drive free articulation roots with root velocities while preserving gravity and tilt during planar locomotion.
+- Invalidate stale stage findings and restore failed profile applications without removing user content.
+- Keep inspection read-only and validate finite controller settings consistently.
+
+## [0.6.0] - 2026-10-16
+
+### Added
+- Add arm and gripper inspection, definition derivation, repair overlays, and readiness checks for scripted setup and future wizard workflows.
+- Add scripted arm control, integrated grippers, workspace diagnostics, and grasp verification, with UR3e, Franka, iiwa, and Gen3 definitions.
+- Support custom hardware registries with persistent search paths and stage construction from profiles.
+- Add controller meshes from installed Kit assets and mobile-base capability checks.
+
+### Changed
+- Upgrade Isaac Teleop to 1.5.175 and update Isaac Capture and CloudXR integration guidance.
+- Retain controller configuration after disconnect; separate marker visibility from tracking and create marker axes without remote assets.
+- Reject unsupported explicit Velocity locomotion requests and invalidate workspace diagnostics when the arm base moves or rotates.
+
+### Fixed
+- Preserve explicit IK disable across Play and stop floating tracking without commanding a new pose.
+- Preserve both USD joint frames in PINK exports; reject unsupported joints on the EE chain and ambiguous IK names.
+- `setup_floating_gripper_controllers_async`: release the markers, manager subscriptions, and controllers it created when setup fails.
+- Normalize Windows separators when resolving asset-root fragments.
+- Stop scripted base velocity on cancellation or errors.
+- Hold the other arm during bimanual probes and resolve local arm assets without requiring an asset server.
+- Require position and yaw convergence for base moves; restrict profile cleanup to an exclusively owned root on its original stage.
+- Prevent transform feedback when selecting the generated XR anchor as a custom tracking source.
+- Export floating-root PINK articulations from the correct robot subtree.
+
 ## [0.5.0] - 2026-10-01
 
 ### Added

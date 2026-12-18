@@ -34,14 +34,27 @@ public:
             nodeObj, instanceId);
 
         state.m_firstIteration = true;
+        state.m_deprecationWarningLogged = false;
     }
 
     static bool compute(OgnROS2PublishRawTransformTreeDatabase& db)
     {
         auto& state = db.perInstanceState<OgnROS2PublishRawTransformTree>();
 
-        // Spin once calls reset automatically if it was not successful
         const auto& nodeObj = db.abi_node();
+        if (!state.m_deprecationWarningLogged)
+        {
+            static constexpr const char* s_kDeprecationMessage =
+                "ROS2PublishRawTransformTree is deprecated and will be removed in a future release; use "
+                "ROS2PublishTransformTree with inputs:mode set to Manual and inputs:manualParentFrameId/manualChildFrameId/"
+                "manualTranslation/manualRotation. The manual frame IDs have no defaults, so set both explicitly.";
+            // The compute message is shown on the node in the graph editor; the console warning names the node.
+            db.logWarning(s_kDeprecationMessage);
+            CARB_LOG_WARN("%s: %s", nodeObj.iNode->getPrimPath(nodeObj), s_kDeprecationMessage);
+            state.m_deprecationWarningLogged = true;
+        }
+
+        // Spin once calls reset automatically if it was not successful
         if (!state.isInitialized())
         {
             const GraphContextObj& context = db.abi_context();
@@ -210,6 +223,8 @@ private:
     isaacsim::ros2::nodes::TfAggregationManager::ContributorHandle m_tfAggregationHandle;
 
     bool m_firstIteration = true;
+    // Not cleared by reset() so the deprecation warning is logged once per node instance, not once per play.
+    bool m_deprecationWarningLogged = false;
 
     std::string m_parentFrameId = "odom";
     std::string m_childFrameId = "base_link";

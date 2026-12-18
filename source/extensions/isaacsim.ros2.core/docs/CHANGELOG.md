@@ -1,5 +1,72 @@
 # Changelog
 
+## [1.15.7] - 2026-12-17
+### Fixed
+- Included missing OpenSSL, Orocos KDL, EmPy, CycloneDDS and Zenoh-C notices on Linux and Windows, plus TinyXML2 on Windows.
+
+## [1.15.6] - 2026-12-16
+### Security
+- Updated the bundled Linux ROS 2 Jazzy and Lyrical runtimes to use OpenSSL 3.5.10 on x86-64 and ARM64.
+
+## [1.15.5] - 2026-12-03
+### Fixed
+- Dynamic messages with `wstring` fields no longer crash on write; values are written and read as UTF-8 strings.
+
+## [1.15.4] - 2026-12-03
+### Security
+- Updated the bundled Windows Jazzy and Lyrical runtimes with security fixes for OpenSSL, SQLite, and Python packaging dependencies.
+
+## [1.15.3] - 2026-12-01
+### Fixed
+- Windows ROS 2 recovery instructions use the bundled extension path and omit commands when Kit cannot resolve that path.
+
+## [1.15.2] - 2026-11-25
+### Fixed
+- Fixed the fallback path used to load bundled ROS 2 libraries when the system lookup fails.
+
+## [1.15.1] - 2026-11-25
+### Fixed
+- Lyrical publishers now log a ROS warning when CUDA buffer setup fails and publication falls back to CPU storage.
+
+## [1.15.0] - 2026-11-13
+### Added
+- Point-cloud messages support organized dimensions on host and CUDA publishing paths.
+
+## [1.14.0] - 2026-11-10
+### Added
+- Point-cloud messages support setting `is_dense` when retaining invalid returns.
+
+## [1.13.0] - 2026-10-28
+### Added
+- Image messages support the `nv12` encoding: `step` is the width and data is `width * height * 3 / 2` bytes.
+
+### Changed
+- Image `nv21` data is now sized at 1.5 bytes per pixel and `nv24` at 3 bytes per pixel, matching their semi-planar layouts.
+- `nv12` and `nv21` images with an odd width or height are rejected.
+- `ros2_image_to_buffer`: report `nv12` as unsupported multi-plane YUV.
+
+### Fixed
+- Image messages with an unsupported encoding or dimensions are rejected with an error on stderr, and `step`, size, and data are reset instead of keeping the previous frame's layout.
+
+## [1.12.0] - 2026-10-09
+### Added
+- Native ROSIDL buffer support for Lyrical Image and PointCloud2 publication, with CUDA synchronization, serialized delivery to standard subscribers, and CPU allocation fallback.
+
+### Changed
+- Build and stage the Lyrical backend from `nv_ros2_lyrical` and use Python 3.12 headers.
+- Preserve a normally sourced Lyrical Python 3.12 environment and select the staged Lyrical runtime when `ROS_DISTRO=lyrical` is set explicitly.
+- When `ROS_DISTRO` is unset, Isaac Sim now selects Jazzy on Ubuntu releases before 26.04 and Lyrical on Ubuntu 26.04 or newer and other Linux releases.
+
+### Fixed
+- Build Windows ROS 2 checks with generated interface include paths and preserve the selected ROS distribution when launching tests.
+
+### Removed
+- Remove bundled ROS 2 Humble dependencies, backends, and staging.
+
+## [1.11.3] - 2026-10-05
+### Fixed
+- Preserve nanosecond timestamps when converting floating-point seconds into ROS 2 message headers and clock messages.
+
 ## [1.11.2] - 2026-09-23
 ### Fixed
 - Handle unavailable render-product and OS metadata in ROS 2 helper APIs.

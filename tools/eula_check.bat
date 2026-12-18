@@ -27,11 +27,14 @@ if exist ".eula_accepted" (
 )
 
 echo === END USER LICENSE AGREEMENT ===
-echo Building or using the software requires additional components licenced under other terms. These additional components include dependencies such as the Omniverse Kit SDK, as well as 3D models and textures.
+echo Omniverse Kit SDK:
+echo NVIDIA Software License Agreement
+echo https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-software-license-agreement/
+echo Product-Specific Terms for NVIDIA AI Products
+echo https://www.nvidia.com/en-us/agreements/enterprise-software/product-specific-terms-for-ai-products/
 echo.
-echo License terms for these additional NVIDIA owned and licensed components can be found here:
-echo.
-echo https://www.nvidia.com/en-us/agreements/enterprise-software/isaac-sim-additional-software-and-materials-license/
+echo NVIDIA Isaac Sim Asset License
+echo https://docs.isaacsim.omniverse.nvidia.com/6.3.0/common/license-isaac-sim-asset.html
 echo.
 echo ================================
 echo.

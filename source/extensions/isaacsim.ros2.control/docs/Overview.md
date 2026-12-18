@@ -8,7 +8,7 @@ The `isaacsim.ros2.control` extension hosts a standard ros2_control `controller_
 - **`Ros2ControlManager` Python API**: programmatic `setup` / `teardown` of the in-process `controller_manager`.
 - **`IsaacSimSystem` hardware_interface plugin (C++)**: drives `read` / `update` / `write` from the physics post-step. The URDF is synthesized live from the articulation's USD `DriveAPI`.
 
-It supports position, velocity, and effort command interfaces; force-torque and IMU sensor broadcasters; mimic joints; and multi-robot namespaces. It runs on PhysX and Newton, on ROS 2 Humble and Jazzy. Other ROS 2 distributions are rejected because ros2_control uses distribution-specific C++ libraries and cannot safely use the Jazzy fallback provided by `isaacsim.ros2.core` for its C API.
+It supports position, velocity, and effort command interfaces; force-torque and IMU sensor broadcasters; mimic joints; and multi-robot namespaces. It runs on PhysX and Newton, on ROS 2 Jazzy and Lyrical. Other ROS 2 distributions are rejected because ros2_control uses distribution-specific C++ libraries.
 
 ## Python Usage
 

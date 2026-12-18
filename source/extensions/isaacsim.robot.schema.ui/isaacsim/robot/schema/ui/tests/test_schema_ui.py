@@ -344,6 +344,138 @@ class TestLinkJointPosition(omni.kit.test.AsyncTestCase):
                     if connection[5] is not None:
                         self.assertAlmostEqual(connection[5][2], 0.0)
 
+    def _define_robot_with_external_joint(self) -> Usd.Prim:
+        """Define a robot under a moved ancestor whose robotJoints target a joint outside its subtree."""
+        env = UsdGeom.Xform.Define(self._stage, "/World/Env")
+        env.AddTranslateOp().Set(Gf.Vec3d(5, -3, 2))
+        robot = UsdGeom.Xform.Define(self._stage, "/World/Env/Robot").GetPrim()
+        link = UsdGeom.Xform.Define(self._stage, "/World/Env/Robot/link").GetPrim()
+        tool = UsdGeom.Xform.Define(self._stage, "/World/Env/Robot/tool").GetPrim()
+        UsdPhysics.ArticulationRootAPI.Apply(robot)
+        for prim in (robot, link, tool):
+            UsdPhysics.RigidBodyAPI.Apply(prim)
+        joint = UsdPhysics.RevoluteJoint.Define(self._stage, "/World/Env/Robot/joint")
+        joint.CreateBody0Rel().SetTargets([robot.GetPath()])
+        joint.CreateBody1Rel().SetTargets([link.GetPath()])
+        joint.CreateLocalPos0Attr(Gf.Vec3f(1, 0, 0))
+        mount = UsdPhysics.FixedJoint.Define(self._stage, "/World/Mounts/tool_mount")
+        mount.CreateBody0Rel().SetTargets([link.GetPath()])
+        mount.CreateBody1Rel().SetTargets([tool.GetPath()])
+        mount.CreateLocalPos0Attr(Gf.Vec3f(0, 0.5, 0))
+        robot_schema.ApplyRobotAPI(robot)
+        robot.CreateRelationship(robot_schema.Relations.ROBOT_JOINTS.name).AddTarget(mount.GetPath())
+        for i in range(20):
+            UsdGeom.Cube.Define(self._stage, f"/World/Clutter/Cube{i}")
+        return robot
+
+    async def test_hierarchy_snapshot_shares_no_layer_with_live_stage(self) -> None:
+        """Give the worker a robot snapshot that composes none of the live stage's layers."""
+        robot = self._define_robot_with_external_joint()
+        snapshot = ui_utils.build_robot_hierarchy_snapshot(self._stage.GetRootLayer().identifier, str(robot.GetPath()))
+        self.assertIsNotNone(snapshot)
+        snapshot_stage = Usd.Stage.Open(snapshot)
+        live_layers = {layer.identifier for layer in self._stage.GetUsedLayers()}
+        snapshot_layers = {layer.identifier for layer in snapshot_stage.GetUsedLayers()}
+        self.assertFalse(live_layers & snapshot_layers)
+        self.assertTrue(snapshot_stage.GetPrimAtPath("/World/Env/Robot/tool"))
+        self.assertTrue(snapshot_stage.GetPrimAtPath("/World/Mounts/tool_mount"))
+        self.assertFalse(snapshot_stage.GetPrimAtPath("/World/Clutter"))
+
+    async def test_hierarchy_snapshot_matches_live_layer_generation(self) -> None:
+        """Generate the same hierarchy from a worker snapshot as from the live root layer in every mode."""
+        robot = self._define_robot_with_external_joint()
+        robot_path = str(robot.GetPath())
+        masking_layer = Sdf.Layer.CreateAnonymous("masking")
+        self._stage.GetRootLayer().subLayerPaths.insert(0, masking_layer.identifier)
+        with Usd.EditContext(self._stage, masking_layer):
+            self._stage.GetPrimAtPath("/World/Env/Robot/joint").SetActive(False)
+        root_layer_id = self._stage.GetRootLayer().identifier
+        snapshot = ui_utils.build_robot_hierarchy_snapshot(root_layer_id, robot_path, masking_layer.identifier)
+        self.assertIsNotNone(snapshot)
+
+        def hierarchy_paths(layer_str: str) -> list[str]:
+            layer = Sdf.Layer.CreateAnonymous()
+            layer.ImportFromString(layer_str)
+            paths: list[str] = []
+            layer.Traverse(Sdf.Path.absoluteRootPath, lambda path: paths.append(str(path)))
+            return sorted(paths)
+
+        for mode in ui_utils.HierarchyMode:
+            with self.subTest(mode=mode):
+                expected = ui_utils.generate_robot_hierarchy_stage_in_background(
+                    root_layer_id, masking_layer.identifier, mode, robot_path
+                )
+                with ThreadPoolExecutor(max_workers=1) as executor:
+                    actual = executor.submit(
+                        ui_utils.generate_robot_hierarchy_stage_in_background, snapshot, None, mode, robot_path
+                    ).result()
+                self.assertIsNotNone(expected)
+                self.assertIsNotNone(actual)
+                self.assertEqual(sorted(actual["path_map_list"]), sorted(expected["path_map_list"]))
+                self.assertEqual(hierarchy_paths(actual["layer_str"]), hierarchy_paths(expected["layer_str"]))
+                self.assertEqual(len(actual["connections"]), len(expected["connections"]))
+                for got, want in zip(sorted(actual["connections"], key=str), sorted(expected["connections"], key=str)):
+                    self.assertEqual(got[:4], want[:4])
+                    for got_pos, want_pos in zip(got[4:], want[4:]):
+                        if want_pos is None:
+                            self.assertIsNone(got_pos)
+                            continue
+                        for got_value, want_value in zip(got_pos, want_pos):
+                            self.assertAlmostEqual(got_value, want_value, places=5)
+                if mode == ui_utils.HierarchyMode.FLAT:
+                    self.assertIn("/World/Mounts/tool_mount", [original for original, _ in expected["path_map_list"]])
+
+    async def test_hierarchy_snapshot_excludes_unrelated_relationship_targets(self) -> None:
+        """Keep collision filters, materials and attribute connections out of the robot snapshot."""
+        robot = self._define_robot_with_external_joint()
+        other_robot = UsdGeom.Xform.Define(self._stage, "/World/OtherRobot").GetPrim()
+        UsdPhysics.ArticulationRootAPI.Apply(other_robot)
+        UsdGeom.Cube.Define(self._stage, "/World/OtherRobot/geometry")
+        UsdPhysics.FilteredPairsAPI.Apply(robot).CreateFilteredPairsRel().SetTargets([other_robot.GetPath()])
+        material = self._stage.DefinePrim("/World/Looks/Material", "Material")
+        robot.CreateRelationship("material:binding").SetTargets([material.GetPath()])
+        source = self._stage.DefinePrim("/World/Connections/Source")
+        source.CreateAttribute("outputs:value", Sdf.ValueTypeNames.Float).Set(1.0)
+        robot.CreateAttribute("inputs:value", Sdf.ValueTypeNames.Float).SetConnections(
+            [source.GetPath().AppendProperty("outputs:value")]
+        )
+
+        snapshot = ui_utils.build_robot_hierarchy_snapshot(self._stage.GetRootLayer().identifier, str(robot.GetPath()))
+        self.assertIsNotNone(snapshot)
+        snapshot_stage = Usd.Stage.Open(snapshot)
+        self.assertTrue(snapshot_stage.GetPrimAtPath("/World/Mounts/tool_mount"))
+        for path in ("/World/OtherRobot", "/World/Looks", "/World/Connections", "/World/Clutter"):
+            with self.subTest(path=path):
+                self.assertFalse(snapshot_stage.GetPrimAtPath(path))
+
+    async def test_hierarchy_snapshot_includes_external_bodies_and_named_poses(self) -> None:
+        """Follow hierarchy relationships recursively to external bodies and named pose dependencies."""
+        robot = self._define_robot_with_external_joint()
+        tool = UsdGeom.Xform.Define(self._stage, "/World/External/Tool").GetPrim()
+        UsdPhysics.RigidBodyAPI.Apply(tool)
+        mount = UsdPhysics.Joint(self._stage.GetPrimAtPath("/World/Mounts/tool_mount"))
+        mount.GetBody1Rel().SetTargets([tool.GetPath()])
+        pose = UsdGeom.Xform.Define(self._stage, "/World/Poses/Pose").GetPrim()
+        robot.CreateRelationship(robot_schema.Relations.NAMED_POSES.name).SetTargets([pose.GetPath()])
+        start = UsdGeom.Xform.Define(self._stage, "/World/PoseStart/Link").GetPrim()
+        end = UsdGeom.Xform.Define(self._stage, "/World/PoseEnd/Link").GetPrim()
+        joint = UsdPhysics.FixedJoint.Define(self._stage, "/World/PoseJoints/Joint")
+        joint.CreateBody0Rel().SetTargets([start.GetPath()])
+        joint.CreateBody1Rel().SetTargets([end.GetPath()])
+        for relation, target in (
+            (robot_schema.Relations.POSE_START_LINK, start.GetPath()),
+            (robot_schema.Relations.POSE_END_LINK, end.GetPath()),
+            (robot_schema.Relations.POSE_JOINTS, joint.GetPath()),
+        ):
+            pose.CreateRelationship(relation.name).SetTargets([target])
+
+        snapshot = ui_utils.build_robot_hierarchy_snapshot(self._stage.GetRootLayer().identifier, str(robot.GetPath()))
+        self.assertIsNotNone(snapshot)
+        snapshot_stage = Usd.Stage.Open(snapshot)
+        for prim in (tool, pose, start, end, joint.GetPrim()):
+            with self.subTest(path=str(prim.GetPath())):
+                self.assertTrue(snapshot_stage.GetPrimAtPath(prim.GetPath()))
+
 
 class TestHierarchyModes(OmniUiTest):
     """Tests for generate_robot_hierarchy_stage with each HierarchyMode."""
@@ -2243,6 +2375,36 @@ class TestRobotInspectorScaling(omni.kit.test.AsyncTestCase):
 
 class TestDeferredHierarchyRefresh(omni.kit.test.AsyncTestCase):
     """Deterministically interleave state changes with in-flight hierarchy workers."""
+
+    async def test_worker_receives_snapshot_not_live_root_layer(self) -> None:
+        """Hand the worker a private snapshot layer so it never opens the live root layer."""
+        from types import SimpleNamespace
+
+        from isaacsim.robot.schema.ui import robot_inspector_window as module
+
+        stage = Usd.Stage.CreateInMemory()
+        stage.DefinePrim("/Robot", "Xform")
+        done = Future()
+        done.set_result(None)
+        window = SimpleNamespace(
+            _refresh_ui_generation=0,
+            _stage_widget=mock.Mock(),
+            _active_robot_root_path=Sdf.Path("/Robot"),
+            _usd_context=mock.Mock(get_stage=mock.Mock(return_value=stage)),
+            _masking_state=None,
+            _hierarchy_executor=mock.Mock(submit=mock.Mock(return_value=done)),
+            _hierarchy_mode=0,
+            _is_effectively_visible=lambda: True,
+            _apply_hierarchy_result=mock.Mock(),
+        )
+        window._generate_hierarchy_async = module.RobotInspectorWindow._generate_hierarchy_async.__get__(window)
+        await window._generate_hierarchy_async()
+        window._hierarchy_executor.submit.assert_called_once()
+        fn, source_layer, masking_layer_id, *_ = window._hierarchy_executor.submit.call_args.args
+        self.assertIs(fn, ui_utils.generate_robot_hierarchy_stage_in_background)
+        self.assertIsInstance(source_layer, Sdf.Layer)
+        self.assertNotIn(source_layer.identifier, {layer.identifier for layer in stage.GetUsedLayers()})
+        self.assertIsNone(masking_layer_id)
 
     async def test_changes_during_worker_apply_only_latest_result(self) -> None:
         """Coalesce each burst but retain its replacement while a worker is running."""

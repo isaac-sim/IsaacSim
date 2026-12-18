@@ -1,0 +1,100 @@
+{
+  "benchmark_id": "benchmark_camera",
+  "expectations": {
+    "product_0_class_coverage": {
+      "expected": {
+        "classes": {
+          "/Root/SM_BeamA_9M44/SM_BeamA_9M/SM_BeamA_9M": 0.00154296875,
+          "/Root/SM_BeamA_9M50/SM_BeamA_9M/SM_BeamA_9M": 0.00101779514,
+          "/Root/SM_BeamA_9M62/SM_BeamA_9M/SM_BeamA_9M": 0.000678168403,
+          "/Root/SM_BeamA_9M63/SM_BeamA_9M/SM_BeamA_9M": 0.00239040799,
+          "/Root/SM_CeilingA_6X14/SM_CeilingA_6X6/SM_CeilingA_6X6": 0.035031467,
+          "/Root/SM_CeilingA_6X15/SM_CeilingA_6X6/SM_CeilingA_6X6": 0.00159939236,
+          "/Root/SM_CeilingA_6X44/SM_CeilingA_6X6/SM_CeilingA_6X6": 0.0125423177,
+          "/Root/SM_CeilingA_6X56/SM_CeilingA_6X6/SM_CeilingA_6X6": 0.0093218316,
+          "/Root/SM_CeilingA_6X57/SM_CeilingA_6X6/SM_CeilingA_6X6": 0.00587022569,
+          "/Root/SM_CeilingA_6X58/SM_CeilingA_6X6/SM_CeilingA_6X6": 0.0207931858,
+          "/Root/SM_CeilingA_6X59/SM_CeilingA_6X6/SM_CeilingA_6X6": 0.00820095486,
+          "/Root/SM_CeilingA_6X60/SM_CeilingA_6X6/SM_CeilingA_6X6": 0.0389366319,
+          "/Root/SM_CeilingA_6X61/SM_CeilingA_6X6/SM_CeilingA_6X6": 0.00733940972,
+          "/Root/SM_CeilingA_6X83/SM_CeilingA_6X6/SM_CeilingA_6X6": 0.010015191,
+          "/Root/SM_CeilingA_6X84/SM_CeilingA_6X6/SM_CeilingA_6X6": 0.0151529948,
+          "/Root/SM_CeilingA_6X85/SM_CeilingA_6X6/SM_CeilingA_6X6": 0.0230588108,
+          "/Root/SM_LampCeilingA_29/SM_LampCeilingA_04/Section0": 0.00144205729,
+          "/Root/SM_LampCeilingA_32/SM_LampCeilingA_04/Section0": 0.00138563368,
+          "/Root/SM_LampCeilingA_355/SM_LampCeilingA_04/Section0": 0.00700737847,
+          "/Root/SM_LampCeilingA_355/SM_LampCeilingA_04/Section1": 0.00405381944,
+          "/Root/SM_LampCeilingA_356/SM_LampCeilingA_04/Section0": 0.0028656684,
+          "/Root/SM_LampCeilingA_356/SM_LampCeilingA_04/Section1": 0.000759548611,
+          "/Root/SM_PillarA_9M15/SM_PillarA_9M/SM_PillarA_9M": 0.00948242188,
+          "/Root/SM_PillarA_9M16/SM_PillarA_9M/SM_PillarA_9M": 0.00211263021,
+          "/Root/SM_PillarA_9M17/SM_PillarA_9M/SM_PillarA_9M": 0.0162163628,
+          "/Root/SM_PillarA_9M18/SM_PillarA_9M/SM_PillarA_9M": 0.00658962674,
+          "/Root/SM_PillarA_9M19/SM_PillarA_9M/SM_PillarA_9M": 0.00950303819,
+          "/Root/SM_PillarA_9M20/SM_PillarA_9M/SM_PillarA_9M": 0.00591579861,
+          "/Root/SM_PillarA_9M3/SM_PillarA_9M/SM_PillarA_9M": 0.00556640625,
+          "/Root/SM_PillarA_9M4/SM_PillarA_9M/SM_PillarA_9M": 0.00509765625,
+          "/Root/SM_PillarPartA_9M16/SM_PillarPartA_9M/SM_PillarPartA_9M/Section0": 0.00135525174,
+          "/Root/SM_PillarPartA_9M16/SM_PillarPartA_9M/SM_PillarPartA_9M/Section1": 0.00192274306,
+          "/Root/SM_PillarPartA_9M18/SM_PillarPartA_9M/SM_PillarPartA_9M/Section0": 0.00280381944,
+          "/Root/SM_PillarPartA_9M18/SM_PillarPartA_9M/SM_PillarPartA_9M/Section1": 0.00138997396,
+          "/Root/SM_PillarPartA_9M2/SM_PillarPartA_9M/SM_PillarPartA_9M/Section0": 0.0031890191,
+          "/Root/SM_PillarPartA_9M2/SM_PillarPartA_9M/SM_PillarPartA_9M/Section1": 0.000999348958,
+          "/Root/SM_WallA_3M31/SM_WallB_6M/SM_WallB_6M": 0.0288671875,
+          "/Root/SM_WallA_3M32/SM_WallB_3M/SM_WallB_3M": 0.00961046007,
+          "/Root/SM_WallA_3M34/SM_WallB_6M/SM_WallB_6M": 0.0294639757,
+          "/Root/SM_WallA_3M35/SM_WallB_3M/SM_WallB_3M": 0.00981770833,
+          "/Root/SM_WallA_3M36/SM_WallB_6M/SM_WallB_6M": 0.031078559,
+          "/Root/SM_WallA_3M37/SM_WallB_6M/SM_WallB_6M": 0.0303342014,
+          "/Root/SM_WallA_3M38/SM_WallB_6M/SM_WallB_6M": 0.0194639757,
+          "/Root/SM_WallA_3M39/SM_WallB_6M/SM_WallB_6M": 0.0200130208,
+          "/Root/SM_WallA_6M13/SM_WallA_3M/SM_WallA_3M/Section0": 0.00930989583,
+          "/Root/SM_WallA_6M13/SM_WallA_3M/SM_WallA_3M/Section1": 0.00134440104,
+          "/Root/SM_WallA_6M3_94/SM_WallA_6M/SM_WallA_6M/Section0": 0.0288845486,
+          "/Root/SM_WallA_6M3_94/SM_WallA_6M/SM_WallA_6M/Section1": 0.00421115451,
+          "/Root/SM_WallA_6M4/SM_WallA_6M/SM_WallA_6M/Section0": 0.028765191,
+          "/Root/SM_WallA_6M4/SM_WallA_6M/SM_WallA_6M/Section1": 0.00420138889,
+          "/Root/SM_WallA_6M6/SM_WallA_6M/SM_WallA_6M/Section0": 0.0189778646,
+          "/Root/SM_WallA_6M6/SM_WallA_6M/SM_WallA_6M/Section1": 0.00274305556,
+          "/Root/SM_WallWire_50/SM_WallWire_01": 0.00141167535,
+          "/Root/SM_WallWire_53/SM_WallWire_09": 0.000665147569,
+          "/Root/SM_floor27/SM_floor02/SM_floor02": 0.0460590278,
+          "/Root/SM_floor29/SM_floor02/SM_floor02": 0.165028212,
+          "/Root/SM_floor31/SM_floor02/SM_floor02": 0.1421875,
+          "/Root/SM_floor44/SM_floor02/SM_floor02": 0.0136187066,
+          "/Root/SM_floor45/SM_floor02/SM_floor02": 0.00935221354,
+          "/Root/SM_floor63/SM_floor02/SM_floor02": 0.00840928819,
+          "/Root/SM_floor68/SM_floor02/SM_floor02": 0.00655815972,
+          "/Root/SM_floor69/SM_floor02/SM_floor02": 0.0176888021,
+          "/Root/SM_floor70/SM_floor02/SM_floor02": 0.00842447917,
+          "/Root/SM_floor71/SM_floor02/SM_floor02": 0.00342773437,
+          "/Root/SM_floor72/SM_floor02/SM_floor02": 0.00375,
+          "/Root/SM_floor77/SM_floor02/SM_floor02": 0.00423502604,
+          "/Root/SM_floor78/SM_floor02/SM_floor02": 0.00432942708,
+          "/Root/SM_floor79/SM_floor02/SM_floor02": 0.00297851562
+        },
+        "resolution": [
+          1280,
+          720
+        ]
+      },
+      "kind": "coverage",
+      "limits": {
+        "class_set_mismatch": 2.0,
+        "max_fraction_error": 0.01,
+        "total_variation": 0.02
+      }
+    },
+    "product_0_rgba": {
+      "expected": "product_0_rgba.png",
+      "kind": "rgb",
+      "limits": {
+        "bad_pixel_fraction": 0.01,
+        "ssim_error": 0.02
+      }
+    }
+  },
+  "note": "Camera 0's golden depends on render sharing because of an RTX Real-Time 2.0 radiance-cache bug: a render product gets darker indirect light when another product renders on the same GPU. 'shared' when another of the benchmark's render products is assigned to camera 0's GPU (recorded device masks overlap; one GPU in CI), 'alone' otherwise (two GPUs in CI). Measured with 1 to 3 co-resident products; the effect is binary (any other active product on the same GPU). Remove this split once the RTX issue is fixed.",
+  "schema_version": 2,
+  "variant": "shared"
+}

@@ -31,3 +31,6 @@ ros2_tutorials/tutorial_ros2_manipulation/position_and_velocity_control_modes.py
 # and these APIs are not expected to change.
 sensors/isaacsim_sensors_multitick_rendering/migration_render_wait_new.py
 sensors/isaacsim_sensors_multitick_rendering/migration_render_wait_old.py
+
+# Requires a live Hugging Face download and external worker startup.
+assets/asset_utilities/tutorial_static_assets/retrieve_asset.py

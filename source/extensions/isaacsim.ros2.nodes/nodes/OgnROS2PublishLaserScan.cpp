@@ -26,6 +26,7 @@
 
 #include <GenericModelOutput.h>
 #include <OgnROS2PublishLaserScanDatabase.h>
+#include <limits>
 
 using namespace isaacsim::ros2::core;
 using isaacsim::ros2::nodes::getLaserScanOutputElementCount;
@@ -158,7 +159,8 @@ public:
             return false;
         }
 
-        const size_t numOutputElements = getLaserScanOutputElementCount(horizontalFov, horizontalRes);
+        const size_t numOutputElements = getLaserScanOutputElementCount(
+            horizontalFov, horizontalRes, db.inputs.azimuthRange()[0], db.inputs.azimuthRange()[1]);
         const float azimuthRangeStart = db.inputs.azimuthRange()[0];
         const float azimuthRangeEnd = db.inputs.azimuthRange()[1];
         const size_t numInputElements = static_cast<size_t>(gmo->numElements);
@@ -170,7 +172,8 @@ public:
         }
         m_linearDepthBuffer.resize(numOutputElements);
         m_intensitiesBuffer.resize(numOutputElements);
-        std::fill(m_linearDepthBuffer.begin(), m_linearDepthBuffer.end(), -1.0f);
+        // REP 117: a beam without a return is free space up to the maximum range.
+        std::fill(m_linearDepthBuffer.begin(), m_linearDepthBuffer.end(), std::numeric_limits<float>::infinity());
         std::fill(m_intensitiesBuffer.begin(), m_intensitiesBuffer.end(), 0);
 
         // Map GMO elements into flat scan slots by azimuth

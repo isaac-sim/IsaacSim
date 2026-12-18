@@ -19,10 +19,12 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from enum import Enum
 from pathlib import Path
 from typing import Any
+
+from ..contracts.schema_issues import SysIdSchemaIssue, validate_enum, warn_unknown_keys
 
 
 class TrajectoryIngestError(ValueError):
@@ -38,6 +40,7 @@ VALID_TORQUE_SEMANTICS = ("link_side", "external")
 
 
 def _validated_torque_semantics(value: Any) -> str | None:
+    """Return the torque semantics as a string, passing None through; raise TrajectoryIngestError for unknown values."""
     if value is None:
         return None
     semantics = str(value)
@@ -282,6 +285,57 @@ def load_mapping_file(path: str | None) -> dict[str, Any]:
     return payload
 
 
+def validate_topic_mapping_payload(payload: dict[str, Any]) -> list[SysIdSchemaIssue]:
+    """Validate a ROS 2 / MCAP topic mapping payload.
+
+    Args:
+        payload: Serialized input payload.
+
+    Returns:
+        Ordered topic-map warnings and errors.
+    """
+    issues: list[SysIdSchemaIssue] = []
+    if not isinstance(payload, dict):
+        return [SysIdSchemaIssue("$", "Topic mapping must be a JSON/YAML object.", "error")]
+    warn_unknown_keys(payload, {item.name for item in fields(TopicSignalMapping)}, "$", issues)
+    if not payload.get("position_topic"):
+        issues.append(
+            SysIdSchemaIssue(
+                "$.position_topic",
+                "position_topic is required for topic ingestion.",
+                "error",
+            )
+        )
+    if "torque_semantics" in payload:
+        validate_enum(
+            payload.get("torque_semantics"),
+            {"link_side", "external"},
+            "$.torque_semantics",
+            issues,
+        )
+    elif payload.get("torque_topic"):
+        issues.append(
+            SysIdSchemaIssue(
+                "$.torque_semantics",
+                "torque_semantics is required when torque_topic is configured.",
+                "error",
+            )
+        )
+    for key in (
+        "position_fields",
+        "velocity_fields",
+        "command_fields",
+        "torque_fields",
+        "end_effector_pose_fields",
+        "contact_force_fields",
+        "joint_names",
+    ):
+        value = payload.get(key)
+        if value is not None and not isinstance(value, list):
+            issues.append(SysIdSchemaIssue(f"$.{key}", f"{key} must be an array.", "error"))
+    return issues
+
+
 def load_topic_mapping_file(path: str | None) -> TopicSignalMapping | None:
     """Load and strictly validate a ROS 2 / MCAP topic mapping file.
 
@@ -294,10 +348,6 @@ def load_topic_mapping_file(path: str | None) -> TopicSignalMapping | None:
     if not path:
         return None
     payload = load_mapping_file(path)
-
-    # Import lazily to avoid a module cycle: schema_validation imports the
-    # source-type enum from this module.
-    from ..schema_validation import validate_topic_mapping_payload
 
     issues = validate_topic_mapping_payload(payload)
     if issues:

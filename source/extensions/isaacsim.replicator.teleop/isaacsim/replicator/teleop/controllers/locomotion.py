@@ -25,21 +25,32 @@ Supports two workflows:
 
 Two drive modes are supported (see :class:`LocomotionDriveMode`):
 
-* **Teleport** — kinematic.  Each frame a new world pose is written through
+* **Teleport** — kinematic.  Each physics step a new world pose is written through
   ``XformPrim.set_world_poses``.  Because this is a USD-hierarchy operation,
-  every descendant prim (arms, grippers, whether they are rigid bodies or
-  articulations) rides along even when it is only *parented* to the base and
-  not physically jointed.  No physics is involved.
-* **Velocity** — dynamic.  Each frame a linear/angular velocity is commanded
+  every descendant prim rides along, including a fixed-base articulation whose
+  own root joint anchors it to the world.  The write also resets the target
+  body's linear and angular velocity, so a teleported base carries no momentum
+  into its new pose and the motion is exactly repeatable on a plain ``Xform``
+  or a kinematic body.  On a *dynamic* rigid body the solver keeps integrating
+  between writes, so the base trails the command and its parented children do
+  not.
+* **Velocity** — dynamic.  Each physics step a linear/angular velocity is commanded
   on the base rigid body through ``RigidPrim.set_velocities`` and PhysX
   integrates the motion, producing real contacts and collisions.  Only a
   dynamic (non-kinematic) rigid body can be driven this way, and only the
   base itself moves — attached payloads follow *solely* when they are
-  physically jointed to the base.  A pure ``Xform`` (such as the VR origin
-  marker) or a kinematic body cannot be velocity-driven.
+  physically jointed to the base.  Parenting is not enough: a rigid body or an
+  articulation authored under the driven prim is simulated in world space and
+  stays where it was.  A pure ``Xform`` (such as the VR origin marker) or a
+  kinematic body cannot be velocity-driven.
 
 The default mode is :attr:`LocomotionDriveMode.AUTO`, which selects Velocity
-for a dynamic rigid-body target and Teleport otherwise.
+for a dynamic rigid-body target and Teleport otherwise.  An explicit Velocity
+request that the target cannot honour fails validation instead of quietly
+producing kinematic motion, because a caller that asked for physics and
+received a pose write would record data its own report describes wrongly.
+:func:`classify_locomotion_target` answers which modes a prim can honour
+before anything is enabled.
 
 VR controller mapping:
 - Left thumbstick Y:       Forward / backward slide (local frame)
@@ -61,15 +72,19 @@ from contextlib import AbstractContextManager, nullcontext
 from enum import Enum
 from typing import Any
 
+import carb
 import isaacsim.core.experimental.utils.backend as backend_utils
 import isaacsim.core.experimental.utils.prim as prim_utils
 import isaacsim.core.experimental.utils.stage as stage_utils
 import numpy as np
-from isaacsim.core.experimental.prims import RigidPrim, XformPrim
-from pxr import PhysxSchema, Sdf, Usd, UsdGeom, UsdPhysics
+import omni.usd
+from isaacsim.core.experimental.prims import Articulation, RigidPrim, XformPrim
+from pxr import PhysxSchema, Sdf, Usd, UsdGeom
 
 from .._backend import teleop_backend_ctx
 from .._xform_utils import WorldPosePrimCache, read_world_pose_arrays, to_numpy_array
+from ..stage_assessment import assess_teleop_target
+from .timing import resolve_control_dt
 
 
 class LocomotionDriveMode(str, Enum):
@@ -84,6 +99,86 @@ class LocomotionDriveMode(str, Enum):
     AUTO = "auto"
     TELEPORT = "teleport"
     VELOCITY = "velocity"
+
+
+# Kinds a locomotion target prim can be, decided by the physics schemas it
+# carries. The kind is what decides which drive modes exist for it, so it is
+# answerable before a stage is played and before a controller is enabled.
+LOCOMOTION_TARGET_KINDS = (
+    "dynamic_rigid_body",
+    "floating_articulation",
+    "fixed_articulation",
+    "articulation_link",
+    "kinematic_rigid_body",
+    "disabled_rigid_body",
+    "non_physics_prim",
+    "missing",
+)
+
+
+def classify_locomotion_target(prim: str | Usd.Prim) -> dict[str, Any]:
+    """Report which drive modes a prim can honour, and why.
+
+    Teleport needs a transformable prim with unambiguous structural evidence.
+    Velocity needs a body PhysX integrates, which is a rigid body that
+    is enabled and not kinematic. Asking this first is what lets a caller choose
+    a mode it will actually get rather than discovering the substitution in the
+    recorded data.
+
+    Args:
+        prim: Prim path or prim to classify.
+
+    Returns:
+        ``prim_path``, the ``kind`` from :data:`LOCOMOTION_TARGET_KINDS`,
+        ``available_drive_modes`` as :class:`LocomotionDriveMode` values,
+        ``resolved_auto_mode`` for what ``AUTO`` would pick, and a ``reason``
+        naming what the kind was read from.
+
+    Example:
+
+    .. code-block:: python
+
+        >>> from isaacsim.replicator.teleop import classify_locomotion_target
+
+        >>> classify_locomotion_target("/World/base")["kind"]  # doctest: +NO_CHECK
+        'dynamic_rigid_body'
+    """
+    path = prim if isinstance(prim, str) else str(prim.GetPath())
+    stage = stage_utils.get_current_stage() if isinstance(prim, str) else prim.GetStage()
+    report = assess_teleop_target(path, "base", stage=stage)
+    reasons = {
+        "dynamic_rigid_body": f"'{path}' is an enabled, non-kinematic rigid body",
+        "floating_articulation": "Free articulation root; root velocities drive the assembly",
+        "fixed_articulation": "Select an unanchored articulation root for velocity locomotion",
+        "articulation_link": "Select an unanchored articulation root for velocity locomotion",
+        "kinematic_rigid_body": f"'{path}' is kinematic, so its pose is authored rather than integrated",
+        "disabled_rigid_body": f"'{path}' has physics:rigidBodyEnabled set false, so it is not simulated",
+        "non_physics_prim": f"'{path}' carries no UsdPhysics.RigidBodyAPI, so PhysX has no body to drive",
+        "missing": f"No prim at '{path}'",
+    }
+    errors = [issue.message for issue in report.issues if issue.severity == "error"]
+    return {
+        "prim_path": path,
+        "kind": report.target_kind,
+        "articulation_root": report.articulation_root_path,
+        "available_drive_modes": report.available_drive_modes if not errors else (),
+        "resolved_auto_mode": report.resolved_drive_mode,
+        "structural_ready": report.structural_ready,
+        "reason": "; ".join(errors) if errors else reasons[report.target_kind],
+    }
+
+
+# Stand-in report for a controller whose target has not been validated yet, so
+# reading the report before `validate` says so rather than describing a mode
+# nothing resolved.
+_UNRESOLVED_DRIVE_MODE_REPORT: dict[str, Any] = {
+    "requested": LocomotionDriveMode.AUTO.value,
+    "effective": None,
+    "honored": None,
+    "target_kind": None,
+    "available_drive_modes": (),
+    "reason": "The drive mode is resolved by validate(), which has not run",
+}
 
 
 class LocomotionController:
@@ -113,8 +208,6 @@ class LocomotionController:
     """
 
     DEADZONE = 0.1
-    DEFAULT_LINEAR_STEP = 0.2 / 60.0
-    DEFAULT_ANGULAR_STEP = 0.2 / 60.0
     DEFAULT_LINEAR_SPEED = 1.0
     DEFAULT_ANGULAR_SPEED = 1.0
 
@@ -133,8 +226,6 @@ class LocomotionController:
 
         self._edit_layer: Sdf.Layer | None = None
 
-        self._linear_step: float = self.DEFAULT_LINEAR_STEP
-        self._angular_step: float = self.DEFAULT_ANGULAR_STEP
         self._linear_speed: float = self.DEFAULT_LINEAR_SPEED
         self._angular_speed: float = self.DEFAULT_ANGULAR_SPEED
         self._running = False
@@ -143,7 +234,8 @@ class LocomotionController:
 
         self._drive_mode: LocomotionDriveMode = LocomotionDriveMode.AUTO
         self._effective_mode: LocomotionDriveMode = LocomotionDriveMode.TELEPORT
-        self._rigid_prim: RigidPrim | None = None
+        self._drive_mode_report: dict[str, Any] = _UNRESOLVED_DRIVE_MODE_REPORT
+        self._rigid_prim: RigidPrim | Articulation | None = None
         self._prev_base_pos: np.ndarray | None = None
         self._prev_base_yaw: float | None = None
 
@@ -177,26 +269,8 @@ class LocomotionController:
         return self._tracking_space_prim_path
 
     @property
-    def linear_step(self) -> float:
-        """Linear movement distance in metres per app update.
-
-        Returns:
-            The requested value.
-        """
-        return self._linear_step
-
-    @property
-    def angular_step(self) -> float:
-        """Yaw rotation angle in radians per app update.
-
-        Returns:
-            The requested value.
-        """
-        return self._angular_step
-
-    @property
     def linear_speed(self) -> float:
-        """Maximum base linear speed in metres per second (Velocity mode).
+        """Maximum base linear speed in metres per second.
 
         Returns:
             The requested value.
@@ -229,6 +303,29 @@ class LocomotionController:
             The requested value.
         """
         return self._effective_mode
+
+    @property
+    def drive_mode_report(self) -> dict[str, Any]:
+        """Evidence behind the resolved drive mode, as of the last validate.
+
+        ``honored`` is the branchable key: it is False when Velocity was asked
+        for and the target cannot be velocity-driven, which is also when
+        :meth:`validate` fails. ``AUTO`` is always honored, because choosing is
+        what it was asked to do.
+
+        Returns:
+            ``requested``, ``effective``, ``honored``, the ``target_kind`` and
+            ``available_drive_modes`` from :func:`classify_locomotion_target`,
+            and a ``reason``.
+
+        Example:
+
+        .. code-block:: python
+
+            >>> controller.drive_mode_report["honored"]  # doctest: +NO_CHECK
+            True
+        """
+        return dict(self._drive_mode_report)
 
     @property
     def is_running(self) -> bool:
@@ -280,24 +377,8 @@ class LocomotionController:
         self._tracking_space_prim_path = path
         self._refresh_tracking_space_xform()
 
-    def set_linear_step(self, step: float) -> None:
-        """Set the linear movement distance per app update.
-
-        Args:
-            step: Value for step.
-        """
-        self._linear_step = max(0.0, step)
-
-    def set_angular_step(self, step: float) -> None:
-        """Set the yaw rotation angle per app update.
-
-        Args:
-            step: Value for step.
-        """
-        self._angular_step = max(0.0, step)
-
     def set_linear_speed(self, speed: float) -> None:
-        """Set the maximum base linear speed used in Velocity mode.
+        """Set base linear speed in metres per second for both movement modes.
 
         Args:
             speed: Value for speed.
@@ -305,7 +386,7 @@ class LocomotionController:
         self._linear_speed = max(0.0, speed)
 
     def set_angular_speed(self, speed: float) -> None:
-        """Set the maximum base yaw rate used in Velocity mode.
+        """Set base yaw speed in radians per second for both movement modes.
 
         Args:
             speed: Value for speed.
@@ -340,14 +421,21 @@ class LocomotionController:
         """Validate the target prim, resolve the drive mode, and cache wrappers.
 
         The effective drive mode (Teleport or Velocity) is resolved from the
-        requested :meth:`drive_mode` and the target prim.  In Teleport mode the
-        xform stack is only reset when the prim lacks the standard
-        ``translate/orient/scale`` ops required by ``set_world_poses``, and the
-        original local scale is preserved.  In Velocity mode the xform stack is
-        left untouched because physics owns the transform.
+        requested :meth:`drive_mode` and the target prim.  An explicit Velocity
+        request the target cannot honour fails here rather than substituting a
+        pose write, so a caller recording contact-dependent data is told that it
+        is not getting physics.  :meth:`drive_mode_report` carries the evidence
+        either way.
+
+        In Teleport mode the xform stack is only reset when the prim lacks the
+        standard ``translate/orient/scale`` ops required by
+        ``set_world_poses``, and the original local scale is preserved.  In
+        Velocity mode the xform stack is left untouched because physics owns the
+        transform.
 
         Returns:
-            The requested value.
+            Whether the target is usable, and a message naming the resolved mode
+            or the reason the requested one was refused.
         """
         stage = stage_utils.get_current_stage()
         if not stage:
@@ -360,8 +448,12 @@ class LocomotionController:
         if not prim or not prim.IsValid():
             return False, f"Prim not found at '{self._prim_path}'"
 
-        self._effective_mode = self._resolve_effective_mode(prim)
+        if not prim.IsA(UsdGeom.Xformable):
+            return False, f"'{self._prim_path}' is not Xformable. Select the base rigid body."
+        self._effective_mode, self._drive_mode_report = self._resolve_drive_mode(prim)
         self._rigid_prim = None
+        if self._drive_mode_report["honored"] is False:
+            return False, self._drive_mode_report["reason"]
 
         if self._effective_mode is LocomotionDriveMode.VELOCITY:
             with self._teleop_edit_ctx(stage, self._prim_path):
@@ -389,59 +481,80 @@ class LocomotionController:
 
         return True, "Valid (teleport)"
 
-    def _resolve_effective_mode(self, prim: Usd.Prim) -> LocomotionDriveMode:
-        """Resolve the concrete drive mode for a target prim.
+    def _resolve_drive_mode(self, prim: Usd.Prim) -> tuple[LocomotionDriveMode, dict[str, Any]]:
+        """Resolve the concrete drive mode for a target prim, with the evidence.
 
-        The VR-origin marker (and any plain ``Xform``) always teleports.
-        Velocity is used only for a dynamic (non-kinematic) rigid body; an
-        explicit Velocity request on an incompatible prim falls back to
-        Teleport with a warning.
+        The VR-origin workflow always teleports, because the prim that carries
+        the tracking space is moved by authoring its pose. Velocity otherwise
+        needs a dynamic rigid body. Both are reasons a Velocity request can go
+        unhonored, and they are different reasons, so each names its own remedy.
 
         Args:
-            prim: Value for prim.
+            prim: Target prim.
 
         Returns:
-            The requested value.
+            The concrete mode and the report published by
+            :meth:`drive_mode_report`.
         """
+        classification = classify_locomotion_target(prim)
+        requested = self._drive_mode
+        report: dict[str, Any] = {
+            "requested": requested.value,
+            "target_kind": classification["kind"],
+            "articulation_root": classification.get("articulation_root"),
+            "available_drive_modes": classification["available_drive_modes"],
+        }
+
+        if not classification["structural_ready"]:
+            return LocomotionDriveMode.TELEPORT, {
+                **report,
+                "effective": LocomotionDriveMode.TELEPORT.value,
+                "honored": False,
+                "reason": classification["reason"],
+            }
+
         if self.carries_tracking_space_implicitly:
-            return LocomotionDriveMode.TELEPORT
-
-        is_dynamic_rb = self._is_dynamic_rigid_body(prim)
-
-        if self._drive_mode is LocomotionDriveMode.VELOCITY:
-            if is_dynamic_rb:
-                return LocomotionDriveMode.VELOCITY
-            print(
-                f"[Teleop][Locomotion] Velocity mode requested but '{self._prim_path}' is not a dynamic "
-                "rigid body; falling back to teleport."
+            honored = requested is not LocomotionDriveMode.VELOCITY
+            reason = (
+                classification["reason"]
+                if honored
+                else (
+                    f"Velocity mode was requested but '{self._prim_path}' is also the tracking-space prim, so "
+                    "carry is implicit and the prim is moved by authoring its pose. Point locomotion at a "
+                    "dynamic rigid-body base and enable Carry Tracking Space, or request "
+                    "LocomotionDriveMode.TELEPORT."
+                )
             )
-            return LocomotionDriveMode.TELEPORT
+            return LocomotionDriveMode.TELEPORT, {
+                **report,
+                "effective": LocomotionDriveMode.TELEPORT.value,
+                "honored": honored,
+                "reason": reason,
+            }
 
-        if self._drive_mode is LocomotionDriveMode.TELEPORT:
-            return LocomotionDriveMode.TELEPORT
+        velocity_available = LocomotionDriveMode.VELOCITY.value in classification["available_drive_modes"]
+        if requested is LocomotionDriveMode.VELOCITY and not velocity_available:
+            return LocomotionDriveMode.TELEPORT, {
+                **report,
+                "effective": LocomotionDriveMode.TELEPORT.value,
+                "honored": False,
+                "reason": (
+                    f"Velocity mode was requested but {classification['reason']}, so PhysX cannot integrate a "
+                    "commanded body velocity for it. Point locomotion at a dynamic rigid-body base link, or "
+                    "request LocomotionDriveMode.TELEPORT and record the motion as kinematic."
+                ),
+            }
 
-        return LocomotionDriveMode.VELOCITY if is_dynamic_rb else LocomotionDriveMode.TELEPORT
-
-    @staticmethod
-    def _is_dynamic_rigid_body(prim: Usd.Prim) -> bool:
-        """True when the prim is a simulated, non-kinematic rigid body.
-
-        Args:
-            prim: Value for prim.
-
-        Returns:
-            The requested value.
-        """
-        if not prim_utils.has_api(prim, UsdPhysics.RigidBodyAPI):
-            return False
-        rigid_body_api = UsdPhysics.RigidBodyAPI(prim)
-        enabled_attr = rigid_body_api.GetRigidBodyEnabledAttr()
-        if enabled_attr and not bool(enabled_attr.Get()):
-            return False
-        kinematic_attr = rigid_body_api.GetKinematicEnabledAttr()
-        if kinematic_attr and bool(kinematic_attr.Get()):
-            return False
-        return True
+        if requested is LocomotionDriveMode.AUTO:
+            effective = LocomotionDriveMode(classification["resolved_auto_mode"])
+        else:
+            effective = requested
+        return effective, {
+            **report,
+            "effective": effective.value,
+            "honored": True,
+            "reason": classification["reason"],
+        }
 
     def enable(self) -> tuple[bool, str]:
         """Validates, caches initial poses, and enables the controller.
@@ -453,7 +566,9 @@ class LocomotionController:
         if not ok:
             return False, msg
 
-        if self._effective_mode is LocomotionDriveMode.VELOCITY:
+        if self._effective_mode is LocomotionDriveMode.VELOCITY and not self._drive_mode_report.get(
+            "articulation_root"
+        ):
             self._ensure_physx_rigid_body_api()
 
         self._cache_initial_poses()
@@ -534,12 +649,12 @@ class LocomotionController:
         rigid_prim = self._rigid_prim
         if rigid_prim is None or not rigid_prim.valid:
             return
-        with backend_utils.use_backend("tensor" if rigid_prim.is_physics_tensor_entity_valid() else "usd"):
+        with backend_utils.use_backend("tensor"):
             try:
-                rigid_prim.set_velocities(
-                    linear_velocities=self._zero_vel_buf,
-                    angular_velocities=self._zero_vel_buf,
-                )
+                linear, angular = (to_numpy_array(value).reshape(-1, 3).copy() for value in rigid_prim.get_velocities())
+                linear[:, :2] = 0.0
+                angular[:, 2] = 0.0
+                rigid_prim.set_velocities(linear_velocities=linear, angular_velocities=angular)
             except Exception:
                 pass
 
@@ -547,13 +662,15 @@ class LocomotionController:
     # Per-frame update
     # ------------------------------------------------------------------
 
-    def update(self, left_ctrl: Any, right_ctrl: Any) -> None:
-        """Apply one frame of locomotion from VR controller data.
+    def update(self, left_ctrl: Any, right_ctrl: Any, *, dt: float | None = None) -> None:
+        """Apply one simulation step of locomotion from held controller input.
 
         Args:
             left_ctrl: Left VR controller snapshot (or None).
             right_ctrl: Right VR controller snapshot (or None).
+            dt: Physics timestep in seconds; omitted values use the active scene.
         """
+        dt = resolve_control_dt(dt)
         if not self._running or self._base_xform is None:
             return
 
@@ -562,11 +679,7 @@ class LocomotionController:
         right_stick_x = self._get_input(right_ctrl, "thumbstick_x")
         right_primary = self._get_bool_input(right_ctrl, "primary_click")
         right_secondary = self._get_bool_input(right_ctrl, "secondary_click")
-        left_primary = self._get_bool_input(left_ctrl, "primary_click")
-
-        if left_primary and not self._prev_left_primary_click:
-            self.set_carry_tracking_space(not self._carry_tracking_space)
-        self._prev_left_primary_click = left_primary
+        self.process_input_events(left_ctrl)
 
         left_stick_x = self._apply_deadzone(left_stick_x)
         left_stick_y = self._apply_deadzone(left_stick_y)
@@ -580,12 +693,23 @@ class LocomotionController:
         if left_stick_x == 0.0 and left_stick_y == 0.0 and right_stick_x == 0.0 and vertical == 0.0:
             return
 
-        delta_yaw = -right_stick_x * self._angular_step
-        delta_forward = left_stick_y * self._linear_step
-        delta_lateral = left_stick_x * self._linear_step
-        delta_up = vertical * self._linear_step
+        delta_yaw = -right_stick_x * self._angular_speed * dt
+        delta_forward = left_stick_y * self._linear_speed * dt
+        delta_lateral = left_stick_x * self._linear_speed * dt
+        delta_up = vertical * self._linear_speed * dt
 
         self._apply_movement(delta_forward, delta_lateral, delta_up, delta_yaw, self._carry_tracking_space)
+
+    def process_input_events(self, left_ctrl: Any) -> None:
+        """Preserve carry-toggle edges even when several samples precede a physics step.
+
+        Args:
+            left_ctrl: Latest left controller snapshot, or None.
+        """
+        left_primary = self._get_bool_input(left_ctrl, "primary_click")
+        if left_primary and not self._prev_left_primary_click:
+            self.set_carry_tracking_space(not self._carry_tracking_space)
+        self._prev_left_primary_click = left_primary
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -745,7 +869,10 @@ class LocomotionController:
 
     def _restore_initial_poses(self) -> None:
         """Restores base and tracking-space prims to the poses and scale cached on enable."""
-        stage = stage_utils.get_current_stage()
+        stage = omni.usd.get_context().get_stage()
+        if stage is None:
+            self._discard_initial_poses()
+            return
         with teleop_backend_ctx():
             if self._initial_base_pose is not None and self._base_xform is not None and self._base_xform.valid:
                 with self._teleop_edit_ctx(stage, self._prim_path):
@@ -837,7 +964,10 @@ class LocomotionController:
         if self._rigid_prim is not None and self._rigid_prim.valid:
             return self._rigid_prim
         try:
-            self._rigid_prim = RigidPrim(self._prim_path, reset_xform_op_properties=False)
+            root = self._drive_mode_report.get("articulation_root")
+            self._rigid_prim = (
+                Articulation(root) if root else RigidPrim(self._prim_path, reset_xform_op_properties=False)
+            )
         except Exception:
             self._rigid_prim = None
         return self._rigid_prim
@@ -854,9 +984,9 @@ class LocomotionController:
 
         Thumbstick input maps directly to a commanded body velocity — PhysX
         integrates the motion, so attached payloads follow only through their
-        physics joints.  All axes are velocity-controlled (idle input commands
-        zero velocity), which pins the base against gravity like the floating
-        controller.  Carry is applied by teleporting the tracking-space prim to
+        physics joints. Horizontal translation and yaw are commanded; vertical
+        velocity and roll/pitch angular velocity are preserved when vertical
+        input is idle. Carry is applied by teleporting the tracking-space prim to
         follow the measured base motion, since it is a plain ``Xform``.
 
         Args:
@@ -867,10 +997,10 @@ class LocomotionController:
             carry_tracking_space: Whether to co-move the tracking-space prim.
         """
         rigid_prim = self._ensure_rigid_prim()
-        if rigid_prim is None or not rigid_prim.valid:
+        if rigid_prim is None or not rigid_prim.valid or not rigid_prim.is_physics_tensor_entity_valid():
             return
 
-        with teleop_backend_ctx():
+        with backend_utils.use_backend("tensor"):
             positions, orientations = rigid_prim.get_world_poses()
             pos = to_numpy_array(positions).reshape(-1, 3)[0].astype(np.float64)
             quat = to_numpy_array(orientations).reshape(-1, 4)[0].astype(np.float64)
@@ -886,13 +1016,19 @@ class LocomotionController:
 
             self._vel_buf[0, 0] = linear[0]
             self._vel_buf[0, 1] = linear[1]
-            self._vel_buf[0, 2] = linear[2]
-            self._ang_vel_buf[0, 0] = 0.0
-            self._ang_vel_buf[0, 1] = 0.0
+            current_linear, current_angular = (
+                to_numpy_array(value).reshape(-1, 3)[0] for value in rigid_prim.get_velocities()
+            )
+            if not np.all(np.isfinite(np.concatenate((pos, quat, current_linear, current_angular)))):
+                carb.log_warn("[Teleop][Locomotion] Non-finite base state; refusing velocity command")
+                return
+            self._vel_buf[0, 2] = linear[2] if stick_up else current_linear[2]
+            self._ang_vel_buf[0, 0] = current_angular[0]
+            self._ang_vel_buf[0, 1] = current_angular[1]
             self._ang_vel_buf[0, 2] = angular_z
             try:
                 # Rigid-body velocity writes support Tensor/USD, not the selected transform backend.
-                with backend_utils.use_backend("tensor" if rigid_prim.is_physics_tensor_entity_valid() else "usd"):
+                with backend_utils.use_backend("tensor"):
                     rigid_prim.set_velocities(
                         linear_velocities=self._vel_buf,
                         angular_velocities=self._ang_vel_buf,

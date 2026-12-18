@@ -84,16 +84,6 @@
                 "dock_id": 4,
                 "height": 485.0,
                 "position_x": 0.0,
-                "position_y": 918.0,
-                "selected_in_dock": false,
-                "title": "Isaac Sim Assets [Beta]",
-                "visible": true,
-                "width": 1725.0
-              },
-              {
-                "dock_id": 4,
-                "height": 485.0,
-                "position_x": 0.0,
                 "position_y": 703.0,
                 "selected_in_dock": false,
                 "title": "Content",

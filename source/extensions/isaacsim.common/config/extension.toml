@@ -1,43 +1,30 @@
 [core]
 reloadable = false
-order = -100
 
 [package]
-version = "6.2.0"
+version = "8.0.0"
 category = "Simulation"
-title = "Isaac Sim Common Libraries"
-description = "Shared Isaac Sim runtime services and Kit logging and profiling integration."
-keywords = ["isaac", "libraries", "logging", "profiling"]
+title = "Isaac Sim Common Compatibility"
+description = "Deprecated compatibility layer for code that imports isaacsim.common; new code uses carb.log_* and carb.profiler."
+keywords = ["isaac", "libraries", "logging", "deprecated"]
 changelog = "docs/CHANGELOG.md"
 readme = "docs/Overview.md"
 preview_image = "data/preview.png"
 icon = "data/icon.png"
 writeTarget.kit = true
-writeTarget.platform = true
-
-[[python.module]]
-path = "pip_prebundle"
 
 [[python.module]]
 name = "isaacsim.common.tests"
 
-[[native.library]]
-path = "pip_prebundle/isaacsim/lib/${lib_prefix}isaacsim-common-logging${lib_ext}"
-"filter:platform"."windows-x86_64".path = "pip_prebundle/isaacsim/common/logging/bindings/isaacsim-common-logging${lib_ext}"
-recursive = false
-
-[[native.library]]
-path = "pip_prebundle/isaacsim/lib/${lib_prefix}isaacsim-common-profiling${lib_ext}"
-"filter:platform"."windows-x86_64".path = "pip_prebundle/isaacsim/common/profiling/bindings/isaacsim-common-profiling${lib_ext}"
-recursive = false
-
-[[native.plugin]]
-path = "bin/*.plugin"
-recursive = false
-
 [[test]]
 dependencies = [
     "omni.kit.test",
+]
+
+stdoutFailPatterns.exclude = [
+    "*The NumPy module was reloaded*",
+    "*isaacsim.common* is deprecated and will be removed in a future release*",
+    "*[isaacsim.common.tests.expected_error.*",
 ]
 
 [documentation]

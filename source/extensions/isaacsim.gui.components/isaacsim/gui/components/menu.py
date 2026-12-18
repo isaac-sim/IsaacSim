@@ -15,11 +15,20 @@
 
 """Menu utility functions for creating Isaac Sim extension menu items."""
 
+from collections.abc import Callable
+
 import omni.ext
 from omni.kit.menu.utils import MenuItemDescription
 
 
-def make_menu_item_description(ext_id: str, name: str, onclick_fun: object, action_name: str = "") -> None:
+def make_menu_item_description(
+    ext_id: str,
+    name: str,
+    onclick_fun: object,
+    action_name: str = "",
+    *,
+    ticked_fn: Callable[[], bool] | None = None,
+) -> MenuItemDescription:
     """Easily replace the onclick_fn with onclick_action when creating a menu description.
 
     Args:
@@ -27,6 +36,7 @@ def make_menu_item_description(ext_id: str, name: str, onclick_fun: object, acti
         name: Name of the menu item displayed in UI.
         onclick_fun: The function to run when clicking the menu item.
         action_name: name for the action, in case ext_id+name don't make a unique string
+        ticked_fn: Optional callback returning whether the associated window is visible.
 
     Note:
         ext_id + name + action_name must concatenate to a unique identifier.
@@ -36,7 +46,7 @@ def make_menu_item_description(ext_id: str, name: str, onclick_fun: object, acti
     action_registry = omni.kit.actions.core.get_action_registry()
     action_registry.deregister_action(ext_id, action_unique)
     action_registry.register_action(ext_id, action_unique, onclick_fun)
-    return MenuItemDescription(name=name, onclick_action=(ext_id, action_unique))
+    return MenuItemDescription(name=name, onclick_action=(ext_id, action_unique), ticked_fn=ticked_fn)
 
 
 def create_submenu(menu_dict: dict) -> list:

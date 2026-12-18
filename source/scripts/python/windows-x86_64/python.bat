@@ -14,7 +14,7 @@
 :: limitations under the License.
 
 @echo off
-setlocal
+setlocal EnableExtensions
 set SCRIPT_DIR=%~dp0
 set NO_ROS_ENV=false
 
@@ -58,15 +58,9 @@ if "%PYTHONEXE%"=="" (
     REM set PYTHONEXE="%~dp0kit\python\python.exe"
 )
 
+:: Remove any inherited variable that shadows cmd.exe's process status.
+set "ERRORLEVEL="
 call %PYTHONEXE% %*
-
-if errorlevel 1 ( goto ErrorRunningPython )
-
-:Success
-endlocal
-exit /B 0
-
-:ErrorRunningPython
-echo There was an error running python.
-endlocal
-exit /B 1
+set "PYTHON_EXIT_CODE=%ERRORLEVEL%"
+if not "%PYTHON_EXIT_CODE%"=="0" echo There was an error running python.
+endlocal & exit /b %PYTHON_EXIT_CODE%

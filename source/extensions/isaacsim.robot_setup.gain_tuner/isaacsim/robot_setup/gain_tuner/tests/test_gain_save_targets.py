@@ -82,6 +82,59 @@ class TestGainSaveTargets(omni.kit.test.AsyncTestCase):
         root_layer.Save()
         return root_path
 
+    async def test_axis_parameters_save_and_reopen_on_the_physx_overlay(self) -> None:
+        """Both axis instances and paired friction efforts survive save/reload."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root_path = self._write_physics_folder(tmp_dir)
+            stage = Usd.Stage.Open(root_path)
+            stage.SetEditTarget(Sdf.Layer.FindOrOpen(os.path.join(tmp_dir, "payloads", "Physics", "physics.usda")))
+            joint = UsdPhysics.Joint.Define(stage, self._JOINT).GetPrim()
+            entries = []
+            for axis, value in (("rotX", 2.0), ("rotY", 4.0)):
+                UsdPhysics.DriveAPI.Apply(joint, axis).CreateStiffnessAttr(100.0)
+                for spec in gain_tuner.JOINT_PARAM_SPECS:
+                    gain_tuner.author_joint_param(joint, spec, value, "PhysX", drive_axis=axis)
+                entries.append(SimpleNamespace(joint=joint, drive_axis=axis))
+            plan = gain_tuner.build_gain_save_plan(entries, stage)
+            axis_edits = [edit for edits in plan.values() for edit in edits if "physxJointAxis:" in str(edit.prop_path)]
+            self.assertEqual(len(axis_edits), 8)
+            gain_tuner.apply_gain_save_plan(plan, save=True)
+            physx_path = os.path.join(tmp_dir, "payloads", "Physics", "physx.usda")
+            overlay = Sdf.Layer.FindOrOpen(physx_path)
+            overlay.Save()
+            reopened = Usd.Stage.Open(physx_path)
+            saved = reopened.GetPrimAtPath(self._JOINT)
+            for axis, value in (("rotX", 2.0), ("rotY", 4.0)):
+                self.assertTrue(saved.HasAPI("PhysxJointAxisAPI", axis))
+                for spec in gain_tuner.JOINT_PARAM_SPECS:
+                    self.assertEqual(
+                        gain_tuner.resolve_joint_param(saved, spec, "PhysX", drive_axis=axis).effective_value, value
+                    )
+
+    async def test_single_axis_shared_values_and_compatibility_mirror_survive_save(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            stage = Usd.Stage.Open(self._write_physics_folder(tmp_dir))
+            joint = stage.GetPrimAtPath(self._JOINT)
+            for spec in gain_tuner.JOINT_PARAM_SPECS:
+                gain_tuner.author_joint_param(joint, spec, 2.0, "PhysX")
+            entries = [SimpleNamespace(joint=joint, drive_axis=None)]
+            plan = gain_tuner.build_gain_save_plan(entries, stage)
+            gain_tuner.apply_gain_save_plan(plan, save=True)
+            for filename, api in (("physics.usda", "NewtonJointAPI"), ("physx.usda", "PhysxJointAxisAPI")):
+                path = os.path.join(tmp_dir, "payloads", "Physics", filename)
+                reopened = Usd.Stage.Open(path)
+                saved = reopened.GetPrimAtPath(self._JOINT)
+                if api == "NewtonJointAPI":
+                    self.assertTrue(saved.HasAPI(api))
+                    for spec in gain_tuner.JOINT_PARAM_SPECS:
+                        self.assertEqual(saved.GetAttribute(spec.newton_attr).Get(), 2.0)
+                else:
+                    self.assertTrue(saved.HasAPI(api, "angular"))
+                    for spec in gain_tuner.JOINT_PARAM_SPECS:
+                        for name in spec.axis_attrs("angular"):
+                            self.assertEqual(saved.GetAttribute(name).Get(), 2.0)
+                    self.assertFalse(saved.HasAPI(gain_tuner.PHYSX_JOINT_API))
+
     async def test_list_save_targets_enumerates_physics_folder(self) -> None:
         """Candidate save targets enumerate the Physics folder with physics.usda default."""
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -207,18 +260,17 @@ class TestGainSaveTargets(omni.kit.test.AsyncTestCase):
             self.assertAlmostEqual(saved, 321.0, places=4)
 
     async def test_save_plan_splits_joint_params_across_physics_and_physx(self) -> None:
-        """Advanced joint params save their Newton half neutral and their PhysX half to the overlay."""
+        """Shared tuning saves to neutral physics; existing legacy opinions remain on their overlay."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             root_path = self._write_physics_folder(tmp_dir)
             physics_path = os.path.join(tmp_dir, "payloads", "Physics", "physics.usda")
             physx_path = os.path.join(tmp_dir, "payloads", "Physics", "physx.usda")
             stage = Usd.Stage.Open(root_path)
             joint = stage.GetPrimAtPath(self._JOINT)
-            # Writes are per-backend now, so author each half explicitly to get a
-            # joint that carries both opinions; the routing under test is unchanged.
+            # Start from a mixed legacy asset; preserve its authored coefficient.
             friction = gain_tuner.joint_param_spec("joint_friction")
             gain_tuner.author_joint_param(joint, friction, 0.35, gain_tuner.BACKEND_NEWTON)
-            gain_tuner.author_joint_param(joint, friction, 0.35, gain_tuner.BACKEND_PHYSX)
+            joint.CreateAttribute("physxJoint:jointFriction", Sdf.ValueTypeNames.Float).Set(0.35)
 
             entry = SimpleNamespace(joint=joint, drive_axis=None)
             physics_id = get_layer_save_identifier(Sdf.Layer.FindOrOpen(physics_path))
@@ -277,7 +329,7 @@ class TestGainSaveTargets(omni.kit.test.AsyncTestCase):
             saved = {edit.prop_path.name for edits in plan.values() for edit in edits}
             self.assertEqual(
                 {name for name in saved if name.startswith(("newton:", "physxJoint:"))},
-                {"newton:armature", "physxJoint:armature"},
+                {"newton:armature"},
             )
 
     async def test_saved_joint_params_arrive_as_applied_schemas(self) -> None:
@@ -313,9 +365,9 @@ class TestGainSaveTargets(omni.kit.test.AsyncTestCase):
             consumed_joint = consumed.GetPrimAtPath(self._JOINT)
 
             self.assertTrue(consumed_joint.HasAPI("NewtonJointAPI"))
-            self.assertTrue(consumed_joint.HasAPI("PhysxJointAPI"))
+            self.assertFalse(consumed_joint.HasAPI("PhysxJointAPI"))
             self.assertAlmostEqual(consumed_joint.GetAttribute("newton:armature").Get(), 0.05, places=4)
-            self.assertAlmostEqual(consumed_joint.GetAttribute("physxJoint:armature").Get(), 0.05, places=4)
+            self.assertFalse(consumed_joint.GetAttribute("physxJoint:armature").HasAuthoredValue())
 
     async def test_save_plan_keeps_physx_params_off_the_neutral_layer(self) -> None:
         """With no physx.usda overlay the PhysX mirror stays on its own layer."""

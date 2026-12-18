@@ -19,6 +19,13 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
+import sys
+import traceback
+from pathlib import Path
+
+# Sibling package of the benchmark scripts: benchmarks/benchmark_workloads.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 parser = argparse.ArgumentParser()
 parser.add_argument(
@@ -40,7 +47,7 @@ parser.add_argument(
     "--planner-warmup-frames",
     type=int,
     default=0,
-    help="If >0 and control=cumotion, run this many planner steps in a separate phase without frametime recording",
+    help="If >0 and control=cumotion, run this many planner steps during loading with the timeline paused",
 )
 parser.add_argument("--num-gpus", type=int, default=None, help="Number of GPUs")
 parser.add_argument("--gpu-frametime", action="store_true", help="Enable GPU frametime measurement")
@@ -60,6 +67,7 @@ parser.add_argument(
 )
 parser.add_argument("--device", type=str, choices=["cpu", "cuda"], default="cuda", help="Physics device")
 parser.add_argument("--skip-write", action="store_true", help="Do not attach BasicWriter (faster CI)")
+parser.add_argument("--keep-data", action="store_true", help="Keep the writer output directories after the benchmark")
 
 args, _ = parser.parse_known_args()
 
@@ -108,7 +116,6 @@ from isaacsim.core.experimental.prims import Articulation, GeomPrim
 from isaacsim.core.simulation_manager import SimulationManager
 from isaacsim.core.utils.extensions import enable_extension
 from isaacsim.robot_motion.cumotion import (
-    CumotionRobot,
     CumotionWorldInterface,
     RmpFlowController,
     load_cumotion_supported_robot,
@@ -117,7 +124,13 @@ from isaacsim.storage.native import get_assets_root_path
 
 enable_extension("isaacsim.benchmark.services")
 
+from benchmark_workloads.robots import measured_physics_steps
+from benchmark_workloads.sdg import check_written_frames
 from isaacsim.benchmark.services import DEFAULT_RECORDERS, BaseIsaacBenchmark
+from isaacsim.benchmark.services.fixed_step_start import initialize_simulation
+from isaacsim.benchmark.services.validation_capture import collect_articulation_endpoints
+from isaacsim.benchmark.services.validation_report import ValidationReport, finish_validation
+from isaacsim.benchmark.services.workload_setup import viewport_products
 
 ROBOT_PRIM_PATH = "/World/robot"
 TARGET_PATH = "/World/TargetCube"
@@ -183,15 +196,17 @@ cam_depth = rep.create.camera(
 rp_rgb = rep.create.render_product(cam_rgb, (rgb_w, rgb_h), name="rp_workflow_rgb")
 rp_depth = rep.create.render_product(cam_depth, (depth_w, depth_h), name="rp_workflow_depth")
 
+rgb_dir = os.path.join(os.getcwd(), "_out_workflow_manip_rgb")
+depth_dir = os.path.join(os.getcwd(), "_out_workflow_manip_depth")
 if not args.skip_write:
+    # Start from empty folders, so frames of an earlier run cannot satisfy the written-frame checks.
+    for directory in (rgb_dir, depth_dir):
+        shutil.rmtree(directory, ignore_errors=True)
     w_rgb = rep.writers.get("BasicWriter")
-    w_rgb.initialize(output_dir=os.path.join(os.getcwd(), "_out_workflow_manip_rgb"), rgb=True)
+    w_rgb.initialize(output_dir=rgb_dir, rgb=True)
     w_rgb.attach([rp_rgb])
     w_depth = rep.writers.get("BasicWriter")
-    w_depth.initialize(
-        output_dir=os.path.join(os.getcwd(), "_out_workflow_manip_depth"),
-        distance_to_image_plane=True,
-    )
+    w_depth.initialize(output_dir=depth_dir, distance_to_image_plane=True)
     w_depth.attach([rp_depth])
 
 rep.orchestrator.preview()
@@ -202,47 +217,6 @@ cumotion_robot = None
 world_binding = None
 
 if control == "cumotion":
-
-    def get_estimated_state(art: Articulation) -> mg.RobotState:
-        """Build a robot state from the articulation's current joint state.
-
-        Args:
-            art: Articulation whose joint positions and velocities define the state.
-
-        Returns:
-            Robot state containing the articulation joints in degree-of-freedom order.
-        """
-        names = art.dof_names
-        return mg.RobotState(
-            joints=mg.JointState.from_name(
-                robot_joint_space=names,
-                positions=(names, art.get_dof_positions()),
-                velocities=(names, art.get_dof_velocities()),
-            )
-        )
-
-    def create_setpoint_state(cr: CumotionRobot, tgt: GeomPrim) -> mg.RobotState:
-        """Build a target robot state from the cuMotion tool frame and target prim.
-
-        Args:
-            cr: cuMotion robot that defines the tool frame and spatial state layout.
-            tgt: Geometry prim whose world position defines the tool target.
-
-        Returns:
-            Robot state that places the tool frame at each target prim position.
-        """
-        tool_frame = cr.robot_description.tool_frame_names()[0]
-        site_space = cr.robot_description.tool_frame_names()
-        target_positions, _ = tgt.get_world_poses()
-        n = int(target_positions.shape[0])
-        target_orientations = wp.array([[0.0, 1.0, 0.0, 0.0]] * n, dtype=wp.float32, device=target_positions.device)
-        return mg.RobotState(
-            sites=mg.SpatialState.from_name(
-                spatial_space=site_space,
-                positions=([tool_frame], target_positions),
-                orientations=([tool_frame], target_orientations),
-            ),
-        )
 
     scene_query = mg.SceneQuery()
     robot_pos, robot_ori = articulation.get_world_poses()
@@ -271,43 +245,49 @@ if control == "cumotion":
     cumotion_robot = load_cumotion_supported_robot("franka")
     joint_space = articulation.dof_names
     site_space = cumotion_robot.robot_description.tool_frame_names()
+    robot_spec = mg.RobotSpec(joint_space=joint_space, site_space=site_space)
     controller = RmpFlowController(
         cumotion_robot=cumotion_robot,
         cumotion_world_interface=world_binding.get_world_interface(),
-        robot_joint_space=joint_space,
-        robot_site_space=site_space,
+        robot_spec=robot_spec,
         tool_frame=site_space[0],
     )
 
 simulation_app.update()
-app_utils.play()
-simulation_app.update()
+# Physics views without playback. The planner warmup below runs paused; physics steps only from the fixed warmup.
+initialize_simulation()
 articulation.reset_to_default_state()
 
 physics_dt = 1.0 / 60.0
 t = 0.0
 
 if control == "cumotion" and controller is not None and cumotion_robot is not None and world_binding is not None:
-    est0 = get_estimated_state(articulation)
-    sp0 = create_setpoint_state(cumotion_robot, target_object)
-    if not controller.reset(est0, sp0, t=0.0):
+    est0 = robot_spec.joint_state(
+        names=articulation.dof_names,
+        positions=articulation.get_dof_positions(),
+        as_robot_state=True,
+    )
+    if not controller.reset(estimated_state=est0, t=0.0):
         raise RuntimeError("RmpFlowController reset failed.")
 
 dof_count = len(articulation.dof_names)
 center = articulation.get_dof_positions().numpy().flatten().astype(np.float32)
 amp = np.full(dof_count, 0.08, dtype=np.float32)
 
-benchmark.store_measurements()
-
+# Planner warmup is part of loading: it runs with the timeline paused, so the arm does not move.
 if control == "cumotion" and planner_warmup_frames > 0:
-    benchmark.set_phase("planner_warmup", start_recording_frametime=False, start_recording_runtime=True)
     for _ in range(planner_warmup_frames):
         if world_binding is not None and controller is not None and cumotion_robot is not None:
             world_binding.get_world_interface().update_world_to_robot_root_transforms(articulation.get_world_poses())
             world_binding.synchronize_transforms()
-            est = get_estimated_state(articulation)
-            sp = create_setpoint_state(cumotion_robot, target_object)
-            desired = controller.forward(est, sp, t)
+            tool_frame = cumotion_robot.robot_description.tool_frame_names()[0]
+            target_positions, _ = target_object.get_world_poses()
+            n = int(target_positions.shape[0])
+            target_orientations = wp.array([[0.0, 1.0, 0.0, 0.0]] * n, dtype=wp.float32, device=target_positions.device)
+            sp = robot_spec.spatial_state(
+                names=[tool_frame], positions=target_positions, orientations=target_orientations, as_robot_state=True
+            )
+            desired = controller.forward(setpoint_state=sp, t=t)
             t += physics_dt
             if desired is not None and desired.joints.positions is not None:
                 articulation.set_dof_position_targets(
@@ -315,38 +295,119 @@ if control == "cumotion" and planner_warmup_frames > 0:
                     dof_indices=desired.joints.position_indices,
                 )
         simulation_app.update()
-    benchmark.store_measurements()
     t = 0.0
 
-benchmark.set_phase("benchmark")
+# Restore the arm, its targets, and the controller after the planner warmup.
+articulation.reset_to_default_state()
+articulation.set_dof_position_targets(center.reshape(1, -1))
+articulation.set_dof_velocity_targets(0.0)
+if control == "cumotion" and controller is not None and world_binding is not None:
+    world_binding.get_world_interface().update_world_to_robot_root_transforms(articulation.get_world_poses())
+    world_binding.synchronize_transforms()
+    est0 = robot_spec.joint_state(positions=articulation.get_dof_positions(), as_robot_state=True)
+    if not controller.reset(estimated_state=est0, t=0.0):
+        raise RuntimeError("RmpFlowController reset failed.")
 
-for frame_idx in range(num_frames):
-    if control == "replay":
-        tau = frame_idx * physics_dt
-        targets = center + amp * np.sin(2.0 * np.pi * 0.25 * tau)
-        articulation.set_dof_position_targets(np.asarray(targets, dtype=np.float32).reshape(1, -1))
-    elif control == "cumotion" and controller is not None and cumotion_robot is not None and world_binding is not None:
-        world_binding.get_world_interface().update_world_to_robot_root_transforms(articulation.get_world_poses())
-        world_binding.synchronize_transforms()
-        est = get_estimated_state(articulation)
-        sp = create_setpoint_state(cumotion_robot, target_object)
-        desired = controller.forward(est, sp, t)
-        t += physics_dt
-        if desired is not None and desired.joints.positions is not None:
-            articulation.set_dof_position_targets(
-                positions=desired.joints.positions,
-                dof_indices=desired.joints.position_indices,
+try:
+    benchmark.finish_loading(
+        [rp_rgb.path, rp_depth.path] + viewport_products(not (headless and disable_viewport_updates))
+    )
+
+    # A failure in the measured loop must end the process, not leave it running until the test timeout.
+    for frame_idx in range(num_frames):
+        if control == "replay":
+            tau = frame_idx * physics_dt
+            targets = center + amp * np.sin(2.0 * np.pi * 0.25 * tau)
+            articulation.set_dof_position_targets(np.asarray(targets, dtype=np.float32).reshape(1, -1))
+        elif (
+            control == "cumotion"
+            and controller is not None
+            and cumotion_robot is not None
+            and world_binding is not None
+        ):
+            world_binding.get_world_interface().update_world_to_robot_root_transforms(articulation.get_world_poses())
+            world_binding.synchronize_transforms()
+            tool_frame = cumotion_robot.robot_description.tool_frame_names()[0]
+            target_positions, _ = target_object.get_world_poses()
+            n = int(target_positions.shape[0])
+            target_orientations = wp.array([[0.0, 1.0, 0.0, 0.0]] * n, dtype=wp.float32, device=target_positions.device)
+            sp = robot_spec.spatial_state(
+                names=[tool_frame], positions=target_positions, orientations=target_orientations, as_robot_state=True
             )
+            desired = controller.forward(setpoint_state=sp, t=t)
+            t += physics_dt
+            if desired is not None and desired.joints.positions is not None:
+                articulation.set_dof_position_targets(
+                    positions=desired.joints.positions,
+                    dof_indices=desired.joints.position_indices,
+                )
 
-    simulation_app.update()
+        simulation_app.update()
+except Exception:
+    # close() exits the process with the failure code, so print the error first.
+    traceback.print_exc()
+    simulation_app.close(exit_code=1)
+    raise
 
-benchmark.store_measurements()
-benchmark.stop()
 
-if not args.skip_write:
-    rep.orchestrator.wait_until_complete()
+def collect_validation(report: ValidationReport) -> None:
+    """Record the arm end state and its commands, then check that both cameras wrote frames.
+
+    Args:
+        report: Validation report.
+    """
+    collect_articulation_endpoints(report, articulation, 1)
+    steps = measured_physics_steps(benchmark)
+    report.metrics["measured_physics_steps"] = steps
+    report.check("physics_executed", steps > 0, "No physics step during measurement")
+    targets = articulation.get_dof_position_targets().numpy().reshape(-1)
+    if control == "replay":
+        # The last replayed target of the measured loop.
+        expected = center + amp * np.sin(2.0 * np.pi * 0.25 * (num_frames - 1) * physics_dt)
+        delivered = np.allclose(targets, expected, atol=1e-6)
+    else:
+        delivered = not np.allclose(targets, center)
+    report.check(
+        "commands_delivered",
+        bool(np.isfinite(targets).all() and delivered),
+        "The final joint targets are not the controller's commands",
+    )
+    if not args.skip_write:
+        # Both writers also write during the fixed warmup, so their frame counts are not measured frames.
+        # Pause first, as the Cosmos workflow does: the writers drain while paused, and validation must not
+        # step physics (playing through the wait would add steps and writer frames).
+        app_utils.pause()
+        rep.orchestrator.wait_until_complete()
+        check_written_frames(report, "rgb", rgb_dir, "rgb_*.png")
+        check_written_frames(report, "depth", depth_dir, "distance_to_image_plane_*.npy")
+
+
+validation_error = None
+try:
+    finish_validation(
+        benchmark,
+        {
+            "control": control,
+            "num_frames": num_frames,
+            "rgb_resolution": [rgb_w, rgb_h],
+            "depth_resolution": [depth_w, depth_h],
+            "rgb_fps": rgb_fps,
+            "depth_fps": depth_fps,
+            "planner_warmup_frames": planner_warmup_frames,
+        },
+        collect_validation,
+    )
+except Exception as error:  # noqa: BLE001
+    # finish_validation has written the metrics; any failure must fail the process.
+    validation_error = error
 
 rp_rgb.destroy()
 rp_depth.destroy()
 app_utils.pause()
-simulation_app.close()
+if not args.keep_data:
+    # Validation has read the written frames; remove them so a later run cannot count stale files.
+    for directory in (rgb_dir, depth_dir):
+        shutil.rmtree(directory, ignore_errors=True)
+if validation_error is not None:
+    print(validation_error)
+simulation_app.close(exit_code=int(validation_error is not None))

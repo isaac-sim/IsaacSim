@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.12.7] - 2026-11-07
+### Changed
+- Use Clearpath Dingo-D (DD100) and its ZED X left camera in the Cosmos warehouse example and tutorial.
+- Regenerate the Cosmos warehouse RGB and depth golden images for DD100.
+
+## [1.12.6] - 2026-11-06
+### Changed
+- Use Clearpath Dingo-D (DD100) navigation and ZED X stereo cameras in the AMR synthetic data example.
+- Regenerate the AMR navigation stereo golden images for DD100.
+
+## [1.12.5] - 2026-10-19
+### Fixed
+- Use canonical `/Isaac` sky and material paths in Replicator example tests.
+
 ## [1.12.4] - 2026-08-28
 ### Changed
 - Raise SimReady assets RGB image comparison tolerance to 7.5.

@@ -17,6 +17,8 @@
 
 from __future__ import annotations
 
+import gc
+import weakref
 from types import SimpleNamespace
 from typing import Any, Literal
 from unittest.mock import patch
@@ -80,6 +82,21 @@ class TestRigidPrim(omni.kit.test.AsyncTestCase):
         rigid_state = SimpleNamespace(_physics_rigid_body_view=object())
         with patch.object(SimulationManager, "_physics_sim_view__warp", SimpleNamespace(is_valid=False)):
             self.assertFalse(RigidPrim.is_physics_tensor_entity_valid(rigid_state))
+
+    async def test_dropped_wrapper_is_garbage_collected(self) -> None:
+        """A dropped wrapper must be garbage collected and deregister its physics callbacks."""
+        await populate_stage(max_num_prims=1, operation="wrap")
+        prim = RigidPrim("/World/A_0")
+        # the first internal callback is PHYSICS_READY (stored in `_callbacks`);
+        # PRIM_DELETION callbacks are held by the C++ interface instead
+        physics_ready_callback_id = prim._callback_ids[0]
+        self.assertIn(physics_ready_callback_id, SimulationManager._callbacks)
+        prim_ref = weakref.ref(prim)
+        del prim
+        gc.collect()
+        self.assertIsNone(prim_ref(), "RigidPrim must be garbage collected once dropped")
+        # the wrapper's destructor deregisters its internal callbacks
+        self.assertNotIn(physics_ready_callback_id, SimulationManager._callbacks)
 
     # --------------------------------------------------------------------
 

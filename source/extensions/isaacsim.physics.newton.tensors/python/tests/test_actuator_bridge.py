@@ -15,14 +15,15 @@
 
 """Validate Newton tensor actuation through the high-level Articulation API.
 
-The tests drive a 12-DOF MuJoCo Go2 articulation and verify that SDK effort
+The tests drive a 12-DOF Go2 articulation with MuJoCo and Kamino and verify that SDK effort
 commands, position targets, and PD gains cross the Newton C++ tensor bridge
-into MuJoCo ``CTRL_DIRECT`` actuators. Effort-only checks disable gravity where
+into Newton controls. Effort-only checks disable gravity where
 needed so joint velocity assertions measure commanded torque rather than leg
 gravity loads.
 """
 
 import asyncio
+import copy
 from typing import Any
 
 import isaacsim.core.experimental.utils.stage as stage_utils
@@ -33,8 +34,11 @@ import omni.usd
 import warp as wp
 from isaacsim.core.experimental.prims import Articulation
 from isaacsim.core.simulation_manager import SimulationManager
-from isaacsim.storage.native import get_assets_root_path
+from isaacsim.physics.newton import NewtonConfig, configure_newton, get_newton_config, switch_newton_solver
+from isaacsim.storage.native import get_assets_root_path_async
 from pxr import UsdGeom, UsdPhysics
+
+from .test_helpers import DeviceParams, run_on_device_configs
 
 
 def _set_robot_height(stage: Any, prim_path: str, height: float) -> None:
@@ -110,6 +114,11 @@ def _set_mujoco_variant(stage: Any, prim_path: str) -> None:
             return
 
 
+@run_on_device_configs(
+    configs=(DeviceParams("cpu", "cpu"),),
+    # VBD and XPBD are not working yet
+    solvers=("mujoco", "kamino"),
+)
 class TestNewtonActuatorBridge(omni.kit.test.AsyncTestCase):
     """Verify that the Newton actuator bridge produces motion through the SDK Articulation."""
 
@@ -156,13 +165,22 @@ class TestNewtonActuatorBridge(omni.kit.test.AsyncTestCase):
         await stage_utils.create_new_stage_async()
         self._physics_rate = 200
         self._physics_dt = 1.0 / self._physics_rate
+        self._pending_sim_time = 0.0
+        self._saved_config = copy.deepcopy(get_newton_config()) or NewtonConfig()
+        config = copy.deepcopy(self._saved_config)
+        config.time_step_app = False
+        config.use_cuda_graph = False
+        # Setting a bit armature for solver stability
+        config.armature = 0.1
+        configure_newton(config)
 
         SimulationManager.set_physics_sim_device("cpu")
         SimulationManager.set_physics_dt(self._physics_dt)
 
         stage_utils.define_prim("/World/PhysicsScene", "PhysicsScene")
+        switch_newton_solver(self.SOLVER, omni.usd.get_context().get_stage().GetPrimAtPath("/World/PhysicsScene"))
 
-        assets_root = get_assets_root_path()
+        assets_root = await get_assets_root_path_async()
         stage_utils.add_reference_to_stage(
             usd_path=assets_root + "/Isaac/Environments/Grid/default_environment.usd",
             path="/World/ground",
@@ -179,6 +197,10 @@ class TestNewtonActuatorBridge(omni.kit.test.AsyncTestCase):
         _set_mujoco_variant(self._stage, self._prim_path)
 
         await omni.kit.app.get_app().next_update_async()
+        # Referenced environments may contain their own physics scene.
+        for prim in self._stage.Traverse():
+            if prim.IsA(UsdPhysics.Scene):
+                switch_newton_solver(self.SOLVER, prim)
 
     async def tearDown(self) -> None:
         """Stop the timeline and wait for pending USD loading before the next test."""
@@ -186,6 +208,7 @@ class TestNewtonActuatorBridge(omni.kit.test.AsyncTestCase):
         while omni.usd.get_context().get_stage_loading_status()[2] > 0:
             await asyncio.sleep(1.0)
         await omni.kit.app.get_app().next_update_async()
+        configure_newton(self._saved_config)
 
     async def _create_robot(self, fixed_base: bool = True, robot_height: float = 0.1) -> Articulation:
         """Start simulation and create articulation view.
@@ -207,11 +230,23 @@ class TestNewtonActuatorBridge(omni.kit.test.AsyncTestCase):
 
         robot = Articulation(paths=self._prim_path)
         await omni.kit.app.get_app().next_update_async()
+        from isaacsim.physics.newton.impl.extension import acquire_stage
+
+        self.assertTrue(acquire_stage().initialized)
+        self.assertEqual(acquire_stage().cfg.solver_cfg.solver_type, self.SOLVER)
         return robot
 
     async def _step(self, n: int = 1) -> Any:
+        from isaacsim.physics.newton.impl.extension import acquire_stage
+
         for _ in range(n):
-            await omni.kit.app.get_app().next_update_async()
+            # One control tick represents a nominal 60 Hz app frame. Carry the
+            # remainder so the 200 Hz physics clock advances the same time for either solver.
+            self._pending_sim_time += 1.0 / 60.0
+            while self._pending_sim_time + 1e-9 >= self._physics_dt:
+                acquire_stage().step_sim(self._physics_dt)
+                self._pending_sim_time -= self._physics_dt
+        await omni.kit.app.get_app().next_update_async()
 
     def _reset_state(self, robot: Any, positions: np.ndarray | None = None) -> None:
         """Reset DOF positions and zero velocities.
@@ -366,8 +401,15 @@ class TestNewtonActuatorBridge(omni.kit.test.AsyncTestCase):
                 f"DOF {i}: effort should produce nonzero velocity, got {vel[i]:.4f}",
             )
 
+    def _assert_within_joint_limits(self, robot: Any) -> None:
+        """Keep effort-response measurements away from joint-limit constraint reactions."""
+        positions = robot.get_dof_positions().numpy()
+        lower, upper = robot.get_dof_limits()
+        self.assertTrue(np.all(positions > lower.numpy() + 1e-3))
+        self.assertTrue(np.all(positions < upper.numpy() - 1e-3))
+
     async def test_opposite_efforts_produce_opposite_velocities(self) -> None:
-        """Reversing effort sign should reverse the velocity direction on most DOFs."""
+        """Reversing effort sign should reverse the initial velocity response on every DOF."""
         self._disable_gravity()
         robot = await self._create_robot()
         await self._step(5)
@@ -376,20 +418,26 @@ class TestNewtonActuatorBridge(omni.kit.test.AsyncTestCase):
         await self._step(2)
 
         stand = self._get_stand_targets(robot)
+        robot.set_dof_efforts(wp.zeros((1, robot.num_dofs), dtype=wp.float32, device="cpu"))
         self._reset_state(robot, positions=stand)
         await self._step(1)
         efforts_pos = np.full((1, robot.num_dofs), 5.0, dtype=np.float32)
-        for _ in range(10):
+        # Sample before the positive push reaches the calf joint limit.
+        for _ in range(2):
             robot.set_dof_efforts(wp.from_numpy(efforts_pos, dtype=wp.float32))
             await self._step(1)
+        self._assert_within_joint_limits(robot)
         vel_pos = robot.get_dof_velocities().numpy().flatten().copy()
 
+        robot.set_dof_efforts(wp.zeros((1, robot.num_dofs), dtype=wp.float32, device="cpu"))
         self._reset_state(robot, positions=stand)
         await self._step(1)
         efforts_neg = np.full((1, robot.num_dofs), -5.0, dtype=np.float32)
-        for _ in range(10):
+        # Sample before the positive push reaches the calf joint limit.
+        for _ in range(2):
             robot.set_dof_efforts(wp.from_numpy(efforts_neg, dtype=wp.float32))
             await self._step(1)
+        self._assert_within_joint_limits(robot)
         vel_neg = robot.get_dof_velocities().numpy().flatten().copy()
 
         for i in range(robot.num_dofs):

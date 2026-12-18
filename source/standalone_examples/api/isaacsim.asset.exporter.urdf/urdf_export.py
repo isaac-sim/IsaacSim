@@ -48,17 +48,32 @@ parser.add_argument(
     help="Prim path of the articulation root. Uses the stage default prim if omitted.",
 )
 parser.add_argument(
+    "--variant-root-prim",
+    required=False,
+    default=None,
+    help="Prim path containing variant sets. Uses --root-prim, then the stage default prim, if omitted.",
+)
+parser.add_argument(
     "--mesh-prefix",
     required=False,
     default="./",
     help="Path prefix for mesh references in the URDF (default: './').",
 )
 parser.add_argument(
+    "--urdf-version",
+    choices=("1.0", "1.2"),
+    default="1.2",
+    help="URDF specification version to export (default: 1.2).",
+)
+parser.add_argument(
     "--variant",
     action="append",
     metavar="SET=SELECTION",
     default=None,
-    help="Variant selection to apply on the root prim before export (repeatable). Example: --variant Physics=PhysX --variant LOD=high",
+    help=(
+        "Variant selection to apply on the variant root prim before export (repeatable). "
+        "Example: --variant Physics=PhysX --variant LOD=high"
+    ),
 )
 parser.add_argument(
     "--export-duplicate-ghost-links",
@@ -204,6 +219,8 @@ def main() -> int:
             mesh_path_prefix=args.mesh_prefix,
             variant_selections=variant_selections,
             export_duplicate_ghost_links=args.export_duplicate_ghost_links,
+            urdf_version=args.urdf_version,
+            variant_root_prim_path=args.variant_root_prim,
         )
         result_path = converter.convert(output_path)
 

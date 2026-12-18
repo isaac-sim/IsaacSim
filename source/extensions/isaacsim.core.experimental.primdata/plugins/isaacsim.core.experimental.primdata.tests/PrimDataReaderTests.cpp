@@ -159,6 +159,23 @@ TEST_SUITE("isaacsim.core.experimental.primdata.tests")
         CHECK_UNARY(!entry.callback);
     }
 
+    TEST_CASE("hasStorage reports backed and unbacked buffers")
+    {
+        FieldEntry<float> empty;
+        CHECK_UNARY(!hasStorage(empty));
+
+        ViewData data;
+        auto& hostField = data.getOrCreateField<float>("host", 8, -1);
+        CHECK_UNARY(hasStorage(hostField));
+
+        // An allocation far beyond device memory fails, which leaves a null data pointer just like a missing device.
+        constexpr size_t impossibleCount = size_t(1) << 50;
+        auto& badField = data.getOrCreateField<float>("unbacked", impossibleCount, 0);
+        CHECK_UNARY(badField.buffer != nullptr);
+        CHECK_UNARY(badField.buffer->data() == nullptr);
+        CHECK_UNARY(!hasStorage(badField));
+    }
+
     TEST_CASE("Stage closing releases reader-owned stage references for views")
     {
         static const std::string kContextName = "PrimDataReaderCloseCleanupTest";

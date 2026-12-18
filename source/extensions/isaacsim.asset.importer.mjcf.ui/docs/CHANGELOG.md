@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.6.0] - 2026-11-10
+### Added
+- Add an optional Generate Thumbnail import setting that renders the imported asset in the background.
+
+## [1.5.0] - 2026-10-06
+### Added
+- Add optional mesh decimation with a maximum mean error in millimeters.
+
 ## [1.4.7] - 2026-07-29
 ### Added
 - Add an option to reference imported USDs into the current stage via `stage_utils.add_reference_to_stage`.

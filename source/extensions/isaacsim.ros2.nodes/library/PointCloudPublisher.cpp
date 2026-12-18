@@ -17,9 +17,8 @@
 #include <carb/logging/Log.h>
 #include <carb/profiler/Profile.h>
 
+#include <isaacsim/ros2/nodes/FillPointCloudBufferHost.hpp>
 #include <isaacsim/ros2/nodes/PointCloudPublisher.hpp>
-
-#include <cstring>
 
 using namespace isaacsim::ros2::core;
 
@@ -29,6 +28,26 @@ namespace ros2
 {
 namespace nodes
 {
+namespace
+{
+
+bool validatePointCloudInput(const void* data, size_t size)
+{
+    if (!data)
+    {
+        CARB_LOG_ERROR("PointCloudPublisher: data pointer is null");
+        return false;
+    }
+    if (!size || size % kPointCloudXyzBytes != 0)
+    {
+        CARB_LOG_ERROR("PointCloudPublisher: input size %zu is not a nonzero multiple of %zu-byte XYZ points", size,
+                       kPointCloudXyzBytes);
+        return false;
+    }
+    return true;
+}
+
+} // namespace
 
 PointCloudPublisher::~PointCloudPublisher()
 {
@@ -44,7 +63,8 @@ const void* PointCloudPublisher::onCreateMessage()
 bool PointCloudPublisher::prepareFromHost(const void* data,
                                           size_t dataSize,
                                           double timestamp,
-                                          const PointCloudMetadata& metadata)
+                                          const PointCloudMetadata& metadata,
+                                          const PointCloudShape& shape)
 {
     CARB_PROFILE_ZONE(1, "[IsaacSim] PointCloudPublisher::prepareFromHost");
 
@@ -60,22 +80,40 @@ bool PointCloudPublisher::prepareFromHost(const void* data,
         return false;
     }
 
+    if (!validatePointCloudInput(data, dataSize))
+    {
+        return false;
+    }
+
+    if (m_message->getNativeBuffer())
+    {
+        m_message = m_factory->createPointCloudMessage();
+    }
+    m_message->setBufferAllocationDevice(-1);
     m_message->setUsePinnedBuffer(false);
+    m_message->setIsDense(shape.isDense);
+    m_message->setDimensions(shape.height, shape.width);
     m_message->generateBuffer(timestamp, m_frameId, dataSize, metadata.intensityPtr, metadata.timestampPtr,
                               metadata.emitterIdPtr, metadata.channelIdPtr, metadata.materialIdPtr, metadata.tickIdPtr,
                               metadata.hitNormalPtr, metadata.velocityPtr, metadata.objectIdPtr, metadata.echoIdPtr,
                               metadata.tickStatePtr, metadata.radialVelocityMSPtr);
 
-    std::memcpy(m_message->getBufferPtr(), data, m_message->getTotalBytes());
+    if (!m_message->getTotalBytes())
+    {
+        return false;
+    }
+    fillPointCloudBufferHost(static_cast<uint8_t*>(m_message->getBufferPtr()), static_cast<const float*>(data),
+                             m_message->getOrderedFields(), m_message->getPointStep(), m_message->getNumPoints());
     return true;
 }
 
 bool PointCloudPublisher::publishFromHost(const void* data,
                                           size_t dataSize,
                                           double timestamp,
-                                          const PointCloudMetadata& metadata)
+                                          const PointCloudMetadata& metadata,
+                                          const PointCloudShape& shape)
 {
-    if (!prepareFromHost(data, dataSize, timestamp, metadata))
+    if (!prepareFromHost(data, dataSize, timestamp, metadata, shape))
     {
         return false;
     }
@@ -83,8 +121,12 @@ bool PointCloudPublisher::publishFromHost(const void* data,
     return true;
 }
 
-bool PointCloudPublisher::prepareFromDevice(
-    const void* devicePtr, size_t bufferSize, double timestamp, int cudaDeviceIndex, const PointCloudMetadata& metadata)
+bool PointCloudPublisher::prepareFromDevice(const void* devicePtr,
+                                            size_t bufferSize,
+                                            double timestamp,
+                                            int cudaDeviceIndex,
+                                            const PointCloudMetadata& metadata,
+                                            const PointCloudShape& shape)
 {
     CARB_PROFILE_ZONE(1, "[IsaacSim] PointCloudPublisher::prepareFromDevice");
 
@@ -100,6 +142,12 @@ bool PointCloudPublisher::prepareFromDevice(
         return false;
     }
 
+    const bool nativeBuffersSupported = m_publisher->supportsNativeBuffers();
+    if (!validatePointCloudInput(devicePtr, bufferSize))
+    {
+        return false;
+    }
+
     if (!initializeCudaProperties(cudaDeviceIndex))
     {
         return false;
@@ -108,17 +156,46 @@ bool PointCloudPublisher::prepareFromDevice(
     isaacsim::core::includes::ScopedDevice scopedDev(cudaDeviceIndex);
     ensureCudaStream(cudaDeviceIndex);
 
+    if (nativeBuffersSupported && m_message->getNativeBuffer())
+    {
+        m_message = m_factory->createPointCloudMessage();
+    }
+    if (nativeBuffersSupported)
+    {
+        m_message->setBufferAllocationDevice(cudaDeviceIndex);
+    }
     m_message->setUsePinnedBuffer(true);
+    m_message->setIsDense(shape.isDense);
+    m_message->setDimensions(shape.height, shape.width);
     m_message->generateBuffer(timestamp, m_frameId, bufferSize, metadata.intensityPtr, metadata.timestampPtr,
                               metadata.emitterIdPtr, metadata.channelIdPtr, metadata.materialIdPtr, metadata.tickIdPtr,
                               metadata.hitNormalPtr, metadata.velocityPtr, metadata.objectIdPtr, metadata.echoIdPtr,
                               metadata.tickStatePtr, metadata.radialVelocityMSPtr);
 
-    void* outputPtr = m_message->getBufferPtr();
+    if (!m_message->getTotalBytes())
+    {
+        return false;
+    }
+
+    auto buffer = m_message->getNativeBuffer();
+    auto access = buffer ? buffer->acquireWrite(m_stream) : nullptr;
+    if (buffer && !access)
+    {
+        CARB_LOG_ERROR("PointCloudPublisher: native buffer write access is unavailable");
+        return false;
+    }
+    void* outputPtr = access ? access->getWritableData() : m_message->getBufferPtr();
 
     if (m_message->getOrderedFields().empty())
     {
-        CUDA_CHECK(cudaMemcpyAsync(outputPtr, devicePtr, bufferSize, cudaMemcpyDeviceToHost, m_stream));
+        CUDA_CHECK(cudaMemcpyAsync(outputPtr, devicePtr, access ? m_message->getTotalBytes() : bufferSize,
+                                   access ? cudaMemcpyDeviceToDevice : cudaMemcpyDeviceToHost, m_stream));
+    }
+    else if (access)
+    {
+        fillPointCloudBuffer(static_cast<uint8_t*>(outputPtr), reinterpret_cast<const float3*>(devicePtr),
+                             m_message->getOrderedFields(), m_message->getPointStep(), m_message->getNumPoints(),
+                             m_maxThreadsPerBlock, m_multiProcessorCount, cudaDeviceIndex, m_stream);
     }
     else
     {
@@ -144,10 +221,14 @@ bool PointCloudPublisher::prepareFromDevice(
     return true;
 }
 
-bool PointCloudPublisher::publishFromDevice(
-    const void* devicePtr, size_t bufferSize, double timestamp, int cudaDeviceIndex, const PointCloudMetadata& metadata)
+bool PointCloudPublisher::publishFromDevice(const void* devicePtr,
+                                            size_t bufferSize,
+                                            double timestamp,
+                                            int cudaDeviceIndex,
+                                            const PointCloudMetadata& metadata,
+                                            const PointCloudShape& shape)
 {
-    if (!prepareFromDevice(devicePtr, bufferSize, timestamp, cudaDeviceIndex, metadata))
+    if (!prepareFromDevice(devicePtr, bufferSize, timestamp, cudaDeviceIndex, metadata, shape))
     {
         return false;
     }

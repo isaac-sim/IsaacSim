@@ -1,5 +1,5 @@
 [package]
-version = "6.2.1"
+version = "6.3.1"
 category = "Simulation"
 title = "Isaac Sim Asset Transformer"
 description = "Python-only extension providing asset transformation utilities"
@@ -13,10 +13,7 @@ icon = "data/icon.png"
 "omni.usd.libs" = {}
 
 [[python.module]]
-path = "pip_prebundle"
-
-[[python.module]]
-name = "isaacsim.asset.transformer"
+name = "isaacsim.asset.transformer.extension"
 
 [[python.module]]
 name = "isaacsim.asset.transformer.tests"

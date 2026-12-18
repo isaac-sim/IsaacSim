@@ -1114,12 +1114,14 @@ class TestInterfacePackageReplacement(omni.kit.test.AsyncTestCase):
                     )
                     self.assertEqual([(r.rule.name, r.error) for r in report.results if not r.success], [])
                     self.assertEqual(report.composition_errors, [])
-                    self.assertEqual(report.output_stage_path, os.path.join(output, "ur10e.usda"))
+                    self.assertTrue(os.path.samefile(report.output_stage_path, os.path.join(output, "ur10e.usda")))
                     # Read disk contents independently of any cached output layer.
                     layer = Sdf.Layer.CreateAnonymous("interface.usda")
                     self.assertTrue(layer.Import(report.output_stage_path))
                     prim = layer.GetPrimAtPath("/" + layer.defaultPrim)
-                    self.assertEqual([name for name, _ in prim.variantSets.items() if "hysics" in name], [])
+                    self.assertEqual([name for name, _ in prim.variantSets.items() if "hysics" in name], ["Physics"])
+                    physics_variants = prim.variantSets["Physics"].variants
+                    self.assertEqual(set(physics_variants.keys()), {"none", "physx"})
                     contents = layer.ExportToString()
                     if expected is None:
                         expected = contents

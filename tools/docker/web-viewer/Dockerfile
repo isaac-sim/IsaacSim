@@ -1,5 +1,5 @@
 # Build stage
-FROM nvcr.io/nvidia/base/ubuntu:noble-20251013 AS builder
+FROM nvcr.io/nvidia/base/ubuntu:resolute-20261024.1 AS builder
 
 WORKDIR /app
 
@@ -11,21 +11,27 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Scope the NVIDIA npm registry, scaffold the app, then clean up the credential
 RUN echo '@nvidia:registry=https://edge.urm.nvidia.com/artifactory/api/npm/omniverse-client-npm/' >> /root/.npmrc \
-    && npx @nvidia/create-ov-web-rtc-app@2.1.5 --name=web-viewer --sample=local-sample --external --outputDir=/app sample-app --framework=react \
+    && npx --ignore-scripts @nvidia/create-ov-web-rtc-app@2.3.1 --name=web-viewer --sample=local-sample --external --outputDir=/app sample-app --framework=react web-rtc --version=6.8.2 \
     && rm -f /root/.npmrc
 
 WORKDIR /app/web-viewer
 
-# Patch stream config with build-time values
+# Patch stream config with validated build-time values.
+COPY patch-stream-config.mjs /tmp/patch-stream-config.mjs
 ARG ISAACSIM_HOST=127.0.0.1
 ARG ISAACSIM_SIGNAL_PORT=49100
+ARG ISAACSIM_SIGNALING_HOST=127.0.0.1
+ARG ISAACSIM_WSS_PORT=49100
+ARG ISAACSIM_FORCE_WSS=false
 ARG ISAACSIM_STREAM_PORT=47998
+ENV ISAACSIM_HOST=${ISAACSIM_HOST} \
+    ISAACSIM_SIGNAL_PORT=${ISAACSIM_SIGNAL_PORT} \
+    ISAACSIM_SIGNALING_HOST=${ISAACSIM_SIGNALING_HOST} \
+    ISAACSIM_WSS_PORT=${ISAACSIM_WSS_PORT} \
+    ISAACSIM_FORCE_WSS=${ISAACSIM_FORCE_WSS} \
+    ISAACSIM_STREAM_PORT=${ISAACSIM_STREAM_PORT}
 
-RUN grep -qF "signalingServer: '127.0.0.1'," src/main.tsx \
-    && sed -i "s/signalingServer: [^,]*/signalingServer: '${ISAACSIM_HOST}'/" src/main.tsx \
-    && sed -i "/signalingServer:/a\\    signalingPort: ${ISAACSIM_SIGNAL_PORT},\n    mediaServer: '${ISAACSIM_HOST}',\n    mediaPort: ${ISAACSIM_STREAM_PORT},\n    forceWSS: false," src/main.tsx \
-    && grep -qF "signalingPort: ${ISAACSIM_SIGNAL_PORT}," src/main.tsx \
-    && grep -qF "mediaPort: ${ISAACSIM_STREAM_PORT}," src/main.tsx
+RUN node /tmp/patch-stream-config.mjs src/main.tsx
 
 # Patch: preserve browser shortcuts (DevTools, refresh) from being swallowed by the stream.
 # F11: fullscreen toggle via Fullscreen API. On Mac, Fn+F11 sends F11; we also check e.code.
@@ -53,7 +59,7 @@ RUN npm install --ignore-scripts
 RUN npm run build
 
 # Production stage
-FROM nvcr.io/nvidia/base/ubuntu:noble-20251013
+FROM nvcr.io/nvidia/base/ubuntu:resolute-20261024.1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         curl ca-certificates \
@@ -65,10 +71,10 @@ RUN groupadd -r appuser --gid 1234 && useradd --no-log-init -r -g appuser --uid 
 
 WORKDIR /app
 
-COPY --from=builder --chmod=755 /app/web-viewer/package.json ./
+COPY --from=builder --chmod=755 /app/web-viewer/package.json /app/web-viewer/package-lock.json ./
 
 RUN echo '@nvidia:registry=https://edge.urm.nvidia.com/artifactory/api/npm/omniverse-client-npm/' >> /root/.npmrc \
-    && npm install --ignore-scripts \
+    && npm ci --ignore-scripts \
     && npm cache clean --force \
     && rm -f /root/.npmrc \
     && chown -R appuser:appuser node_modules

@@ -14,10 +14,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Select the streaming experience while preserving PhysX as the default.
+# Select the backend in the standard streaming app, with PhysX as the default.
+ISAACSIM_LAUNCHER="/isaac-sim/isaac-sim.streaming.sh"
 case "${ISAACSIM_PHYSICS_ENGINE:-physx}" in
-    physx) ISAACSIM_LAUNCHER="/isaac-sim/isaac-sim.streaming.sh" ;;
-    newton) ISAACSIM_LAUNCHER="/isaac-sim/isaac-sim.newton.streaming.sh" ;;
+    physx) ISAACSIM_NEWTON_AUTO_SWITCH=false ;;
+    newton) ISAACSIM_NEWTON_AUTO_SWITCH=true ;;
     *)
         printf '%s\n' "Unsupported ISAACSIM_PHYSICS_ENGINE: ${ISAACSIM_PHYSICS_ENGINE}. Expected physx or newton." >&2
         exit 2
@@ -30,7 +31,7 @@ if [ ! -x "$ISAACSIM_LAUNCHER" ]; then
 fi
 
 # Optional flags from env (only add each if set); pass before "$@" so docker run args can override
-EXTRA_FLAGS=""
+EXTRA_FLAGS="--/exts/isaacsim.physics.newton/auto_switch_on_startup=${ISAACSIM_NEWTON_AUTO_SWITCH}"
 [ -n "${OMNI_SERVER}" ] && EXTRA_FLAGS="${EXTRA_FLAGS} --/persistent/isaac/asset_root/default=${OMNI_SERVER}"
 [ -n "${ISAACSIM_HOST}" ] && EXTRA_FLAGS="${EXTRA_FLAGS} --/exts/omni.kit.livestream.app/primaryStream/publicIp=${ISAACSIM_HOST}"
 [ -n "${ISAACSIM_SIGNAL_PORT}" ] && EXTRA_FLAGS="${EXTRA_FLAGS} --/exts/omni.kit.livestream.app/primaryStream/signalPort=${ISAACSIM_SIGNAL_PORT}"

@@ -1,9 +1,42 @@
 # Changelog
 
+## [1.6.5] - 2026-12-08
+
+### Changed
+
+- Log warnings with `carb.log_warn` and drop the `isaacsim.common` dependency. Warning records now name the calling module as their source instead of the `isaacsim.robot_motion.cumotion` channel, and `/log/channels` overrides for that channel no longer apply.
+
+## [1.6.4] - 2026-11-24
+
+### Changed
+
+- Package the cuMotion integration from this extension and run its public API tests through Kit.
+
+## [1.6.3] - 2026-11-19
+
+### Fixed
+
+- Preserve the Kit initializer during staging so Windows DLL lookup is configured before importing cuMotion.
+
+## [1.6.2] - 2026-11-10
+### Changed
+- Stage Python sources directly without invoking the standalone library wheel build.
+
+## [1.6.1] - 2026-11-09
+
+### Changed
+
+- Resolve the published common runtime through the `isaacsim.common` extension.
+
+## [1.6.0] - 2026-10-15
+
+### Changed
+
+- Accept absent estimated states in controller signatures; reject missing required feedback through the existing failure contract.
+
 ## [1.5.0] - 2026-08-27
 ### Changed
-- Deliver the cuMotion integration, native runtime, and robot configurations through the
-  `isaacsim-robot-motion` wheel while retaining the existing extension tests and public import path.
+- Deliver the cuMotion integration, native runtime, and robot configurations through the `isaacsim-robot-motion` wheel.
 
 ## [1.4.0] - 2026-08-21
 ### Changed

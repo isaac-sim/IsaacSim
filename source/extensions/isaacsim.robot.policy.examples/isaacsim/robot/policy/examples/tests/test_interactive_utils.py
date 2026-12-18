@@ -20,6 +20,7 @@ from unittest import mock
 import isaacsim.core.experimental.utils.stage as stage_utils
 import omni.kit.test
 from isaacsim.core.simulation_manager import SimulationManager
+from isaacsim.robot.policy.examples.interactive.franka import FrankaExample
 from isaacsim.robot.policy.examples.interactive.quadruped.quadruped_example import QuadrupedExample
 from isaacsim.robot.policy.examples.interactive.utils import (
     restore_physics_simulation_state,
@@ -78,7 +79,7 @@ class TestInteractiveUtils(omni.kit.test.AsyncTestCase):
 
 
 class TestInteractiveExamplePhysicsStateRoundtrip(omni.kit.test.AsyncTestCase):
-    """Verify the shared locomotion example base restores global physics state on cleanup.
+    """Verify the locomotion and Franka examples restore global physics state on cleanup.
 
     Each example's ``setup_scene`` flips the physics sim device to ``cuda`` (which enables
     fabric and the PhysX direct-GPU API). If ``physics_cleanup`` / ``setup_post_clear`` does
@@ -108,14 +109,16 @@ class TestInteractiveExamplePhysicsStateRoundtrip(omni.kit.test.AsyncTestCase):
         before_device, before_fabric = snapshot_physics_simulation_state()
 
         # Mirror the snapshot performed at the top of ``setup_scene``.
-        example._prev_physics_sim_device, example._prev_fabric_enabled = snapshot_physics_simulation_state()
+        example._snapshot_physics_state()
 
-        # Mirror the state mutations ``setup_scene`` performs (skip asset loading).
-        SimulationManager.set_backend(example._world_settings["backend"])
+        # Mirror the device selection of the load path (skip asset loading).
         SimulationManager.set_physics_sim_device(example._world_settings["device"])
 
         self.assertIn("cuda", SimulationManager.get_physics_sim_device())
         self.assertTrue(SimulationManager.is_fabric_enabled())
+
+        # A scene loaded again before it was cleared must not replace the snapshot with its own device.
+        example._snapshot_physics_state()
 
         example.physics_cleanup()
 
@@ -126,6 +129,28 @@ class TestInteractiveExamplePhysicsStateRoundtrip(omni.kit.test.AsyncTestCase):
     async def test_locomotion_example_restores_physics_state(self) -> None:
         """The inherited locomotion cleanup restores the prior device and fabric flag."""
         self._run_roundtrip(QuadrupedExample())
+
+    async def test_franka_example_restores_physics_state(self) -> None:
+        """The Franka cleanup restores the device and fabric flag its CUDA default replaces."""
+        self._run_roundtrip(FrankaExample())
+
+    async def test_franka_scene_setup_captures_physics_state(self) -> None:
+        """``FrankaExample.setup_scene`` takes the snapshot itself, before it can fail or load assets."""
+        before = snapshot_physics_simulation_state()
+        example = FrankaExample()
+        with (
+            mock.patch(
+                "isaacsim.robot.policy.examples.interactive.franka.franka_example.get_franka_spec",
+                side_effect=RuntimeError("stop after the snapshot"),
+            ),
+            self.assertRaisesRegex(RuntimeError, "stop after the snapshot"),
+        ):
+            example.setup_scene()
+
+        SimulationManager.set_physics_sim_device(example._world_settings["device"])
+        self.assertIn("cuda", SimulationManager.get_physics_sim_device())
+        example.physics_cleanup()
+        self.assertEqual(snapshot_physics_simulation_state(), before)
 
     async def test_failed_runner_restart_stops_until_reset(self) -> None:
         """A failed first-step restart is not retried until the example resets."""

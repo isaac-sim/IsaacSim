@@ -20,6 +20,7 @@
       "type": "isaacsim.asset.transformer.rules.structure.variants.VariantRoutingRule",
       "destination": "payloads",
       "params": {
+        "repair_mimic_joints": true,
         "excluded_variants": [
           "none",
           "default",
@@ -44,6 +45,20 @@
         "clear_variants": false,
         "case_insensitive": true
       },
+      "enabled": true
+    },
+    {
+      "name": "Derive Missing Mimic Joint Limits",
+      "type": "isaacsim.asset.transformer.rules.isaac_sim.mimic_joints.MimicJointLimitsRule",
+      "destination": "payloads",
+      "params": {},
+      "enabled": true
+    },
+    {
+      "name": "Disable Conflicting Mimic Joint Drives",
+      "type": "isaacsim.asset.transformer.rules.isaac_sim.mimic_joints.MimicJointDrivesRule",
+      "destination": "payloads",
+      "params": {},
       "enabled": true
     },
     {
@@ -122,7 +137,8 @@
         "schemas": [
           "Physx.*",
           "physx.*"
-        ]
+        ],
+        "create_if_empty": true
       },
       "enabled": true
     },
@@ -290,8 +306,7 @@
             "connection_type": "Sublayer"
           }
         ],
-        "default_variant_selections": {
-        },
+        "default_variant_selections": {},
         "clear_default_variant_sets": [
           "Physics"
         ]

@@ -13,16 +13,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Test Actor SDG trust acknowledgement without launching Kit or loading assets."""
+"""Test Actor SDG command-line behavior without launching Kit or loading assets."""
 
 from __future__ import annotations
 
 import contextlib
 import importlib.util
 import io
+import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import Future
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -156,6 +158,56 @@ class TestTrustedRun(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await actor.run())
         ira.setup_simulation.assert_awaited_once()
         ira.start_data_generation_async.assert_awaited_once()
+
+
+class TestExitStatus(unittest.TestCase):
+    """Verify failure reporting before startup and during shutdown."""
+
+    def test_missing_config(self) -> None:
+        """Return failure to the shell when the config file is missing."""
+        with tempfile.TemporaryDirectory() as directory:
+            missing_config = Path(directory) / "missing.yaml"
+            result = subprocess.run(
+                [sys.executable, ACTOR.__file__, "-c", str(missing_config), "--allow-trusted-scripts"],
+                capture_output=True,
+                text=True,
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Invalid config file path", result.stderr)
+
+    def test_task_outcome_reaches_shutdown(self) -> None:
+        """Pass the task status to both Kit shutdown and the command-line entry point."""
+        for outcome, expected, diagnostic in (
+            (True, 0, ""),
+            (False, 1, "Failed to run SDG"),
+            (RuntimeError("Navmesh baking failed"), 1, "RuntimeError: Navmesh baking failed"),
+        ):
+            with self.subTest(outcome=outcome):
+                task = Future()
+                if isinstance(outcome, Exception):
+                    task.set_exception(outcome)
+                else:
+                    task.set_result(outcome)
+                app = Mock()
+                modules = {
+                    "isaacsim": SimpleNamespace(SimulationApp=Mock(return_value=app)),
+                    "omni.kit.async_engine": SimpleNamespace(run_coroutine=Mock(return_value=task)),
+                }
+                with (
+                    patch.dict(sys.modules, modules),
+                    patch.dict("os.environ", EXP_PATH="."),
+                    patch.object(ACTOR, "ActorSDG"),
+                    patch.object(sys, "argv", ["actor_sdg.py", "-c", __file__, "--allow-trusted-scripts"]),
+                    contextlib.redirect_stdout(io.StringIO()),
+                    contextlib.redirect_stderr(io.StringIO()) as stderr,
+                ):
+                    status = ACTOR.main()
+                app.close.assert_called_once_with(exit_code=expected)
+                self.assertEqual(status, expected)
+                if outcome is True:
+                    self.assertEqual(stderr.getvalue(), "")
+                else:
+                    self.assertIn(diagnostic, stderr.getvalue())
 
 
 if __name__ == "__main__":

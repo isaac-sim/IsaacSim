@@ -15,9 +15,12 @@
 
 """User interface for generating ROS2 camera, RTX lidar, and RTX radar sensor OmniGraph action graphs."""
 
+from collections.abc import Callable
+
 import isaacsim.core.experimental.utils.prim as prim_utils
 import omni.kit.viewport.utility
 import omni.ui as ui
+from isaacsim.gui.components.callbacks import on_docs_link_clicked, on_open_IDE_clicked
 from isaacsim.gui.components.widgets import ParamWidget, SelectPrimWidget
 from isaacsim.ros2.nodes import (
     LIDAR_METADATA_WITHOUT_POINT_CLOUD_WARNING as ROS2_LIDAR_METADATA_WITHOUT_POINT_CLOUD_WARNING,
@@ -83,7 +86,7 @@ class Ros2CameraGraph(Ros2GraphWindow):
 
     - Graph path and camera prim selection
     - ROS2 frame ID and node namespace
-    - Publication of RGB images with optional H.264 or HEVC compression
+    - Color image pixel format (RGB8, NV12, NV21, or NV24) and optional H.264 or HEVC compression for RGB8
     - Publication of depth images
     - Publication of depth point clouds
     - Publication of instance segmentation data
@@ -97,10 +100,15 @@ class Ros2CameraGraph(Ros2GraphWindow):
     """
 
     RGB_COMPRESSION_OPTIONS = ROS2_RGB_COMPRESSION_OPTIONS
-    """RGB compression options as (display name, camera helper type, default topic)."""
+    """Color image formats as (display name, camera helper type, default topic)."""
+    _PIXEL_FORMATS = [
+        ("RGB8" if kind == "rgb" else label, kind) for label, kind, _ in ROS2_RGB_COMPRESSION_OPTIONS if "_" not in kind
+    ]
+    _CODECS = (("None", ""), ("H.264", "h264"), ("HEVC", "hevc"))
+    _COLOR_TOPICS = {kind: topic for _, kind, topic in ROS2_RGB_COMPRESSION_OPTIONS}
 
     def __init__(self) -> None:
-        super().__init__("ROS2 Camera Graph", width=500, height=630)
+        super().__init__("ROS2 Camera Graph", width=680, height=584)
         # Initialize parameters
         self._og_path = "/Graph/ROS_Camera"
         self._camera_prim = "/OmniverseKit_Persp"  # default camera prim is the perspective camera
@@ -111,6 +119,7 @@ class Ros2CameraGraph(Ros2GraphWindow):
         self._camera_info_topic = "camera_info"
         self._rgb_pub = True
         self._rgb_topic = "/rgb"
+        self._pixel_format_index = 0
         self._rgb_compression_index = 0
         self._depth_pub = True
         self._depth_topic = "/depth"
@@ -170,128 +179,176 @@ class Ros2CameraGraph(Ros2GraphWindow):
             post_notification(str(exc), status=NotificationStatus.WARNING)
 
     def _build_ui(self) -> None:
-        """Construct the user interface for configuring the ROS2 camera graph.
-
-        Creates UI elements for graph path, camera prim selection, frame ID, node namespace, and topic
-        configuration. Includes checkboxes to enable/disable publishing for each camera output type (RGB, depth,
-        depth point cloud, instance, semantic, bounding boxes) with corresponding topic name fields. Adds OK/Cancel
-        buttons and documentation links.
-        """
-        og_path_def = ParamWidget.FieldDef(
-            name="og_path", label="Graph Path", type=ui.StringField, default=self._og_path
-        )
-        frame_id_def = ParamWidget.FieldDef(
-            name="frame_id", label="Frame ID", type=ui.StringField, default=self._frame_id
-        )
-        node_namespace_def = ParamWidget.FieldDef(
-            name="node_namespace", label="Node Namespace", type=ui.StringField, default=self._node_namespace
-        )
-        rgb_topic_def = ParamWidget.FieldDef(
-            name="rgb topic", label="RGB Topic", type=ui.StringField, default=self._rgb_topic
-        )
-        depth_topic_def = ParamWidget.FieldDef(
-            name="depth topic", label="Depth Topic", type=ui.StringField, default=self._depth_topic
-        )
-        depth_pcl_topic_def = ParamWidget.FieldDef(
-            name="depth_pcl topic", label="Depth PCL Topic", type=ui.StringField, default=self._depth_pcl_topic
-        )
-        instance_topic_def = ParamWidget.FieldDef(
-            name="instance topic", label="Instance Topic", type=ui.StringField, default=self._instance_topic
-        )
-        semantic_topic_def = ParamWidget.FieldDef(
-            name="semantic topic", label="Semantic Topic", type=ui.StringField, default=self._semantic_topic
-        )
-        bbox2d_tight_topic_def = ParamWidget.FieldDef(
-            name="bbox2d_tight topic", label="Bbox2d Tight Topic", type=ui.StringField, default=self._bbox2d_tight_topic
-        )
-        bbox2d_loose_topic_def = ParamWidget.FieldDef(
-            name="bbox2d_loose topic", label="Bbox2d Loose Topic", type=ui.StringField, default=self._bbox2d_loose_topic
-        )
-        bbox3d_topic_def = ParamWidget.FieldDef(
-            name="bbox3d topic", label="Bbox3d Topic", type=ui.StringField, default=self._bbox3d_topic
-        )
-
-        with self.frame:
-            with ui.VStack(spacing=4):
-                with ui.HStack():
-                    ui.Label("Add to an existing graph?", width=ui.Percent(30))
-                    cb = ui.SimpleBoolModel(default_value=self._add_to_existing_graph)
-                    SimpleCheckBox(self._add_to_existing_graph, self._on_use_existing_graph, model=cb)
-                self.og_path_input = ParamWidget(field_def=og_path_def)
-                self.camera_prim_input = SelectPrimWidget(label="Camera Prim", default=self._camera_prim)
-                self.render_product_prim_input = SelectPrimWidget(
-                    label="Render Product Prim (Optional)", default=self._render_product_prim
-                )
-                self.frame_id_input = ParamWidget(field_def=frame_id_def)
-                self.node_namespace_input = ParamWidget(field_def=node_namespace_def)
-                ui.Spacer(height=5)
-                with ui.HStack():
-                    ui.Label("RGB", width=ui.Percent(15))
-                    cb = ui.SimpleBoolModel(default_value=self._rgb_pub)
-                    SimpleCheckBox(self._rgb_pub, self._on_rgb_pub, model=cb)
-                    ui.Label("Compression", width=ui.Percent(17), word_wrap=True)
-                    self.rgb_compression_combo = ui.ComboBox(
-                        self._rgb_compression_index,
-                        *(option[0] for option in self.RGB_COMPRESSION_OPTIONS),
-                        width=ui.Percent(18),
-                        identifier="ros2_camera_rgb_compression",
+        """Build the camera settings, output topic table, and graph actions."""
+        inactive_text = {"color": 0x80FFFFFF}
+        with (
+            self.frame,
+            ui.VStack(
+                style={
+                    "Field:disabled": inactive_text,
+                    "ComboBox:disabled": inactive_text,
+                    "Label:disabled": inactive_text,
+                }
+            ),
+        ):
+            with (
+                ui.ScrollingFrame(
+                    horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
+                    vertical_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_AS_NEEDED,
+                ),
+                ui.HStack(),
+            ):
+                ui.Spacer(width=14)
+                with ui.VStack(height=0, spacing=4):
+                    ui.Spacer(height=5)
+                    with ui.HStack(height=24, spacing=6):
+                        ui.Label("Graph setup", style={"font_size": 16})
+                        with ui.VStack(width=18):
+                            ui.Spacer()
+                            existing = ui.CheckBox(height=16, identifier="ros2_camera_existing")
+                            ui.Spacer()
+                        existing.model.set_value(self._add_to_existing_graph)
+                        existing.model.add_value_changed_fn(lambda model: self._on_use_existing_graph(model.as_bool))
+                        ui.Label("Add to existing graph", width=0)
+                    self.og_path_input = ParamWidget(
+                        ParamWidget.FieldDef("og_path", "Graph path", ui.StringField, self._og_path)
                     )
-                    ui.Spacer(width=ui.Percent(2))
-                    self.rgb_topic_input = ParamWidget(field_def=rgb_topic_def)
-                    self.rgb_compression_combo.model.add_item_changed_fn(self._on_rgb_compression_changed)
-                with ui.HStack():
-                    ui.Label("Depth", width=ui.Percent(15))
-                    cb = ui.SimpleBoolModel(default_value=self._depth_pub)
-                    SimpleCheckBox(self._depth_pub, self._on_depth_pub, model=cb)
-                    ui.Spacer(width=ui.Percent(5))
-                    self.depth_topic_input = ParamWidget(field_def=depth_topic_def)
-                with ui.HStack():
-                    ui.Label("Depth Point Clouds", width=ui.Percent(15), word_wrap=True)
-                    cb = ui.SimpleBoolModel(default_value=self._depth_pcl_pub)
-                    SimpleCheckBox(self._depth_pcl_pub, self._on_depth_pcl_pub, model=cb)
-                    ui.Spacer(width=ui.Percent(5))
-                    self.depth_pcl_topic_input = ParamWidget(field_def=depth_pcl_topic_def)
-                with ui.HStack():
-                    ui.Label("Instance", width=ui.Percent(15))
-                    cb = ui.SimpleBoolModel(default_value=self._instance_pub)
-                    SimpleCheckBox(self._instance_pub, self._on_instance_pub, model=cb)
-                    ui.Spacer(width=ui.Percent(5))
-                    self.instance_topic_input = ParamWidget(field_def=instance_topic_def)
-                with ui.HStack():
-                    ui.Label("Semantic", width=ui.Percent(15), word_wrap=True)
-                    cb = ui.SimpleBoolModel(default_value=self._semantic_pub)
-                    SimpleCheckBox(self._semantic_pub, self._on_semantic_pub, model=cb)
-                    ui.Spacer(width=ui.Percent(5))
-                    self.semantic_topic_input = ParamWidget(field_def=semantic_topic_def)
-                with ui.HStack():
-                    ui.Label("BoundingBox2D Tight", width=ui.Percent(15), word_wrap=True)
-                    cb = ui.SimpleBoolModel(default_value=self._bbox2d_tight_pub)
-                    SimpleCheckBox(self._bbox2d_tight_pub, self._on_bbox2d_tight_pub, model=cb)
-                    ui.Spacer(width=ui.Percent(5))
-                    self.bbox2d_tight_topic_input = ParamWidget(field_def=bbox2d_tight_topic_def)
-                with ui.HStack():
-                    ui.Label("BoundingBox2D Loose", width=ui.Percent(15), word_wrap=True)
-                    cb = ui.SimpleBoolModel(default_value=self._bbox2d_loose_pub)
-                    SimpleCheckBox(self._bbox2d_loose_pub, self._on_bbox2d_loose_pub, model=cb)
-                    ui.Spacer(width=ui.Percent(5))
-                    self.bbox2d_loose_topic_input = ParamWidget(field_def=bbox2d_loose_topic_def)
-                with ui.HStack():
-                    ui.Label("BoundingBox3D", width=ui.Percent(15), word_wrap=True)
-                    cb = ui.SimpleBoolModel(default_value=self._bbox3d_pub)
-                    SimpleCheckBox(self._bbox3d_pub, self._on_bbox3d_pub, model=cb)
-                    ui.Spacer(width=ui.Percent(5))
-                    self.bbox3d_topic_input = ParamWidget(field_def=bbox3d_topic_def)
+                    with ui.Frame(height=22, identifier="ros2_camera_prim"):
+                        self.camera_prim_input = SelectPrimWidget(label="Camera prim", default=self._camera_prim)
+                    with ui.Frame(height=22, identifier="ros2_camera_render_product"):
+                        self.render_product_prim_input = SelectPrimWidget(
+                            label="Render product (optional)", default=self._render_product_prim
+                        )
+                    self.frame_id_input = ParamWidget(
+                        ParamWidget.FieldDef("frame_id", "Frame ID", ui.StringField, self._frame_id)
+                    )
+                    self.node_namespace_input = ParamWidget(
+                        ParamWidget.FieldDef("node_namespace", "Node namespace", ui.StringField, self._node_namespace)
+                    )
+                    ui.Spacer(height=5)
+                    ui.Line(height=1)
+                    with ui.HStack(height=24):
+                        ui.Label("Publish", width=ui.Percent(30), style={"font_size": 16})
+                        ui.Label("ROS topic", style={"font_size": 16})
+                    self.rgb_topic_input = self._build_output_row(
+                        "color", "Color image", self._rgb_pub, self._rgb_topic, self._on_rgb_pub
+                    )
+                    with ui.HStack(
+                        height=22, enabled=self._rgb_pub, identifier="ros2_camera_color_settings"
+                    ) as self._color_format_row:
+                        ui.Spacer(width=ui.Percent(30))
+                        with ui.HStack(spacing=6):
+                            ui.Label("Pixel format", width=0)
+                            self.pixel_format_combo = ui.ComboBox(
+                                self._pixel_format_index,
+                                *(label for label, _ in self._PIXEL_FORMATS),
+                                identifier="ros2_camera_pixel_format",
+                            )
+                            ui.Spacer(width=8)
+                            self._compression_label = ui.Label("Compression", width=0)
+                            self.rgb_compression_combo = ui.ComboBox(
+                                self._rgb_compression_index,
+                                *(label for label, _ in self._CODECS),
+                                identifier="ros2_camera_rgb_compression",
+                            )
+                    self.pixel_format_combo.model.add_item_changed_fn(self._on_color_format_changed)
+                    self.rgb_compression_combo.model.add_item_changed_fn(self._on_color_format_changed)
+                    self.depth_topic_input = self._build_output_row(
+                        "depth", "Depth image", self._depth_pub, self._depth_topic, self._on_depth_pub
+                    )
+                    self.depth_pcl_topic_input = self._build_output_row(
+                        "depth_pcl",
+                        "Depth point cloud",
+                        self._depth_pcl_pub,
+                        self._depth_pcl_topic,
+                        self._on_depth_pcl_pub,
+                    )
+                    self.instance_topic_input = self._build_output_row(
+                        "instance",
+                        "Instance segmentation",
+                        self._instance_pub,
+                        self._instance_topic,
+                        self._on_instance_pub,
+                    )
+                    self.semantic_topic_input = self._build_output_row(
+                        "semantic",
+                        "Semantic segmentation",
+                        self._semantic_pub,
+                        self._semantic_topic,
+                        self._on_semantic_pub,
+                    )
+                    self.bbox2d_tight_topic_input = self._build_output_row(
+                        "bbox2d_tight",
+                        "2D bounding box (tight)",
+                        self._bbox2d_tight_pub,
+                        self._bbox2d_tight_topic,
+                        self._on_bbox2d_tight_pub,
+                    )
+                    self.bbox2d_loose_topic_input = self._build_output_row(
+                        "bbox2d_loose",
+                        "2D bounding box (loose)",
+                        self._bbox2d_loose_pub,
+                        self._bbox2d_loose_topic,
+                        self._on_bbox2d_loose_pub,
+                    )
+                    self.bbox3d_topic_input = self._build_output_row(
+                        "bbox3d", "3D bounding box", self._bbox3d_pub, self._bbox3d_topic, self._on_bbox3d_pub
+                    )
+                    ui.Spacer(height=6)
+                ui.Spacer(width=14)
+            ui.Line(height=1)
+            with ui.VStack(height=44):
+                ui.Spacer()
+                with ui.HStack(height=26, spacing=6):
+                    ui.Spacer(width=8)
+                    ui.Button(
+                        "Python script", width=90, height=26, clicked_fn=lambda: on_open_IDE_clicked("", __file__)
+                    )
+                    ui.Button(
+                        "Documentation",
+                        width=105,
+                        height=26,
+                        clicked_fn=lambda: on_docs_link_clicked(
+                            "https://docs.isaacsim.omniverse.nvidia.com/latest/ros2_tutorials/tutorial_series/tutorial_ros2_camera.html#graph-shortcut"
+                        ),
+                    )
+                    ui.Spacer()
+                    ui.Button(
+                        "Cancel", width=76, height=26, clicked_fn=self._on_cancel, identifier="ros2_camera_cancel"
+                    )
+                    self._confirm_button = ui.Button(
+                        "Create graph", width=106, height=26, clicked_fn=self._on_ok, identifier="ros2_camera_ok"
+                    )
+                    ui.Spacer(width=8)
+                ui.Spacer()
 
-                add_ok_cancel_buttons(self._on_ok, self._on_cancel)
-                add_script_docs_footer(
-                    __file__,
-                    "https://docs.isaacsim.omniverse.nvidia.com/latest/ros2_tutorials/tutorial_ros2_camera.html#graph-shortcut",
-                )
+    @staticmethod
+    def _build_output_row(
+        name: str, label: str, enabled: bool, topic: str, on_toggle: Callable[[bool], None]
+    ) -> ui.StringField:
+        """Pair an output toggle with its editable ROS topic."""
+        with ui.HStack(height=22):
+            with ui.HStack(width=ui.Percent(30), spacing=6):
+                with ui.VStack(width=18):
+                    ui.Spacer()
+                    checkbox = ui.CheckBox(ui.SimpleBoolModel(enabled), height=16, identifier=f"ros2_camera_{name}")
+                    ui.Spacer()
+                ui.Label(label)
+            field = ui.StringField(ui.SimpleStringModel(topic), enabled=enabled, identifier=f"ros2_camera_{name}_topic")
 
-        return
+        def update(model: ui.AbstractValueModel) -> None:
+            field.enabled = model.as_bool
+            on_toggle(model.as_bool)
+
+        checkbox.model.add_value_changed_fn(update)
+        return field
+
+    def _on_use_existing_graph(self, check_state: bool) -> None:
+        super()._on_use_existing_graph(check_state)
+        self._confirm_button.text = "Add to graph" if check_state else "Create graph"
 
     def _on_ok(self) -> None:
-        """Handle the OK button click event.
+        """Submit the camera settings.
 
         Retrieves all parameter values from UI widgets, validates them using parameter check, and if validation
         passes, generates the ROS2 camera graph and closes the window. Otherwise, displays a warning notification.
@@ -301,15 +358,14 @@ class Ros2CameraGraph(Ros2GraphWindow):
         self._render_product_prim = self.render_product_prim_input.get_value()
         self._frame_id = self.frame_id_input.get_value()
         self._node_namespace = self.node_namespace_input.get_value()
-        self._rgb_topic = self.rgb_topic_input.get_value()
-        self._rgb_compression_index = self.rgb_compression_combo.model.get_item_value_model().get_value_as_int()
-        self._depth_topic = self.depth_topic_input.get_value()
-        self._depth_pcl_topic = self.depth_pcl_topic_input.get_value()
-        self._instance_topic = self.instance_topic_input.get_value()
-        self._semantic_topic = self.semantic_topic_input.get_value()
-        self._bbox2d_tight_topic = self.bbox2d_tight_topic_input.get_value()
-        self._bbox2d_loose_topic = self.bbox2d_loose_topic_input.get_value()
-        self._bbox3d_topic = self.bbox3d_topic_input.get_value()
+        self._rgb_topic = self.rgb_topic_input.model.as_string
+        self._depth_topic = self.depth_topic_input.model.as_string
+        self._depth_pcl_topic = self.depth_pcl_topic_input.model.as_string
+        self._instance_topic = self.instance_topic_input.model.as_string
+        self._semantic_topic = self.semantic_topic_input.model.as_string
+        self._bbox2d_tight_topic = self.bbox2d_tight_topic_input.model.as_string
+        self._bbox2d_loose_topic = self.bbox2d_loose_topic_input.model.as_string
+        self._bbox3d_topic = self.bbox3d_topic_input.model.as_string
 
         self._finish_on_ok()
 
@@ -337,44 +393,50 @@ class Ros2CameraGraph(Ros2GraphWindow):
         return False
 
     def _on_rgb_pub(self, check_state: bool) -> None:
-        """Handle the checkbox state change for RGB publishing.
+        """Enable the pixel format and compression controls when publishing a color image.
 
         Args:
             check_state: Whether the checkbox is checked.
 
         """
         self._rgb_pub = check_state
+        self._color_format_row.enabled = check_state
 
     def _get_rgb_type(self) -> str:
-        """Get the camera helper type for the selected RGB compression option.
+        """Get the camera helper type for the selected color image format.
 
         Returns:
-            ROS 2 camera helper type for RGB output.
+            ROS 2 camera helper type for the chosen pixel format and compression.
         """
-        return self.RGB_COMPRESSION_OPTIONS[self._rgb_compression_index][1]
+        pixel_format = self._PIXEL_FORMATS[self._pixel_format_index][1]
+        codec = self._CODECS[self._rgb_compression_index][1]
+        return f"{pixel_format}_{codec}" if codec else pixel_format
 
     def _get_rgb_default_topic(self) -> str:
-        """Get the default topic for the selected RGB compression option.
+        """Get the default topic for the selected color image format.
 
         Returns:
-            Default RGB topic name.
+            Default color image topic name.
         """
-        return self.RGB_COMPRESSION_OPTIONS[self._rgb_compression_index][2]
+        return self._COLOR_TOPICS[self._get_rgb_type()]
 
-    def _on_rgb_compression_changed(self, model: ui.AbstractItemModel, _item: object) -> None:
-        """Handle the RGB compression dropdown selection change.
-
-        Args:
-            model: ComboBox model containing the selected compression index.
-            _item: ComboBox item emitted by the UI callback.
-
-        """
-        old_topic = self._rgb_topic
-        self._rgb_compression_index = model.get_item_value_model().get_value_as_int()
-        if self.rgb_topic_input.get_value() in {option[2] for option in self.RGB_COMPRESSION_OPTIONS}:
+    def _on_color_format_changed(self, _model: ui.AbstractItemModel, _item: object) -> None:
+        """Update the available compression and suggest a topic when the user is using the default."""
+        old_topic = self._get_rgb_default_topic()
+        self._pixel_format_index = self.pixel_format_combo.model.get_item_value_model().as_int
+        pixel_format = self._PIXEL_FORMATS[self._pixel_format_index][1]
+        can_compress = pixel_format == "rgb"
+        compression = self.rgb_compression_combo.model.get_item_value_model()
+        self._compression_label.enabled = can_compress
+        self.rgb_compression_combo.enabled = can_compress
+        self.rgb_compression_combo.tooltip = "" if can_compress else "Select RGB8 to enable H.264 or HEVC compression."
+        self._rgb_compression_index = compression.as_int if can_compress else 0
+        if compression.as_int != self._rgb_compression_index:
+            compression.set_value(self._rgb_compression_index)
+        if self.rgb_topic_input.model.as_string == old_topic:
             self._rgb_topic = self._get_rgb_default_topic()
             if self._rgb_topic != old_topic:
-                self.rgb_topic_input.set_value(self._rgb_topic)
+                self.rgb_topic_input.model.set_value(self._rgb_topic)
 
     def _on_depth_pub(self, check_state: bool) -> None:
         """Handle the checkbox state change for depth publishing.

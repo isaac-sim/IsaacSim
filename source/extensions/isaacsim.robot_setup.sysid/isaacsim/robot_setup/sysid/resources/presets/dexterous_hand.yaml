@@ -29,9 +29,6 @@ residual_weights:
   torque_weight: 0.1
   end_effector_pose_weight: 0.0
   contact_force_weight: 1.0
-recommended_scenes:
-  - data/scenes/contact_probing.usda
-  - data/scenes/benchtop_force.usda
 notes:
   - Calibrate finger groups in stages when the full hand is too high-dimensional.
   - Use benchtop force data for fingertip normal-force targets.

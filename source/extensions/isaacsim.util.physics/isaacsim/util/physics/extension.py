@@ -52,7 +52,12 @@ class Extension(omni.ext.IExt):
         )
         self._window.deferred_dock_in("Console", omni.ui.DockPolicy.DO_NOTHING)
         menu_entry = [
-            make_menu_item_description(ext_id, EXTENSION_NAME, lambda a=weakref.proxy(self): a._menu_callback())
+            make_menu_item_description(
+                ext_id,
+                EXTENSION_NAME,
+                lambda a=weakref.proxy(self): a._menu_callback(),
+                ticked_fn=lambda a=weakref.proxy(self): a._window.visible,
+            )
         ]
         self._menu_items = [MenuItemDescription("Physics", sub_menu=menu_entry)]
 

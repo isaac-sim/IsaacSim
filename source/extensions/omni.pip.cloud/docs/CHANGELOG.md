@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.5.11] - 2026-12-02
+### Security
+- Omit Pythonwin's Scintilla editor DLL from the Windows Cloud prebundle.
+
+## [1.5.10] - 2026-11-26
+### Security
+- Update OAuthLib to 4.0.1.
+
+## [1.5.9] - 2026-11-24
+### Security
+- Update OAuthLib to 4.0.0.
+
+## [1.5.8] - 2026-10-14
+### Security
+- Bundle PyJWT 2.15.1 for MSAL and require patched PyJWT versions in pip installations.
+
 ## [1.5.7] - 2026-09-16
 ### Removed
 - Remove unused aioboto3 dependency.

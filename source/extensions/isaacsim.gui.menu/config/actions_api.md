@@ -6,9 +6,9 @@
 | create_env_flat_grid              | Create Flat Grid                    | Create a Flat Grid environment                      |
 | create_env_simple_room            | Create Simple Room                  | Create a Simple Room environment                    |
 | create_robot_ant                  | Create Ant                          | Create a Ant robot                                  |
+| create_robot_dd100                | Create Clearpath DD100 with Sensors | Create a Clearpath DD100 with Sensors robot         |
 | create_robot_franka               | Create Franka Emika Panda Arm       | Create a Franka Emika Panda Arm robot               |
 | create_robot_humanoid             | Create Humanoid                     | Create a Humanoid robot                             |
-| create_robot_nova_carter          | Create Nova Carter with Sensors     | Create a Nova Carter with Sensors robot             |
 | create_robot_quadcopter           | Create Quadcopter                   | Create a Quadcopter robot                           |
 | create_robot_spot                 | Create Boston Dynamics Spot         | Create a Boston Dynamics Spot robot                 |
 | open_content_browser_environments | Open Content Browser (Environments) | Open the Content Browser to the Environments folder |

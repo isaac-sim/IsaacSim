@@ -194,7 +194,7 @@ class HolonomicController(BaseController):
                 w = w / abs(w) * np.array([self.max_angular_speed])
 
             self.l[0:2] = self.u[0:2] = v[0:2] / self.max_linear_speed
-            self.l[-1] = self.u[-1] = w / self.max_linear_speed
+            self.l[-1] = self.u[-1] = w.item() / self.max_linear_speed
             self.prob.update(l=self.l, u=self.u)
             res = None
             try:

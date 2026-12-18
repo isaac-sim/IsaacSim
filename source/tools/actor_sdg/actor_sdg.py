@@ -101,7 +101,7 @@ def get_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
-def main():
+def main() -> int:
     # Read command line arguments
     args = get_args()
     config_file_path = args.config_file
@@ -110,7 +110,7 @@ def main():
     # Check files exist
     if not os.path.isfile(config_file_path):
         print("Invalid config file path. Exit.", file=sys.stderr)
-        return
+        return 1
 
     # Start SimApp
     from isaacsim import SimulationApp
@@ -118,30 +118,31 @@ def main():
     base_exp_path = os.path.join(os.environ["EXP_PATH"], "isaacsim.exp.action_and_event_data_generation.base.kit")
     sim_app = SimulationApp(launch_config=APP_CONFIG, experience=base_exp_path)
 
-    # Start SDG
-    sdg = ActorSDG(
-        sim_app,
-        os.path.abspath(config_file_path),
-        allow_trusted_scripts=args.allow_trusted_scripts,
-    )
-
-    from omni.kit.async_engine import run_coroutine
-
-    task = run_coroutine(sdg.run())
+    exit_code = 1
     try:
+        from omni.kit.async_engine import run_coroutine
+
+        sdg = ActorSDG(
+            sim_app,
+            os.path.abspath(config_file_path),
+            allow_trusted_scripts=args.allow_trusted_scripts,
+        )
+        task = run_coroutine(sdg.run())
         while not task.done():
             sim_app.update()
 
-        exc = task.exception()
-        if exc:
-            traceback.print_exception(exc, file=sys.stderr)
-        elif not task.result():
-            print("Failed to run SDG")
-
+        if task.result():
+            exit_code = 0
+        else:
+            print("Failed to run SDG", file=sys.stderr)
+    except Exception:
+        traceback.print_exc()
     finally:
-        sim_app.close()
+        sim_app.close(exit_code=exit_code)
         print("SDG finished, exiting...")
+
+    return exit_code
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

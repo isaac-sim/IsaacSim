@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.0.2] - 2026-11-13
+### Fixed
+- Isolate writer initialization tests in a private temporary output directory.
+
 ## [1.0.1] - 2026-09-03
 ### Changed
 - Exclude the internal asset-root default from public staging.

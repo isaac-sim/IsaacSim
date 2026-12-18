@@ -25,6 +25,7 @@ from enum import Enum
 from typing import Any
 
 from .controllers.grasp import GraspConfig, JointMapping
+from .controllers.grasp_types import GraspDriveMode
 
 # TriHand semantic joint order shared by Isaac Teleop's controller retargeter.
 TRIHAND_SEMANTIC_JOINTS: tuple[str, ...] = (
@@ -36,13 +37,6 @@ TRIHAND_SEMANTIC_JOINTS: tuple[str, ...] = (
     "middle_proximal",
     "middle_distal",
 )
-
-
-class GraspDriveMode(str, Enum):
-    """How grasp joint targets are produced for a configured side."""
-
-    TRIGGER = "trigger"
-    RETARGETED = "retargeted"
 
 
 class GraspRetargeterKind(str, Enum):

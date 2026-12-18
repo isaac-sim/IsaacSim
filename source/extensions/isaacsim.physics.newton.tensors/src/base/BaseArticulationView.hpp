@@ -650,20 +650,26 @@ protected:
     }
 
     /// Notifies the Newton model that joint DOF properties have been modified externally.
-    void _notifyJointDofPropertiesChanged();
+    bool _notifyJointDofPropertiesChanged(bool updateActuation = false, const TensorDesc* indexTensor = nullptr);
     /// Syncs CTRL_DIRECT actuator gains from the cached stiffness/damping arrays.
     void _syncCtrlDirectActuatorGains();
     /// Syncs CTRL_DIRECT position targets from the cached target array.
     void _syncCtrlDirectPositionTargets();
     /// Runs Newton forward kinematics to propagate joint_q changes to body_q.
-    void _evalForwardKinematics();
+    void _evalForwardKinematics(const TensorDesc* indexTensor);
     /// Runs Newton inverse kinematics to propagate body_q/body_qd changes back to joint_q/joint_qd.
     void _evalInverseKinematics();
+    /// Synchronizes joint-state tensor writes for solvers that advance body state.
+    void _syncJointState(const TensorDesc* indexTensor);
+
+    py::list _selectedArticulations(const TensorDesc* indexTensor) const;
+    /// Refreshes solver-owned inertia, geometry offsets, and joint frames after tensor edits.
+    void _notifyBodyInertialPropertiesChanged();
     /// Recomputes inverse mass array from the forward mass array.
     void _updateInverseMasses();
     /// Recomputes inverse inertia array from the forward inertia array.
     void _updateInverseInertias();
-    /// Return whether incoming joint force data was enabled before state creation.
+    /// Return whether incoming joint force data is available, enabling it on the Newton stage on first use.
     bool _hasJointForceOutput() const;
     /// Evaluate and cache the motion-subspace columns used to project joint wrenches.
     bool _evaluateMotionSubspaces() const;

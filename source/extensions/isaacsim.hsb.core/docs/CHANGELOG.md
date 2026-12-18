@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.1] - 2026-12-13
+
+### Fixed
+
+- Include third-party license notices in the Linux extension archives.
+
 ## [1.2.0] - 2026-07-22
 ### Added
 - VB1940 calibration EEPROM served over I²C from the shared `HSBEmulator` at peripheral `0x51`, so hololink receivers get real intrinsics + stereo extrinsics via the standard code path (no sim-aware fallbacks in the receiver).

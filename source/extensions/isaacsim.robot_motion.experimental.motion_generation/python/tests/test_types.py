@@ -15,7 +15,7 @@
 
 """Verify motion-generation state containers.
 
-The tests cover joint, spatial, root, and complete robot states; construction by
+The tests cover joint, spatial, and complete robot states; construction by
 name and index; ordering and combination semantics; read-only behavior; and
 mixed NumPy and Warp backing arrays.
 """
@@ -26,8 +26,8 @@ import omni.kit.test
 import warp as wp
 from isaacsim.robot_motion.experimental.motion_generation import (
     JointState,
+    RobotSpec,
     RobotState,
-    RootState,
     SpatialState,
     combine_robot_states,
 )
@@ -1667,7 +1667,7 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
         linear_velocity_data = wp.zeros(shape=[3, 3], dtype=wp.float32, device="cpu")
         orientation_data = wp.zeros(shape=[3, 4], dtype=wp.float32, device="cpu")
         angular_velocity_data = wp.zeros(shape=[3, 3], dtype=wp.float32, device="cpu")
-        valid_array = wp.zeros(shape=[3, 4], dtype=wp.bool, device="cpu")
+        valid_array = wp.zeros(shape=[3, 7], dtype=wp.bool, device="cpu")
 
         # Set some valid positions
         position_data.numpy()[0, :] = [0.0, 0.0, 0.0]
@@ -1676,7 +1676,15 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
         valid_array.numpy()[1, 0] = True
 
         spatial_state = SpatialState(
-            spatial_space, position_data, linear_velocity_data, orientation_data, angular_velocity_data, valid_array
+            spatial_space,
+            position_data,
+            linear_velocity_data,
+            orientation_data,
+            angular_velocity_data,
+            wp.zeros((len(spatial_space), 3), device="cpu"),
+            wp.zeros((len(spatial_space), 3), device="cpu"),
+            wp.zeros((len(spatial_space), 3), device="cpu"),
+            valid_array,
         )
         self.assertEqual(spatial_state.spatial_space, spatial_space)
         self.assertTrue(np.allclose(spatial_state.positions.numpy(), [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]))
@@ -1688,7 +1696,7 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
         linear_velocity_data = wp.zeros(shape=[2, 3], dtype=wp.float32, device="cpu")
         orientation_data = wp.zeros(shape=[2, 4], dtype=wp.float32, device="cpu")
         angular_velocity_data = wp.zeros(shape=[2, 3], dtype=wp.float32, device="cpu")
-        valid_array = wp.zeros(shape=[2, 4], dtype=wp.bool, device="cpu")
+        valid_array = wp.zeros(shape=[2, 7], dtype=wp.bool, device="cpu")
 
         # Set positions, orientations, velocities, and angular_velocities
         position_data.numpy()[0, :] = [0.0, 0.0, 0.0]  # position for frame_0
@@ -1702,7 +1710,15 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
         valid_array.numpy()[0, 3] = True  # angular_velocity
 
         spatial_state = SpatialState(
-            spatial_space, position_data, linear_velocity_data, orientation_data, angular_velocity_data, valid_array
+            spatial_space,
+            position_data,
+            linear_velocity_data,
+            orientation_data,
+            angular_velocity_data,
+            wp.zeros((len(spatial_space), 3), device="cpu"),
+            wp.zeros((len(spatial_space), 3), device="cpu"),
+            wp.zeros((len(spatial_space), 3), device="cpu"),
+            valid_array,
         )
         self.assertTrue(np.allclose(spatial_state.positions.numpy(), [[0.0, 0.0, 0.0]]))
         self.assertTrue(np.allclose(spatial_state.orientations.numpy(), [[1.0, 0.0, 0.0, 0.0]]))
@@ -1719,12 +1735,20 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
         linear_velocity_data = wp.zeros(shape=[1, 3], dtype=wp.float32, device="cpu")
         orientation_data = wp.zeros(shape=[1, 4], dtype=wp.float32, device="cpu")
         angular_velocity_data = wp.zeros(shape=[1, 3], dtype=wp.float32, device="cpu")
-        valid_array = wp.zeros(shape=[1, 4], dtype=wp.bool, device="cpu")
+        valid_array = wp.zeros(shape=[1, 7], dtype=wp.bool, device="cpu")
         valid_array.numpy()[0, 0] = True
         position_data.numpy()[0, :] = [42.0, 0.0, 0.0]
 
         spatial_state = SpatialState(
-            spatial_space, position_data, linear_velocity_data, orientation_data, angular_velocity_data, valid_array
+            spatial_space,
+            position_data,
+            linear_velocity_data,
+            orientation_data,
+            angular_velocity_data,
+            wp.zeros((len(spatial_space), 3), device="cpu"),
+            wp.zeros((len(spatial_space), 3), device="cpu"),
+            wp.zeros((len(spatial_space), 3), device="cpu"),
+            valid_array,
         )
         self.assertTrue(np.allclose(spatial_state.positions.numpy(), [[42.0, 0.0, 0.0]]))
         self.assertEqual(spatial_state.position_names, ["frame_0"])
@@ -1735,7 +1759,7 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
         linear_velocity_data = wp.zeros(shape=[20, 3], dtype=wp.float32, device="cpu")
         orientation_data = wp.zeros(shape=[20, 4], dtype=wp.float32, device="cpu")
         angular_velocity_data = wp.zeros(shape=[20, 3], dtype=wp.float32, device="cpu")
-        valid_array = wp.zeros(shape=[20, 4], dtype=wp.bool, device="cpu")
+        valid_array = wp.zeros(shape=[20, 7], dtype=wp.bool, device="cpu")
 
         # Set some positions
         for i in [0, 5, 10, 15, 19]:
@@ -1748,6 +1772,9 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
             linear_velocity_data,
             orientation_data,
             angular_velocity_data,
+            wp.zeros((len(large_spatial_space), 3), device="cpu"),
+            wp.zeros((len(large_spatial_space), 3), device="cpu"),
+            wp.zeros((len(large_spatial_space), 3), device="cpu"),
             valid_array,
         )
         self.assertEqual(len(spatial_state.position_names), 5)
@@ -1765,9 +1792,17 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
             linear_velocity_data = wp.zeros(shape=[1, 3], dtype=wp.float32, device="cpu")
             orientation_data = wp.zeros(shape=[1, 4], dtype=wp.float32, device="cpu")
             angular_velocity_data = wp.zeros(shape=[1, 3], dtype=wp.float32, device="cpu")
-            valid_array = wp.zeros(shape=[1, 4], dtype=wp.bool, device="cpu")
+            valid_array = wp.zeros(shape=[1, 7], dtype=wp.bool, device="cpu")
             spatial_state = SpatialState(
-                spatial_space, position_data, linear_velocity_data, orientation_data, angular_velocity_data, valid_array
+                spatial_space,
+                position_data,
+                linear_velocity_data,
+                orientation_data,
+                angular_velocity_data,
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                valid_array,
             )
 
         # cannot create with linear_velocity_data that is not a wp.array:
@@ -1777,9 +1812,17 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
             linear_velocity_data = np.zeros(shape=[1, 3], dtype=np.float32)
             orientation_data = wp.zeros(shape=[1, 4], dtype=wp.float32, device="cpu")
             angular_velocity_data = wp.zeros(shape=[1, 3], dtype=wp.float32, device="cpu")
-            valid_array = wp.zeros(shape=[1, 4], dtype=wp.bool, device="cpu")
+            valid_array = wp.zeros(shape=[1, 7], dtype=wp.bool, device="cpu")
             spatial_state = SpatialState(
-                spatial_space, position_data, linear_velocity_data, orientation_data, angular_velocity_data, valid_array
+                spatial_space,
+                position_data,
+                linear_velocity_data,
+                orientation_data,
+                angular_velocity_data,
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                valid_array,
             )
 
         # cannot create with orientation_data that is not a wp.array:
@@ -1789,9 +1832,17 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
             linear_velocity_data = wp.zeros(shape=[1, 3], dtype=wp.float32, device="cpu")
             orientation_data = np.zeros(shape=[1, 4], dtype=np.float32)
             angular_velocity_data = wp.zeros(shape=[1, 3], dtype=wp.float32, device="cpu")
-            valid_array = wp.zeros(shape=[1, 4], dtype=wp.bool, device="cpu")
+            valid_array = wp.zeros(shape=[1, 7], dtype=wp.bool, device="cpu")
             spatial_state = SpatialState(
-                spatial_space, position_data, linear_velocity_data, orientation_data, angular_velocity_data, valid_array
+                spatial_space,
+                position_data,
+                linear_velocity_data,
+                orientation_data,
+                angular_velocity_data,
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                valid_array,
             )
 
         # cannot create with angular_velocity_data that is not a wp.array:
@@ -1801,9 +1852,17 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
             linear_velocity_data = wp.zeros(shape=[1, 3], dtype=wp.float32, device="cpu")
             orientation_data = wp.zeros(shape=[1, 4], dtype=wp.float32, device="cpu")
             angular_velocity_data = np.zeros(shape=[1, 3], dtype=np.float32)
-            valid_array = wp.zeros(shape=[1, 4], dtype=wp.bool, device="cpu")
+            valid_array = wp.zeros(shape=[1, 7], dtype=wp.bool, device="cpu")
             spatial_state = SpatialState(
-                spatial_space, position_data, linear_velocity_data, orientation_data, angular_velocity_data, valid_array
+                spatial_space,
+                position_data,
+                linear_velocity_data,
+                orientation_data,
+                angular_velocity_data,
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                valid_array,
             )
 
         # cannot create with valid_array that is not a wp.array:
@@ -1813,9 +1872,17 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
             linear_velocity_data = wp.zeros(shape=[1, 3], dtype=wp.float32, device="cpu")
             orientation_data = wp.zeros(shape=[1, 4], dtype=wp.float32, device="cpu")
             angular_velocity_data = wp.zeros(shape=[1, 3], dtype=wp.float32, device="cpu")
-            valid_array = np.zeros(shape=[1, 4], dtype=bool)
+            valid_array = np.zeros(shape=[1, 7], dtype=bool)
             spatial_state = SpatialState(
-                spatial_space, position_data, linear_velocity_data, orientation_data, angular_velocity_data, valid_array
+                spatial_space,
+                position_data,
+                linear_velocity_data,
+                orientation_data,
+                angular_velocity_data,
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                valid_array,
             )
 
         # cannot create with position_data wrong dtype (float64):
@@ -1825,9 +1892,17 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
             linear_velocity_data = wp.zeros(shape=[1, 3], dtype=wp.float32, device="cpu")
             orientation_data = wp.zeros(shape=[1, 4], dtype=wp.float32, device="cpu")
             angular_velocity_data = wp.zeros(shape=[1, 3], dtype=wp.float32, device="cpu")
-            valid_array = wp.zeros(shape=[1, 4], dtype=wp.bool, device="cpu")
+            valid_array = wp.zeros(shape=[1, 7], dtype=wp.bool, device="cpu")
             spatial_state = SpatialState(
-                spatial_space, position_data, linear_velocity_data, orientation_data, angular_velocity_data, valid_array
+                spatial_space,
+                position_data,
+                linear_velocity_data,
+                orientation_data,
+                angular_velocity_data,
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                valid_array,
             )
 
         # cannot create with position_data wrong dtype (int32):
@@ -1837,9 +1912,17 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
             linear_velocity_data = wp.zeros(shape=[1, 3], dtype=wp.float32, device="cpu")
             orientation_data = wp.zeros(shape=[1, 4], dtype=wp.float32, device="cpu")
             angular_velocity_data = wp.zeros(shape=[1, 3], dtype=wp.float32, device="cpu")
-            valid_array = wp.zeros(shape=[1, 4], dtype=wp.bool, device="cpu")
+            valid_array = wp.zeros(shape=[1, 7], dtype=wp.bool, device="cpu")
             spatial_state = SpatialState(
-                spatial_space, position_data, linear_velocity_data, orientation_data, angular_velocity_data, valid_array
+                spatial_space,
+                position_data,
+                linear_velocity_data,
+                orientation_data,
+                angular_velocity_data,
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                valid_array,
             )
 
         # cannot create with valid_array wrong dtype (int32):
@@ -1849,9 +1932,17 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
             linear_velocity_data = wp.zeros(shape=[1, 3], dtype=wp.float32, device="cpu")
             orientation_data = wp.zeros(shape=[1, 4], dtype=wp.float32, device="cpu")
             angular_velocity_data = wp.zeros(shape=[1, 3], dtype=wp.float32, device="cpu")
-            valid_array = wp.zeros(shape=[1, 4], dtype=wp.int32, device="cpu")
+            valid_array = wp.zeros(shape=[1, 7], dtype=wp.int32, device="cpu")
             spatial_state = SpatialState(
-                spatial_space, position_data, linear_velocity_data, orientation_data, angular_velocity_data, valid_array
+                spatial_space,
+                position_data,
+                linear_velocity_data,
+                orientation_data,
+                angular_velocity_data,
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                valid_array,
             )
 
         # cannot create with position_data wrong ndim (1D):
@@ -1861,9 +1952,17 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
             linear_velocity_data = wp.zeros(shape=[1, 3], dtype=wp.float32, device="cpu")
             orientation_data = wp.zeros(shape=[1, 4], dtype=wp.float32, device="cpu")
             angular_velocity_data = wp.zeros(shape=[1, 3], dtype=wp.float32, device="cpu")
-            valid_array = wp.zeros(shape=[1, 4], dtype=wp.bool, device="cpu")
+            valid_array = wp.zeros(shape=[1, 7], dtype=wp.bool, device="cpu")
             spatial_state = SpatialState(
-                spatial_space, position_data, linear_velocity_data, orientation_data, angular_velocity_data, valid_array
+                spatial_space,
+                position_data,
+                linear_velocity_data,
+                orientation_data,
+                angular_velocity_data,
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                valid_array,
             )
 
         # cannot create with position_data wrong ndim (3D):
@@ -1873,9 +1972,17 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
             linear_velocity_data = wp.zeros(shape=[1, 3], dtype=wp.float32, device="cpu")
             orientation_data = wp.zeros(shape=[1, 4], dtype=wp.float32, device="cpu")
             angular_velocity_data = wp.zeros(shape=[1, 3], dtype=wp.float32, device="cpu")
-            valid_array = wp.zeros(shape=[1, 4], dtype=wp.bool, device="cpu")
+            valid_array = wp.zeros(shape=[1, 7], dtype=wp.bool, device="cpu")
             spatial_state = SpatialState(
-                spatial_space, position_data, linear_velocity_data, orientation_data, angular_velocity_data, valid_array
+                spatial_space,
+                position_data,
+                linear_velocity_data,
+                orientation_data,
+                angular_velocity_data,
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                valid_array,
             )
 
         # cannot create with valid_array wrong ndim (1D):
@@ -1887,7 +1994,15 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
             angular_velocity_data = wp.zeros(shape=[1, 3], dtype=wp.float32, device="cpu")
             valid_array = wp.zeros(shape=[4], dtype=wp.bool, device="cpu")
             spatial_state = SpatialState(
-                spatial_space, position_data, linear_velocity_data, orientation_data, angular_velocity_data, valid_array
+                spatial_space,
+                position_data,
+                linear_velocity_data,
+                orientation_data,
+                angular_velocity_data,
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                valid_array,
             )
 
         # cannot create with valid_array wrong ndim (3D):
@@ -1899,7 +2014,15 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
             angular_velocity_data = wp.zeros(shape=[1, 3], dtype=wp.float32, device="cpu")
             valid_array = wp.zeros(shape=[1, 4, 1], dtype=wp.bool, device="cpu")
             spatial_state = SpatialState(
-                spatial_space, position_data, linear_velocity_data, orientation_data, angular_velocity_data, valid_array
+                spatial_space,
+                position_data,
+                linear_velocity_data,
+                orientation_data,
+                angular_velocity_data,
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                valid_array,
             )
 
         # cannot create with position_data wrong shape (wrong first dimension):
@@ -1909,9 +2032,17 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
             linear_velocity_data = wp.zeros(shape=[2, 3], dtype=wp.float32, device="cpu")
             orientation_data = wp.zeros(shape=[2, 4], dtype=wp.float32, device="cpu")
             angular_velocity_data = wp.zeros(shape=[2, 3], dtype=wp.float32, device="cpu")
-            valid_array = wp.zeros(shape=[2, 4], dtype=wp.bool, device="cpu")
+            valid_array = wp.zeros(shape=[2, 7], dtype=wp.bool, device="cpu")
             spatial_state = SpatialState(
-                spatial_space, position_data, linear_velocity_data, orientation_data, angular_velocity_data, valid_array
+                spatial_space,
+                position_data,
+                linear_velocity_data,
+                orientation_data,
+                angular_velocity_data,
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                valid_array,
             )
 
         # cannot create with position_data wrong shape (wrong second dimension):
@@ -1921,9 +2052,17 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
             linear_velocity_data = wp.zeros(shape=[2, 3], dtype=wp.float32, device="cpu")
             orientation_data = wp.zeros(shape=[2, 4], dtype=wp.float32, device="cpu")
             angular_velocity_data = wp.zeros(shape=[2, 3], dtype=wp.float32, device="cpu")
-            valid_array = wp.zeros(shape=[2, 4], dtype=wp.bool, device="cpu")
+            valid_array = wp.zeros(shape=[2, 7], dtype=wp.bool, device="cpu")
             spatial_state = SpatialState(
-                spatial_space, position_data, linear_velocity_data, orientation_data, angular_velocity_data, valid_array
+                spatial_space,
+                position_data,
+                linear_velocity_data,
+                orientation_data,
+                angular_velocity_data,
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                valid_array,
             )
 
         # cannot create with orientation_data wrong shape (wrong second dimension):
@@ -1933,9 +2072,17 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
             linear_velocity_data = wp.zeros(shape=[2, 3], dtype=wp.float32, device="cpu")
             orientation_data = wp.zeros(shape=[2, 3], dtype=wp.float32, device="cpu")  # Should be [2, 4]
             angular_velocity_data = wp.zeros(shape=[2, 3], dtype=wp.float32, device="cpu")
-            valid_array = wp.zeros(shape=[2, 4], dtype=wp.bool, device="cpu")
+            valid_array = wp.zeros(shape=[2, 7], dtype=wp.bool, device="cpu")
             spatial_state = SpatialState(
-                spatial_space, position_data, linear_velocity_data, orientation_data, angular_velocity_data, valid_array
+                spatial_space,
+                position_data,
+                linear_velocity_data,
+                orientation_data,
+                angular_velocity_data,
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                valid_array,
             )
 
         # cannot create with valid_array wrong shape (wrong first dimension):
@@ -1945,9 +2092,17 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
             linear_velocity_data = wp.zeros(shape=[2, 3], dtype=wp.float32, device="cpu")
             orientation_data = wp.zeros(shape=[2, 4], dtype=wp.float32, device="cpu")
             angular_velocity_data = wp.zeros(shape=[2, 3], dtype=wp.float32, device="cpu")
-            valid_array = wp.zeros(shape=[1, 4], dtype=wp.bool, device="cpu")  # Should be [2, 4]
+            valid_array = wp.zeros(shape=[1, 7], dtype=wp.bool, device="cpu")  # Should be [2, 7]
             spatial_state = SpatialState(
-                spatial_space, position_data, linear_velocity_data, orientation_data, angular_velocity_data, valid_array
+                spatial_space,
+                position_data,
+                linear_velocity_data,
+                orientation_data,
+                angular_velocity_data,
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                valid_array,
             )
 
         # cannot create with valid_array wrong shape (wrong second dimension):
@@ -1957,9 +2112,17 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
             linear_velocity_data = wp.zeros(shape=[2, 3], dtype=wp.float32, device="cpu")
             orientation_data = wp.zeros(shape=[2, 4], dtype=wp.float32, device="cpu")
             angular_velocity_data = wp.zeros(shape=[2, 3], dtype=wp.float32, device="cpu")
-            valid_array = wp.zeros(shape=[2, 3], dtype=wp.bool, device="cpu")  # Should be [2, 4]
+            valid_array = wp.zeros(shape=[2, 3], dtype=wp.bool, device="cpu")  # Should be [2, 7]
             spatial_state = SpatialState(
-                spatial_space, position_data, linear_velocity_data, orientation_data, angular_velocity_data, valid_array
+                spatial_space,
+                position_data,
+                linear_velocity_data,
+                orientation_data,
+                angular_velocity_data,
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                wp.zeros((len(spatial_space), 3), device="cpu"),
+                valid_array,
             )
 
         # can create with empty spatial_space (but no valid data):
@@ -1968,9 +2131,17 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
         linear_velocity_data = wp.zeros(shape=[0, 3], dtype=wp.float32, device="cpu")
         orientation_data = wp.zeros(shape=[0, 4], dtype=wp.float32, device="cpu")
         angular_velocity_data = wp.zeros(shape=[0, 3], dtype=wp.float32, device="cpu")
-        valid_array = wp.zeros(shape=[0, 4], dtype=wp.bool, device="cpu")
+        valid_array = wp.zeros(shape=[0, 7], dtype=wp.bool, device="cpu")
         spatial_state = SpatialState(
-            spatial_space, position_data, linear_velocity_data, orientation_data, angular_velocity_data, valid_array
+            spatial_space,
+            position_data,
+            linear_velocity_data,
+            orientation_data,
+            angular_velocity_data,
+            wp.zeros((len(spatial_space), 3), device="cpu"),
+            wp.zeros((len(spatial_space), 3), device="cpu"),
+            wp.zeros((len(spatial_space), 3), device="cpu"),
+            valid_array,
         )
         self.assertEqual(len(spatial_state.spatial_space), 0)
         self.assertIsNone(spatial_state.positions)
@@ -1984,7 +2155,7 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
         linear_velocity_data = wp.zeros(shape=[3, 3], dtype=wp.float32, device="cpu")
         orientation_data = wp.zeros(shape=[3, 4], dtype=wp.float32, device="cpu")
         angular_velocity_data = wp.zeros(shape=[3, 3], dtype=wp.float32, device="cpu")
-        valid_array = wp.zeros(shape=[3, 4], dtype=wp.bool, device="cpu")
+        valid_array = wp.zeros(shape=[3, 7], dtype=wp.bool, device="cpu")
 
         # Set positions in non-sequential order
         position_data.numpy()[0, :] = [0.0, 0.0, 0.0]
@@ -1993,7 +2164,15 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
         valid_array.numpy()[:, 0] = True
 
         spatial_state = SpatialState(
-            spatial_space, position_data, linear_velocity_data, orientation_data, angular_velocity_data, valid_array
+            spatial_space,
+            position_data,
+            linear_velocity_data,
+            orientation_data,
+            angular_velocity_data,
+            wp.zeros((len(spatial_space), 3), device="cpu"),
+            wp.zeros((len(spatial_space), 3), device="cpu"),
+            wp.zeros((len(spatial_space), 3), device="cpu"),
+            valid_array,
         )
         self.assertTrue(
             np.allclose(spatial_state.positions.numpy(), [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]])
@@ -2006,7 +2185,7 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
         linear_velocity_data = wp.zeros(shape=[3, 3], dtype=wp.float32, device="cpu")
         orientation_data = wp.zeros(shape=[3, 4], dtype=wp.float32, device="cpu")
         angular_velocity_data = wp.zeros(shape=[3, 3], dtype=wp.float32, device="cpu")
-        valid_array = wp.zeros(shape=[3, 4], dtype=wp.bool, device="cpu")
+        valid_array = wp.zeros(shape=[3, 7], dtype=wp.bool, device="cpu")
 
         # Set data for all, but only mark some as valid
         position_data.numpy()[:, :] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]]
@@ -2020,7 +2199,15 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
         valid_array.numpy()[0, 3] = True  # Only frame_0 has valid angular_velocity
 
         spatial_state = SpatialState(
-            spatial_space, position_data, linear_velocity_data, orientation_data, angular_velocity_data, valid_array
+            spatial_space,
+            position_data,
+            linear_velocity_data,
+            orientation_data,
+            angular_velocity_data,
+            wp.zeros((len(spatial_space), 3), device="cpu"),
+            wp.zeros((len(spatial_space), 3), device="cpu"),
+            wp.zeros((len(spatial_space), 3), device="cpu"),
+            valid_array,
         )
         self.assertTrue(np.allclose(spatial_state.positions.numpy(), [[0.0, 0.0, 0.0]]))
         self.assertTrue(np.allclose(spatial_state.orientations.numpy(), [[0.0, 1.0, 0.0, 0.0]]))
@@ -2080,754 +2267,105 @@ class TestSpatialState(omni.kit.test.AsyncTestCase):
             spatial_state.spatial_space = ["new", "spatial", "space"]
 
 
-class TestRootState(omni.kit.test.AsyncTestCase):
-    """Test class for RootState functionality.
-
-    This class contains unit tests for the RootState class, which represents the pose and velocity state
-    of a robot's root/base frame. The tests verify proper construction, validation of input parameters,
-    read-only property enforcement, and correct handling of various data types and edge cases.
-
-    The test methods validate that RootState correctly handles position, orientation, linear velocity,
-    and angular velocity data as Warp arrays, ensures proper dimensionality and data type validation,
-    and maintains immutability of state objects after creation.
-    """
-
-    async def test_root_state(self) -> None:
-        """Test RootState creation and functionality.
-
-        Tests creating RootState objects with different combinations of parameters,
-        validating data types and shapes, and verifying error handling for invalid inputs.
-        """
-        # can create a RootState:
-        root_state = RootState(
-            position=wp.array([0.1, 0.0, 0.0]),
-            orientation=wp.array([1.0, 0.0, 0.0, 0.0]),
-            linear_velocity=wp.array([0.2, 0.0, 0.0]),
-            angular_velocity=wp.array([0.3, 0.0, 0.0]),
-        )
-        print(f"root_state.position: {root_state.position}")
-        print(f"root_state.orientation: {root_state.orientation}")
-        print(f"root_state.linear_velocity: {root_state.linear_velocity}")
-        print(f"root_state.angular_velocity: {root_state.angular_velocity}")
-        self.assertTrue(np.allclose(root_state.position.numpy(), [0.1, 0.0, 0.0]))
-        self.assertTrue(np.allclose(root_state.orientation.numpy(), [1.0, 0.0, 0.0, 0.0]))
-        self.assertTrue(np.allclose(root_state.linear_velocity.numpy(), [0.2, 0.0, 0.0]))
-        self.assertTrue(np.allclose(root_state.angular_velocity.numpy(), [0.3, 0.0, 0.0]))
-
-        # cannot create a root state with incorrect (non-warp) types:
-        self.assertRaises(
-            ValueError,
-            RootState,
-            position=[0.0, 0.0, 0.0],
-            orientation=wp.array([1.0, 0.0, 0.0, 0.0]),
-            linear_velocity=wp.array([0.0, 0.0, 0.0]),
-            angular_velocity=wp.array([0.0, 0.0, 0.0]),
-        )
-        self.assertRaises(
-            ValueError,
-            RootState,
-            position=wp.array([0.0, 0.0, 0.0]),
-            orientation=[1.0, 0.0, 0.0, 0.0],
-            linear_velocity=wp.array([0.0, 0.0, 0.0]),
-            angular_velocity=wp.array([0.0, 0.0, 0.0]),
-        )
-        self.assertRaises(
-            ValueError,
-            RootState,
-            position=wp.array([0.0, 0.0, 0.0]),
-            orientation=wp.array([1.0, 0.0, 0.0, 0.0]),
-            linear_velocity=[0.0, 0.0, 0.0],
-            angular_velocity=wp.array([0.0, 0.0, 0.0]),
-        )
-        self.assertRaises(
-            ValueError,
-            RootState,
-            position=wp.array([0.0, 0.0, 0.0]),
-            orientation=wp.array([1.0, 0.0, 0.0, 0.0]),
-            linear_velocity=wp.array([0.0, 0.0, 0.0]),
-            angular_velocity=[0.0, 0.0, 0.0],
-        )
-        self.assertRaises(
-            ValueError,
-            RootState,
-            position=np.array([0.0, 0.0, 0.0]),
-            orientation=wp.array([1.0, 0.0, 0.0, 0.0]),
-            linear_velocity=wp.array([0.0, 0.0, 0.0]),
-            angular_velocity=wp.array([0.0, 0.0, 0.0]),
-        )
-        self.assertRaises(
-            ValueError,
-            RootState,
-            position=np.array([0.0, 0.0, 0.0]),
-            orientation=wp.array([1.0, 0.0, 0.0, 0.0]),
-            linear_velocity=wp.array([0.0, 0.0, 0.0]),
-            angular_velocity=wp.array([0.0, 0.0, 0.0]),
-        )
-
-        # we can build partial root-states:
-        only_position = RootState(
-            position=wp.array([0.0, 0.0, 0.0]),
-        )
-        only_orientation = RootState(
-            orientation=wp.array([1.0, 0.0, 0.0, 0.0]),
-        )
-        only_linear_velocity = RootState(
-            linear_velocity=wp.array([0.0, 0.0, 0.0]),
-        )
-        only_angular_velocity = RootState(
-            angular_velocity=wp.array([0.0, 0.0, 0.0]),
-        )
-
-        # cannot build a root state with all None entries:
-        self.assertRaises(
-            ValueError,
-            RootState,
-            position=None,
-            orientation=None,
-            linear_velocity=None,
-            angular_velocity=None,
-        )
-
-        # cannot build a root state with the wrong types:
-        self.assertRaises(
-            ValueError,
-            RootState,
-            position=wp.array([[]]),
-            orientation=wp.array([[]]),
-            linear_velocity=wp.array([[]]),
-            angular_velocity=wp.array([[]]),
-        )
-
-        # cannot create with position wrong length (2 elements instead of 3):
-        with self.assertRaises(ValueError):
-            RootState(
-                position=wp.array([0.0, 0.0]),  # 2 elements, should be 3
-                orientation=wp.array([1.0, 0.0, 0.0, 0.0]),
-            )
-
-        # cannot create with position wrong length (4 elements instead of 3):
-        with self.assertRaises(ValueError):
-            RootState(
-                position=wp.array([0.0, 0.0, 0.0, 0.0]),  # 4 elements, should be 3
-                orientation=wp.array([1.0, 0.0, 0.0, 0.0]),
-            )
-
-        # cannot create with orientation wrong length (3 elements instead of 4):
-        with self.assertRaises(ValueError):
-            RootState(
-                position=wp.array([0.0, 0.0, 0.0]),
-                orientation=wp.array([1.0, 0.0, 0.0]),  # 3 elements, should be 4
-            )
-
-        # cannot create with orientation wrong length (5 elements instead of 4):
-        with self.assertRaises(ValueError):
-            RootState(
-                position=wp.array([0.0, 0.0, 0.0]),
-                orientation=wp.array([1.0, 0.0, 0.0, 0.0, 0.0]),  # 5 elements, should be 4
-            )
-
-        # cannot create with linear_velocity wrong length (2 elements instead of 3):
-        with self.assertRaises(ValueError):
-            RootState(
-                position=wp.array([0.0, 0.0, 0.0]),
-                linear_velocity=wp.array([0.0, 0.0]),  # 2 elements, should be 3
-            )
-
-        # cannot create with linear_velocity wrong length (4 elements instead of 3):
-        with self.assertRaises(ValueError):
-            RootState(
-                position=wp.array([0.0, 0.0, 0.0]),
-                linear_velocity=wp.array([0.0, 0.0, 0.0, 0.0]),  # 4 elements, should be 3
-            )
-
-        # cannot create with angular_velocity wrong length (2 elements instead of 3):
-        with self.assertRaises(ValueError):
-            RootState(
-                position=wp.array([0.0, 0.0, 0.0]),
-                angular_velocity=wp.array([0.0, 0.0]),  # 2 elements, should be 3
-            )
-
-        # cannot create with angular_velocity wrong length (4 elements instead of 3):
-        with self.assertRaises(ValueError):
-            RootState(
-                position=wp.array([0.0, 0.0, 0.0]),
-                angular_velocity=wp.array([0.0, 0.0, 0.0, 0.0]),  # 4 elements, should be 3
-            )
-
-        # cannot create with position wrong ndim (2D array):
-        with self.assertRaises(ValueError):
-            RootState(
-                position=wp.array([[0.0, 0.0, 0.0]]),  # 2D array
-                orientation=wp.array([1.0, 0.0, 0.0, 0.0]),
-            )
-
-        # cannot create with orientation wrong ndim (2D array):
-        with self.assertRaises(ValueError):
-            RootState(
-                position=wp.array([0.0, 0.0, 0.0]),
-                orientation=wp.array([[1.0, 0.0, 0.0, 0.0]]),  # 2D array
-            )
-
-        # cannot create with linear_velocity wrong ndim (2D array):
-        with self.assertRaises(ValueError):
-            RootState(
-                position=wp.array([0.0, 0.0, 0.0]),
-                linear_velocity=wp.array([[0.0, 0.0, 0.0]]),  # 2D array
-            )
-
-        # cannot create with angular_velocity wrong ndim (2D array):
-        with self.assertRaises(ValueError):
-            RootState(
-                position=wp.array([0.0, 0.0, 0.0]),
-                angular_velocity=wp.array([[0.0, 0.0, 0.0]]),  # 2D array
-            )
-
-        # cannot create with position wrong dtype (int32):
-        with self.assertRaises(ValueError):
-            RootState(
-                position=wp.array([0, 0, 0], dtype=wp.int32),  # int32 instead of float
-                orientation=wp.array([1.0, 0.0, 0.0, 0.0]),
-            )
-
-        # cannot create with position wrong dtype (int64):
-        with self.assertRaises(ValueError):
-            RootState(
-                position=wp.array([0, 0, 0], dtype=wp.int64),  # int64 instead of float
-                orientation=wp.array([1.0, 0.0, 0.0, 0.0]),
-            )
-
-        # cannot create with orientation wrong dtype (int32):
-        with self.assertRaises(ValueError):
-            RootState(
-                position=wp.array([0.0, 0.0, 0.0]),
-                orientation=wp.array([1, 0, 0, 0], dtype=wp.int32),  # int32 instead of float
-            )
-
-        # cannot create with linear_velocity wrong dtype (int32):
-        with self.assertRaises(ValueError):
-            RootState(
-                position=wp.array([0.0, 0.0, 0.0]),
-                linear_velocity=wp.array([0, 0, 0], dtype=wp.int32),  # int32 instead of float
-            )
-
-        # cannot create with angular_velocity wrong dtype (int32):
-        with self.assertRaises(ValueError):
-            RootState(
-                position=wp.array([0.0, 0.0, 0.0]),
-                angular_velocity=wp.array([0, 0, 0], dtype=wp.int32),  # int32 instead of float
-            )
-
-        # cannot create with empty array (length 0):
-        with self.assertRaises(ValueError):
-            RootState(
-                position=wp.array([]),  # Empty array
-            )
-
-        # can create with Python float dtype:
-        root_state = RootState(
-            position=wp.array([0.0, 0.0, 0.0], dtype=float),
-            orientation=wp.array([1.0, 0.0, 0.0, 0.0], dtype=float),
-        )
-        self.assertTrue(np.allclose(root_state.position.numpy(), [0.0, 0.0, 0.0]))
-        self.assertTrue(np.allclose(root_state.orientation.numpy(), [1.0, 0.0, 0.0, 0.0]))
-
-        # can create with various combinations of partial states:
-        # position + orientation
-        root_state = RootState(
-            position=wp.array([1.0, 2.0, 3.0]),
-            orientation=wp.array([1.0, 0.0, 0.0, 0.0]),
-        )
-        self.assertTrue(np.allclose(root_state.position.numpy(), [1.0, 2.0, 3.0]))
-        self.assertTrue(np.allclose(root_state.orientation.numpy(), [1.0, 0.0, 0.0, 0.0]))
-        self.assertIsNone(root_state.linear_velocity)
-        self.assertIsNone(root_state.angular_velocity)
-
-        # position + linear_velocity
-        root_state = RootState(
-            position=wp.array([1.0, 2.0, 3.0]),
-            linear_velocity=wp.array([4.0, 5.0, 6.0]),
-        )
-        self.assertTrue(np.allclose(root_state.position.numpy(), [1.0, 2.0, 3.0]))
-        self.assertTrue(np.allclose(root_state.linear_velocity.numpy(), [4.0, 5.0, 6.0]))
-        self.assertIsNone(root_state.orientation)
-        self.assertIsNone(root_state.angular_velocity)
-
-        # orientation + angular_velocity
-        root_state = RootState(
-            orientation=wp.array([1.0, 0.0, 0.0, 0.0]),
-            angular_velocity=wp.array([7.0, 8.0, 9.0]),
-        )
-        self.assertTrue(np.allclose(root_state.orientation.numpy(), [1.0, 0.0, 0.0, 0.0]))
-        self.assertTrue(np.allclose(root_state.angular_velocity.numpy(), [7.0, 8.0, 9.0]))
-        self.assertIsNone(root_state.position)
-        self.assertIsNone(root_state.linear_velocity)
-
-        # position + orientation + linear_velocity (three fields)
-        root_state = RootState(
-            position=wp.array([1.0, 2.0, 3.0]),
-            orientation=wp.array([1.0, 0.0, 0.0, 0.0]),
-            linear_velocity=wp.array([4.0, 5.0, 6.0]),
-        )
-        self.assertTrue(np.allclose(root_state.position.numpy(), [1.0, 2.0, 3.0]))
-        self.assertTrue(np.allclose(root_state.orientation.numpy(), [1.0, 0.0, 0.0, 0.0]))
-        self.assertTrue(np.allclose(root_state.linear_velocity.numpy(), [4.0, 5.0, 6.0]))
-        self.assertIsNone(root_state.angular_velocity)
-
-    async def test_root_state_is_read_only(self) -> None:
-        """Test that RootState fields are read-only.
-
-        Verifies that all fields of a RootState object cannot be modified after creation,
-        ensuring immutability of the state data.
-        """
-        root_state = RootState(
-            position=wp.array([0.1, 0.0, 0.0], dtype=wp.float32),
-            orientation=wp.array([1.0, 0.0, 0.0, 0.0], dtype=wp.float32),
-            linear_velocity=wp.array([0.2, 0.0, 0.0], dtype=wp.float32),
-            angular_velocity=wp.array([0.3, 0.0, 0.0], dtype=wp.float32),
-        )
-
-        # Cannot write to any fields:
-        with self.assertRaises(AttributeError):
-            root_state.position = wp.array([0.0, 0.0, 0.0])
-        with self.assertRaises(AttributeError):
-            root_state.orientation = wp.array([1.0, 0.0, 0.0, 0.0])
-        with self.assertRaises(AttributeError):
-            root_state.linear_velocity = wp.array([0.0, 0.0, 0.0])
-        with self.assertRaises(AttributeError):
-            root_state.angular_velocity = wp.array([0.0, 0.0, 0.0])
-
-
 class TestRobotState(omni.kit.test.AsyncTestCase):
-    """Test class for validating RobotState functionality and the combine_robot_states function.
+    """Validate shared interfaces and partial-state combination."""
 
-    This test class verifies the construction of RobotState objects from various component states
-    (JointState, RootState, SpatialState) and validates the combination logic for merging
-    multiple RobotState instances. It ensures proper error handling for invalid combinations
-    and validates that state data is correctly preserved during operations.
-    """
+    async def test_spec_validation_and_ownership(self) -> None:
+        """Validate empty spaces, name validation, and ownership of the layouts."""
+        for spec in (
+            RobotSpec(),
+            RobotSpec(joint_space=None, site_space=None),
+            RobotSpec(joint_space=[], site_space=[]),
+        ):
+            self.assertEqual(spec.joint_space, [])
+            self.assertEqual(spec.site_space, [])
+        self.assertEqual(RobotSpec(site_space=["tool"]).site_space, ["tool"])
+        names = ["a", "b"]
+        spec = RobotSpec(joint_space=names, site_space=["base", "tool"])
+        names.reverse()
+        spec.joint_space.clear()
+        spec.site_space.clear()
+        self.assertEqual(spec.joint_space, ["a", "b"])
+        self.assertEqual(spec.site_space, ["base", "tool"])
+        for names in (["a", "a"], [""], [1], "a"):
+            with self.assertRaises(ValueError):
+                RobotSpec(joint_space=names)
+            with self.assertRaises(ValueError):
+                RobotSpec(joint_space=[], site_space=names)
 
-    async def test_construct_robot_state(self) -> None:
-        """Test creation of RobotState instances with various component combinations.
+    async def test_spec_requires_keyword_arguments(self) -> None:
+        """Reject ambiguous positional lists while accepting either named space alone."""
+        self.assertEqual(RobotSpec(joint_space=["joint"]).joint_space, ["joint"])
+        self.assertEqual(RobotSpec(site_space=["tool"]).site_space, ["tool"])
+        for args in (["joint"], ["tool"], None):
+            with self.assertRaises(TypeError):
+                RobotSpec(args)
 
-        Verifies that RobotState can be created with different combinations of joint states,
-        root states, link states, and site states, including partial states and empty states.
-        """
-        # create valid component states for testing
-        joint_state = JointState.from_name(
-            robot_joint_space=["joint_0", "joint_1"],
-            positions=(["joint_0", "joint_1"], wp.array([0.0, 1.0])),
-            velocities=(["joint_0", "joint_1"], wp.array([0.0, 0.0])),
-            efforts=(["joint_0", "joint_1"], wp.array([0.0, 0.0])),
+    async def test_spec_value_equality(self) -> None:
+        """Compare complete ordered layouts, including empty and independently constructed specs."""
+        spec = RobotSpec(joint_space=["a", "b"], site_space=["base", "tool"])
+        equivalent = RobotSpec(joint_space=["a", "b"], site_space=["base", "tool"])
+        self.assertIsNot(spec, equivalent)
+        self.assertEqual(spec, spec)
+        self.assertEqual(spec, equivalent)
+        self.assertEqual(equivalent, spec)
+        self.assertEqual(RobotSpec(), RobotSpec(joint_space=[], site_space=[]))
+        for other in (
+            RobotSpec(joint_space=["b", "a"], site_space=["base", "tool"]),
+            RobotSpec(joint_space=["a", "c"], site_space=["base", "tool"]),
+            RobotSpec(joint_space=["a"], site_space=["base", "tool"]),
+            RobotSpec(joint_space=["a", "b"], site_space=["tool", "base"]),
+            RobotSpec(joint_space=["a", "b"], site_space=["base", "camera"]),
+            RobotSpec(joint_space=["a", "b"], site_space=["base"]),
+            None,
+            object(),
+        ):
+            with self.subTest(other=other):
+                self.assertNotEqual(spec, other)
+                self.assertNotEqual(other, spec)
+
+    async def test_partial_states_and_layout_validation(self) -> None:
+        """Accept partial data and reject layouts that differ from the spec."""
+        spec = RobotSpec(joint_space=["a", "b"], site_space=["base", "tool"])
+        joints = JointState.from_name(spec.joint_space, positions=(["a"], wp.array([1.0])))
+        sites = SpatialState.from_name(spec.site_space, positions=(["tool"], wp.array([[1.0, 2.0, 3.0]])))
+        for kwargs in ({}, {"joints": joints}, {"sites": sites}, {"joints": joints, "sites": sites}):
+            state = RobotState(spec, **kwargs)
+            self.assertIs(state.robot_spec, spec)
+            self.assertIs(state.joints, kwargs.get("joints"))
+            self.assertIs(state.sites, kwargs.get("sites"))
+            self.assertFalse(hasattr(state, "root"))
+            self.assertFalse(hasattr(state, "links"))
+        with self.assertRaises(ValueError):
+            RobotState(RobotSpec(joint_space=["b", "a"]), joints=joints)
+        with self.assertRaises(ValueError):
+            RobotState(RobotSpec(joint_space=[], site_space=["tool", "base"]), sites=sites)
+        for kwargs in ({"joints": object()}, {"sites": object()}):
+            with self.assertRaises(ValueError):
+                RobotState(spec, **kwargs)
+
+    async def test_combine_requires_same_spec_and_disjoint_fields(self) -> None:
+        """Require equal specs and non-overlapping state fields."""
+        spec = RobotSpec(joint_space=["a", "b"], site_space=["base", "tool"])
+        q = JointState.from_name(spec.joint_space, positions=(["a"], wp.array([1.0])))
+        dq = JointState.from_name(spec.joint_space, velocities=(["b"], wp.array([2.0])))
+        p = SpatialState.from_name(spec.site_space, positions=(["tool"], wp.array([[1.0, 2.0, 3.0]])))
+        v = SpatialState.from_name(spec.site_space, linear_velocities=(["base"], wp.array([[4.0, 5.0, 6.0]])))
+        first, second = RobotState(spec, joints=q, sites=p), RobotState(spec, joints=dq, sites=v)
+        merged = combine_robot_states(first, second)
+        self.assertIs(merged.robot_spec, spec)
+        np.testing.assert_array_equal(merged.joints.positions.numpy(), [1.0])
+        np.testing.assert_array_equal(merged.joints.velocities.numpy(), [2.0])
+        np.testing.assert_array_equal(merged.sites.positions.numpy(), [[1.0, 2.0, 3.0]])
+        np.testing.assert_array_equal(merged.sites.linear_velocities.numpy(), [[4.0, 5.0, 6.0]])
+        self.assertIsNone(combine_robot_states(first, first))
+        self.assertIsNone(combine_robot_states(first, None))
+        self.assertIsNotNone(
+            combine_robot_states(first, RobotState(RobotSpec(joint_space=spec.joint_space, site_space=spec.site_space)))
         )
-        root_state = RootState(
-            position=wp.array([0.0, 0.0, 0.0]),
-            orientation=wp.array([1.0, 0.0, 0.0, 0.0]),
-            linear_velocity=wp.array([0.0, 0.0, 0.0]),
-            angular_velocity=wp.array([0.0, 0.0, 0.0]),
-        )
-        link_state = SpatialState.from_name(
-            spatial_space=["body_0"],
-            positions=(["body_0"], wp.array([[0.0, 0.0, 0.0]])),
-            orientations=(["body_0"], wp.array([[1.0, 0.0, 0.0, 0.0]])),
-            linear_velocities=(["body_0"], wp.array([[0.0, 0.0, 0.0]])),
-            angular_velocities=(["body_0"], wp.array([[0.0, 0.0, 0.0]])),
-        )
-        site_state = SpatialState.from_name(
-            spatial_space=["tool_0"],
-            positions=(["tool_0"], wp.array([[1.0, 0.0, 0.0]])),
-            orientations=(["tool_0"], wp.array([[1.0, 0.0, 0.0, 0.0]])),
-            linear_velocities=(["tool_0"], wp.array([[0.0, 0.0, 0.0]])),
-            angular_velocities=(["tool_0"], wp.array([[0.0, 0.0, 0.0]])),
-        )
-
-        # can create a RobotState with all components:
-        robot_state = RobotState(
-            joints=joint_state,
-            root=root_state,
-            links=link_state,
-            sites=site_state,
-        )
-        self.assertEqual(robot_state.joints, joint_state)
-        self.assertEqual(robot_state.root, root_state)
-        self.assertEqual(robot_state.links, link_state)
-        self.assertEqual(robot_state.sites, site_state)
-
-        # can create a RobotState with joints only:
-        robot_state = RobotState(joints=joint_state)
-        self.assertEqual(robot_state.joints, joint_state)
-        self.assertIsNone(robot_state.root)
-        self.assertIsNone(robot_state.links)
-        self.assertIsNone(robot_state.sites)
-
-        # can create a RobotState root only:
-        robot_state = RobotState(root=root_state)
-        self.assertIsNone(robot_state.joints)
-        self.assertEqual(robot_state.root, root_state)
-        self.assertIsNone(robot_state.links)
-        self.assertIsNone(robot_state.sites)
-
-        # can create a RobotState bodies only:
-        robot_state = RobotState(links=link_state)
-        self.assertIsNone(robot_state.joints)
-        self.assertIsNone(robot_state.root)
-        self.assertEqual(robot_state.links, link_state)
-        self.assertIsNone(robot_state.sites)
-
-        # can create a RobotState tool_frames only:
-        robot_state = RobotState(sites=site_state)
-        self.assertIsNone(robot_state.joints)
-        self.assertIsNone(robot_state.root)
-        self.assertIsNone(robot_state.links)
-        self.assertEqual(robot_state.sites, site_state)
-
-        # can create an empty RobotState:
-        robot_state = RobotState()
-        self.assertIsNone(robot_state.joints)
-        self.assertIsNone(robot_state.root)
-        self.assertIsNone(robot_state.links)
-        self.assertIsNone(robot_state.sites)
-
-    async def test_combine_robot_state(self) -> None:
-        """Test combining robot states with various component types and configurations.
-
-        Verifies successful combination of non-overlapping states within the same spaces,
-        failure cases for overlapping states, and proper handling of different state types
-        including joint states, root states, link states, and site states.
-        """
-        #########################################################
-        ######### Create different control spaces ###############
-        #########################################################
-        joint_space_1 = ["joint_0", "joint_1", "joint_2"]
-        joint_space_2 = ["joint_0", "joint_1", "joint_2", "joint_3"]
-
-        link_space_1 = ["link_0", "link_1", "link_2"]
-        link_space_2 = ["link_0", "link_1", "link_2", "link_3"]
-
-        site_space_1 = ["site_0", "site_1", "site_2"]
-        site_space_2 = ["site_0", "site_1", "site_2", "site_3"]
-
-        #########################################################
-        ### Create different sub-states to test combining with ##
-        #########################################################
-
-        joint_space_1_state_1 = RobotState(
-            joints=JointState.from_name(
-                joint_space_1,
-                positions=(["joint_0"], wp.array([0.0])),
-                velocities=(["joint_0"], wp.array([1.0])),
-                efforts=(["joint_0"], wp.array([2.0])),
-            )
-        )
-
-        joint_space_1_state_2 = RobotState(
-            joints=JointState.from_name(
-                joint_space_1,
-                positions=(["joint_1"], wp.array([3.0])),
-                velocities=(["joint_1"], wp.array([4.0])),
-                efforts=(["joint_1"], wp.array([5.0])),
-            )
-        )
-
-        joint_space_1_position_only = RobotState(
-            joints=JointState.from_name(
-                joint_space_1,
-                positions=(["joint_0"], wp.array([0.0])),
-            )
-        )
-
-        joint_space_1_efforts_only = RobotState(
-            joints=JointState.from_name(
-                joint_space_1,
-                efforts=(["joint_2"], wp.array([6.0])),
-            )
-        )
-
-        joint_space_2_state_1 = RobotState(
-            joints=JointState.from_name(
-                joint_space_2,
-                positions=(["joint_0"], wp.array([6.0])),
-                velocities=(["joint_0"], wp.array([7.0])),
-                efforts=(["joint_0"], wp.array([8.0])),
-            )
-        )
-
-        joint_space_2_state_2 = RobotState(
-            joints=JointState.from_name(
-                joint_space_2,
-                positions=(["joint_1"], wp.array([9.0])),
-                velocities=(["joint_1"], wp.array([10.0])),
-                efforts=(["joint_1"], wp.array([11.0])),
-            )
-        )
-
-        link_space_1_state_1 = RobotState(
-            links=SpatialState.from_name(
-                spatial_space=link_space_1,
-                positions=(["link_0"], wp.array([[12.0, 13.0, 14.0]])),
-                orientations=(["link_0"], wp.array([[15.0, 16.0, 17.0, 18.0]])),
-                linear_velocities=(["link_0"], wp.array([[19.0, 20.0, 21.0]])),
-                angular_velocities=(["link_0"], wp.array([[22.0, 23.0, 24.0]])),
-            )
-        )
-
-        link_space_1_state_2 = RobotState(
-            links=SpatialState.from_name(
-                link_space_1,
-                positions=(["link_1"], wp.array([[25.0, 26.0, 27.0]])),
-                orientations=(["link_1"], wp.array([[28.0, 29.0, 30.0, 31.0]])),
-                linear_velocities=(["link_1"], wp.array([[32.0, 33.0, 34.0]])),
-                angular_velocities=(["link_1"], wp.array([[35.0, 36.0, 37.0]])),
-            )
-        )
-
-        link_space_2_state_1 = RobotState(
-            links=SpatialState.from_name(
-                link_space_2,
-                positions=(["link_0"], wp.array([[38.0, 39.0, 40.0]])),
-                orientations=(["link_0"], wp.array([[41.0, 42.0, 43.0, 44.0]])),
-                linear_velocities=(["link_0"], wp.array([[45.0, 46.0, 47.0]])),
-                angular_velocities=(["link_0"], wp.array([[48.0, 49.0, 50.0]])),
-            )
-        )
-
-        link_space_2_state_2 = RobotState(
-            links=SpatialState.from_name(
-                link_space_2,
-                positions=(["link_1"], wp.array([[51.0, 52.0, 53.0]])),
-                orientations=(["link_1"], wp.array([[54.0, 55.0, 56.0, 57.0]])),
-                linear_velocities=(["link_1"], wp.array([[58.0, 59.0, 60.0]])),
-                angular_velocities=(["link_1"], wp.array([[61.0, 62.0, 63.0]])),
-            )
-        )
-
-        site_space_1_state_1 = RobotState(
-            sites=SpatialState.from_name(
-                site_space_1,
-                positions=(["site_0"], wp.array([[64.0, 65.0, 66.0]])),
-                orientations=(["site_0"], wp.array([[67.0, 68.0, 69.0, 70.0]])),
-                linear_velocities=(["site_0"], wp.array([[71.0, 72.0, 73.0]])),
-                angular_velocities=(["site_0"], wp.array([[74.0, 75.0, 76.0]])),
-            )
-        )
-
-        site_space_1_state_2 = RobotState(
-            sites=SpatialState.from_name(
-                site_space_1,
-                positions=(["site_1"], wp.array([[77.0, 78.0, 79.0]])),
-                orientations=(["site_1"], wp.array([[80.0, 81.0, 82.0, 83.0]])),
-                linear_velocities=(["site_1"], wp.array([[84.0, 85.0, 86.0]])),
-                angular_velocities=(["site_1"], wp.array([[87.0, 88.0, 89.0]])),
-            )
-        )
-
-        site_space_2_state_1 = RobotState(
-            sites=SpatialState.from_name(
-                site_space_2,
-                positions=(["site_0"], wp.array([[88.0, 89.0, 90.0]])),
-                orientations=(["site_0"], wp.array([[91.0, 92.0, 93.0, 94.0]])),
-                linear_velocities=(["site_0"], wp.array([[95.0, 96.0, 97.0]])),
-                angular_velocities=(["site_0"], wp.array([[98.0, 99.0, 100.0]])),
-            )
-        )
-
-        site_space_2_state_2 = RobotState(
-            sites=SpatialState.from_name(
-                site_space_2,
-                positions=(["site_1"], wp.array([[101.0, 102.0, 103.0]])),
-                orientations=(["site_1"], wp.array([[104.0, 105.0, 106.0, 107.0]])),
-                linear_velocities=(["site_1"], wp.array([[108.0, 109.0, 110.0]])),
-                angular_velocities=(["site_1"], wp.array([[111.0, 112.0, 113.0]])),
-            )
-        )
-
-        root_state_1 = RobotState(
-            root=RootState(
-                position=wp.array([120.0, 121.0, 122.0]),
-                orientation=wp.array([123.0, 124.0, 125.0, 126.0]),
-                linear_velocity=wp.array([127.0, 128.0, 129.0]),
-                angular_velocity=wp.array([130.0, 131.0, 132.0]),
-            )
-        )
-
-        root_state_2 = RobotState(
-            root=RootState(
-                position=wp.array([133.0, 134.0, 135.0]),
-                orientation=wp.array([136.0, 137.0, 138.0, 139.0]),
-                linear_velocity=wp.array([140.0, 141.0, 142.0]),
-                angular_velocity=wp.array([143.0, 144.0, 145.0]),
-            )
-        )
-
-        #############################################
-        ### Test successful combinations of states ##
-        #############################################
-        # can combine two non-overlapping states defined on the same joint-space:
-        combined_state = combine_robot_states(robot_state_1=joint_space_1_state_1, robot_state_2=joint_space_1_state_2)
-        self.assertEqual(combined_state.joints.robot_joint_space, joint_space_1)
-        self.assertTrue(np.allclose(combined_state.joints.positions.numpy(), [0.0, 3.0]))
-        self.assertTrue(np.allclose(combined_state.joints.velocities.numpy(), [1.0, 4.0]))
-        self.assertTrue(np.allclose(combined_state.joints.efforts.numpy(), [2.0, 5.0]))
-        self.assertIsNone(combined_state.root)
-        self.assertIsNone(combined_state.links)
-        self.assertIsNone(combined_state.sites)
-
-        # We can combine joint states which combine different fields on different joints:
-        combined_state = combine_robot_states(
-            robot_state_1=joint_space_1_position_only, robot_state_2=joint_space_1_efforts_only
-        )
-        self.assertEqual(combined_state.joints.robot_joint_space, joint_space_1)
-        self.assertTrue(np.allclose(combined_state.joints.positions.numpy(), [0.0]))
-        self.assertTrue(combined_state.joints.position_names == ["joint_0"])
-        self.assertTrue(np.allclose(combined_state.joints.position_indices.numpy(), [0]))
-        self.assertIsNone(combined_state.joints.velocities)  # NO VELOCITIES
-        self.assertTrue(combined_state.joints.effort_names == ["joint_2"])
-        self.assertTrue(np.allclose(combined_state.joints.effort_indices.numpy(), [2]))
-        self.assertTrue(np.allclose(combined_state.joints.efforts.numpy(), [6.0]))
-        self.assertIsNone(combined_state.root)
-        self.assertIsNone(combined_state.links)
-        self.assertIsNone(combined_state.sites)
-
-        # can combine joint-states with non joint-states:
-        combined_state = combine_robot_states(robot_state_1=joint_space_1_state_1, robot_state_2=root_state_1)
-        self.assertEqual(combined_state.joints.robot_joint_space, joint_space_1)
-        self.assertTrue(np.allclose(combined_state.joints.positions.numpy(), [0.0]))
-        self.assertTrue(np.allclose(combined_state.joints.velocities.numpy(), [1.0]))
-        self.assertTrue(np.allclose(combined_state.joints.efforts.numpy(), [2.0]))
-        self.assertTrue(np.allclose(combined_state.root.position.numpy(), [120.0, 121.0, 122.0]))
-        self.assertTrue(np.allclose(combined_state.root.orientation.numpy(), [123.0, 124.0, 125.0, 126.0]))
-        self.assertTrue(np.allclose(combined_state.root.linear_velocity.numpy(), [127.0, 128.0, 129.0]))
-        self.assertTrue(np.allclose(combined_state.root.angular_velocity.numpy(), [130.0, 131.0, 132.0]))
-        self.assertIsNone(combined_state.links)
-        self.assertIsNone(combined_state.sites)
-
-        combined_state = combine_robot_states(robot_state_1=joint_space_1_state_1, robot_state_2=link_space_1_state_1)
-        self.assertEqual(combined_state.joints.robot_joint_space, joint_space_1)
-        self.assertTrue(np.allclose(combined_state.joints.positions.numpy(), [0.0]))
-        self.assertTrue(np.allclose(combined_state.joints.velocities.numpy(), [1.0]))
-        self.assertTrue(np.allclose(combined_state.joints.efforts.numpy(), [2.0]))
-        self.assertEqual(combined_state.links.spatial_space, link_space_1)
-        self.assertTrue(np.allclose(combined_state.links.positions.numpy(), [12.0, 13.0, 14.0]))
-        self.assertTrue(np.allclose(combined_state.links.orientations.numpy(), [15.0, 16.0, 17.0, 18.0]))
-        self.assertTrue(np.allclose(combined_state.links.linear_velocities.numpy(), [19.0, 20.0, 21.0]))
-        self.assertTrue(np.allclose(combined_state.links.angular_velocities.numpy(), [22.0, 23.0, 24.0]))
-        self.assertIsNone(combined_state.root)
-        self.assertIsNone(combined_state.sites)
-
-        combined_state = combine_robot_states(robot_state_1=link_space_1_state_1, robot_state_2=joint_space_1_state_1)
-        self.assertEqual(combined_state.links.spatial_space, link_space_1)
-        self.assertTrue(np.allclose(combined_state.links.positions.numpy(), [12.0, 13.0, 14.0]))
-        self.assertTrue(np.allclose(combined_state.links.orientations.numpy(), [15.0, 16.0, 17.0, 18.0]))
-        self.assertTrue(np.allclose(combined_state.links.linear_velocities.numpy(), [19.0, 20.0, 21.0]))
-        self.assertTrue(np.allclose(combined_state.links.angular_velocities.numpy(), [22.0, 23.0, 24.0]))
-        self.assertEqual(combined_state.joints.robot_joint_space, joint_space_1)
-        self.assertTrue(np.allclose(combined_state.joints.positions.numpy(), [0.0]))
-        self.assertTrue(np.allclose(combined_state.joints.velocities.numpy(), [1.0]))
-        self.assertTrue(np.allclose(combined_state.joints.efforts.numpy(), [2.0]))
-
-        # can combine two root-states, so long as they do not write to the same field:
-        combined_state = combine_robot_states(
-            robot_state_1=RobotState(root=RootState(position=wp.array([120.0, 121.0, 122.0]))),
-            robot_state_2=RobotState(root=RootState(linear_velocity=wp.array([133.0, 134.0, 135.0]))),
-        )
-        self.assertTrue(np.allclose(combined_state.root.position.numpy(), [120.0, 121.0, 122.0]))
-        self.assertTrue(np.allclose(combined_state.root.linear_velocity.numpy(), [133.0, 134.0, 135.0]))
-        self.assertIsNone(combined_state.root.orientation)
-        self.assertIsNone(combined_state.root.angular_velocity)
-        self.assertIsNone(combined_state.joints)
-        self.assertIsNone(combined_state.links)
-        self.assertIsNone(combined_state.sites)
-
-        #########################################
-        ### Test failed combinations of states ##
-        #########################################
-        # cannot combine two joint-space states if they attempt to write to the same spots:
-        self.assertIsNone(
-            combine_robot_states(robot_state_1=joint_space_1_state_1, robot_state_2=joint_space_1_state_1)
-        )
-
-        # cannot combine two non-overlapping joint states if they are not intended for the same joint-space:
-        self.assertIsNone(
-            combine_robot_states(robot_state_1=joint_space_1_state_1, robot_state_2=joint_space_2_state_2)
-        )
-
-        # cannot combine two link states if they attempt to write to the same spots:
-        self.assertIsNone(combine_robot_states(robot_state_1=link_space_1_state_1, robot_state_2=link_space_1_state_1))
-
-        # cannot combine two non-overlapping link states if they are not intended for the same link-space:
-        self.assertIsNone(combine_robot_states(robot_state_1=link_space_1_state_1, robot_state_2=link_space_2_state_2))
-
-        # cannot combine two states which write to the same field of the root state:
-        self.assertIsNone(combine_robot_states(robot_state_1=root_state_1, robot_state_2=root_state_2))
         self.assertIsNone(
             combine_robot_states(
-                robot_state_1=RobotState(root=RootState(position=wp.array([120.0, 121.0, 122.0]))),
-                robot_state_2=RobotState(root=RootState(position=wp.array([133.0, 134.0, 135.0]))),
+                first, RobotState(RobotSpec(joint_space=list(reversed(spec.joint_space)), site_space=spec.site_space))
             )
         )
-
-        # cannot combine two states which write to the same field of the site state:
-        self.assertIsNone(combine_robot_states(robot_state_1=site_space_1_state_1, robot_state_2=site_space_1_state_1))
-
-        # cannot combine two site states which are intended for different site-spaces:
-        self.assertIsNone(combine_robot_states(robot_state_1=site_space_1_state_1, robot_state_2=site_space_2_state_2))
-
-        #########################################
-        ### Test None input edge cases ##
-        #########################################
-        # combine_robot_states returns None if either input is None:
-        self.assertIsNone(combine_robot_states(None, None))
-        self.assertIsNone(combine_robot_states(None, joint_space_1_state_1))
-        self.assertIsNone(combine_robot_states(joint_space_1_state_1, None))
-
-        #########################################
-        ### Test partial overlap edge cases ##
-        #########################################
-        # cannot combine joint states with partial overlap (same joint, different fields):
-        # state_1 has positions for joint_0, state_2 has positions AND velocities for joint_0
-        partial_overlap_state_1 = RobotState(
-            joints=JointState.from_name(
-                joint_space_1,
-                positions=(["joint_0"], wp.array([0.0])),
-            )
-        )
-        partial_overlap_state_2 = RobotState(
-            joints=JointState.from_name(
-                joint_space_1,
-                positions=(["joint_0"], wp.array([1.0])),  # Overlaps with state_1
-                velocities=(["joint_0"], wp.array([2.0])),
-            )
-        )
-        self.assertIsNone(combine_robot_states(partial_overlap_state_1, partial_overlap_state_2))
-
-        # cannot combine spatial states with partial overlap (same frame, different fields):
-        partial_overlap_link_1 = RobotState(
-            links=SpatialState.from_name(
-                link_space_1,
-                positions=(["link_0"], wp.array([[0.0, 0.0, 0.0]])),
-            )
-        )
-        partial_overlap_link_2 = RobotState(
-            links=SpatialState.from_name(
-                link_space_1,
-                positions=(["link_0"], wp.array([[1.0, 0.0, 0.0]])),  # Overlaps with link_1
-                orientations=(["link_0"], wp.array([[1.0, 0.0, 0.0, 0.0]])),
-            )
-        )
-        self.assertIsNone(combine_robot_states(partial_overlap_link_1, partial_overlap_link_2))
-
-    async def test_different_joint_state_order(self) -> None:
-        """Test that robot states with different joint space ordering cannot be combined.
-
-        Verifies that combine_robot_states returns None when attempting to combine robot states
-        where the joint spaces have the same joints but in different orders.
-        """
-        # cannot combine two robot states if the joint-spaces are not listed in the
-        # same order:
-        robot_state_1 = RobotState(
-            JointState.from_name(robot_joint_space=["joint_0", "joint_1"], positions=(["joint_0"], wp.array([0.0])))
-        )
-
-        robot_state_2 = RobotState(
-            JointState.from_name(robot_joint_space=["joint_1", "joint_0"], positions=(["joint_0"], wp.array([0.0])))
-        )
-        self.assertIsNone(combine_robot_states(robot_state_1, robot_state_2))
+        self.assertIsNotNone(combine_robot_states(first, RobotState(spec)))

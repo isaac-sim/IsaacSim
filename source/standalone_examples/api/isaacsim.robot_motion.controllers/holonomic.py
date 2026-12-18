@@ -140,9 +140,13 @@ ViewportManager.set_camera_view(
     target=[0.0, 0.0, 0.05],
 )
 
+# <start-robot-spec-snippet>
+robot_spec = mg.RobotSpec(joint_space=list(my_kaya.dof_names), site_space=["control_point"])
+# <end-robot-spec-snippet>
+
 # <start-controller-snippet>
 controller = ctrl.HolonomicController(
-    robot_joint_space=list(my_kaya.dof_names),
+    robot_spec=robot_spec,
     wheel_joint_names=WHEEL_JOINTS,
     wheel_radius=wheel_radius,
     wheel_positions=wheel_positions,
@@ -155,7 +159,7 @@ controller = ctrl.HolonomicController(
 # <end-controller-snippet>
 
 # <start-reset-snippet>
-controller.reset(mg.RobotState(), mg.RobotState(), 0.0)
+controller.reset(t=0.0)
 # <end-reset-snippet>
 
 # -------------------------------------------------------------------------- Sliders ----
@@ -197,17 +201,14 @@ while simulation_app.is_running():
             )
 
         # <start-setpoint-snippet>
-        site = "control_point"
-        setpoint = mg.RobotState(
-            sites=mg.SpatialState.from_name(
-                spatial_space=[site],
-                linear_velocities=([site], wp.array([[command[0], command[1], 0.0]], dtype=wp.float32)),
-                angular_velocities=([site], wp.array([[0.0, 0.0, command[2]]], dtype=wp.float32)),
-            )
+        setpoint = robot_spec.spatial_state(
+            linear_velocities=wp.array([[command[0], command[1], 0.0]], dtype=wp.float32),
+            angular_velocities=wp.array([[0.0, 0.0, command[2]]], dtype=wp.float32),
+            as_robot_state=True,
         )
         # <end-setpoint-snippet>
         # <start-apply-snippet>
-        desired = controller.forward(None, setpoint, 0.0)
+        desired = controller.forward(setpoint_state=setpoint, t=0.0)
         if desired is not None and desired.joints is not None:
             my_kaya.set_dof_velocity_targets(
                 desired.joints.velocities,

@@ -19,9 +19,10 @@ from collections import namedtuple
 from functools import partial
 from typing import Any
 
+from isaacsim.physics.newton import get_newton_solver_from_api_schema
 from pxr import Usd
 
-from .utils import NewtonWidgetBase, apply_codeless_api_with_dependencies
+from .utils import NewtonWidgetBase, apply_codeless_api_with_dependencies, switch_solver
 
 # newton-usd-schema are code-less, so we will have to use strings directly
 
@@ -45,6 +46,7 @@ def get_schema_properties(schema: str) -> list[Any]:
 # List of newton schemas from newton-usd-schemas
 # "NewtonPhysicsSceneAPI" - ExtensionSchemaWidget (ExtendedNewtonSceneWidget)
 # "NewtonPhysicsXpbdSceneAPI" - NewtonWidgetBase below
+# "NewtonPhysicsVbdSceneAPI" - NewtonWidgetBase below
 # "NewtonPhysicsKaminoSceneAPI" - NewtonWidgetBase below
 # "NewtonPhysicsMPMSceneAPI" - NewtonWidgetBase below
 # "NewtonPhysicsArticulationRootAPI"
@@ -67,7 +69,7 @@ def get_schema_properties(schema: str) -> list[Any]:
 # "NewtonPhysicsNeuralControlAPI"
 # "NewtonPhysicsActuatorClampingBaseAPI" - Ignored, base API schema
 # "NewtonPhysicsMaxEffortClampingAPI"
-# "NewtonPhysicsDCMotorClampingAPI"
+# "NewtonPhysicsEffortSpeedClampingAPI"
 # "NewtonPhysicsPositionBasedClampingAPI"
 
 
@@ -98,13 +100,14 @@ collision_exclusive_classes = [
 ]
 
 solver_scene_exclusive_classes = [
+    "MjcSceneAPI",
+    "NewtonVbdSceneAPI",
     "NewtonXpbdSceneAPI",
     "NewtonKaminoSceneAPI",
-    "NewtonMPMSceneAPI",
 ]
 
 # Base APIs are applied transitively with derived control/clamping schemas; suppress their
-# automatic parent-schema frames (they have no properties and no remove affordance).
+# automatic parent-schema frames; inherited properties appear in the concrete component widget.
 _base_api_schemas = {
     "NewtonActuatorControlBaseAPI",
     "NewtonActuatorClampingBaseAPI",
@@ -118,13 +121,18 @@ newton_schema_menu_items = [
         "Newton XPBD Scene",  # menu label
         "NewtonXpbdSceneAPI",  # schema
         attributes=get_schema_properties("NewtonXpbdSceneAPI"),
-        apply_fn=partial(
-            apply_codeless_api_with_dependencies,
-            dependencies=("NewtonSceneAPI",),
-            api="NewtonXpbdSceneAPI",
-        ),
+        apply_fn=partial(switch_solver, solver=get_newton_solver_from_api_schema("NewtonXpbdSceneAPI")),
         show_fn=lambda p: not p.HasAPI("NewtonXpbdSceneAPI") and p.IsA("PhysicsScene"),
-        exclusive_classes=solver_scene_exclusive_classes,
+    ),
+    NewtonSchemaItem(
+        "NewtonPhysicsVbdSceneAPI",  # name
+        "Physics/Newton",  # prefix
+        "Newton VBD Scene",  # title
+        "Newton VBD Scene",  # menu label
+        "NewtonVbdSceneAPI",  # schema
+        attributes=get_schema_properties("NewtonVbdSceneAPI"),
+        apply_fn=partial(switch_solver, solver=get_newton_solver_from_api_schema("NewtonVbdSceneAPI")),
+        show_fn=lambda p: not p.HasAPI("NewtonVbdSceneAPI") and p.IsA("PhysicsScene"),
     ),
     NewtonSchemaItem(
         "NewtonPhysicsKaminoSceneAPI",  # name
@@ -133,13 +141,19 @@ newton_schema_menu_items = [
         "Newton Kamino Scene",  # menu label
         "NewtonKaminoSceneAPI",  # schema
         attributes=get_schema_properties("NewtonKaminoSceneAPI"),
-        apply_fn=partial(
-            apply_codeless_api_with_dependencies,
-            dependencies=("NewtonSceneAPI",),
-            api="NewtonKaminoSceneAPI",
-        ),
+        apply_fn=partial(switch_solver, solver=get_newton_solver_from_api_schema("NewtonKaminoSceneAPI")),
         show_fn=lambda p: not p.HasAPI("NewtonKaminoSceneAPI") and p.IsA("PhysicsScene"),
-        exclusive_classes=solver_scene_exclusive_classes,
+    ),
+    NewtonSchemaItem(
+        "NewtonPhysicsKaminoSccSceneAPI",
+        "Physics/Newton",
+        "Newton Kamino SCC Scene",
+        "Newton Kamino SCC Scene",
+        "NewtonKaminoSccSceneAPI",
+        attributes=get_schema_properties("NewtonKaminoSccSceneAPI"),
+        ignored_attributes=[prop.name for prop in get_schema_properties("NewtonKaminoSceneAPI")],
+        apply_fn=partial(switch_solver, solver="kamino", dynamics_solver="scc"),
+        show_fn=lambda p: not p.HasAPI("NewtonKaminoSccSceneAPI") and p.IsA("PhysicsScene"),
     ),
     NewtonSchemaItem(
         "NewtonPhysicsMPMSceneAPI",  # name
@@ -148,13 +162,8 @@ newton_schema_menu_items = [
         "Newton MPM Scene",  # menu label
         "NewtonMPMSceneAPI",  # schema
         attributes=get_schema_properties("NewtonMPMSceneAPI"),
-        apply_fn=partial(
-            apply_codeless_api_with_dependencies,
-            dependencies=("NewtonSceneAPI",),
-            api="NewtonMPMSceneAPI",
-        ),
+        apply_fn=partial(switch_solver, solver=get_newton_solver_from_api_schema("NewtonMPMSceneAPI")),
         show_fn=lambda p: not p.HasAPI("NewtonMPMSceneAPI") and p.IsA("PhysicsScene"),
-        exclusive_classes=solver_scene_exclusive_classes,
     ),
     NewtonSchemaItem(
         "NewtonPhysicsArticulationRootAPI",  # name
@@ -192,6 +201,13 @@ newton_schema_menu_items = [
         "Newton Collider",  # menu label
         "NewtonCollisionAPI",  # schema
         attributes=get_schema_properties("NewtonCollisionAPI"),
+        # Workaround for USD 25.11, we need to explicitly add the base API schema for the physics scene parser to find collision prims
+        # The bug is fixed in 26.11
+        apply_fn=partial(
+            apply_codeless_api_with_dependencies,
+            dependencies=("PhysicsCollisionAPI",),
+            api="NewtonCollisionAPI",
+        ),
         show_fn=lambda p: not p.HasAPI("NewtonCollisionAPI") and p.IsA("Gprim"),
     ),
     NewtonSchemaItem(
@@ -201,6 +217,13 @@ newton_schema_menu_items = [
         "Newton Mesh Collider",  # menu label
         "NewtonMeshCollisionAPI",  # schema
         attributes=get_schema_properties("NewtonMeshCollisionAPI"),
+        # Workaround for USD 25.11, we need to explicitly add the base API schema for the physics scene parser to find collision prims
+        # The bug is fixed in 26.11
+        apply_fn=partial(
+            apply_codeless_api_with_dependencies,
+            dependencies=("PhysicsCollisionAPI",),
+            api="NewtonMeshCollisionAPI",
+        ),
         show_fn=lambda p: not p.HasAPI("NewtonMeshCollisionAPI") and p.IsA("Mesh"),
         exclusive_classes=collision_exclusive_classes,
     ),
@@ -211,6 +234,13 @@ newton_schema_menu_items = [
         "Newton SDF Collider",  # menu label
         "NewtonSDFCollisionAPI",  # schema
         attributes=get_schema_properties("NewtonSDFCollisionAPI"),
+        # Workaround for USD 25.11, we need to explicitly add the base API schema for the physics scene parser to find collision prims
+        # The bug is fixed in 26.11
+        apply_fn=partial(
+            apply_codeless_api_with_dependencies,
+            dependencies=("PhysicsCollisionAPI",),
+            api="NewtonSDFCollisionAPI",
+        ),
         show_fn=lambda p: not p.HasAPI("NewtonSDFCollisionAPI") and p.IsA("Gprim"),
         exclusive_classes=collision_exclusive_classes,
     ),
@@ -230,6 +260,11 @@ newton_schema_menu_items = [
         "Newton Points Deformable Simulation",  # menu label
         "NewtonPointsDeformableSimAPI",  # schema
         attributes=get_schema_properties("NewtonPointsDeformableSimAPI"),
+        apply_fn=partial(
+            apply_codeless_api_with_dependencies,
+            dependencies=("OmniPhysicsDeformableBodyAPI",),
+            api="NewtonPointsDeformableSimAPI",
+        ),
         show_fn=lambda p: not p.HasAPI("NewtonPointsDeformableSimAPI") and p.IsA("Points"),
     ),
     NewtonSchemaItem(
@@ -248,11 +283,6 @@ newton_schema_menu_items = [
         "Newton MPM Material",  # menu label
         "NewtonMPMMaterialAPI",  # schema
         attributes=get_schema_properties("NewtonMPMMaterialAPI"),
-        apply_fn=partial(
-            apply_codeless_api_with_dependencies,
-            dependencies=("PhysicsMaterialAPI",),
-            api="NewtonMPMMaterialAPI",
-        ),
         show_fn=lambda p: not p.HasAPI("NewtonMPMMaterialAPI") and p.IsA("Material"),
     ),
     NewtonSchemaItem(
@@ -262,11 +292,6 @@ newton_schema_menu_items = [
         "Newton Curves Deformable Material",  # menu label
         "NewtonCurvesDeformableMaterialAPI",  # schema
         attributes=get_schema_properties("NewtonCurvesDeformableMaterialAPI"),
-        apply_fn=partial(
-            apply_codeless_api_with_dependencies,
-            dependencies=("PhysicsMaterialAPI",),
-            api="NewtonCurvesDeformableMaterialAPI",
-        ),
         show_fn=lambda p: not p.HasAPI("NewtonCurvesDeformableMaterialAPI") and p.IsA("Material"),
     ),
     NewtonSchemaItem(
@@ -328,13 +353,13 @@ newton_schema_menu_items = [
         show_fn=lambda p: not p.HasAPI("NewtonMaxEffortClampingAPI") and p.IsA("NewtonActuator"),
     ),
     NewtonSchemaItem(
-        "NewtonPhysicsDCMotorClampingAPI",  # name
+        "NewtonPhysicsEffortSpeedClampingAPI",  # name
         "Physics/Newton",  # prefix
         "Newton Actuator DC Motor Clamping",  # title
         "Newton Actuator DC Motor Clamping",  # menu label
-        "NewtonDCMotorClampingAPI",  # schema
-        attributes=get_schema_properties("NewtonDCMotorClampingAPI"),
-        show_fn=lambda p: not p.HasAPI("NewtonDCMotorClampingAPI") and p.IsA("NewtonActuator"),
+        "NewtonEffortSpeedClampingAPI",  # schema
+        attributes=get_schema_properties("NewtonEffortSpeedClampingAPI"),
+        show_fn=lambda p: not p.HasAPI("NewtonEffortSpeedClampingAPI") and p.IsA("NewtonActuator"),
     ),
     NewtonSchemaItem(
         "NewtonPhysicsPositionBasedClampingAPI",  # name

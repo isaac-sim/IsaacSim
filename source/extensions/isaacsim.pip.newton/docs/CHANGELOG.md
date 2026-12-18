@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.14.2] - 2026-12-14
+### Changed
+- Update the omni.warp.core dependency to 1.20.1.
+
+## [0.14.1] - 2026-12-10
+### Changed
+- Update Newton to 1.9.0 final and refresh bundled dependencies, including schemas 0.9.0 and Warp 1.20.
+
+## [0.14.0] - 2026-12-03
+### Changed
+- Update Newton to 1.9.0rc1, MuJoCo Core and MuJoCo Warp to 4.1.0, and MJCF converter to 0.11.0.
+- Update Newton USD schemas to 0.8.0 and require Warp 1.19 or newer.
+
+## [0.13.0] - 2026-11-06
+### Changed
+- Update Newton to 1.8.0rc1 and MuJoCo and MuJoCo Warp to 3.17.0.
+- Update MuJoCo USD Converter to 0.9.0, compatible with MuJoCo 3.17 and USD Exchange 3.x.
+
+## [0.12.3] - 2026-10-15
+### Changed
+- Update Newton USD schemas to 0.6.0.
+- Update Newton to 1.7.0, MuJoCo and MuJoCo Warp to 3.15.0, and MuJoCo USD Converter to 0.7.0.
+- Use Warp 1.18.0 from omni.warp.core.
+- Bundle websockets 14.2 to satisfy MuJoCo 3.15 runtime requirements.
+
+## [0.12.2] - 2026-10-13
+### Changed
+- Remove the `isaacsim.test.utils` test dependency that only applied coverage.py NumPy workarounds.
+
 ## [0.12.1] - 2026-10-05
 ### Changed
 - Updated Newton from 1.6.1rc1 to the 1.6.1 release.

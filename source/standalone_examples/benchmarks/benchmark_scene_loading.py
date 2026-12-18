@@ -57,10 +57,13 @@ if (cam_pos and not cam_target) or (cam_target and not cam_pos):
 
 from isaacsim import SimulationApp
 
-simulation_app = SimulationApp({"headless": headless, "max_gpu_count": n_gpu})
+# Rendering the scene is the workload. Headless, the viewport is off and a dedicated render product of the
+# viewport camera renders it instead (see below), so no viewport work is part of the measurement.
+simulation_app = SimulationApp({"headless": headless, "max_gpu_count": n_gpu, "disable_viewport_updates": True})
 
 import omni
 import omni.kit.test
+import omni.replicator.core as rep
 from isaacsim.core.utils.extensions import enable_extension
 from isaacsim.core.utils.viewports import set_camera_view
 
@@ -69,6 +72,14 @@ omni.kit.app.get_app().update()
 
 enable_extension("isaacsim.benchmark.services")
 from isaacsim.benchmark.services import DEFAULT_RECORDERS, BaseIsaacBenchmark
+from isaacsim.benchmark.services.validation_capture import (
+    CaptureSession,
+    capture_images,
+    check_products,
+    describe_product,
+)
+from isaacsim.benchmark.services.validation_report import ValidationReport, collect_stage, finish_validation
+from isaacsim.benchmark.services.workload_setup import viewport_products
 
 # Create the benchmark
 # Define recorders to use, use default set, other combinations, or custom data recorders
@@ -83,27 +94,58 @@ benchmark = BaseIsaacBenchmark(
 # Track scene loading time
 benchmark.set_phase("loading", start_recording_frametime=False, start_recording_runtime=True)
 benchmark.fully_load_stage(benchmark.assets_root_path + env_url)
-benchmark.store_measurements()
 
 timeline = omni.timeline.get_timeline_interface()
-timeline.play()
 
-benchmark.set_phase("benchmark", warmup_frames=15)
+# The viewport's camera: Kit's perspective camera prim, which `set_camera_view` poses.
+VIEWPORT_CAMERA = "/OmniverseKit_Persp"
+# The viewport's render resolution (the default `width` and `height` of `SimulationApp`).
+VIEWPORT_RESOLUTION = (1280, 720)
 
 if cam_pos is not None:
-    set_camera_view(eye=cam_pos, target=cam_target, camera_prim_path="/OmniverseKit_Persp")
+    set_camera_view(eye=cam_pos, target=cam_target, camera_prim_path=VIEWPORT_CAMERA)
 
-if duration is not None:
-    start_time = time.time()
-    while time.time() - start_time < (duration * 60):
-        omni.kit.app.get_app().update()
-
+if headless:
+    # The same camera prim, so the same pose and lens as the viewport, at the viewport's resolution.
+    product_paths = [rep.create.render_product(VIEWPORT_CAMERA, VIEWPORT_RESOLUTION, name="SceneView").path]
 else:
-    for _ in range(1, n_frames):
-        omni.kit.app.get_app().update()
+    product_paths = viewport_products()
 
-benchmark.store_measurements()
-benchmark.stop()
+stage = omni.usd.get_context().get_stage()
+products = [describe_product(stage, path) for path in product_paths]
 
-timeline.stop()
-simulation_app.close()
+
+def collect_validation(report: ValidationReport) -> None:
+    """Check the loaded stage, then capture golden RGB and instance coverage of the rendered scene view.
+
+    Args:
+        report: Validation report.
+    """
+    collect_stage(report, stage)
+    check_products(report, stage, products)
+    with CaptureSession(report) as session:
+        capture_images(report, session, products, rgb=True, segmentation=True)
+
+
+exit_code = 1
+try:
+    # Readiness runs paused; finish_loading plays the profile's fixed warmup, then starts measurement.
+    benchmark.finish_loading([product["path"] for product in products])
+    if duration is not None:
+        start_time = time.time()
+        while time.time() - start_time < (duration * 60):
+            omni.kit.app.get_app().update()
+
+    else:
+        for _ in range(1, n_frames):
+            omni.kit.app.get_app().update()
+
+    finish_validation(
+        benchmark,
+        {"env_url": env_url, "num_frames": n_frames, "duration_minutes": duration, "products": products},
+        collect_validation,
+    )
+    exit_code = 0
+finally:
+    timeline.stop()
+    simulation_app.close(exit_code=exit_code)

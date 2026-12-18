@@ -216,10 +216,10 @@ class CreateMenuExtension:
                 "/Humanoid",
             ),
             (
-                "create_robot_nova_carter",
-                "Nova Carter with Sensors",
-                "/Isaac/Robots/NVIDIA/NovaCarter/nova_carter.usd",
-                "/Nova_Carter",
+                "create_robot_dd100",
+                "Clearpath DD100 with Sensors",
+                "/Isaac/Robots/Clearpath/DD100/dd100.usda",
+                "/dd100",
             ),
             (
                 "create_robot_quadcopter",
@@ -254,7 +254,7 @@ class CreateMenuExtension:
             {"name": "Boston Dynamics Spot (Quadruped)", "onclick_action": (self._ext_name, "create_robot_spot")},
             {"name": "Franka Emika Panda Arm", "onclick_action": (self._ext_name, "create_robot_franka")},
             {"name": "Humanoid", "onclick_action": (self._ext_name, "create_robot_humanoid")},
-            {"name": "Nova Carter with Sensors", "onclick_action": (self._ext_name, "create_robot_nova_carter")},
+            {"name": "Clearpath DD100 with Sensors", "onclick_action": (self._ext_name, "create_robot_dd100")},
             {"name": "Quadcopter", "onclick_action": (self._ext_name, "create_robot_quadcopter")},
         ]
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.0] - 2026-12-03
+### Changed
+- Update bundled MuJoCo schemas from MJCF converter 0.11.0 for MuJoCo 4.1.
+
+### Removed
+- Remove `mjc:solmix` from `MjcCollisionAPI`, matching MuJoCo 4.1; use collider priority to select contact parameters.
+
 ## [1.1.4] - 2026-08-28
 ### Fixed
 - Check the global plugin registry after MuJoCo schema registration.

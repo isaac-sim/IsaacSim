@@ -408,10 +408,10 @@ class TestSDGUR10Palletizing(omni.kit.test.AsyncTestCase):
                 # Camera and pallet texture randomization at a slower rate
                 assets_root_path = get_assets_root_path()
                 texture_paths = [
-                    assets_root_path + "/NVIDIA/Materials/Base/Wood/Oak/Oak_BaseColor.png",
-                    assets_root_path + "/NVIDIA/Materials/Base/Wood/Ash/Ash_BaseColor.png",
-                    assets_root_path + "/NVIDIA/Materials/Base/Wood/Plywood/Plywood_BaseColor.png",
-                    assets_root_path + "/NVIDIA/Materials/Base/Wood/Timber/Timber_BaseColor.png",
+                    assets_root_path + "/Isaac/Materials/Base/Wood/Oak/Oak_BaseColor.png",
+                    assets_root_path + "/Isaac/Materials/Base/Wood/Ash/Ash_BaseColor.png",
+                    assets_root_path + "/Isaac/Materials/Base/Wood/Plywood/Plywood_BaseColor.png",
+                    assets_root_path + "/Isaac/Materials/Base/Wood/Timber/Timber_BaseColor.png",
                 ]
                 pallet_node = rep.get.prim_at_path(self.PALLET_PRIM_MESH_PATH)
                 pallet_prim = pallet_node.get_output_prims()["prims"][0]

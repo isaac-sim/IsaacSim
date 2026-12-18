@@ -15,6 +15,7 @@
 
 """Construct a cuMotion RMPflow controller from a bound world."""
 
+import isaacsim.robot_motion.experimental.motion_generation as mg
 from isaacsim.robot_motion.cumotion import RmpFlowController, load_cumotion_supported_robot
 
 
@@ -28,8 +29,7 @@ def build_rmpflow_controller(robot, world_binding, robot_name="ur10"):
     controller = RmpFlowController(
         cumotion_robot=cumotion_robot,
         cumotion_world_interface=world_binding.get_world_interface(),
-        robot_joint_space=robot.dof_names,
-        robot_site_space=tool_frames,
+        robot_spec=mg.RobotSpec(joint_space=robot.dof_names, site_space=tool_frames),
         tool_frame=tool_frame,
     )
     controller.get_rmp_flow_config().set_param("cspace_target_rmp/metric_scalar", 1.0)

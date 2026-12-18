@@ -104,6 +104,7 @@ class RobotDefinitionReader:
         self.future = None
         self._request_generation = 0
         self._request_thread: threading.Thread | None = None
+        self._request_context: typing.Any | None = None
         self.description_received_fn: typing.Callable[[str, bool], None] | None = None
         self.status_fn: typing.Callable[[str, int], None] | None = None
         self.urdf_doc = ""
@@ -111,15 +112,11 @@ class RobotDefinitionReader:
         self.package_found = False
 
     def __del__(self) -> None:
-        """Shutdown the ROS 2 node and context."""
-        import rclpy
-
-        if self.node:
-            try:
-                self.node.destroy_node()
-            except Exception:
-                pass
-        rclpy.try_shutdown()
+        """Shutdown only the ROS 2 resources owned by this reader."""
+        try:
+            self._cancel_request()
+        except Exception:
+            pass
 
     def on_description_received(self, _: str) -> None:
         """Invoke the description callback."""
@@ -127,7 +124,7 @@ class RobotDefinitionReader:
             self.description_received_fn(self.urdf_abs, self.package_found)
 
     def service_call(self, node: typing.Any, node_name: str, request_generation: int) -> None:
-        """Query the robot description parameter from a node.
+        """Query a robot description using the node's existing ROS 2 context.
 
         Args:
             node: ROS 2 node to query.
@@ -141,12 +138,43 @@ class RobotDefinitionReader:
             >>> reader = RobotDefinitionReader()  # doctest: +SKIP
             >>> reader.service_call(None, "robot_state_publisher", 1)  # doctest: +SKIP
         """
+        from rclpy.executors import SingleThreadedExecutor
+
+        context = node.context
+        executor = SingleThreadedExecutor(context=context)
+        self._service_call(node, node_name, request_generation, context, executor, False)
+
+    def _service_call(
+        self,
+        node: typing.Any,
+        node_name: str,
+        request_generation: int,
+        context: typing.Any,
+        executor: typing.Any,
+        shutdown_context: bool,
+    ) -> None:
+        """Query the robot description parameter from a node.
+
+        Args:
+            node: ROS 2 node to query.
+            node_name: ROS 2 node name to query.
+            request_generation: Request generation this worker belongs to.
+            context: ROS 2 context used by this request.
+            executor: Executor that drives the request's ROS 2 context.
+            shutdown_context: Whether cleanup should shut down the request's context.
+        """
         import rclpy
         from rcl_interfaces.srv import GetParameters
+        from rclpy.executors import ExternalShutdownException
 
+        request_thread = threading.current_thread()
+        node_added = False
         try:
+            node_added = executor.add_node(node)
+            if not node_added:
+                raise RuntimeError(f"Failed to add robot-description client node for '{node_name}' to its executor")
             client = node.create_client(GetParameters, f"/{node_name}/get_parameters")
-            while rclpy.ok() and request_generation == self._request_generation:
+            while rclpy.ok(context=context) and request_generation == self._request_generation:
                 if client.wait_for_service(timeout_sec=0.1):
                     break
             else:
@@ -157,14 +185,9 @@ class RobotDefinitionReader:
             future = client.call_async(request)
             self.future = future
 
-            while rclpy.ok() and request_generation == self._request_generation:
-                if future.cancelled():
-                    break
-                rclpy.spin_once(node, timeout_sec=0.1)
-                if future.done():
-                    break
+            executor.spin_until_future_complete(future)
 
-            if future.done() and request_generation == self._request_generation:
+            if not future.cancelled() and future.done() and request_generation == self._request_generation:
                 try:
                     response = future.result()
                     if response.values:
@@ -176,39 +199,82 @@ class RobotDefinitionReader:
                     carb.log_error(f"Service call failed {e!r}")
                     if self.status_fn:
                         self.status_fn("ROS node error", 0xFF0000FF)
-        except rclpy._rclpy_pybind11.RCLError:
-            carb.log_warn(f"ROS 2 context shut down while querying node '{node_name}'")
-
-        try:
-            node.destroy_node()
-        except rclpy._rclpy_pybind11.RCLError:
-            pass
-        if request_generation == self._request_generation:
-            rclpy.try_shutdown()
+        except (rclpy._rclpy_pybind11.RCLError, ExternalShutdownException):
+            if request_generation == self._request_generation:
+                carb.log_warn(f"ROS 2 context shut down while querying node '{node_name}'")
+        except Exception as e:
+            if request_generation == self._request_generation:
+                carb.log_error(f"Robot-description query failed for node '{node_name}': {e!r}")
+                if self.status_fn:
+                    self.status_fn("ROS node error", 0xFF0000FF)
+        finally:
+            if node_added:
+                try:
+                    executor.remove_node(node)
+                except Exception as e:
+                    carb.log_warn(f"Failed to remove robot-description node from its executor: {e!r}")
+            try:
+                executor.shutdown()
+            except Exception as e:
+                carb.log_warn(f"Failed to stop robot-description executor: {e!r}")
+            try:
+                node.destroy_node()
+            except rclpy._rclpy_pybind11.RCLError:
+                pass
+            except Exception as e:
+                carb.log_warn(f"Failed to destroy robot-description node: {e!r}")
+            try:
+                if shutdown_context:
+                    rclpy.try_shutdown(context=context)
+            except Exception as e:
+                carb.log_warn(f"Failed to shut down robot-description ROS 2 context: {e!r}")
+            finally:
+                if self._request_context is context:
+                    self.node = None
+                    self.future = None
+                    if self._request_thread is request_thread:
+                        self._request_thread = None
+                    self._request_context = None
 
     def _cancel_request(self) -> bool:
+        import rclpy
+
         self._request_generation += 1
-        if self.future:
-            self.future.cancel()
+        future = self.future
+        request_thread = self._request_thread
+        context = self._request_context
+        node = self.node
+        if future is not None:
+            future.cancel()
+        if self.future is future:
             self.future = None
-        if self._request_thread is threading.current_thread():
-            self._request_thread = None
+        if context is not None:
+            rclpy.try_shutdown(context=context)
+        if request_thread is threading.current_thread():
+            if self._request_thread is request_thread:
+                self._request_thread = None
+            if self._request_context is context:
+                self._request_context = None
+            if self.node is node:
+                self.node = None
             return True
-        if self._request_thread and self._request_thread.is_alive():
-            self._request_thread.join(timeout=1.0)
-            if self._request_thread.is_alive():
+        if request_thread and request_thread.is_alive():
+            request_thread.join(timeout=1.0)
+            if request_thread.is_alive():
                 carb.log_warn("Timed out waiting for the previous ROS 2 robot description request to stop")
                 return False
-        self._request_thread = None
+        if self._request_thread is request_thread:
+            self._request_thread = None
+        if self._request_context is context:
+            self._request_context = None
+        if self.node is node:
+            self.node = None
         return True
 
     def cancel(self) -> None:
         """Cancel any active robot description request."""
-        import rclpy
-
         self._cancel_request()
         self.node_name = None
-        rclpy.try_shutdown()
 
     def start_get_robot_description(self, node_name: str) -> None:
         """Start fetching the robot description.
@@ -217,6 +283,8 @@ class RobotDefinitionReader:
             node_name: ROS 2 node name to query.
         """
         import rclpy
+        from rclpy.context import Context
+        from rclpy.executors import SingleThreadedExecutor
 
         if not self._cancel_request():
             return
@@ -226,12 +294,44 @@ class RobotDefinitionReader:
 
         request_generation = self._request_generation
         self.node_name = node_name
+        context = Context()
+        node = None
+        executor = None
+        thread = None
         try:
-            rclpy.init()
-        except RuntimeError:
-            pass
-        node = rclpy.create_node("service_client")
-
-        thread = threading.Thread(target=self.service_call, args=(node, node_name, request_generation), daemon=True)
-        self._request_thread = thread
-        thread.start()
+            rclpy.init(context=context)
+            node = rclpy.create_node("service_client", context=context)
+            executor = SingleThreadedExecutor(context=context)
+            thread = threading.Thread(
+                target=self._service_call,
+                args=(node, node_name, request_generation, context, executor, True),
+                daemon=True,
+            )
+            self.node = node
+            self._request_context = context
+            self._request_thread = thread
+            thread.start()
+        except Exception:
+            if executor is not None:
+                try:
+                    executor.shutdown()
+                except Exception:
+                    pass
+            if node is not None:
+                try:
+                    node.destroy_node()
+                except Exception:
+                    pass
+            try:
+                rclpy.try_shutdown(context=context)
+            except Exception:
+                pass
+            if self.node is node:
+                self.node = None
+            if self._request_context is context:
+                self._request_context = None
+            if self._request_thread is thread:
+                self._request_thread = None
+            if request_generation == self._request_generation and self.node_name == node_name:
+                self.node_name = None
+            raise

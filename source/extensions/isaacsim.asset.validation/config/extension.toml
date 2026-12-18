@@ -1,5 +1,5 @@
 [package]
-version = "2.3.0"
+version = "2.3.2"
 category = "SyntheticData"
 title = "Isaac Sim Asset Validation Rules"
 description = "Provisions the SimReady foundation validation tiers (core + isaac) and the simready-validate framework for validating Isaac Sim content."
@@ -12,7 +12,7 @@ writeTarget.platform = true # Build separate extensions for Windows and Linux so
 
 [dependencies]
 "isaacsim.robot.schema" = {}
-"omni.asset_validator.core" = {}
+"omni.asset_validator.core" = { version = "1.23.0" }
 "omni.hydra.usdrt_delegate" = {}
 "omni.physics" = {}
 "omni.physics.physx" = {}
@@ -34,11 +34,15 @@ name = "isaacsim.asset.validation.tests"
 # runtime via [python.pipapi] (which breaks: Kit's per-package `pip install
 # --target` silently drops the second tier's `simready/foundation/...` payload
 # because the shared `simready/` dir already exists -> ModuleNotFoundError), both
-# tiers are pre-merged in a single pip pass by deps/pip_simready.toml, symlinked
-# into this extension as pip_prebundle by premake5.lua, and added to sys.path
-# here as a python module.
+# tiers and their Newton dependency are pre-merged by deps/pip_simready.toml,
+# symlinked into this extension as pip_prebundle by premake5.lua, and added to
+# sys.path here as a python module.
 [[python.module]]
 path = "pip_prebundle"
+
+# The suite takes up to about 270 seconds on slow CI runners.
+[[test]]
+timeout = 600
 
 [documentation]
 pages = ["docs/Overview.md"]

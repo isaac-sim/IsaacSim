@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
@@ -34,6 +35,7 @@ import omni.kit.app
 import omni.timeline
 import omni.usd
 from isaacsim.core.experimental.prims import XformPrim
+from isaacsim.core.simulation_manager import SimulationEvent, SimulationManager
 from pxr import Gf, Usd, UsdGeom
 
 from ._xform_utils import WorldPosePrimCache, read_world_pose_gf
@@ -139,7 +141,7 @@ def _extract_xr_teleop_command(payload: Any) -> str:
 class _DebugControllerInputs:
     """Synthetic controller inputs for debug tracking mode.
 
-    Mimics the attribute interface of ``isaacteleop``'s real controller
+    Mimics the attribute interface of ``isaaccapture``'s real controller
     inputs so that downstream consumers (grasp, locomotion) can read
     ``.trigger_value``, ``.squeeze_value``, etc. without knowing
     whether the data comes from VR hardware or the debug UI.
@@ -176,11 +178,15 @@ class TeleopManager:
     - Articulation: Uses 6DOF joint chain with position drives
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, interactive: bool = True) -> None:
+        self._interactive = interactive
+        self._listeners: dict[str, list[Callable]] = {}
         self._session_stack: contextlib.ExitStack | None = None
         self._input_provider: TeleopFrameProvider | None = None
         self._last_input_frame: TeleopFrame | None = None
+        self._latest_source_frame: TeleopFrame | None = None
         self._update_subscription = None
+        self._physics_callback_id: int | None = None
         self._frame_count = 0
         self._cached_tracking_space: tuple[Gf.Vec3d, Gf.Rotation, Gf.Quatd] | None = None
         self._cached_tracking_space_frame: int = -1
@@ -205,7 +211,6 @@ class TeleopManager:
         self._locomotion_controller: LocomotionController | None = None
         self._locomotion_tracking_enabled = False
         self._coordinate_system = CoordinateSystem.ISAAC_SIM
-        self._tracking_space_enabled = False
         self._tracking_space_retry_failed = False
         self._tracking_space_prim_path: str = ""
         self._active_tracking_space_prim_path: str = ""
@@ -225,27 +230,41 @@ class TeleopManager:
             observer_name="TeleopManager._handle_stage_closing",
         )
         self._on_command_executed: Callable[[TeleopCommand, bool, str], None] | None = None
-        self._command_sub = event_dispatcher.observe_event(
-            event_name=TELEOP_CMD_EVENT,
-            on_event=self._on_command_event,
-            observer_name="TeleopManager._on_command_event",
+        self._command_sub = (
+            event_dispatcher.observe_event(
+                event_name=TELEOP_CMD_EVENT,
+                on_event=self._on_command_event,
+                observer_name="TeleopManager._on_command_event",
+            )
+            if interactive
+            else None
         )
         self._xr_command_sub = None
-        self._timeline_play_sub = event_dispatcher.observe_event(
-            event_name=omni.timeline.GLOBAL_EVENT_PLAY,
-            on_event=self._on_timeline_play_event,
-            observer_name="TeleopManager._on_timeline_play_event",
-        )
-        self._timeline_stop_sub = event_dispatcher.observe_event(
-            event_name=omni.timeline.GLOBAL_EVENT_STOP,
-            on_event=self._on_timeline_stop_event,
-            observer_name="TeleopManager._on_timeline_stop_event",
-        )
+        # SimulationManager clears its registered callbacks on stage open/close.
+        # This runtime outlives stages, so own the lifecycle observers directly.
+        # Start/resume still wait for SimulationManager's physics initialization.
+        self._simulation_subscriptions = [
+            event_dispatcher.observe_event(
+                event_name=event_name,
+                on_event=callback,
+                observer_name=f"TeleopManager.{callback.__name__}",
+            )
+            for event_name, callback in (
+                (SimulationEvent.SIMULATION_STARTED.value, self._on_timeline_play_event),
+                (SimulationEvent.SIMULATION_RESUMED.value, self._on_timeline_play_event),
+                (omni.timeline.GLOBAL_EVENT_PAUSE, self._on_simulation_pause_event),
+                (omni.timeline.GLOBAL_EVENT_STOP, self._on_timeline_stop_event),
+            )
+        ]
         self._controller_inputs_observers: list[Callable[[object | None, object | None], None]] = []
         self._head_observers: list[Callable[[object | None], None]] = []
         self._input_frame_observers: list[Callable[[TeleopFrame], None]] = []
-        self._uninstall_session_injector: Callable[[], None] | None = install_teleop_session_injector(self)
-        self._vr_recording_button: VRRecordingButton | None = self._auto_attach_vr_recording_button()
+        self._uninstall_session_injector: Callable[[], None] | None = (
+            install_teleop_session_injector(self) if interactive else None
+        )
+        self._vr_recording_button: VRRecordingButton | None = (
+            self._auto_attach_vr_recording_button() if interactive else None
+        )
         self._vr_recording_button_suspended = False
 
     def _auto_attach_vr_recording_button(self) -> VRRecordingButton | None:
@@ -268,6 +287,29 @@ class TeleopManager:
         except Exception as exc:  # noqa: BLE001
             carb.log_warn(f"TeleopManager: auto-attach VR recording button failed: {exc}")
             return None
+
+    def subscribe(self, event: str, callback: Callable) -> Callable[[], None]:
+        """Observe status, command, stage cleanup, or grasp failure without replacing another view.
+
+        Returns an idempotent unsubscribe handle owned by the subscriber.
+        """
+        if event not in ("status", "command", "stage_cleanup", "grasp_failure"):
+            raise ValueError(f"Unknown teleop event: {event}")
+        listeners = self._listeners.setdefault(event, [])
+        listeners.append(callback)
+
+        def unsubscribe() -> None:
+            if callback in listeners:
+                listeners.remove(callback)
+
+        return unsubscribe
+
+    def _notify(self, event: str, *args: object) -> None:
+        for callback in tuple(self._listeners.get(event, ())):
+            try:
+                callback(*args)
+            except Exception as exc:
+                carb.log_warn(f"Teleop {event} observer failed: {exc}")
 
     def set_on_stage_cleanup_completed(self, callback: Callable[[], None] | None) -> None:
         """Register a callback invoked after stage-bound teleop resources are released.
@@ -307,7 +349,6 @@ class TeleopManager:
         self._debug_left_snapshot = _DebugControllerSnapshot()
         self._debug_right_snapshot = _DebugControllerSnapshot()
         self._frame_count = 0
-        self._tracking_space_enabled = False
         self._tracking_space_xform = None
         self._tracking_space_world_pose_cache.clear()
         self._tracking_space_prim_path = ""
@@ -316,6 +357,7 @@ class TeleopManager:
         self._cached_tracking_space_frame = -1
         self._tracking_space_retry_failed = False
 
+        self._notify("stage_cleanup")
         if self._on_stage_cleanup_completed:
             self._on_stage_cleanup_completed()
 
@@ -373,6 +415,11 @@ class TeleopManager:
         """
         self._on_command_executed = callback
 
+    def _emit_status(self, message: str) -> None:
+        self._notify("status", message)
+        if self._on_status_changed is not None:
+            self._on_status_changed(message)
+
     def set_on_status_changed(self, callback: Callable[[str], None] | None) -> None:
         """Register a callback for live input connection and data-status changes.
 
@@ -414,6 +461,7 @@ class TeleopManager:
         success, message = handler()
         print(f"[Teleop][Session] Command {command.value}: {message}")
 
+        self._notify("command", command, success, message)
         if self._on_command_executed:
             self._on_command_executed(command, success, message)
 
@@ -445,7 +493,7 @@ class TeleopManager:
         when the TeleopManager is constructed (causes a crash if
         ``XRCore.get_singleton()`` is called too early in the VR experience).
         """
-        if self._xr_command_sub is not None:
+        if not self._interactive or self._xr_command_sub is not None:
             return
         try:
             from omni.kit.xr.core import XRCore
@@ -472,7 +520,7 @@ class TeleopManager:
     def _on_xr_teleop_command(self, event: Any) -> None:
         """Bridges teleop commands from the XR Core message bus (CloudXR web UI).
 
-        The IsaacTeleop web client sends JSON messages over CloudXR's
+        The Isaac Capture web client sends JSON messages over CloudXR's
         MessageChannel (WebRTC data channel) with the format::
 
             { "type": "teleop_command",
@@ -526,6 +574,7 @@ class TeleopManager:
         if not success:
             return False, connect_status or "Connection failed"
 
+        had_markers = self._markers_manager is not None and self._markers_manager.has_active_markers
         try:
             if self._markers_manager:
                 for name in ("origin", "left", "right", "head"):
@@ -544,8 +593,8 @@ class TeleopManager:
             if self._xr_anchor is not None:
                 self._xr_anchor.cleanup()
                 self._xr_anchor = None
-            self.set_live_tracking(False)
-            if self._markers_manager is not None:
+            self.set_live_tracking(False, reset_markers=not had_markers)
+            if self._markers_manager is not None and not had_markers:
                 self._markers_manager.remove_all_markers()
             self.disconnect()
             message = f"Connection rolled back: {exc}"
@@ -581,7 +630,7 @@ class TeleopManager:
         Returns:
             The requested value.
         """
-        if not app_utils.is_playing():
+        if app_utils.is_stopped():
             return True, "Timeline already stopped"
 
         app_utils.stop(commit=False)
@@ -627,23 +676,26 @@ class TeleopManager:
         return True, "Timeline reset to t=0"
 
     def _cmd_disconnect(self) -> tuple[bool, str]:
-        """Full teardown: stops controllers, removes markers, ends session.
+        """End input, stop motion, and reset markers while retaining controller setup.
 
         Returns:
             The requested value.
         """
-        if not self._is_connected:
+        if not self._is_connected and not self._debug_tracking_enabled:
             return True, "Already disconnected"
 
         self._cmd_stop()
-        self.set_live_tracking(False)
+        self._on_timeline_stop()
+        self.set_live_tracking(False, reset_markers=False)
+        if self._debug_tracking_enabled:
+            self.set_debug_tracking(False)
         if self._xr_anchor is not None:
             self._xr_anchor.cleanup()
             self._xr_anchor = None
-        if self._markers_manager:
-            self._markers_manager.remove_all_markers()
-        self.destroy_all_controllers()
-        self.disconnect()
+        if self._is_connected:
+            self.disconnect()
+        if self._markers_manager is not None:
+            self._markers_manager.reset_marker_transforms()
 
         return True, "Disconnected"
 
@@ -661,13 +713,28 @@ class TeleopManager:
             return
         self._on_timeline_stop()
 
+    def _on_simulation_pause_event(self, _event: object) -> None:
+        """Halt motion on Pause while preserving the current robot/workspace poses."""
+        if not (self._is_connected or self._debug_tracking_enabled):
+            return
+        self.clear_debug_movement()
+        self._clear_pending_control()
+        if self._ik_controller is not None:
+            for side in ("left", "right"):
+                if self._ik_controller.is_running(side):
+                    self._ik_controller.suspend(side)
+
     def _on_timeline_play(self) -> None:
         """Enable all configured controllers when the timeline starts."""
         enabled: list[str] = []
 
         if self._floating_controller:
             for side in ("left", "right"):
-                if self.is_floating_side_assigned(side) and self._floating_controller.is_configured(side):
+                if (
+                    self.is_floating_side_assigned(side)
+                    and self._floating_controller.is_configured(side)
+                    and not self._floating_controller.is_running(side)
+                ):
                     if self._floating_controller.enable(side):
                         enabled.append(f"floating-{side}")
             if self._floating_controller.is_enabled:
@@ -675,7 +742,7 @@ class TeleopManager:
 
         if self._ik_controller:
             for side in ("left", "right"):
-                if self._ik_controller.is_configured(side) and not self._ik_controller.is_running(side):
+                if self._ik_controller.is_enabled(side) and not self._ik_controller.is_running(side):
                     if self._ik_controller.enable(side):
                         enabled.append(f"IK-{side}")
 
@@ -687,9 +754,11 @@ class TeleopManager:
                 if self._markers_manager is not None:
                     self._locomotion_controller.set_edit_layer(self._markers_manager.layer)
                 self._locomotion_controller.set_tracking_space_prim_path(self._active_tracking_space_prim_path)
-                ok, _ = self._locomotion_controller.enable()
+                ok, message = self._locomotion_controller.enable()
                 if ok:
                     enabled.append("locomotion")
+                else:
+                    carb.log_warn(f"[Teleop][Locomotion] Not enabled: {message}")
 
         if enabled:
             if len(enabled) == 1:
@@ -709,6 +778,8 @@ class TeleopManager:
 
     def _on_timeline_stop(self) -> None:
         """Disable all controllers and restores grippers when the timeline stops."""
+        self._latest_source_frame = None
+        self.clear_debug_movement()
         disabled: list[str] = []
 
         if self._floating_controller:
@@ -721,7 +792,7 @@ class TeleopManager:
         if self._ik_controller:
             for side in ("left", "right"):
                 if self._ik_controller.is_running(side):
-                    self._ik_controller.disable(side)
+                    self._ik_controller.suspend(side)
                     disabled.append(f"IK-{side}")
 
         if self._grasp_tracking_enabled:
@@ -760,8 +831,11 @@ class TeleopManager:
     def _print_cloudxr_start_hint() -> None:
         """Print setup steps for the externally managed CloudXR runtime."""
         print("[Teleop][Session] Info: Start CloudXR in a separate terminal:")
-        print("[Teleop][Session] Info:   python -m isaacteleop.cloudxr --accept-eula")
-        print("[Teleop][Session] Info: Pair the headset at https://nvidia.github.io/IsaacTeleop/client/")
+        print("[Teleop][Session] Info:   python -m isaaccapture.cloudxr.service run --accept-eula")
+        print(
+            "[Teleop][Session] Info: Accept the certificate and connect the headset at "
+            "https://nvidia.github.io/IsaacCapture/client/release-1.7.x/"
+        )
         print("[Teleop][Session] Info: See `isaacsim.replicator.teleop/Overview.md` for setup steps.")
 
     @staticmethod
@@ -772,6 +846,10 @@ class TeleopManager:
             return "CloudXR not running"
         if "cloudxr env missing" in lowered:
             return "CloudXR env missing"
+        if "form_factor_unavailable" in lowered or "-35" in lowered:
+            return "No compatible XR client"
+        if "runtime_unavailable" in lowered or "-51" in lowered:
+            return "OpenXR runtime unavailable"
         if "openxr" in lowered or "failed to get openxr" in lowered:
             return "OpenXR unavailable"
         if "already connected" in lowered:
@@ -782,7 +860,7 @@ class TeleopManager:
         return text
 
     def _ensure_update_subscription(self) -> None:
-        """Ensure a single subscription fires :meth:`_on_update` each app frame."""
+        """Subscribe once to input polling and pre-physics control application."""
         if self._update_subscription is not None:
             return
         self._update_subscription = carb.eventdispatcher.get_eventdispatcher().observe_event(
@@ -790,9 +868,16 @@ class TeleopManager:
             on_event=self._on_update,
             observer_name="isaacsim.replicator.teleop.TeleopManager.update",
         )
+        self._physics_callback_id = SimulationManager.register_callback(
+            self._on_physics_step, event=SimulationEvent.PHYSICS_PRE_STEP
+        )
 
     def _release_update_subscription(self) -> None:
-        """Unregister the app-frame update observer."""
+        """Release input and physics subscriptions and discard pending commands."""
+        self._latest_source_frame = None
+        if self._physics_callback_id is not None:
+            SimulationManager.deregister_callback(self._physics_callback_id)
+            self._physics_callback_id = None
         sub = self._update_subscription
         if sub is None:
             return
@@ -818,14 +903,14 @@ class TeleopManager:
         rendering is intentionally out of scope.
 
         Live MCAP recording begins when the source connects and closes on
-        :meth:`disconnect`. MCAP replay advances one input frame per Kit app
-        update and does not require OpenXR or CloudXR.
+        :meth:`disconnect`. MCAP replay advances one input frame per physics
+        step and does not require OpenXR or CloudXR.
 
         Args:
             on_status_changed: Optional callback for status updates.
             input_mode: ``live`` or ``mcap_replay``. Debug tracking continues
                 to use :meth:`set_debug_tracking`.
-            mcap_path: Isaac Teleop MCAP file used by replay mode.
+            mcap_path: Isaac Capture MCAP file used by replay mode.
             mcap_recording_path: Optional output MCAP for a live session.
             mcap_recording_overwrite: Replace an existing MCAP recording path
                 instead of rejecting it.
@@ -942,6 +1027,7 @@ class TeleopManager:
         self._session_stack = stack
         self._input_provider = provider
         self._last_input_frame = None
+        self._latest_source_frame = None
         self._ensure_update_subscription()
         self._is_connected = True
         self._frame_count = 0
@@ -954,6 +1040,8 @@ class TeleopManager:
         status = self._connected_status()
         if on_status_changed:
             on_status_changed(status)
+        if app_utils.is_playing():
+            self._on_timeline_play()
         return True
 
     def disconnect(self, on_status_changed: Callable[[str], None] | None = None) -> None:
@@ -968,6 +1056,10 @@ class TeleopManager:
 
         if self._locomotion_controller is not None:
             self._locomotion_controller.stop_motion()
+        if self._floating_controller is not None:
+            self._floating_controller.reset_targets()
+        if self._ik_controller is not None:
+            self._ik_controller.stop_motion()
         self._release_update_subscription()
         if self._session_stack is not None:
             try:
@@ -1080,8 +1172,15 @@ class TeleopManager:
             self._last_input_frame = None
             self._ensure_update_subscription()
             self._reapply_tracking_space()
+            if app_utils.is_playing():
+                self._on_timeline_play()
             print("[Teleop][Debug] Tracking enabled - reading poses from markers.")
         else:
+            self.clear_debug_movement()
+            if self._floating_controller is not None:
+                self._floating_controller.reset_targets()
+            if self._ik_controller is not None:
+                self._ik_controller.stop_motion()
             provider = self._input_provider
             if provider is not None and provider.input_mode == TeleopInputMode.DEBUG:
                 provider.close()
@@ -1092,6 +1191,13 @@ class TeleopManager:
             if not self._is_connected:
                 self._release_update_subscription()
             print("[Teleop][Debug] Tracking disabled.")
+
+    def clear_debug_movement(self) -> None:
+        """Release synthetic movement axes and buttons while retaining hand analog values."""
+        for side in ("left", "right"):
+            self.set_debug_thumbstick(side, x=0.0, y=0.0)
+            for button in ("primary_click", "secondary_click", "thumbstick_click"):
+                self.set_debug_button(side, button, False)
 
     def set_debug_trigger(self, side: str, value: float) -> None:
         """Set the synthetic trigger value for debug tracking mode.
@@ -1200,7 +1306,6 @@ class TeleopManager:
 
     def disable_tracking_space(self) -> None:
         """Disable tracking-space following entirely."""
-        self._tracking_space_enabled = False
         self._tracking_space_prim_path = ""
         self._active_tracking_space_prim_path = ""
         self._tracking_space_xform = None
@@ -1218,7 +1323,7 @@ class TeleopManager:
         """
         from .markers_manager import MarkersManager
 
-        builtin_path = MarkersManager.MARKER_PATHS["origin"]
+        builtin_path = (self._markers_manager or MarkersManager).MARKER_PATHS["origin"]
         if self._markers_manager is not None:
             ok, msg = self._markers_manager.ensure_marker("origin")
             if not ok:
@@ -1228,7 +1333,6 @@ class TeleopManager:
                 )
         ok, message = self._apply_tracking_space_path(builtin_path)
         if ok:
-            self._tracking_space_enabled = True
             self._tracking_space_prim_path = ""
             self._apply_builtin_anchor_config()
             print(f"[Teleop][Session] Tracking Space set to built-in Teleop marker '{builtin_path}'.")
@@ -1248,8 +1352,15 @@ class TeleopManager:
         requested_path = path.strip()
         if not requested_path:
             return self.set_builtin_tracking_space()
-        if requested_path == MarkersManager.MARKERS_SCOPE or requested_path.startswith(
-            f"{MarkersManager.MARKERS_SCOPE}/"
+        runtime_anchor_path = XrAnchorManager.DEFAULT_ANCHOR_PATH
+        if requested_path == runtime_anchor_path or requested_path.startswith(f"{runtime_anchor_path}/"):
+            return (
+                False,
+                f"'{requested_path}' belongs to the generated XR anchor. "
+                "Choose a persistent scene Xform as Custom Anchor; current tracking space is unchanged.",
+            )
+        if requested_path == (self._markers_manager or MarkersManager).MARKERS_SCOPE or requested_path.startswith(
+            f"{(self._markers_manager or MarkersManager).MARKERS_SCOPE}/"
         ):
             msg = (
                 f"Cannot use teleop marker '{requested_path}' as Tracking Space. "
@@ -1260,7 +1371,6 @@ class TeleopManager:
 
         ok, message = self._apply_tracking_space_path(requested_path)
         if ok:
-            self._tracking_space_enabled = True
             self._tracking_space_prim_path = requested_path
             self._apply_custom_anchor_config()
             print(f"[Teleop][Session] Tracking Space set to '{requested_path}'.")
@@ -1387,7 +1497,9 @@ class TeleopManager:
         """
         return self._active_tracking_space_prim_path
 
-    def _get_tracking_space_transform(self) -> tuple[Gf.Vec3d, Gf.Rotation, Gf.Quatd] | None:
+    def _get_tracking_space_transform(
+        self, *, dt: float | None = None
+    ) -> tuple[Gf.Vec3d, Gf.Rotation, Gf.Quatd] | None:
         """Read the tracking-space world transform via the active backend.
 
         Results are cached per frame so multiple callers within the same
@@ -1400,7 +1512,7 @@ class TeleopManager:
             return self._cached_tracking_space
 
         if self._xr_anchor is not None:
-            result = self._sync_canonical_anchor()
+            result = self._sync_canonical_anchor() if dt is None else self._sync_canonical_anchor(dt=dt)
             if result is None:
                 return None
             self._cached_tracking_space = result
@@ -1426,9 +1538,15 @@ class TeleopManager:
         self._cached_tracking_space_frame = self._frame_count
         return result
 
-    def _sync_canonical_anchor(self) -> tuple[Gf.Vec3d, Gf.Rotation, Gf.Quatd] | None:
+    def _sync_canonical_anchor(self, *, dt: float | None = None) -> tuple[Gf.Vec3d, Gf.Rotation, Gf.Quatd] | None:
         """Synchronize the generated XR anchor and its custom-origin marker proxy."""
-        if self._xr_anchor is None or not self._xr_anchor.sync():
+        if self._xr_anchor is None:
+            return None
+        # App updates refresh the preview but physics owns smoothing while playing.
+        if dt is None and app_utils.is_playing():
+            dt = 0.0
+        synced = self._xr_anchor.sync() if dt is None else self._xr_anchor.sync(dt=dt)
+        if not synced:
             return None
         pos, qd = self._xr_anchor.get_world_pose()
         result = pos, Gf.Rotation(qd), qd
@@ -1492,7 +1610,8 @@ class TeleopManager:
 
         is_builtin = (
             not self._tracking_space_prim_path
-            and self._active_tracking_space_prim_path == MarkersManager.MARKER_PATHS["origin"]
+            and self._active_tracking_space_prim_path
+            == (self._markers_manager or MarkersManager).MARKER_PATHS["origin"]
         )
         self._xr_anchor = XrAnchorManager(
             anchor_pos=(0.0, 0.0, 0.0) if is_builtin else self._xr_anchor_pos,
@@ -1587,7 +1706,7 @@ class TeleopManager:
         """
         self._markers_manager = markers_manager
 
-    def set_live_tracking(self, enabled: bool) -> None:
+    def set_live_tracking(self, enabled: bool, *, reset_markers: bool = True) -> None:
         """Enable or disables live tracking of markers to VR wrist positions.
 
         When enabled, markers (showing end effector geometry) will follow
@@ -1596,9 +1715,10 @@ class TeleopManager:
 
         Args:
             enabled: True to enable live tracking, False to disable.
+            reset_markers: Reset marker poses when tracking is disabled.
         """
         self._live_tracking_enabled = enabled
-        if not enabled and self._markers_manager:
+        if not enabled and reset_markers and self._markers_manager:
             self._markers_manager.reset_marker_transforms()
 
     @property
@@ -1944,21 +2064,21 @@ class TeleopManager:
         position, orientation = self._apply_tracking_space_offset(position, orientation, tracking_space)
         return TeleopPose.from_values(position, orientation)
 
-    def _finalize_source_frame(self, frame: TeleopFrame) -> TeleopFrame:
+    def _finalize_source_frame(self, frame: TeleopFrame, *, dt: float | None = None) -> TeleopFrame:
         """Convert source poses, update markers, and compose world-space poses."""
         coordinate_system = self._coordinate_system
         left_local = self._convert_source_pose(frame.left.source_aim_pose, coordinate_system)
         right_local = self._convert_source_pose(frame.right.source_aim_pose, coordinate_system)
         head_local = self._convert_source_pose(frame.head.source_pose, coordinate_system)
 
-        tracking_space = self._get_tracking_space_transform()
+        tracking_space = self._get_tracking_space_transform(dt=dt)
         if tracking_space is None and self._tracking_space_xform is None and not self._tracking_space_retry_failed:
             try:
                 self._reapply_tracking_space()
             except Exception as exc:
                 self._tracking_space_retry_failed = True
                 print(f"[Teleop][Session] Tracking-space reapply failed, skipping further retries: {exc}")
-            tracking_space = self._get_tracking_space_transform()
+            tracking_space = self._get_tracking_space_transform(dt=dt)
 
         left_world = self._apply_tracking_space_to_pose(left_local, tracking_space)
         right_world = self._apply_tracking_space_to_pose(right_local, tracking_space)
@@ -1996,27 +2116,21 @@ class TeleopManager:
         )
 
     def _consume_input_frame(self, frame: TeleopFrame) -> None:
-        """Dispatch one finalized frame to observers, markers, and controllers."""
+        """Publish resolved input without applying robot commands."""
         self._last_input_frame = frame
-        left_ctrl = frame.left.snapshot
-        right_ctrl = frame.right.snapshot
         self._notify_input_frame_observers(frame)
 
-        left_pos, left_orient = self._pose_values(frame.left.world_aim_pose)
-        right_pos, right_orient = self._pose_values(frame.right.world_aim_pose)
+        left_pos = frame.left.world_aim_pose.position if frame.left.world_aim_pose.is_valid else None
+        right_pos = frame.right.world_aim_pose.position if frame.right.world_aim_pose.is_valid else None
         self._left_input_world_pos = left_pos
         self._right_input_world_pos = right_pos
 
-        if self._floating_tracking_enabled:
-            self._update_floating_targets(left_pos, left_orient, right_pos, right_orient)
-
-        if self._grasp_tracking_enabled:
-            self._update_grasp_inputs(left_ctrl, right_ctrl)
-
-        if self._ik_controller is not None:
-            self._ik_controller.update_targets(left_pos, left_orient, right_pos, right_orient)
-
     def _on_update(self, event: Any) -> None:
+        """Poll live/debug input once per app update; replay follows physics time."""
+        if self.input_mode != TeleopInputMode.MCAP_REPLAY:
+            self._poll_input()
+
+    def _poll_input(self) -> None:
         """Called each frame to update tracking data.
 
         Data flow (VR mode):
@@ -2033,39 +2147,44 @@ class TeleopManager:
         supplies marker poses that are already in world space, so they bypass
         coordinate conversion and tracking-space composition.
 
-        Args:
-            event: Value for event.
         """
         provider = self._input_provider
         if provider is None:
             return
         if provider.input_mode == TeleopInputMode.MCAP_REPLAY and not app_utils.is_playing():
             return
-        if self._xr_anchor is not None:
-            self._sync_canonical_anchor()
 
         try:
             result = provider.poll()
         except Exception as exc:  # noqa: BLE001 - keep Kit's update loop alive on native input errors.
-            if self._update_fail_count == 0 and self._on_status_changed:
-                self._on_status_changed("Error: Input update failed")
+            self._clear_pending_control()
+            if self._update_fail_count == 0 and (self._on_status_changed or self._listeners.get("status")):
+                self._emit_status("Error: Input update failed")
             if self._update_fail_count == 0:
                 carb.log_warn(f"[Teleop][Session] Input update failed: {exc}")
             self._update_fail_count += 1
+            if self._xr_anchor is not None:
+                self._sync_canonical_anchor()
             return
 
         if result.status == TeleopPollStatus.NO_DATA:
-            if self._update_fail_count == 0 and self._on_status_changed:
-                self._on_status_changed(f"{self._connected_status()} (no data)")
+            self._clear_pending_control()
+            if self._update_fail_count == 0 and (self._on_status_changed or self._listeners.get("status")):
+                self._emit_status(f"{self._connected_status()} (no data)")
             self._update_fail_count += 1
+            if self._xr_anchor is not None:
+                self._sync_canonical_anchor()
             return
         if result.frame is None:
+            self._clear_pending_control()
+            if self._xr_anchor is not None:
+                self._sync_canonical_anchor()
             return
 
         if self._update_fail_count > 0:
             self._update_fail_count = 0
-            if self._on_status_changed:
-                self._on_status_changed(self._connected_status())
+            if self._on_status_changed or self._listeners.get("status"):
+                self._emit_status(self._connected_status())
 
         self._frame_count += 1
         frame = result.frame
@@ -2076,15 +2195,76 @@ class TeleopManager:
         self._notify_controller_inputs_observers(frame.left.snapshot, frame.right.snapshot)
         self._notify_head_observers(frame.head.snapshot)
 
-        # Locomotion may move the active tracking-space prim. Apply it before
-        # resolving this frame's canonical anchor so XR, markers, and robot
-        # targets all observe the same post-locomotion transform.
         if self._locomotion_tracking_enabled and self._locomotion_controller is not None:
-            self._locomotion_controller.update(frame.left.snapshot, frame.right.snapshot)
+            self._locomotion_controller.process_input_events(frame.left.snapshot)
 
+        source_frame = frame
         if frame.input_mode != TeleopInputMode.DEBUG:
             frame = self._finalize_source_frame(frame)
+        elif self._xr_anchor is not None:
+            self._sync_canonical_anchor()
+        self._latest_source_frame = source_frame
         self._consume_input_frame(frame)
+
+    def _clear_pending_control(self) -> None:
+        """Stop velocity commands when an input source stops supplying data."""
+        self._latest_source_frame = None
+        if self._locomotion_controller is not None:
+            self._locomotion_controller.stop_motion()
+        if self._floating_controller is not None:
+            self._floating_controller.reset_targets()
+        if self._ik_controller is not None:
+            self._ik_controller.stop_motion()
+
+    def _on_physics_step(self, step_dt: float, _context: Any) -> None:
+        """Apply held input before every physics step, including render substeps."""
+        if not app_utils.is_playing() or not math.isfinite(step_dt) or step_dt <= 0.0:
+            return
+        if self.input_mode == TeleopInputMode.MCAP_REPLAY:
+            self._poll_input()
+        frame = self._latest_source_frame
+        if frame is None:
+            return
+        if self._locomotion_tracking_enabled and self._locomotion_controller is not None:
+            self._locomotion_controller.update(frame.left.snapshot, frame.right.snapshot, dt=step_dt)
+        # A moving base can change the input-to-world transform between render
+        # frames. Resolve it again before commanding the arm or floating body.
+        self._cached_tracking_space_frame = -1
+        if frame.input_mode != TeleopInputMode.DEBUG:
+            frame = self._finalize_source_frame(frame, dt=step_dt)
+        else:
+            if self._xr_anchor is not None:
+                self._sync_canonical_anchor(dt=step_dt)
+            if self._markers_manager is not None:
+                # Manual input is held in marker-local coordinates. Locomotion
+                # may move their origin on each substep without a new app poll.
+                frame = replace(
+                    frame,
+                    left=replace(
+                        frame.left, world_aim_pose=TeleopPose.from_values(*self._read_marker_world_pose("left"))
+                    ),
+                    right=replace(
+                        frame.right, world_aim_pose=TeleopPose.from_values(*self._read_marker_world_pose("right"))
+                    ),
+                )
+        previous = self._last_input_frame
+        if previous is None or any(
+            old != new
+            for old, new in (
+                (previous.left.world_aim_pose, frame.left.world_aim_pose),
+                (previous.right.world_aim_pose, frame.right.world_aim_pose),
+                (previous.head.world_pose, frame.head.world_pose),
+            )
+        ):
+            self._consume_input_frame(frame)
+        left_pos, left_orient = self._pose_values(frame.left.world_aim_pose)
+        right_pos, right_orient = self._pose_values(frame.right.world_aim_pose)
+        if self._floating_tracking_enabled:
+            self._update_floating_targets(left_pos, left_orient, right_pos, right_orient)
+        if self._grasp_tracking_enabled:
+            self._update_grasp_inputs(frame.left.snapshot, frame.right.snapshot)
+        if self._ik_controller is not None:
+            self._ik_controller.update_targets(left_pos, left_orient, right_pos, right_orient, dt=step_dt)
 
     def _update_marker_positions(
         self,
@@ -2145,6 +2325,9 @@ class TeleopManager:
             and self._floating_controller is not None
             and self._floating_controller.is_enabled
         ):
+            if (left_assigned and left_pos is None) or (right_assigned and right_pos is None):
+                # Drop stale velocities before restoring any still-valid side.
+                self._floating_controller.reset_targets()
             floating_left_pos = left_pos if left_assigned else None
             floating_left_orient = left_orient if left_assigned else None
             floating_right_pos = right_pos if right_assigned else None
@@ -2180,21 +2363,27 @@ class TeleopManager:
             if not self._grasp_controller.is_side_tracking_enabled(side):
                 continue
             drive_mode, retargeter_kind, joint_aliases = self._grasp_controller.get_side_drive_settings(side)
-            if drive_mode == GraspDriveMode.RETARGETED.value:
-                kind = parse_grasp_retargeter_kind(retargeter_kind)
-                config = self._grasp_controller.get_side_config(side)
-                if kind is None or config is None:
-                    continue
-                targets = compute_retargeted_joint_targets(
-                    retargeter_kind=kind,
-                    controller_snapshot=ctrl,
-                    grasp_config=config,
-                    hand_side=side,
-                    joint_aliases=joint_aliases,
-                )
-                self._grasp_controller.set_joint_targets(side, targets)
-            else:
-                self._grasp_controller.set_input(side, ctrl.inputs.trigger_value)
+            try:
+                if drive_mode == GraspDriveMode.RETARGETED.value:
+                    kind = parse_grasp_retargeter_kind(retargeter_kind)
+                    config = self._grasp_controller.get_side_config(side)
+                    if kind is None or config is None:
+                        continue
+                    targets = compute_retargeted_joint_targets(
+                        retargeter_kind=kind,
+                        controller_snapshot=ctrl,
+                        grasp_config=config,
+                        hand_side=side,
+                        joint_aliases=joint_aliases,
+                    )
+                    self._grasp_controller.set_joint_targets(side, targets)
+                else:
+                    self._grasp_controller.set_input(side, ctrl.inputs.trigger_value)
+            except RuntimeError as exc:
+                # A live binding failure repeats every step; stop this side so the other controllers keep running.
+                self._grasp_controller.set_side_tracking_enabled(side, False)
+                carb.log_error(f"{exc}; {side} grasp tracking was disabled")
+                self._notify("grasp_failure", side, str(exc))
 
     def destroy(self) -> None:
         """Clean up all resources including controllers and subscriptions."""
@@ -2204,11 +2393,13 @@ class TeleopManager:
             self.disconnect()
         else:
             self._release_update_subscription()
-        self._timeline_play_sub = None
-        self._timeline_stop_sub = None
+        for subscription in self._simulation_subscriptions:
+            subscription.reset()
+        self._simulation_subscriptions.clear()
         self._xr_command_sub = None
         self._command_sub = None
         self._stage_closing_sub = None
+        self._listeners.clear()
         self._on_stage_cleanup_completed = None
         self._on_command_executed = None
         self._on_status_changed = None

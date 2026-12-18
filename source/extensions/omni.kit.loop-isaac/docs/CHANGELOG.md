@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.7.1] - 2026-12-13
+
+### Fixed
+
+- Include third-party license notices in the Linux ARM64 extension archive.
+
+## [1.7.0] - 2026-12-10
+### Added
+- Add `app.runLoopsGlobal.capAsyncRenderingToMainRate` to cap timer-paced async render loops at the main loop's rate.
+
+### Fixed
+- Reduce idle CPU in Isaac Sim Full when editing with a main-loop rate below the render loop's rate.
+
 ## [1.6.2] - 2026-07-20
 ### Changed
 - Renamed C++ headers from `.h` to `.hpp`; update downstream include directives.

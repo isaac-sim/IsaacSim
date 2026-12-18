@@ -1,0 +1,32 @@
+{
+  "benchmark_id": "benchmark_workflow_sdg_cosmos_writer",
+  "expectations": {
+    "body_position_m": {
+      "expected": [
+        [
+          4.4408921e-16,
+          5.55111512e-17,
+          1.73287475
+        ],
+        [
+          1.0,
+          1.0,
+          0.732874751
+        ]
+      ],
+      "kind": "position",
+      "limits": {
+        "distance_m": 0.0001
+      }
+    },
+    "dataset_frames_per_modality": {
+      "expected": 31.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.001
+      }
+    }
+  },
+  "schema_version": 2,
+  "variant": "default"
+}

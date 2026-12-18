@@ -4,9 +4,9 @@
 that cascade operations — `update_state()`, `enable_rgb_rendering()`, `state_dict_rgb()` —
 propagate to all sensors automatically without manual loops.
 
-Each sensor is attached as a named attribute on the rig (e.g. `rig.front_hawk_left`).  The
+Each sensor is attached as a named attribute on the rig (e.g. `rig.zed_x_left`).  The
 sensor name comes from the robot YAML and becomes the key in output data
-(e.g. `"sensor_rig.front_hawk_left.rgb_image"`).
+(e.g. `"sensor_rig.zed_x_left.rgb_image"`).
 
 **Currently supported:** `type: camera` — full support via `MobilityGenCamera`.
 **Logged and skipped:** `type: lidar`, `imu`, `radar`.
@@ -30,21 +30,18 @@ duplicating them would create a divergence risk with no benefit.  The YAML only 
 ```yaml
 sensor_rig:
   sensors:
-    - name: front_hawk_left
+    - name: zed_x_left
       type: camera
-      sensor_prim_path: chassis_link/sensors/front_hawk/left/camera_left
+      sensor_prim_path: Geometry/base_link/chassis_link/front_0_mount/post_0_link/post_0_mount/camera_0_camera_link/zed_x_mount/zed_x/base_link/ZED_X/CameraLeft
       width_px: 960
       height_px: 600
 
-    - name: front_hawk_right
+    - name: zed_x_right
       type: camera
-      sensor_prim_path: chassis_link/sensors/front_hawk/right/camera_right
+      sensor_prim_path: Geometry/base_link/chassis_link/front_0_mount/post_0_link/post_0_mount/camera_0_camera_link/zed_x_mount/zed_x/base_link/ZED_X/CameraRight
       width_px: 960
       height_px: 600
 
-    - name: chassis_imu        # unsupported — logged and skipped
-      type: imu
-      sensor_prim_path: chassis_link/sensors/chassis_imu/Imu_Sensor
 ```
 
 ## Scaffolding the YAML
@@ -52,34 +49,38 @@ sensor_rig:
 `scripts/generate_sensor_rigs.py` opens a robot USD, discovers all sensor prims, and writes
 `sensor_prim_path` entries with `# TODO` comments on fields requiring human review (name,
 resolution).  Unsupported sensor types are included as comments for inventory.  Run once per
-robot, edit the output, then commit.
+robot and review the local output without overwriting the shipped config.
 
 ```bash
 BUILD=./_build/linux-x86_64/release
 SCRIPT=source/extensions/isaacsim.replicator.mobility_gen.examples/scripts/generate_sensor_rigs.py
 DATA=source/extensions/isaacsim.replicator.mobility_gen.examples/isaacsim/replicator/mobility_gen/examples/data/robots
 
-"$BUILD/python.sh" "$SCRIPT" --list "$DATA/carter.yaml"   # inspect only
-"$BUILD/python.sh" "$SCRIPT" "$DATA/carter.yaml"          # write in-place
+"$BUILD/python.sh" "$SCRIPT" --list "$DATA/dd100.yaml"   # inspect only
+"$BUILD/python.sh" "$SCRIPT" --output-dir /tmp/dd100-sensor-inventory "$DATA/dd100.yaml"
 ```
+
+The DD100 build selects `Sensors=Enabled` before binding the ZED X cameras. Discovery uses the asset's default sensor variant.
 
 ## Robot integration
 
-`MobilityGenRobot.__init_subclass__` reads the YAML at class-definition time and stores
+`MobilityGenMultiSensorRobot.__init_subclass__` reads the YAML at class-definition time and stores
 `cls.sensor_configs`.  `build()` calls `cls.build_sensor_rig(prim_path)` after spawning the
-articulation; `build_sensor_rig` calls `MobilityGenSensorRig.build_mounted`.  Robots with no
-`sensor_configs` (e.g. `H1Robot`) get `sensor_rig = None`.
+articulation; `build_sensor_rig` calls `MobilityGenSensorRig.from_sensor_configs`.  Robots with no
+`sensor_configs` get `sensor_rig = None`.
 
 ```python
-robot = CarterRobot.build("/World/carter")
+from isaacsim.replicator.mobility_gen.examples import DD100MultiSensorRobot
+
+robot = DD100MultiSensorRobot.build("/World/dd100")
 robot.sensor_rig.enable_rgb_rendering()
 robot.sensor_rig.finalize_rendering()   # re-enables Hydra — must be called after all enable_*
 
 # each simulation step
 robot.update_state()
 images = robot.state_dict_rgb()
-# → {"sensor_rig.front_hawk_left.rgb_image": np.ndarray,
-#    "sensor_rig.front_hawk_right.rgb_image": np.ndarray}
+# → {"sensor_rig.zed_x_left.rgb_image": np.ndarray,
+#    "sensor_rig.zed_x_right.rgb_image": np.ndarray}
 ```
 
 > **Footgun:** `enable_rgb_rendering()` disables Hydra texture updates while annotators are

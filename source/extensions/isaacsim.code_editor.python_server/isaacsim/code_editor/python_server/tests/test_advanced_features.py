@@ -233,7 +233,20 @@ class TestExecutionTimeout(omni.kit.test.AsyncTestCase):
 
     async def tearDown(self) -> None:
         """Clean up test contexts."""
-        for ctx in ("no_timeout_ctx", "timeout_zero_ctx"):
+        for ctx in (
+            "no_timeout_ctx",
+            "timeout_zero_ctx",
+            "foreground_timeout_ctx",
+            "background_timeout_ctx",
+            "timeout_finished_wait_ctx",
+            "timeout_queued_step_ctx",
+            "timeout_blocking_step_ctx",
+            "timeout_children_ctx",
+            "timeout_suppressed_ctx",
+            "cancelled_await_ctx",
+            "shared_future_ctx",
+            "condition_timeout_ctx",
+        ):
             await _send_envelope(self._port, {"introspect": "delete_context", "context": ctx})
 
     async def test_execution_timeout(self) -> None:
@@ -256,20 +269,125 @@ class TestExecutionTimeout(omni.kit.test.AsyncTestCase):
         self.assertIn("timed out", data.get("evalue", ""))
 
     async def test_execution_timeout_async(self) -> None:
-        """Verify that async code exceeding the timeout produces a TimeoutError response.
+        """Cancel an expired foreground request before it can resume from a wait."""
+        await self._check_async_timeout(background=False)
 
-        ``asyncio.wait_for`` cancels the coroutine after 1 s so this test
-        completes quickly despite the 10 s sleep in the user code.
-        """
-        data = await _send_envelope(
-            self._port,
-            {"code": "import asyncio\nawait asyncio.sleep(10)", "timeout": 1},
-            client_timeout=10.0,
+    async def test_execution_timeout_background(self) -> None:
+        """Publish an expired background request's result while its wait is still pending."""
+        await self._check_async_timeout(background=True)
+
+    async def test_execution_timeout_cancels_finished_wait(self) -> None:
+        """Cancel a request whose wait finished but which has not resumed by the deadline."""
+        context = "timeout_finished_wait_ctx"
+        await self._setup_gate(context)
+        task_id = await self._submit_background(context, "await gate.wait()\neffects.append('resumed')")
+        # Finish the wait, then block the loop past the deadline before the request can resume.
+        blocker = await _send_envelope(
+            self._port, {"context": context, "code": "import time\ngate.set()\ntime.sleep(0.4)"}, client_timeout=5.0
         )
-        print("response:", data)
-        self.assertEqual("error", data.get("status"))
-        self.assertEqual("TimeoutError", data.get("ename"))
-        self.assertIn("timed out", data.get("evalue", ""))
+        self.assertEqual("ok", blocker["status"])
+        self.assertEqual("TimeoutError", (await self._wait_for_task(task_id))["ename"])
+        self.assertEqual("[]", await self._effects(context))
+
+    async def test_execution_timeout_cancels_queued_step(self) -> None:
+        """Cancel a step that was already queued when another request blocked the loop past the deadline."""
+        context = "timeout_queued_step_ctx"
+        await self._setup_gate(context)
+        await _send_envelope(self._port, {"context": context, "code": "blocked = []"})
+        # Each iteration queues the next step, so one is waiting when the blocker finishes.
+        task_id = await self._submit_background(
+            context, "while not blocked:\n    await asyncio.sleep(0)\neffects.append('after deadline')"
+        )
+        blocker = await _send_envelope(
+            self._port,
+            {"context": context, "code": "import time\nblocked.append(1)\ntime.sleep(0.4)"},
+            client_timeout=5.0,
+        )
+        self.assertEqual("ok", blocker["status"])
+        self.assertEqual("TimeoutError", (await self._wait_for_task(task_id))["ename"])
+        self.assertEqual("[]", await self._effects(context))
+
+    async def test_execution_timeout_after_blocking_step(self) -> None:
+        """Report a background timeout when a step blocks past the deadline and then completes."""
+        context = "timeout_blocking_step_ctx"
+        await self._setup_gate(context)
+        task_id = await self._submit_background(
+            context, "import time\nawait asyncio.sleep(0)\ntime.sleep(0.4)\neffects.append('finished')"
+        )
+        self.assertEqual("TimeoutError", (await self._wait_for_task(task_id))["ename"])
+
+    async def test_execution_timeout_cancels_awaited_children(self) -> None:
+        """Cancel the tasks an expired request is awaiting."""
+        context = "timeout_children_ctx"
+        await self._setup_gate(context)
+        code = "async def child():\n    await gate.wait()\n    effects.append('child resumed')\nawait asyncio.gather(child())"
+        task_id = await self._submit_background(context, code)
+        self.assertEqual("TimeoutError", (await self._wait_for_task(task_id))["ename"])
+        await _send_envelope(self._port, {"context": context, "code": "gate.set()"})
+        self.assertEqual("[]", await self._effects(context))
+
+    async def test_execution_timeout_keeps_result_when_cancellation_suppressed(self) -> None:
+        """Keep the stored timeout when code suppresses its cancellation and then completes."""
+        context = "timeout_suppressed_ctx"
+        await self._setup_gate(context)
+        code = "try:\n    await gate.wait()\nexcept asyncio.CancelledError:\n    pass\neffects.append('continued')"
+        task_id = await self._submit_background(context, code)
+        self.assertEqual("TimeoutError", (await self._wait_for_task(task_id))["ename"])
+        # Like an asyncio Task, code that suppresses the cancellation keeps running.
+        self.assertEqual("['continued']", await self._effects(context))
+        self.assertEqual("TimeoutError", (await self._wait_for_task(task_id))["ename"])
+
+    async def test_async_reports_cancelled_await(self) -> None:
+        """Report CancelledError when other code cancels the future a request awaits."""
+        context = "cancelled_await_ctx"
+        setup = await _send_envelope(
+            self._port,
+            {"context": context, "code": "import asyncio\nshared = asyncio.get_event_loop().create_future()"},
+        )
+        self.assertEqual("ok", setup["status"])
+        task_id = await self._submit_background(context, "await shared", timeout=0)
+        cancel = await _send_envelope(self._port, {"context": context, "code": "shared.cancel()"})
+        self.assertEqual("ok", cancel["status"])
+        self.assertEqual("CancelledError", (await self._wait_for_task(task_id))["ename"])
+
+    async def test_async_requests_share_pending_future(self) -> None:
+        """Let two requests await the same pending future."""
+        context = "shared_future_ctx"
+        setup = await _send_envelope(
+            self._port,
+            {"context": context, "code": "import asyncio\nshared = asyncio.get_event_loop().create_future()"},
+        )
+        self.assertEqual("ok", setup["status"])
+        # The first request finishes last, so the output redirects of the two requests unwind in order.
+        first = await self._submit_background(
+            context, "value = await shared\nawait asyncio.sleep(0)\nawait asyncio.sleep(0)\nvalue", timeout=0
+        )
+        second = await self._submit_background(context, "await shared", timeout=0)
+        resolve = await _send_envelope(self._port, {"context": context, "code": "shared.set_result(7)"})
+        self.assertEqual("ok", resolve["status"])
+        self.assertEqual("ok", (await self._wait_for_task(first))["status"])
+        self.assertEqual("ok", (await self._wait_for_task(second))["status"])
+
+    async def test_execution_timeout_with_condition_keeps_owner_lock(self) -> None:
+        """Leave another owner's condition lock held after a request waiting on it times out."""
+        context = "condition_timeout_ctx"
+        setup = await _send_envelope(
+            self._port, {"context": context, "code": "import asyncio\ncond = asyncio.Condition()"}
+        )
+        self.assertEqual("ok", setup["status"])
+        task_id = await self._submit_background(context, "async with cond:\n    await cond.wait()", timeout=0.3)
+        # Take the lock while the request waits, so it times out while another owner holds the lock.
+        owner = await _send_envelope(self._port, {"context": context, "code": "await cond.acquire()"})
+        self.assertEqual("ok", owner["status"])
+        self.assertEqual("TimeoutError", (await self._wait_for_task(task_id))["ename"])
+        release = await _send_envelope(self._port, {"context": context, "code": "cond.release()"})
+        self.assertEqual("ok", release["status"], release)
+        # The cancelled request reacquires and releases the lock on its way out.
+        unlocked = await _send_envelope(
+            self._port,
+            {"context": context, "code": "await asyncio.sleep(0)\nawait asyncio.sleep(0)\nprint(cond.locked())"},
+        )
+        self.assertEqual("False", unlocked["output"])
 
     async def test_no_timeout_default(self) -> None:
         """Verify that code without a timeout setting runs to completion."""
@@ -300,6 +418,59 @@ class TestExecutionTimeout(omni.kit.test.AsyncTestCase):
         print("response:", data)
         self.assertEqual("ok", data.get("status"))
         self.assertEqual("completed", data.get("output"))
+
+    async def _setup_gate(self, context: str) -> None:
+        setup = await _send_envelope(
+            self._port, {"context": context, "code": "import asyncio\ngate = asyncio.Event()\neffects = []"}
+        )
+        self.assertEqual("ok", setup["status"])
+
+    async def _submit_background(self, context: str, code: str, timeout: float = 0.2) -> str:
+        ack = await _send_envelope(
+            self._port, {"context": context, "code": code, "timeout": timeout, "fire_and_forget": True}
+        )
+        return ack["task_id"]
+
+    async def _wait_for_task(self, task_id: str) -> dict:
+        query = {"introspect": "task", "task_id": task_id}
+        for _ in range(50):
+            result = (await _send_envelope(self._port, query))["result"]
+            if result is not None:
+                return result
+            await asyncio.sleep(0.05)
+        self.fail(f"No result for task {task_id}")
+
+    async def _effects(self, context: str) -> str:
+        data = await _send_envelope(self._port, {"context": context, "code": "await asyncio.sleep(0)\nprint(effects)"})
+        return data["output"]
+
+    async def _check_async_timeout(self, *, background: bool) -> None:
+        context = "background_timeout_ctx" if background else "foreground_timeout_ctx"
+        await self._setup_gate(context)
+        code = (
+            "print('before wait')\n"
+            "try:\n"
+            "    await gate.wait()\n"
+            "    effects.append('resumed')\n"
+            "finally:\n"
+            "    effects.append('cleaned up')\n"
+        )
+        try:
+            if background:
+                result = await self._wait_for_task(await self._submit_background(context, code))
+            else:
+                result = await _send_envelope(
+                    self._port, {"context": context, "code": code, "timeout": 0.2}, client_timeout=5.0
+                )
+            self.assertEqual("error", result["status"])
+            self.assertEqual("TimeoutError", result["ename"])
+            self.assertIn("before wait", result["output"])
+            # Cancellation runs cleanup without waiting for the event.
+            self.assertEqual("['cleaned up']", await self._effects(context))
+        finally:
+            release = await _send_envelope(self._port, {"context": context, "code": "gate.set()"})
+            self.assertEqual("ok", release["status"])
+        self.assertEqual("['cleaned up']", await self._effects(context))
 
 
 class TestFireAndForget(omni.kit.test.AsyncTestCase):
@@ -386,10 +557,7 @@ class TestFireAndForget(omni.kit.test.AsyncTestCase):
     async def test_fire_and_forget_async_code(self) -> None:
         """Verify that fire-and-forget works with async (coroutine) code.
 
-        This exercises the _await_and_store path which drives the coroutine
-        to completion in the background. Previously, an indentation bug in the
-        success branch caused an UnboundLocalError when async code completed
-        without raising an exception.
+        The background coroutine yields and eventually publishes a success result.
         """
         code = "import asyncio; await asyncio.sleep(0.05); ff_async_result = 'async_done'"
         ack = await _send_envelope(

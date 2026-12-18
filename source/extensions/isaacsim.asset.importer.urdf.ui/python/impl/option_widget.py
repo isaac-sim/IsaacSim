@@ -26,6 +26,15 @@ from .style import get_option_style
 from .ui_utils import RosPackageDelegate, RosPackageItem, RosPackageModel
 
 
+def _import_thumbnail_tooltip() -> str | None:
+    """Return the thumbnail option tooltip, or None when `isaacsim.asset.thumbnail` is not loaded."""
+    try:
+        from isaacsim.asset.thumbnail import IMPORT_THUMBNAIL_TOOLTIP
+    except ImportError:
+        return None
+    return IMPORT_THUMBNAIL_TOOLTIP
+
+
 def option_header(collapsed: bool, title: str) -> None:
     """Build the collapsable frame header UI.
 
@@ -231,6 +240,8 @@ class OptionWidget:
         - Base Type dropdown (Source / Fixed / Mobile)
         - Add Reference to Stage checkbox (default: False)
         - Merge Mesh checkbox (default: False)
+        - Decimate Meshes checkbox (default: False)
+        - Maximum mean error field in millimeters (default: 1)
         - Debug Mode checkbox (default: False)
         """
 
@@ -242,6 +253,13 @@ class OptionWidget:
 
             def set_merge_mesh(value: bool) -> None:
                 self._config.merge_mesh = value
+
+            def set_decimate_meshes(value: bool) -> None:
+                self._config.decimate_meshes = value
+                self._mesh_decimation_frame.visible = value
+
+            def set_mesh_decimation_max_mean_error_mm(model: ui.AbstractValueModel) -> None:
+                self._config.mesh_decimation_max_mean_error_mm = model.as_float
 
             def set_debug_mode(value: bool) -> None:
                 self._config.debug_mode = value
@@ -287,6 +305,15 @@ class OptionWidget:
                     identifier="urdf_add_reference_to_stage",
                 )
 
+                thumbnail_tooltip = _import_thumbnail_tooltip()
+                if thumbnail_tooltip is not None:
+                    self._models["generate_thumbnail"] = checkbox_builder(
+                        "Generate Thumbnail",
+                        tooltip=thumbnail_tooltip,
+                        default_val=False,
+                        identifier="urdf_generate_thumbnail",
+                    )
+
                 self._models["merge_mesh"] = checkbox_builder(
                     "Merge Mesh",
                     tooltip="If True, merges meshes where possible to optimize the model",
@@ -294,6 +321,45 @@ class OptionWidget:
                     on_clicked_fn=set_merge_mesh,
                     identifier="urdf_merge_mesh",
                 )
+
+                self._models["decimate_meshes"] = checkbox_builder(
+                    "Decimate Meshes",
+                    tooltip="Simplify visual meshes within a geometric error tolerance",
+                    default_val=self._config.decimate_meshes,
+                    on_clicked_fn=set_decimate_meshes,
+                    identifier="urdf_decimate_meshes",
+                )
+
+                decimation_tooltip = "Maximum allowed mean geometric error in millimeters"
+                self._mesh_decimation_frame = ui.VStack(spacing=0, height=0)
+                with self._mesh_decimation_frame:
+                    ui.Spacer(height=4)
+                    with ui.HStack(spacing=4):
+                        ui.Spacer(width=4)
+                        ui.Label(
+                            "Max Mean Error (mm)",
+                            width=ui.Fraction(1),
+                            elided_text=True,
+                            tooltip=decimation_tooltip,
+                        )
+                        self._models["mesh_decimation_max_mean_error_mm"] = ui.FloatDrag(
+                            name="FloatField",
+                            identifier="urdf_max_mean_error_mm",
+                            width=ui.Pixel(55),
+                            min=0.01,
+                            max=10.0,
+                            step=0.1,
+                            format="%.2f",
+                            tooltip=decimation_tooltip,
+                        ).model
+                        self._models["mesh_decimation_max_mean_error_mm"].set_value(
+                            self._config.mesh_decimation_max_mean_error_mm
+                        )
+                    ui.Spacer(height=4)
+                self._models["mesh_decimation_max_mean_error_mm"].add_value_changed_fn(
+                    set_mesh_decimation_max_mean_error_mm
+                )
+                self._mesh_decimation_frame.visible = self._config.decimate_meshes
 
                 self._models["debug_mode"] = checkbox_builder(
                     "Debug Mode",

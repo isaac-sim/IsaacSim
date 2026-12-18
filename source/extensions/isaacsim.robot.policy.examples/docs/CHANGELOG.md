@@ -1,5 +1,99 @@
 # Changelog
 
+## [8.5.3] - 2026-12-10
+### Fixed
+- Use canonical Newton 1.9 actuator control and effort-speed clamping classes.
+
+## [8.5.2] - 2026-12-03
+### Fixed
+- Avoid deprecated Newton delay components when deploying delayed actuator policies.
+
+## [8.5.1] - 2026-11-30
+### Fixed
+- Validate downloaded ONNX model filenames before writing the model and its optional external data file.
+
+## [8.5.0] - 2026-11-23
+### Added
+- Support position actions scaled to soft joint limits, with exponential smoothing initialized from joint feedback on reset.
+- Add the `model_sha256` argument to `OnnxPolicyModel`.
+
+### Changed
+- Load the Franka policy models, environment configurations, and IO descriptors of both engines from the configured asset collection; the Newton policy no longer ships inside the extension.
+- Verify ONNX models against `PolicyArtifact.model_sha256` when the artifact carries a digest, as TorchScript models already were. An ONNX artifact with a digest that does not match its model file now fails to load.
+- Refresh both Franka policy bundles with Isaac Lab ONNX and TorchScript exports, environment configurations, and IO descriptors.
+- Deploy Franka with `franka_panda.usda`, exported collider variants and solver settings, the cabinet's `Isaac_Lab_Settings` profile on both engines, and 16-second episodes.
+- Default the Franka browser example to CUDA, as standalone playback already did, and run both with 60 Hz viewport rendering and engine-specific physics timesteps.
+
+### Fixed
+- Preserve asset-authored actuator gains when the exported configuration leaves them unset; `JointProperties.stiffness` and `JointProperties.damping` report such gains as `None`.
+- Resolve the hand frame in both legacy and current Franka asset hierarchies.
+- Honor the requested PhysX device before articulation queries during Franka scene setup.
+- Apply exported PhysX force-integration settings through `RobotPolicyRunner.apply_scene_properties`. Scenes that already use the exported value are left unchanged; changing the value requires a single physics scene.
+- Restore the physics device and Fabric state when the Franka browser example is cleared.
+- Support current Isaac Lab actuator limit names and write configured joint limits on both engines; Newton MuJoCo does not enforce velocity limits.
+- Preserve the active engine's physics variant when deploying cross-engine policies and existing-robot graphs.
+
+## [8.4.1] - 2026-11-20
+### Fixed
+- Preserve passive cabinet drives and drawer friction for the PhysX Franka policy.
+
+## [8.4.0] - 2026-11-18
+### Added
+- `PolicyEnvConfig.policy_observation_clip` to read exported policy observation clipping bounds.
+
+### Fixed
+- Keep the Franka open-drawer example's drawer open on Newton by removing the closing spring and damping rebound at the joint stops.
+- Bind the exported static friction range as the Newton sliding friction in policy example materials.
+- Reload the Franka example environment configuration when the physics engine changes.
+- Reset the standalone Franka example at the same simulation-time interval as the interactive example.
+- Re-initialize the Franka policy runner across timeline restarts and stop the policy on runtime failures.
+
+## [8.3.2] - 2026-11-18
+### Fixed
+- Resolve bundled Cartpole and Franka assets from the configured asset root and honor caller-supplied asset paths.
+
+## [8.3.1] - 2026-11-18
+### Fixed
+- Use the published versioned SimReady asset paths in the MicroDuck navigation scene.
+
+## [8.3.0] - 2026-11-04
+### Added
+- `RobotPolicyRunner` accepts an existing articulation for policy deployment without spawning another robot.
+- `Run Robot Policy` OmniGraph node and graph authoring helper for existing robots and saved USD assets.
+- Standalone policy graph launcher example for the bundled H1, Go2, Spot, and ANYmal-C presets.
+- Policy deployment guides and video walkthroughs for example graphs, custom policies, and the OmniGraph standalone launcher.
+
+## [8.2.1] - 2026-11-03
+### Fixed
+- Use available Isaac material and studio lighting assets in the MicroDuck navigation example.
+
+## [8.2.0] - 2026-10-26
+### Added
+- Add a MicroDuck goal-navigation example: the public Isaac Lab velocity policy runs on Newton, and a motion-generation navigator plans around props, holds at the goal, and recovers from falls. Click the floor in the viewport to set the goal.
+- Add `get_microduck_spec` and `disable_usd_actuators`; the spec exports the public MicroDuck checkpoint to TorchScript once per process.
+- Add a `ui_class` attribute to `PolicyExampleExtension` so examples can extend the sample UI.
+- Link the MicroDuck example's docs button to its section of the policy examples documentation.
+
+## [8.1.0] - 2026-10-20
+### Changed
+
+- Accept absent estimated states in controller signatures; reject missing required feedback through the existing failure contract.
+
+## [8.0.1] - 2026-10-15
+### Fixed
+- Convert legacy TorchScript actuator checkpoints to Newton 1.7 exports while preserving network metadata and CPU/GPU inference for bundled ANYmal policies.
+
+## [8.0.0] - 2026-10-14
+
+### Changed
+
+- Share one `RobotSpec` across policy bindings, controllers, and states.
+- Represent articulation-root observations and commands through the named `base` site instead of `RootState`.
+
+## [7.2.4] - 2026-10-13
+### Changed
+- Remove the `isaacsim.test.utils` test dependency that only applied coverage.py NumPy workarounds.
+
 ## [7.2.3] - 2026-10-01
 ### Fixed
 - Defer policy sample construction until an example is selected so asset-server authentication cannot block application startup during browser registration.

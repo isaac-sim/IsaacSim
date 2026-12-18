@@ -127,10 +127,7 @@ def _find_eligible_packages(repo_root: str) -> list[str]:
     """Return package directories eligible for direct standalone-wheel builds.
 
     Extension packages retain the historical behavior: every top-level
-    extension with a ``pyproject.toml`` is eligible. Library packages must
-    explicitly opt in with a ``[tool.standalone-wheel]`` table because many
-    native libraries use ``pyproject.toml`` only as metadata for their
-    CMake-driven wheel build.
+    extension with a ``pyproject.toml`` is eligible. Published library dependencies use their own build and release processes.
     """
     results = []
 
@@ -139,13 +136,6 @@ def _find_eligible_packages(repo_root: str) -> list[str]:
         package_dir = os.path.join(extensions_dir, entry)
         if os.path.isdir(package_dir) and os.path.isfile(os.path.join(package_dir, "pyproject.toml")):
             results.append(package_dir)
-
-    libraries_dir = os.path.join(repo_root, "source", "libraries")
-    if os.path.isdir(libraries_dir):
-        for current_dir, directory_names, file_names in os.walk(libraries_dir):
-            directory_names.sort()
-            if "pyproject.toml" in file_names and _has_standalone_wheel_config(current_dir):
-                results.append(current_dir)
 
     return sorted(results)
 
@@ -159,12 +149,6 @@ def _get_package_metadata(package_dir: str) -> dict:
 
     with open(os.path.join(package_dir, "pyproject.toml"), "rb") as file_handle:
         return tomllib.load(file_handle)
-
-
-def _has_standalone_wheel_config(package_dir: str) -> bool:
-    """Return whether a package explicitly opts into the standalone builder."""
-    metadata = _get_package_metadata(package_dir)
-    return "standalone-wheel" in metadata.get("tool", {})
 
 
 def _get_package_name(package_dir: str) -> str:
@@ -340,11 +324,44 @@ def _find_standalone_tests(eligible: list[str]) -> list[tuple[str, str]]:
     return results
 
 
+def _find_dependency_constraints(eligible: list[str]) -> list[str]:
+    """Find declared dependency constraint files for eligible wheel packages.
+
+    Args:
+        eligible: Package directories selected for standalone wheel testing.
+
+    Returns:
+        Sorted unique absolute paths to existing constraint files declared by
+        the eligible packages. Packages without a constraints declaration are
+        omitted.
+
+    Raises:
+        RuntimeError: If a declared file is missing or resolves outside its
+            package directory.
+    """
+    results = []
+    for ext_dir in eligible:
+        metadata = _get_package_metadata(ext_dir)
+        relative_path = metadata.get("tool", {}).get("standalone-wheel", {}).get("constraints")
+        if not relative_path:
+            continue
+        constraints_path = os.path.realpath(os.path.join(ext_dir, relative_path))
+        package_root = os.path.realpath(ext_dir)
+        try:
+            is_within_package = os.path.commonpath((package_root, constraints_path)) == package_root
+        except ValueError:
+            is_within_package = False
+        if not is_within_package:
+            raise RuntimeError(f"Standalone dependency constraints must stay within the package: {relative_path}")
+        if not os.path.isfile(constraints_path):
+            raise RuntimeError(f"Standalone dependency constraints file not found: {constraints_path}")
+        results.append(constraints_path)
+    return sorted(set(results))
+
+
 def _run_standalone_tests(
     python: str,
-    repo_root: str,
     output_dir: str,
-    build_config: str,
     eligible: list[str],
 ) -> int:
     """Install wheels into a temp venv and run standalone_tests/ for each package.
@@ -374,7 +391,7 @@ def _run_standalone_tests(
             venv_python = os.path.join(venv_dir, "Scripts", "python.exe")
 
         # Install the selected wheels into the clean venv with normal dependency
-        # resolution. The local wheelhouses satisfy isaacsim-* inter-package
+        # resolution. The selected wheel output directory satisfies local inter-package
         # requirements while PyPI/index configuration supplies external deps.
         try:
             wheels = sorted(_find_built_wheel(package_dir, output_dir) for package_dir in eligible)
@@ -393,9 +410,9 @@ def _run_standalone_tests(
             "--find-links",
             output_dir,
         ]
-        extension_wheelhouse = os.path.join(repo_root, "_cmake_build", "extension-wheel-artifacts", build_config)
-        if os.path.isdir(extension_wheelhouse):
-            install_command.extend(["--find-links", extension_wheelhouse])
+        # Apply each package's exported lock while pip resolves wheel dependencies.
+        for constraints_path in _find_dependency_constraints(eligible):
+            install_command.extend(["--constraint", constraints_path])
         ret = omni.repo.man.run_process(install_command + wheels, exit_on_error=False)
         if ret != 0:
             omni.repo.man.print_log("Failed to install wheels.", logging.ERROR)
@@ -514,6 +531,6 @@ def run_repo_tool(options, config):
 
     # Run tests if requested.
     if options.test:
-        return _run_standalone_tests(python, repo_root, output_dir, build_config, eligible)
+        return _run_standalone_tests(python, output_dir, eligible)
 
     return 0

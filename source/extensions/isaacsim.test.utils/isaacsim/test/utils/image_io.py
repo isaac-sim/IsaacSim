@@ -203,7 +203,7 @@ def save_depth_image(
         # Save as grayscale image
         img = Image.fromarray(depth_u8, mode="L")
         img.save(file_path)
-        print(f"Saved image as grayscale depth to {file_path}")
+        print(f"Saved grayscale depth to {file_path}")
 
 
 def save_annotator_data(data: Any, output_path: str) -> None:
@@ -228,15 +228,20 @@ def save_annotator_data(data: Any, output_path: str) -> None:
 
     .. code-block:: python
 
+        >>> from pathlib import Path
+        >>> from tempfile import TemporaryDirectory
+        >>> import numpy as np
         >>> from isaacsim.test.utils.image_io import save_annotator_data
-        >>>
-        >>> # Save depth data captured from the viewport
-        >>> save_annotator_data(depth_data, "/tmp/depth.npy")
-        Saved array: /tmp/depth.npy (shape: (720, 1280, 1), dtype: float32)
-        >>>
-        >>> # Save RGB data as PNG
-        >>> save_annotator_data(rgb_data, "/tmp/frame.png")
-        Saved image to /tmp/frame.png with shape (720, 1280, 4)
+
+        >>> depth = np.zeros((2, 3, 1), dtype=np.float32)
+        >>> rgba = np.zeros((2, 3, 4), dtype=np.uint8)
+        >>> with TemporaryDirectory() as directory:
+        ...     depth_path = str(Path(directory) / "depth.npy")
+        ...     frame_path = str(Path(directory) / "frame.png")
+        ...     save_annotator_data(depth, depth_path)
+        ...     save_annotator_data(rgba, frame_path)
+        Saved array: ...depth.npy (shape: (2, 3, 1), dtype: float32)
+        Saved image to ...frame.png with shape (2, 3, 4)
     """
     import json
 
@@ -291,27 +296,17 @@ def read_image_as_array(file_path: str, squeeze_singleton_channel: bool = True) 
 
     .. code-block:: python
 
+        >>> from pathlib import Path
+        >>> from tempfile import TemporaryDirectory
+        >>> from PIL import Image
         >>> from isaacsim.test.utils.image_io import read_image_as_array
-        >>> from isaacsim.test.utils.image_comparison import compare_arrays_within_tolerances
-        >>>
-        >>> # Read images as arrays
-        >>> golden_array = read_image_as_array("/path/to/golden.png")
-        >>> test_array = read_image_as_array("/path/to/test.png")
-        >>>
-        >>> # Compare arrays directly
-        >>> metrics = compare_arrays_within_tolerances(
-        ...     golden_array,
-        ...     test_array,
-        ...     mean_tolerance=5.0,
-        ...     percentile_tolerance=(95, 10.0)
-        ... )
-        >>> metrics["passed"]
-        True
-        >>>
-        >>> # Read without squeezing singleton channels
-        >>> grayscale_array = read_image_as_array("/path/to/grayscale.png", squeeze_singleton_channel=False)
-        >>> grayscale_array.shape
-        (512, 512, 1)
+
+        >>> with TemporaryDirectory() as directory:
+        ...     path = Path(directory) / "frame.png"
+        ...     Image.new("RGB", (4, 3), (10, 20, 30)).save(path)
+        ...     frame = read_image_as_array(str(path))
+        >>> frame.shape
+        (3, 4, 3)
     """
     from PIL import Image
 

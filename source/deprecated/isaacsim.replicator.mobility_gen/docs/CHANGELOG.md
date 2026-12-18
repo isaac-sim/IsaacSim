@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.4] - 2026-12-13
+
+### Fixed
+
+- Include third-party license notices in the Linux ARM64 extension archive.
+
+## [0.3.3] - 2026-12-08
+### Fixed
+- `MobilityGenWriter.write_state_dict_segmentation`: save semantic ID frames as 16-bit PNGs on Pillow 13.
+
+## [0.3.2] - 2026-10-29
+### Fixed
+- `MobilityGenWriter.write_state_dict_depth`: save 16-bit inverse depth PNGs on Pillow 13.
+
 ## [0.3.1] - 2026-06-12
 ### Fixed
 - `occupancy_map`: defer the `cv2` import to first use.

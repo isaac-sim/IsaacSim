@@ -9,7 +9,7 @@
 # its affiliates is strictly prohibited.
 
 [package]
-version = "1.4.6"
+version = "1.6.0"
 category = "Simulation"
 title = "URDF Importer UI Extension"
 description = "UI components for the URDF Importer. Provides the importer window, file picker, and configuration UI for importing URDF (Unified Robot Description Format) files into Omniverse USD scenes."
@@ -22,6 +22,7 @@ writeTarget.kit = true
 
 [dependencies]
 "isaacsim.asset.importer.urdf" = {}
+"isaacsim.asset.thumbnail" = { optional = true }
 "isaacsim.core.experimental.utils" = {}
 "isaacsim.gui.components" = {}
 "omni.kit.helper.file_utils" = {}
@@ -41,7 +42,9 @@ name = "isaacsim.asset.importer.urdf.ui"
 name = "isaacsim.asset.importer.urdf.ui.tests"
 
 [[test]]
+pythonTests.exclude = ["*test_import_ur10_generates_thumbnail"]
 dependencies = [
+    "isaacsim.asset.thumbnail",
     "isaacsim.test.utils",
     "omni.kit.ui_test"
 ]
@@ -60,6 +63,7 @@ args = [
     "--/app/asyncRenderingLowLatency=0",
     "--/app/fastShutdown=1",
     "--/app/file/ignoreUnsavedStage=1",
+    "--/app/gatherRenderResultsDelayedBatch=true",
     "--/app/hydraEngine/waitIdle=0",
     "--/app/player/useFixedTimeStepping=false",
     "--/app/renderer/skipWhileMinimized=0",
@@ -73,7 +77,7 @@ args = [
     "--/app/viewport/createCameraModelRep=0",
     "--/crashreporter/skipOldDumpUpload=1",
     "--/exts/omni.usd/locking/onClose=0",
-    "--/omni/kit/plugin/syncUsdLoads=1",
+    "--/omni.kit.plugin/syncUsdLoads=1",
     "--/omni/replicator/asyncRendering=0",
     "--/omnihydra/parallelHydraSprimSync=1",
     '--/persistent/app/stage/upAxis="Z"',
@@ -87,6 +91,7 @@ args = [
     "--/persistent/simulation/minFrameRate=15",
     "--/renderer/multiGpu/autoEnable=0",
     "--/renderer/multiGpu/enabled=0",
+    "--/rendergraph/asyncEndFrameSubmit=true",
     "--/rtx-transient/dlssg/enabled=0",
     "--/rtx-transient/resourcemanager/enableTextureStreaming=1",
     "--/rtx/descriptorSets=360000",
@@ -101,6 +106,20 @@ args = [
     "--/app/window/dpiScaleOverride=1.0",
     "--/app/window/scaleToMonitor=false",
 ]
+
+# Launching a second Isaac Sim may compile shaders on a cold CI runner.
+[[test]]
+name = "thumbnail"
+timeout = 1500
+pythonTests.include = ["isaacsim.asset.importer.urdf.ui.tests.test_ui.TestImporterUI.test_import_ur10_generates_thumbnail"]
+dependencies = ["isaacsim.asset.thumbnail", "isaacsim.test.utils", "omni.kit.ui_test"]
+args = [
+    "--/app/settings/fabricDefaultStageFrameHistoryCount=3",
+    "--/app/settings/persistent=0",
+    "--/app/file/ignoreUnsavedStage=1",
+    "--/app/gatherRenderResultsDelayedBatch=true",
+]
+stdoutFailPatterns.exclude = ['*The NumPy module was reloaded*']
 
 [documentation]
 pages = [

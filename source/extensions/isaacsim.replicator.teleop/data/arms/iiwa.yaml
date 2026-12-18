@@ -1,0 +1,62 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: iiwa
+asset_path: /Isaac/Robots/Kuka/LBR_iiwa/kuka.usda
+root_xform_name: iiwa_root_xform
+arm_prim_name: iiwa
+# The asset carries its articulation root on the fixed joint anchoring the base
+# to the world, which is what makes it a fixed base. Naming it pins the binding
+# instead of relying on there being exactly one root under the arm prim.
+articulation_root_name: root_joint
+end_effector:
+  link_name: iiwa7_link_7
+  # Align this arm's tool axis, the flange's local +Z, with target-local -Z
+  # (OpenXR forward), then roll about it so the wrist matches the tool frame the
+  # floating grippers are commanded in. The flange carries no geometry off that
+  # axis, so the roll is not a fact about the asset and was settled against a
+  # mounted gripper: the three other quarter turns drive the seventh joint far
+  # enough toward its limit that the commanded tool frame is not held.
+  rotation_offset_degrees: [180.0, 0.0, 90.0]
+  # Asserted against the root-to-EE chain resolved from the loaded articulation.
+  # An assertion by name, never by count: PhysX orders DOFs by kinematic depth,
+  # so a count says nothing about which joints those are.
+  chain_joints:
+    - iiwa7_joint_1
+    - iiwa7_joint_2
+    - iiwa7_joint_3
+    - iiwa7_joint_4
+    - iiwa7_joint_5
+    - iiwa7_joint_6
+    - iiwa7_joint_7
+ik:
+  solver: position-based
+mount:
+  # Where a tool bolts on. This arm ends in a bare flange, so it coincides with
+  # the end-effector link until a gripper is attached and moves the tool frame.
+  link_name: iiwa7_link_7
+# Radians. The asset's authored pose is exactly singular - its end-effector
+# Jacobian's smallest singular value is 3.2e-17 there - so a differential solver
+# has no conditioned direction to move in from it and this posture is not a
+# convenience. Searched on the authored chain, which clears the same measurement
+# at 0.26.
+home_joint_positions:
+  iiwa7_joint_1: -1.8282
+  iiwa7_joint_2: 1.5080
+  iiwa7_joint_3: 0.2670
+  iiwa7_joint_4: 1.8850
+  iiwa7_joint_5: -2.6704
+  iiwa7_joint_6: -1.6965
+  iiwa7_joint_7: 1.1218

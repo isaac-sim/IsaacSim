@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.6.5] - 2026-12-07
+### Fixed
+- Clamp `TextureRandomizer` `projectUvwProbability` to [0, 1] so out-of-range values no longer raise during randomization.
+
+## [1.6.4] - 2026-12-04
+### Fixed
+- Location, rotation, and look-at behaviors now transform descendants of referenced assets without USD `AddXformOp` coding errors.
+
+## [1.6.3] - 2026-11-16
+### Added
+- Accept an optional seed in randomizer `set_rng` methods for reproducible injected generators.
+
 ## [1.6.2] - 2026-08-20
 ### Fixed
 - Clamp `VolumeStackRandomizer` drop area to the surface center when an asset is larger than the target prim.

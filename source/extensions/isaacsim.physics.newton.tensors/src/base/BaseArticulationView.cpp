@@ -15,6 +15,7 @@
 
 #include "BaseArticulationView.hpp"
 
+#include "utils/SolverAdapter.hpp"
 #include "utils/TensorOps.hpp"
 #include "utils/WarpInterop.hpp"
 
@@ -60,6 +61,7 @@ BaseArticulationView::BaseArticulationView(py::object newtonStage, const std::ve
         m_model = m_newtonStage.attr("model");
 
         py::array articulationStart = m_model.attr("articulation_start").attr("numpy")().cast<py::array>();
+        py::array articulationEnd = m_model.attr("articulation_end").attr("numpy")().cast<py::array>();
         py::array jointQStart = m_model.attr("joint_q_start").attr("numpy")().cast<py::array>();
         py::array jointQdStart = m_model.attr("joint_qd_start").attr("numpy")().cast<py::array>();
         py::array jointType = m_model.attr("joint_type").attr("numpy")().cast<py::array>();
@@ -72,6 +74,7 @@ BaseArticulationView::BaseArticulationView(py::object newtonStage, const std::ve
         int articulationCount = m_model.attr("articulation_count").cast<int>();
 
         auto artStarts = articulationStart.unchecked<int, 1>();
+        auto artEnds = articulationEnd.unchecked<int, 1>();
         auto jointQStarts = jointQStart.unchecked<int, 1>();
         auto jointQdStarts = jointQdStart.unchecked<int, 1>();
         auto jointTypes = jointType.unchecked<int, 1>();
@@ -120,7 +123,8 @@ BaseArticulationView::BaseArticulationView(py::object newtonStage, const std::ve
             int artiIdx = matchedArticulationIndices[a];
             auto& info = artiInfos[a];
             info.jointStart = artStarts(artiIdx);
-            info.jointEnd = artStarts(artiIdx + 1);
+            // Newton 1.7 stores loop-closing joints after the regular tree joints.
+            info.jointEnd = artEnds(artiIdx);
             int jointCount = info.jointEnd - info.jointStart;
 
             info.rootBodyIdx = jointChildren(info.jointStart);
@@ -245,7 +249,10 @@ BaseArticulationView::BaseArticulationView(py::object newtonStage, const std::ve
                     int qdEnd = jointQdStarts(gj + 1);
                     std::string path = (ji < info.jointPaths.size()) ? info.jointPaths[ji] : "";
                     for (int c = 0; c < qdEnd - qdStart && dofIdx < m_maxDofs; ++c, ++dofIdx)
-                        dofPathsForArti[dofIdx] = path;
+                    {
+                        const bool multiAxis = jointTypes(gj) == kJointBall || jointTypes(gj) == kJointD6;
+                        dofPathsForArti[dofIdx] = multiAxis ? path + ":" + std::to_string(c) : path;
+                    }
                 }
             }
             m_dofPaths.push_back(std::move(dofPathsForArti));
@@ -288,7 +295,7 @@ void BaseArticulationView::_cacheWarpPointers()
     m_cachedBodyQ = ptr(state0.attr("body_q"));
     m_cachedBodyQd = ptr(state0.attr("body_qd"));
     m_cachedBodyF = ptr(state0.attr("body_f"));
-    py::object bodyParentForce = state0.attr("body_parent_f");
+    py::object bodyParentForce = m_newtonStage.attr("solver_adapter").attr("body_parent_f");
     m_cachedBodyParentForce = bodyParentForce.is_none() ? nullptr : ptr(bodyParentForce);
 
     m_cachedJointTargetKe = ptr(m_model.attr("joint_target_ke"));
@@ -464,22 +471,42 @@ void BaseArticulationView::_buildRootScatterMappings(const std::vector<uint32_t>
     }
 }
 
-void BaseArticulationView::_notifyJointDofPropertiesChanged()
+bool BaseArticulationView::_notifyJointDofPropertiesChanged(bool updateActuation, const TensorDesc* indexTensor)
 {
     try
     {
         py::object solver = m_newtonStage.attr("solver");
         if (!solver.is_none())
         {
-            py::module_ newton = py::module_::import("newton");
-            py::object flags = newton.attr("ModelFlags").attr("JOINT_DOF_PROPERTIES");
-            solver.attr("notify_model_changed")(flags);
+            py::object actuationDofs = py::none();
+            if (updateActuation)
+            {
+                std::vector<uint32_t> articulationIndices;
+                resolveViewIndices(indexTensor, m_count, articulationIndices);
+                py::list dofs;
+                for (uint32_t index : articulationIndices)
+                {
+                    if (index >= m_count)
+                        continue;
+                    for (uint32_t dof = 0; dof < m_maxDofs; ++dof)
+                    {
+                        int modelDof = m_dofAxisIndices[index * m_maxDofs + dof];
+                        if (modelDof >= 0)
+                            dofs.append(modelDof);
+                    }
+                }
+                actuationDofs = dofs;
+            }
+            applySolverUpdate(m_newtonStage, "notify_joint_dof_properties_changed", m_newtonStage.attr("state_0"),
+                              m_newtonStage.attr("state_1"), actuationDofs);
         }
     }
     catch (py::error_already_set& e)
     {
         CARB_LOG_WARN("_notifyJointDofPropertiesChanged failed: %s", e.what());
+        return false;
     }
+    return true;
 }
 
 void BaseArticulationView::_syncCtrlDirectActuatorGains()
@@ -508,20 +535,45 @@ void BaseArticulationView::_syncCtrlDirectPositionTargets()
     }
 }
 
-void BaseArticulationView::_evalForwardKinematics()
+py::list BaseArticulationView::_selectedArticulations(const TensorDesc* indexTensor) const
+{
+    std::vector<uint32_t> indices;
+    resolveViewIndices(indexTensor, m_count, indices);
+    py::list articulations;
+    for (uint32_t index : indices)
+    {
+        if (index < m_count)
+            articulations.append(m_articulationIndices[index]);
+    }
+    return articulations;
+}
+
+void BaseArticulationView::_evalForwardKinematics(const TensorDesc* indexTensor)
 {
     py::gil_scoped_acquire gil;
-    py::object state = m_newtonStage.attr("state_0");
-    py::module_ newton_mod = py::module_::import("newton");
-    newton_mod.attr("eval_fk")(m_model, state.attr("joint_q"), state.attr("joint_qd"), state);
+    applySolverUpdate(m_newtonStage, "eval_forward_kinematics", m_newtonStage.attr("state_0"),
+                      m_newtonStage.attr("state_1"),
+                      py::arg("articulation_indices") = _selectedArticulations(indexTensor));
 }
 
 void BaseArticulationView::_evalInverseKinematics()
 {
     py::gil_scoped_acquire gil;
-    py::object state = m_newtonStage.attr("state_0");
-    py::module_ newton_mod = py::module_::import("newton");
-    newton_mod.attr("eval_ik")(m_model, state, state.attr("joint_q"), state.attr("joint_qd"));
+    applySolverUpdate(
+        m_newtonStage, "eval_inverse_kinematics", m_newtonStage.attr("state_0"), m_newtonStage.attr("state_1"));
+}
+
+void BaseArticulationView::_syncJointState(const TensorDesc* indexTensor)
+{
+    py::gil_scoped_acquire gil;
+    applySolverUpdate(m_newtonStage, "sync_joint_state", m_newtonStage.attr("state_0"), m_newtonStage.attr("state_1"),
+                      _selectedArticulations(indexTensor));
+}
+
+void BaseArticulationView::_notifyBodyInertialPropertiesChanged()
+{
+    py::gil_scoped_acquire gil;
+    applySolverUpdate(m_newtonStage, "notify_body_inertial_properties_changed");
 }
 
 void BaseArticulationView::_updateInverseMasses()
@@ -542,13 +594,28 @@ void BaseArticulationView::_updateInverseInertias()
 
 bool BaseArticulationView::_hasJointForceOutput() const
 {
-    if (m_cachedBodyParentForce)
+    py::gil_scoped_acquire gil;
+    try
+    {
+        if (!m_cachedBodyParentForce)
+        {
+            // The stage allocates the output on first use; it holds solver values from the next step on.
+            if (!m_newtonStage.attr("ensure_joint_force_output")().cast<bool>())
+            {
+                CARB_LOG_WARN_ONCE("Newton joint force reporting is unavailable with the active solver.");
+                return false;
+            }
+            m_cachedBodyParentForce =
+                warpArrayFromPython<float>(m_newtonStage.attr("solver_adapter").attr("body_parent_f")).data;
+        }
+        m_newtonStage.attr("solver_adapter").attr("validate_joint_force_output")(_selectedArticulations(nullptr));
         return true;
-    CARB_LOG_WARN_ONCE(
-        "Newton joint force reporting is unavailable. Set "
-        "NewtonConfig.solver_outputs.link_incoming_joint_force=True before initializing physics, use a supported "
-        "solver, and recreate the simulation and tensor views.");
-    return false;
+    }
+    catch (py::error_already_set& e)
+    {
+        CARB_LOG_WARN("Joint force reporting is unavailable: %s", e.what());
+        return false;
+    }
 }
 
 bool BaseArticulationView::_evaluateMotionSubspaces() const
@@ -654,13 +721,15 @@ bool BaseArticulationView::getJacobians(const TensorDesc* dstTensor) const
     py::gil_scoped_acquire gil;
     try
     {
+        m_newtonStage.attr("solver_adapter").attr("validate_articulation_dynamics")(_selectedArticulations(nullptr));
         py::module_ newton_mod = py::module_::import("newton");
         m_jacobianWarp = newton_mod.attr("eval_jacobian")(
             m_model, m_newtonStage.attr("state_0"), m_jacobianWarp, m_jacobianBuffer, m_articulationMask);
         py::module_ helper_mod = py::module_::import("isaacsim.physics.newton.tensors.impl.articulation_helper");
         // We need to wrangle jacobian because newton's matrix dimension contains all articulations in the scene.
-        m_jacobianTensor = helper_mod.attr("wrangle_matrix")(
-            m_jacobianWarp, m_jacobianTensor, m_articulationIndicesWarp, numRows, numCols, m_modelDeviceString);
+        m_jacobianTensor =
+            helper_mod.attr("wrangle_matrix")(m_jacobianWarp, m_jacobianTensor, m_articulationIndicesWarp, numRows,
+                                              numCols, m_modelDeviceString, getSharedMetatype()->getFixedBase() ? 6 : 0);
         size_t data_size = size_t(numRows) * size_t(numCols) * numArti * sizeof(float);
         return warpArrayToTensor(dstTensor, reinterpret_cast<void*>(m_jacobianTensor.attr("ptr").cast<uintptr_t>()),
                                  m_modelDeviceOrdinal, data_size);
@@ -707,6 +776,7 @@ bool BaseArticulationView::getGeneralizedMassMatrices(const TensorDesc* dstTenso
     py::gil_scoped_acquire gil;
     try
     {
+        m_newtonStage.attr("solver_adapter").attr("validate_articulation_dynamics")(_selectedArticulations(nullptr));
         py::module_ newton_mod = py::module_::import("newton");
         py::object state_0 = m_newtonStage.attr("state_0");
         // Evaluate Jacobian first, to avoid memory allocation in mass matrix evaluation
@@ -744,6 +814,7 @@ bool BaseArticulationView::_getCompensationForces(const TensorDesc* dstTensor, b
     py::gil_scoped_acquire gil;
     try
     {
+        m_newtonStage.attr("solver_adapter").attr("validate_articulation_dynamics")(_selectedArticulations(nullptr));
         py::module_ helper = py::module_::import("isaacsim.physics.newton.tensors.impl.articulation_helper");
         m_compensationBuffer = helper.attr("compute_compensation_forces")(m_model, m_newtonStage.attr("state_0"),
                                                                           m_articulationIndicesWarp, m_articulationMask,

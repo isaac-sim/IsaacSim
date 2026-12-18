@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.6] - 2026-11-16
+### Fixed
+- `RTSPCameraHelper`: detach the RTSP writer and stop its server when the node or its graph is removed during playback.
+
 ## [0.1.5] - 2026-06-26
 ### Changed
 - Hide the Kit lifecycle extension class from the generated public Python API.

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import tempfile
+from unittest.mock import patch
 
 import isaacsim.core.experimental.utils.stage as stage_utils
 import numpy as np
@@ -210,6 +211,32 @@ class EpisodeReplayerRoundtripTests(omni.kit.test.AsyncTestCase):
                 self.assertEqual(replayer.prepared_recordables, [])
             finally:
                 replayer.close()
+
+    async def test_binding_failure_releases_resources_in_both_preparation_paths(self) -> None:
+        """A failure building pose batches must close bindings and restore the stage's edit target."""
+        stage = stage_utils.get_current_stage()
+        original_target = stage.GetEditTarget().GetLayer()
+        original_layers = list(stage.GetSessionLayer().subLayerPaths)
+        with tempfile.TemporaryDirectory(prefix="replayer_test_") as tmp_dir:
+            path = _record_session(tmp_dir, _EchoRecordable(), [1.0])
+            for asynchronous in (False, True):
+                with self.subTest(asynchronous=asynchronous):
+                    replayer = EpisodeReplayer(path)
+                    try:
+                        with patch.object(
+                            replayer, "_build_replay_pose_batch", side_effect=RuntimeError("batch failed")
+                        ):
+                            with self.assertRaisesRegex(RuntimeError, "batch failed"):
+                                if asynchronous:
+                                    await replayer.prepare_episode_async(0)
+                                else:
+                                    replayer.prepare_episode(0)
+                        self.assertEqual(replayer.prepared_recordables, [])
+                        self.assertEqual(replayer.pose_batch_size, 0)
+                        self.assertEqual(stage.GetEditTarget().GetLayer(), original_target)
+                        self.assertEqual(list(stage.GetSessionLayer().subLayerPaths), original_layers)
+                    finally:
+                        replayer.close()
 
     async def test_replay_pose_batch_applies_xform_recordable(self) -> None:
         """Run the replay pose batch applies xform recordable test."""

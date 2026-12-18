@@ -18,6 +18,7 @@
 from typing import Any
 
 import cumotion
+import isaacsim.robot_motion.experimental.motion_generation as mg
 import numpy as np
 import omni.kit.app
 from isaacsim.core.experimental.objects import Cone, Cube, Cylinder, Mesh
@@ -245,7 +246,7 @@ class FrankaTrajectoryOptimizerExample:
         # Use controlled_joint_names (not dof_names) to match cuMotion's expected joint space.
         optimizer = TrajectoryOptimizer(
             cumotion_robot=robot_config,
-            robot_joint_space=robot_config.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=robot_config.controlled_joint_names),
             cumotion_world_interface=world_binding.get_world_interface(),
         )
         return robot_config, world_binding, optimizer

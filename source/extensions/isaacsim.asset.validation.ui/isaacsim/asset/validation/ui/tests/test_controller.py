@@ -15,6 +15,10 @@
 
 """Tests for the profile validation controller."""
 
+import asyncio
+from dataclasses import replace
+from unittest.mock import patch
+
 import omni.kit.test
 from isaacsim.asset.validation.ui.controller import RequirementStatus, ValidationController
 from isaacsim.asset.validation.ui.profile_resolver import (
@@ -23,7 +27,7 @@ from isaacsim.asset.validation.ui.profile_resolver import (
     ResolvedFeature,
     ResolvedProfile,
 )
-from omni.asset_validator.core import Issue, IssueSeverity, RequirementsRegistry
+from omni.asset_validator.core import AssetProgress, Issue, IssueSeverity, RequirementsRegistry, Results
 from pxr import Usd
 
 
@@ -38,16 +42,10 @@ def _make_profile(requirement_code: str) -> ResolvedProfile:
         feature_id="TEST_FEATURE",
         version="1.0.0",
         display_name="Test Feature",
-        path="",
         requirements=(requirement_code,),
-        dependencies=(),
     )
     return ResolvedProfile(
-        definition=ProfileDefinition(
-            profile_id="Test-Profile",
-            version="1.0.0",
-            features=(),
-        ),
+        definition=ProfileDefinition(profile_id="Test-Profile", version="1.0.0"),
         features=(
             ResolvedFeature(
                 definition=feature,
@@ -93,6 +91,44 @@ class TestValidationController(omni.kit.test.AsyncTestCase):
 
         with self.assertRaisesRegex(RuntimeError, "current stage"):
             await self.controller.apply_fix_async(Issue(message="No fix", severity=IssueSeverity.FAILURE))
+
+    async def test_publishes_partial_findings_before_validation_finishes(self) -> None:
+        """Publish worker-thread snapshots without marking unfinished checks as passed."""
+        profile = _make_profile("RC.001")
+        feature = profile.features[0]
+        other_requirement = _make_profile("UN.006").requirements[0]
+        profile = replace(
+            profile, features=(replace(feature, requirements=(*feature.requirements, other_requirement)),)
+        )
+        self.controller.set_profile(profile)
+        self.controller.set_asset(Usd.Stage.CreateInMemory())
+        issue = Issue(message="Live finding", severity=IssueSeverity.FAILURE, requirement=profile.requirements[0])
+        snapshot = Results(asset="fixture", issues=[issue])
+        observed = []
+        self.controller.subscribe(
+            lambda: observed.append((self.controller.running, self.controller.progress, self.controller.results))
+        )
+
+        async def validate(**kwargs: object) -> None:
+            callback = kwargs["asset_progress_fn"]
+            await asyncio.to_thread(callback, AssetProgress("fixture", 0.25, Results(asset="fixture")))
+            await asyncio.sleep(0)
+            self.assertEqual((), self.controller.results)
+            await asyncio.to_thread(callback, AssetProgress("fixture", 0.5, snapshot))
+            await asyncio.sleep(0)
+            self.assertTrue(self.controller.running)
+            self.assertEqual(1, len(self.controller.results))
+            self.assertEqual((issue,), self.controller.results[0].issues)
+            kwargs["asset_validated_fn"](snapshot)
+
+        with patch("isaacsim.asset.validation.ui.controller.ValidationEngine") as engine:
+            engine.return_value.validate_with_callbacks.side_effect = validate
+            await self.controller.validate_async()
+
+        self.assertTrue(any(running and progress == 0.5 and results for running, progress, results in observed))
+        self.assertFalse(self.controller.running)
+        self.assertEqual(2, len(self.controller.results))
+        self.assertEqual(RequirementStatus.PASS, self.controller.results[1].status)
 
     async def test_validates_an_in_memory_stage_by_requirement(self) -> None:
         """Run one registered requirement against an in-memory stage."""

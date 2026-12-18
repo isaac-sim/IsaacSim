@@ -39,7 +39,7 @@ import numpy as np
 import omni.kit.test
 from isaacsim.replicator.teleop import xr_anchor_manager as xam
 from isaacsim.replicator.teleop.teleop_manager import TeleopManager, _extract_xr_teleop_command
-from pxr import Gf, UsdGeom
+from pxr import Gf, Usd, UsdGeom
 
 
 class ExtractXrTeleopCommandTests(omni.kit.test.AsyncTestCase):
@@ -187,6 +187,52 @@ class XrAnchorSetupTests(omni.kit.test.AsyncTestCase):
         self.assertFalse(self._manager.setup())
 
         self.assertEqual(set(prim.GetPropertyNames()), properties_before)
+
+    async def test_generated_anchor_cannot_be_selected_as_tracking_source(self) -> None:
+        """Reject generated output paths before stage validation or changing the active source."""
+        manager = TeleopManager.__new__(TeleopManager)
+        manager._active_tracking_space_prim_path = "/World/CustomAnchor"
+        manager._tracking_space_prim_path = "/World/CustomAnchor"
+        with patch.object(manager, "_apply_tracking_space_path") as apply_path:
+            for path in (xam.XrAnchorManager.DEFAULT_ANCHOR_PATH, f"{xam.XrAnchorManager.DEFAULT_ANCHOR_PATH}/Child"):
+                ok, message = manager.set_tracking_space_prim_path(path)
+                self.assertFalse(ok)
+                self.assertIn("generated XR anchor", message)
+                self.assertEqual(manager.tracking_space_prim_path, "/World/CustomAnchor")
+            apply_path.assert_not_called()
+
+    async def test_deleted_runtime_anchor_preserves_custom_source_without_xr(self) -> None:
+        """Headless tracking keeps its scene reference; reconnect recreates the generated prim."""
+        stage = stage_utils.get_current_stage()
+        custom = UsdGeom.Xform.Define(stage, "/World/CustomAnchor")
+        translate = custom.AddTranslateOp()
+        translate.Set(Gf.Vec3d(1.0, 2.0, 3.0))
+        await app_utils.update_app_async()
+        with (
+            patch.object(xam, "_get_xr_core", return_value=None),
+            patch.object(xam, "activate_pre_session_anchor", return_value=False),
+            patch.object(self._manager, "_update_sync_subscription"),
+        ):
+            self._manager._xr_core = None
+            self._manager.set_fixed_height(False)
+            self._manager.set_tracking_space_prim_path(str(custom.GetPath()))
+            self.assertTrue(self._manager.setup())
+            anchor_path = xam.XrAnchorManager.DEFAULT_ANCHOR_PATH
+            self.assertTrue(stage.GetPrimAtPath(anchor_path))
+            with Usd.EditContext(stage, self._manager._anchor_layer):
+                stage.RemovePrim(anchor_path)
+            translate.Set(Gf.Vec3d(4.0, 5.0, 6.0))
+            await app_utils.update_app_async()
+            self.assertTrue(self._manager.sync())
+            self.assertEqual(self._manager.tracking_space_prim_path, "/World/CustomAnchor")
+            position, _orientation = self._manager.get_world_pose()
+            self.assertTrue(Gf.IsClose(position, Gf.Vec3d(4.0, 5.0, 6.0), 1e-6))
+            self.assertFalse(stage.GetPrimAtPath(anchor_path))
+            self._manager.cleanup()
+            self.assertTrue(self._manager.setup())
+            self.assertTrue(stage.GetPrimAtPath(anchor_path))
+            self.assertTrue(stage.GetPrimAtPath(custom.GetPath()))
+            self.assertIsNone(stage.GetRootLayer().GetPrimAtPath(anchor_path))
 
     async def test_custom_tracking_prim_is_read_without_rewriting_xform_ops(self) -> None:
         """Selecting a custom anchor must not normalize the user's xform stack."""

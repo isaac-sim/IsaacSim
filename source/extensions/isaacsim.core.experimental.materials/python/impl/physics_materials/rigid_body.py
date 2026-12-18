@@ -379,6 +379,11 @@ class RigidBodyMaterial(PhysicsMaterial):
 
         Backends: :guilabel:`usd`.
 
+        .. note::
+
+            Combine modes are part of the PhysX material model. Newton does not support them, so this call has no
+            effect under the Newton backend.
+
         Args:
             frictions: Friction combine modes (shape ``(N,)``).
                 If the input shape is smaller than expected, data will be broadcasted (following NumPy broadcast rules).
@@ -437,6 +442,11 @@ class RigidBodyMaterial(PhysicsMaterial):
 
         Backends: :guilabel:`usd`.
 
+        .. note::
+
+            Combine modes are part of the PhysX material model. Newton does not support them, so the reported values
+            do not affect simulation under the Newton backend.
+
         Args:
             indices: Indices of prims to process (shape ``(N,)``). If not defined, all wrapped prims are processed.
 
@@ -480,17 +490,30 @@ class RigidBodyMaterial(PhysicsMaterial):
         *,
         indices: int | list | np.ndarray | wp.array | None = None,
     ) -> None:
-        """Enable or disable the compliant spring-damper contact effects of the prims.
+        """Select between force-based and acceleration-based compliant spring-damper contact effects of the prims.
 
         Backends: :guilabel:`usd`.
 
+        .. note::
+
+            This method authors the spring mode switch (``physxMaterial:compliantContactAccelerationSpring``). It does
+            not turn the compliant contact effects on or off: those effects are active if and only if the spring
+            stiffness authored by :py:meth:`set_compliant_contact_gains` is greater than ``0``, and acceleration-based
+            springs have no effect while the stiffness is ``0``.
+
+            The spring mode switch is only supported by PhysX. Newton reads the compliant stiffness and damping but
+            ignores the spring mode, so the force-versus-acceleration distinction does not apply under the Newton
+            backend.
+
         .. warning::
 
-            The spring stiffnesses (see :py:meth:`set_compliant_contact_gains`) must be set to a value greater than 0
-            before enabling compliant contact effects.
+            The stiffnesses and dampings are interpreted in the selected units, so switching the spring mode
+            reinterprets the gains already authored: forces (``N/m``, ``N*s/m``) versus accelerations (``1/s^2``,
+            ``1/s``). Reauthor the gains after switching modes to obtain the intended response.
 
         Args:
-            enabled: Boolean flags to enable/disable compliant contact effects (shape ``(N, 1)``).
+            enabled: Boolean flags selecting acceleration-based springs (shape ``(N, 1)``). ``True`` interprets the
+                compliant contact gains as accelerations, ``False`` as forces.
                 If the input shape is smaller than expected, data will be broadcasted (following NumPy broadcast rules).
             indices: Indices of prims to process (shape ``(N,)``). If not defined, all wrapped prims are processed.
 
@@ -501,10 +524,10 @@ class RigidBodyMaterial(PhysicsMaterial):
 
         .. code-block:: python
 
-            >>> # enable the compliant contact effects for all prims
+            >>> # interpret the compliant contact gains as accelerations for all prims
             >>> prims.set_enabled_compliant_contacts([True])
             >>>
-            >>> # disable the compliant contact effects for the first and last prims
+            >>> # interpret the compliant contact gains as forces for the first and last prims
             >>> prims.set_enabled_compliant_contacts([False], indices=[0, 2])
         """
         assert self.valid, _MSG_PRIM_NOT_VALID
@@ -522,15 +545,26 @@ class RigidBodyMaterial(PhysicsMaterial):
         *,
         indices: int | list | np.ndarray | wp.array | None = None,
     ) -> wp.array:
-        """Get the enabled state of the compliant spring-damper contact effects of the prims.
+        """Get the spring mode of the compliant spring-damper contact effects of the prims.
 
         Backends: :guilabel:`usd`.
+
+        This method reports the spring mode switch (``physxMaterial:compliantContactAccelerationSpring``). It does not
+        report whether the compliant contact effects are active: those effects are active if and only if the spring
+        stiffness authored by :py:meth:`set_compliant_contact_gains` is greater than ``0``, and acceleration-based
+        springs have no effect while the stiffness is ``0``.
+
+        .. note::
+
+            The spring mode switch is only supported by PhysX. Newton reads the compliant stiffness and damping but
+            ignores the spring mode, so the value reported here does not affect simulation under the Newton backend.
 
         Args:
             indices: Indices of prims to process (shape ``(N,)``). If not defined, all wrapped prims are processed.
 
         Returns:
-            Boolean flags indicating if the compliant contact effects are enabled (shape ``(N, 1)``).
+            Boolean flags indicating if the compliant contact gains are interpreted as accelerations (shape ``(N, 1)``).
+            ``True`` means acceleration-based springs, ``False`` means force-based springs.
 
         Raises:
             AssertionError: Wrapped prims are not valid.
@@ -539,7 +573,7 @@ class RigidBodyMaterial(PhysicsMaterial):
 
         .. code-block:: python
 
-            >>> # get the compliant contact enabled state of all prims after enabling it for the second prim
+            >>> # get the compliant contact spring mode of all prims after switching the second prim
             >>> prims.set_enabled_compliant_contacts([True], indices=[1])
             >>> print(prims.get_enabled_compliant_contacts())
             [[False]
@@ -568,7 +602,15 @@ class RigidBodyMaterial(PhysicsMaterial):
 
         .. warning::
 
-            The spring stiffnesses must be set to a value greater than 0 before enabling compliant contact effects.
+            A stiffness of ``0`` leaves the compliant contact effects inactive, and the gains are interpreted
+            according to the spring mode selected by :py:meth:`set_enabled_compliant_contacts` (forces by default,
+            accelerations when the mode is raised).
+
+        .. note::
+
+            Newton reads the compliant stiffness and damping through its PhysX schema fallback, but it ignores the
+            spring mode, so the force-versus-acceleration distinction does not apply under the Newton backend. Under
+            the MuJoCo solver, a per-shape ``mjc:solref`` takes precedence over these gains.
 
         Args:
             stiffnesses: Stiffnesses (shape ``(N, 1)``).

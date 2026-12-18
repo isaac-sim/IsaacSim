@@ -142,14 +142,14 @@ class TestAdvancedGainColumns(omni.kit.test.AsyncTestCase):
     async def test_authored_cell_reads_value_and_attr(self) -> None:
         """A joint that authors the attribute reads its value and a writable attr."""
         stage, joint = self._stage_with_joint(f"{self._ROOT}/j0")
-        joint.CreateAttribute("physxJoint:armature", Sdf.ValueTypeNames.Float).Set(0.5)
+        joint.CreateAttribute("newton:armature", Sdf.ValueTypeNames.Float).Set(0.5)
         armature = self._column("armature")
         value, attr = read_advanced_gain_cell(joint, None, armature, PHYSX)
         self.assertIsNotNone(attr)
         self.assertAlmostEqual(value, 0.5)
         # The returned attr is the live, writable attribute.
         attr.Set(0.75)
-        self.assertAlmostEqual(joint.GetAttribute("physxJoint:armature").Get(), 0.75)
+        self.assertAlmostEqual(joint.GetAttribute("newton:armature").Get(), 0.75)
 
     async def test_drive_max_force_hidden_until_authored(self) -> None:
         """Max Force is authored-only: blank cell and hidden column until authored.
@@ -233,18 +233,18 @@ class TestMultiSchemaAdvancedColumns(omni.kit.test.AsyncTestCase):
         self.assertEqual(attr.GetName(), "newton:friction")
         self.assertIn(friction, visible_advanced_gain_columns([(joint, None)], NEWTON, XPBD))
 
-    async def test_the_same_joint_reads_zero_under_physx(self) -> None:
-        """PhysX has no opinion here, and the cell must not borrow Newton's."""
+    async def test_the_same_joint_reads_shared_value_under_physx(self) -> None:
+        """PhysX consumes the same shared friction effort."""
         joint = self._joint()
         joint.ApplyAPI(NEWTON_JOINT_API)
         joint.GetAttribute("newton:friction").Set(0.3)
 
         value, attr = read_advanced_gain_cell(joint, None, self._column("joint_friction"), PHYSX)
-        self.assertEqual(value, 0.0)
+        self.assertAlmostEqual(value, 0.3, places=5)
         self.assertIsNotNone(attr)
 
-    async def test_each_backend_reads_its_own_authored_value(self) -> None:
-        """Two independently tuned values, each shown to the backend that uses it."""
+    async def test_each_backend_reads_its_effective_authored_value(self) -> None:
+        """PhysX prefers legacy armature while Newton prefers the shared value."""
         joint = self._joint()
         joint.ApplyAPI(NEWTON_JOINT_API)
         joint.ApplyAPI(PHYSX_JOINT_API)
@@ -350,8 +350,8 @@ class TestAdvancedParamDisplay(omni.kit.test.AsyncTestCase):
 
     async def test_authored_value_is_shown_as_authored(self) -> None:
         """Nothing is marked when the stage actually says something."""
-        joint = self._joint(PHYSX_JOINT_API)
-        joint.GetAttribute("physxJoint:armature").Set(0.6)
+        joint = self._joint(NEWTON_JOINT_API)
+        joint.GetAttribute("newton:armature").Set(0.6)
 
         display = self._display(joint, "armature")
 
@@ -426,6 +426,15 @@ class TestAdvancedParamDisplay(omni.kit.test.AsyncTestCase):
         self.assertTrue(display.unlimited)
         self.assertTrue(display.authored)
         self.assertTrue(display.editable)
+
+    async def test_authored_armature_reports_when_the_engine_does_not_consume_it(self) -> None:
+        joint = self._joint(NEWTON_JOINT_API)
+        joint.GetAttribute("newton:armature").Set(0.5)
+        display = self._display(joint, "armature", engine_value=0.0)
+        self.assertEqual(display.value, 0.5)
+        self.assertTrue(display.editable)
+        self.assertIn("not in effect", display.note)
+        self.assertIn("reports armature 0", display.note)
 
     async def test_a_measured_engine_value_beats_the_documented_default(self) -> None:
         """Where the engine can be asked, its answer is the honest placeholder."""
@@ -563,8 +572,8 @@ class TestDefaultIsLegibleInTheCell(omni.kit.test.AsyncTestCase):
 
     async def test_an_authored_number_is_left_alone(self) -> None:
         """The suffix is a claim about provenance; an authored value gets none."""
-        joint = self._joint(PHYSX_JOINT_API)
-        joint.GetAttribute("physxJoint:armature").Set(0.6)
+        joint = self._joint(NEWTON_JOINT_API)
+        joint.GetAttribute("newton:armature").Set(0.6)
 
         self.assertEqual(self._display(joint, "armature").field_format, "")
 
@@ -645,8 +654,8 @@ class TestPerBackendWording(omni.kit.test.AsyncTestCase):
         self.assertIn("physxJoint:jointFriction is 0.75", text)
 
     async def test_effective_value_names_physx_under_physx(self) -> None:
-        """Under PhysX the PhysX half is what the simulation obeys."""
-        self.assertIn("PhysX uses physxJoint:jointFriction (0.75)", effective_value_text(self._resolution(PHYSX)))
+        """The active engine is named while reading the shared attribute."""
+        self.assertIn("PhysX uses newton:friction (0.25)", effective_value_text(self._resolution(PHYSX)))
 
     async def test_effective_value_names_newton_under_newton(self) -> None:
         """The winner is the inverse under Newton; the wording must not hardcode PhysX."""
@@ -687,11 +696,11 @@ class TestPerBackendWording(omni.kit.test.AsyncTestCase):
         self.assertEqual(unread_values_text(self._resolution(NEWTON, XPBD, key="armature")), "")
 
     async def test_info_text_states_both_values_and_the_one_in_effect(self) -> None:
-        """The whole point: describe the divergence, never ask for a change."""
+        """Describe the active shared value and preserved legacy opinion."""
         text = joint_param_info_text(self._resolution(PHYSX))
         self.assertIn("newton:friction is 0.25", text)
         self.assertIn("physxJoint:jointFriction is 0.75", text)
-        self.assertIn("PhysX uses physxJoint:jointFriction (0.75)", text)
+        self.assertIn("PhysX uses newton:friction (0.25)", text)
 
     async def test_info_text_never_asks_the_user_to_fix_anything(self) -> None:
         """Divergence is a legitimate authoring choice, so the voice stays neutral."""
@@ -814,18 +823,17 @@ class TestSilentFallbackIsAnnounced(omni.kit.test.AsyncTestCase):
         resolution = self._resolution(NEWTON, XPBD, "armature", physx=0.6)
         self.assertEqual(joint_param_info_text(resolution), fallback_source_text(resolution))
 
-    async def test_a_value_read_from_the_backends_own_schema_is_not_a_fallback(self) -> None:
-        """The common case, which must stay silent under both backends."""
+    async def test_equal_authored_values_do_not_need_a_fallback_annotation(self) -> None:
+        """Matching authored opinions need no unauthored-fallback explanation."""
         for backend, solver in ((NEWTON, XPBD), (PHYSX, "")):
             resolution = self._resolution(backend, solver, "armature", newton=0.6, physx=0.6)
-            self.assertFalse(resolution.resolved_from_fallback_schema, msg=backend)
             self.assertEqual(fallback_source_text(resolution), "", msg=backend)
 
-    async def test_physx_never_falls_back_to_newton(self) -> None:
-        """PhysX reads its own schema only, so a Newton-only value is unread, not read."""
+    async def test_shared_newton_value_is_primary_under_physx(self) -> None:
+        """A shared value is primary, so there is no fallback or ignored-value note."""
         resolution = self._resolution(PHYSX, "", "armature", newton=0.55)
         self.assertFalse(resolution.resolved_from_fallback_schema)
-        self.assertIn("not read by PhysX", joint_param_info_text(resolution))
+        self.assertEqual(joint_param_info_text(resolution), "")
 
     async def test_friction_has_no_fallback_and_stays_short(self) -> None:
         """The line that used to be two sentences of "nothing is authored".

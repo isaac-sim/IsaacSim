@@ -18,28 +18,27 @@
 from __future__ import annotations
 
 import json
-import sys
 import tempfile
 from pathlib import Path
-from types import ModuleType
 from unittest.mock import patch
 
 import numpy as np
 import omni.kit.test
-from isaacsim.robot_setup.sysid.errors import SysIdRuntimeUnavailableError
-from isaacsim.robot_setup.sysid.preflight import (
+from isaacsim.robot_setup.sysid.run_spec import ParameterRunSpec, SysIdRunSpec, TelemetryChunkRunSpec
+
+from ..calibration.parameter_apply import decode_theta_to_apply_state
+from ..contracts.trajectory import TrajectoryDataset
+from ..host.preflight import (
     SysIdRunPreflight,
     _check_newton_usd_actuator_schemas,
     _check_outputs,
     _check_parameters,
     _check_residuals,
-    _check_simulation,
+    _check_sampling,
     _check_solver,
     _check_telemetry,
     preflight_sysid_run_spec,
 )
-from isaacsim.robot_setup.sysid.run_spec import ParameterRunSpec, SysIdRunSpec
-from isaacsim.robot_setup.sysid.trajectory_csv import TrajectoryDataset
 
 
 class _FakeRelationship:
@@ -74,46 +73,8 @@ class _FakeActuatorStage:
         return self._prims
 
 
-def _bridge_module_with_load_error(error: Exception) -> ModuleType:
-    """Build a fake bridge module whose runtime loader raises an error.
-
-    Args:
-        error: Exception raised by the fake runtime loader.
-
-    Returns:
-        Fake Newton bridge module.
-    """
-    bridge_module = ModuleType("isaacsim.robot_setup.sysid.newton_sysid_bridge")
-    bridge_module._attr_asset_paths = lambda *_args: ("", "")
-    bridge_module.classify_newton_neural_prim = lambda *_args: {}
-
-    def _raise_load_error() -> None:
-        raise error
-
-    bridge_module._load_newton_modules = _raise_load_error
-    return bridge_module
-
-
 class PreflightValidationTests(omni.kit.test.AsyncTestCase):
     """Reject non-finite values even for programmatically constructed specs."""
-
-    async def test_parallel_clones_with_empty_paths_reports_only_required_errors(self) -> None:
-        """Do not claim two missing clone paths are also the same configured path."""
-        spec = SysIdRunSpec()
-        spec.simulation.parallel_clones = True
-        spec.simulation.source_env_path = ""
-        spec.simulation.env_paths_root = ""
-
-        result = preflight_sysid_run_spec(
-            spec,
-            source_exists_fn=lambda *_args: True,
-            allow_empty_parameters=True,
-        )
-
-        clone_errors = [
-            issue.code for issue in result.errors if issue.code in {"source_env_path", "env_paths_root", "clone_paths"}
-        ]
-        self.assertEqual(clone_errors, ["source_env_path", "env_paths_root"])
 
     async def test_isaac_sim_newton_availability_check_fails_closed_on_runtime_error(self) -> None:
         """Reject Newton when the runtime cannot verify that its physics engine is registered."""
@@ -130,6 +91,24 @@ class PreflightValidationTests(omni.kit.test.AsyncTestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("registry unavailable", errors[0].message)
 
+    async def test_issues_name_the_run_spec_section_they_concern(self) -> None:
+        """A front end reports each issue where that part of the run specification is edited."""
+        spec = SysIdRunSpec()
+        spec.simulation.robot_prim_path = ""
+        spec.solver.max_iterations = 0
+        spec.telemetry.command_alignment_seconds = float("nan")
+        spec.simulation.clone_spacing = 0.0
+
+        result = preflight_sysid_run_spec(spec)
+
+        sections = {issue.code: issue.section for issue in result.issues}
+        self.assertEqual(sections["robot_prim_path"], "robot")
+        self.assertEqual(sections["command_alignment"], "telemetry")
+        self.assertEqual(sections["clone_spacing"], "simulation")
+        self.assertEqual(sections["parameters_selected"], "parameters")
+        self.assertEqual(sections["solver_iterations"], "solver")
+        self.assertTrue(all(issue.section for issue in result.issues))
+
     async def test_isaac_hosted_newton_rejects_friction_before_rollout(self) -> None:
         """Keep a tensor-backend limitation behind the shared UI/headless Check gate."""
         spec = SysIdRunSpec()
@@ -144,21 +123,8 @@ class PreflightValidationTests(omni.kit.test.AsyncTestCase):
 
         self.assertIn("isaac_sim_newton_joint_friction", {issue.code for issue in result.errors})
 
-    async def test_standalone_newton_keeps_friction_available(self) -> None:
-        """Do not apply the hosted tensor limitation to the standalone Newton bridge."""
-        spec = SysIdRunSpec()
-        spec.simulation.engine = "newton"
-        spec.parameters.selected = [
-            ParameterRunSpec(param_type="joint_friction", dof_index=0, initial=1.0, min=0.5, max=1.5)
-        ]
-        result = SysIdRunPreflight()
-
-        _check_parameters(spec, result)
-
-        self.assertNotIn("isaac_sim_newton_joint_friction", {issue.code for issue in result.errors})
-
-    async def test_standalone_mujoco_rejects_joint_limit_scales_before_rollout(self) -> None:
-        """Mirror the standalone bridge contract in shared preflight."""
+    async def test_direct_mujoco_rejects_joint_limit_scales_before_rollout(self) -> None:
+        """Mirror the direct bridge contract in shared preflight."""
         spec = SysIdRunSpec()
         spec.simulation.engine = "newton"
         spec.simulation.newton.solver = "mujoco"
@@ -171,22 +137,8 @@ class PreflightValidationTests(omni.kit.test.AsyncTestCase):
 
         self.assertIn("parameter_backend_unsupported", {issue.code for issue in result.errors})
 
-    async def test_programmatic_spec_rejects_unknown_newton_solver(self) -> None:
-        """Do not route an unchecked solver typo into the MuJoCo bridge."""
-        spec = SysIdRunSpec()
-        spec.simulation.engine = "newton"
-        spec.simulation.newton.solver = "mujco"
-        result = SysIdRunPreflight()
-
-        _check_simulation(spec, result, stage=None)
-
-        errors = [issue for issue in result.errors if issue.code == "backend_capabilities"]
-        self.assertEqual(len(errors), 1)
-        self.assertIn("mujoco", errors[0].message)
-        self.assertIn("featherstone_diff", errors[0].message)
-
-    async def test_standalone_newton_rejects_unavailable_pose_and_contact_residuals(self) -> None:
-        """Reject residuals that neither standalone bridge can simulate."""
+    async def test_direct_newton_rejects_unavailable_pose_and_contact_residuals(self) -> None:
+        """Reject residuals that neither direct bridge can simulate."""
         spec = SysIdRunSpec()
         spec.simulation.engine = "newton"
         spec.residuals.end_effector_pose_weight = 1.0
@@ -212,40 +164,6 @@ class PreflightValidationTests(omni.kit.test.AsyncTestCase):
         codes = {issue.code for issue in result.errors}
         self.assertIn("residual_backend_torque", codes)
         self.assertIn("residual_backend_contact_force", codes)
-
-    async def test_isaac_physx_accepts_every_residual_channel(self) -> None:
-        """Keep the full residual surface available on the complete backend."""
-        spec = SysIdRunSpec()
-        spec.simulation.physics_backend = "physx"
-        spec.residuals.torque_weight = 1.0
-        spec.residuals.end_effector_pose_weight = 1.0
-        spec.residuals.contact_force_weight = 1.0
-        result = SysIdRunPreflight()
-
-        _check_residuals(spec, result, trajectory=None)
-
-        self.assertFalse(any(issue.code.startswith("residual_backend_") for issue in result.errors))
-
-    async def test_newton_schema_check_propagates_unexpected_bridge_failure(self) -> None:
-        """Surface bridge defects while tolerating only known optional-runtime failures."""
-        bridge_module = _bridge_module_with_load_error(RuntimeError("bridge defect"))
-
-        with (
-            patch.dict(sys.modules, {bridge_module.__name__: bridge_module}),
-            self.assertRaisesRegex(RuntimeError, "bridge defect"),
-        ):
-            _check_newton_usd_actuator_schemas(_FakeActuatorStage([]), SysIdRunPreflight())
-
-    async def test_newton_schema_check_tolerates_unavailable_optional_runtime(self) -> None:
-        """Keep structural schema checks available when Newton is not installed."""
-        bridge_module = _bridge_module_with_load_error(SysIdRuntimeUnavailableError("Newton unavailable"))
-        stage = _FakeActuatorStage([_FakeActuatorPrim("/Robot/Actuator", [], ["/Robot/Joint"])])
-        result = SysIdRunPreflight()
-
-        with patch.dict(sys.modules, {bridge_module.__name__: bridge_module}):
-            _check_newton_usd_actuator_schemas(stage, result)
-
-        self.assertIn("newton_actuator_controller_schema", {issue.code for issue in result.errors})
 
     async def test_preflight_rejects_nonfinite_solver_and_residual_values(self) -> None:
         """Prevent NaN and infinity from bypassing schema validation."""
@@ -276,24 +194,6 @@ class PreflightValidationTests(omni.kit.test.AsyncTestCase):
         self.assertIn("validation_relative_change_threshold", codes)
         self.assertIn("validation_absolute_change_threshold", codes)
 
-    async def test_preflight_reports_missing_robot_prim_path_once_with_stage(self) -> None:
-        """Centralize the shared robot-path requirement for both simulation engines."""
-        for engine in ("isaac_sim", "newton"):
-            with self.subTest(engine=engine):
-                spec = SysIdRunSpec()
-                spec.simulation.engine = engine
-                spec.simulation.robot_prim_path = ""
-
-                result = preflight_sysid_run_spec(
-                    spec,
-                    stage=object(),
-                    source_exists_fn=lambda *_args: True,
-                    allow_empty_parameters=True,
-                )
-
-                robot_path_errors = [issue for issue in result.errors if issue.code == "robot_prim_path"]
-                self.assertEqual(len(robot_path_errors), 1)
-
     async def test_preflight_without_stage_or_input_path_fails_closed(self) -> None:
         """Do not report a run as ready when no stage can validate the robot articulation."""
         spec = SysIdRunSpec()
@@ -310,6 +210,71 @@ class PreflightValidationTests(omni.kit.test.AsyncTestCase):
         stage_issues = [issue for issue in result.issues if issue.code == "stage_input_path"]
         self.assertEqual([issue.severity for issue in stage_issues], ["error"])
         self.assertFalse(result.ok)
+
+    async def test_resampling_off_is_rejected_when_the_runtime_needs_even_timestamps(self) -> None:
+        """Report at preflight what would otherwise stop the run when it is prepared."""
+        spec = SysIdRunSpec()
+        spec.simulation.engine = "newton"
+        spec.simulation.newton.solver = "mujoco"
+        spec.sampling.mode = "off"
+
+        def codes(times: list[float]) -> set[str]:
+            count = len(times)
+            trajectory = TrajectoryDataset(
+                times=np.asarray(times),
+                positions=np.zeros((count, 1)),
+                velocities=np.zeros((count, 1)),
+                commands=np.zeros((count, 1)),
+            )
+            result = SysIdRunPreflight()
+            _check_sampling(spec, result, trajectory=trajectory)
+            return {issue.code for issue in result.errors}
+
+        uneven = [0.0, 0.1, 0.25, 0.3, 0.4]
+        self.assertEqual(codes(uneven), {"sampling_off_nonuniform_timestamps"})
+        self.assertEqual(codes([0.0, 0.1, 0.2, 0.3, 0.4]), set())
+
+        # Resampling fixes the grid, and the in-app engine does not need an even one.
+        spec.sampling.mode = "auto"
+        self.assertEqual(codes(uneven), set())
+        spec.sampling.mode = "off"
+        spec.simulation.engine = "isaac_sim"
+        self.assertEqual(codes(uneven), set())
+
+    async def test_sample_weights_must_fit_the_rollouts_they_weight(self) -> None:
+        """Weights are applied per rollout sample, after segmenting and the rollout step limit."""
+        count = 40
+        trajectory = TrajectoryDataset(
+            times=np.arange(count) * 0.02,
+            positions=np.zeros((count, 1)),
+            velocities=np.zeros((count, 1)),
+            commands=np.zeros((count, 1)),
+        )
+        spec = SysIdRunSpec()
+        spec.simulation.engine = "newton"
+        spec.simulation.newton.solver = "mujoco"
+        spec.sampling.mode = "off"
+        spec.solver.max_rollout_steps = 25
+
+        def messages(weight_count: int) -> list[str]:
+            spec.residuals.sample_weights = [1.0] * weight_count
+            result = SysIdRunPreflight()
+            _check_residuals(spec, result, trajectory=trajectory)
+            return [issue.message for issue in result.errors if issue.code == "residual_sample_weights"]
+
+        # One value per raw sample does not fit a rollout the step limit shortens.
+        self.assertEqual(len(messages(count)), 1)
+        self.assertIn("25 samples", messages(count)[0])
+        self.assertEqual(messages(25), [])
+
+        # Rollouts of different lengths cannot share one list.
+        spec.telemetry.chunks = [
+            TelemetryChunkRunSpec(name="Train", role="train", start=0.0, end=0.38),
+            TelemetryChunkRunSpec(name="Hold", role="validation", start=0.4, end=0.78),
+        ]
+        self.assertEqual(messages(20), [])
+        spec.telemetry.chunks[1].end = 0.6
+        self.assertIn("different lengths", messages(20)[0])
 
     async def test_preflight_rejects_nonfinite_trajectory_channels(self) -> None:
         """Protect callers that construct trajectory objects directly."""
@@ -349,60 +314,10 @@ class PreflightValidationTests(omni.kit.test.AsyncTestCase):
         spec.telemetry.source_path = "dataset"
         result = SysIdRunPreflight()
 
-        with patch("isaacsim.robot_setup.sysid.preflight.importlib.util.find_spec", return_value=None):
+        with patch("isaacsim.robot_setup.sysid.host.preflight.importlib.util.find_spec", return_value=None):
             _check_telemetry(spec, result, trajectory=None, source_exists_fn=lambda *_args: True)
 
         self.assertIn("lerobot_pyarrow_missing", {issue.code for issue in result.errors})
-
-    async def test_lerobot_structural_checks_run_despite_source_callback(self) -> None:
-        """Do not let a host existence callback skip local LeRobot layout validation."""
-        with tempfile.TemporaryDirectory(prefix="sysid_preflight_lerobot_") as tmp_dir:
-            spec = SysIdRunSpec()
-            spec.telemetry.source_type = "lerobot"
-            spec.telemetry.source_path = tmp_dir
-            result = SysIdRunPreflight()
-
-            _check_telemetry(spec, result, trajectory=None, source_exists_fn=lambda *_args: True)
-
-        codes = {issue.code for issue in result.errors}
-        self.assertIn("lerobot_info_missing", codes)
-        self.assertNotIn("telemetry_source_missing", codes)
-
-    async def test_mcap_preflight_reports_ambiguous_companion_recordings(self) -> None:
-        """Resolve the recording during preflight instead of failing inside the loader."""
-        with tempfile.TemporaryDirectory(prefix="sysid_preflight_ambiguous_mcap_") as tmp_dir:
-            root = Path(tmp_dir)
-            (root / "run_a.mcap").write_bytes(b"")
-            (root / "run_b.mcap").write_bytes(b"")
-            mapping = root / "topic_map.json"
-            mapping.write_text(json.dumps({"position_topic": "/joint_states"}), encoding="utf-8")
-            spec = SysIdRunSpec()
-            spec.telemetry.source_type = "mcap"
-            spec.telemetry.source_path = str(root)
-            spec.telemetry.mapping_path = str(mapping)
-            result = SysIdRunPreflight()
-
-            _check_telemetry(spec, result, trajectory=None, source_exists_fn=lambda *_args: True)
-
-        self.assertIn("telemetry_source_ambiguous", {issue.code for issue in result.errors})
-
-    async def test_ros2_bag_preflight_reports_undeclared_split_recordings(self) -> None:
-        """Report a folder of unrelated bags before ingestion merges them into one run."""
-        with tempfile.TemporaryDirectory(prefix="sysid_preflight_undeclared_bag_") as tmp_dir:
-            root = Path(tmp_dir)
-            (root / "run_a_0.mcap").write_bytes(b"")
-            (root / "run_b_0.mcap").write_bytes(b"")
-            mapping = root / "topic_map.json"
-            mapping.write_text(json.dumps({"position_topic": "/joint_states"}), encoding="utf-8")
-            spec = SysIdRunSpec()
-            spec.telemetry.source_type = "ros2_bag"
-            spec.telemetry.source_path = str(root)
-            spec.telemetry.mapping_path = str(mapping)
-            result = SysIdRunPreflight()
-
-            _check_telemetry(spec, result, trajectory=None, source_exists_fn=lambda *_args: True)
-
-        self.assertIn("telemetry_source_ambiguous", {issue.code for issue in result.errors})
 
     async def test_preflight_rejects_invalid_topic_mapping_file(self) -> None:
         """Validate topic mappings before the run reaches ingestion."""
@@ -425,23 +340,6 @@ class PreflightValidationTests(omni.kit.test.AsyncTestCase):
 
         self.assertIn("mapping_invalid", {issue.code for issue in result.errors})
 
-    async def test_newton_usd_actuator_schema_validation_accepts_one_controller_and_target(self) -> None:
-        """Accept one supported controller, one target, and at most one clamp schema."""
-        stage = _FakeActuatorStage(
-            [
-                _FakeActuatorPrim(
-                    "/Robot/Actuator",
-                    ["NewtonPDControlAPI", "NewtonMaxEffortClampingAPI"],
-                    ["/Robot/Joint"],
-                )
-            ]
-        )
-        result = SysIdRunPreflight()
-
-        _check_newton_usd_actuator_schemas(stage, result)
-
-        self.assertEqual(result.errors, [])
-
     async def test_newton_usd_actuator_schema_validation_reports_all_structural_conflicts(self) -> None:
         """Report controller, target, duplicate-target, clamp, and unsupported-schema conflicts."""
         stage = _FakeActuatorStage(
@@ -456,7 +354,7 @@ class PreflightValidationTests(omni.kit.test.AsyncTestCase):
                 _FakeActuatorPrim("/Robot/SecondClaim", ["NewtonPIDControlAPI"], ["/Robot/JointB"]),
                 _FakeActuatorPrim(
                     "/Robot/MultipleClamps",
-                    ["NewtonPDControlAPI", "NewtonMaxEffortClampingAPI", "NewtonDCMotorClampingAPI"],
+                    ["NewtonPDControlAPI", "NewtonMaxEffortClampingAPI", "NewtonEffortSpeedClampingAPI"],
                     ["/Robot/JointC"],
                 ),
                 _FakeActuatorPrim(
@@ -476,3 +374,144 @@ class PreflightValidationTests(omni.kit.test.AsyncTestCase):
         self.assertIn("newton_actuator_duplicate_target", codes)
         self.assertIn("newton_actuator_clamp_schema", codes)
         self.assertIn("newton_unsupported_usd_actuator_schema", codes)
+
+    async def test_solver_fields_of_the_wrong_type_are_reported_not_raised(self) -> None:
+        """A null, string, boolean, or out-of-range solver value becomes a preflight error."""
+        fields = {
+            "bo_initial_samples": (None, "8", True, 0, 1.5),
+            "bo_candidate_count": (None, "8", True, 0),
+            "bo_batch_size": (None, "8", True, 0),
+            "gd_num_restarts": (None, "2", True, 0),
+            "gd_learning_rate": (None, "0.1", True, 0.0, -1.0, float("nan")),
+            "cma_population_size": ("8", True, 0, 2.5),
+            "cma_batch_size": ("8", True, 0),
+            "cma_seed": (None, "1", -1),
+            "bo_seed": (None, -1),
+            "gd_seed": (None, -1),
+        }
+        for name, values in fields.items():
+            for value in values:
+                with self.subTest(field=name, value=value):
+                    spec = SysIdRunSpec()
+                    setattr(spec.solver, name, value)
+                    result = SysIdRunPreflight()
+
+                    _check_solver(spec, result)
+
+                    self.assertEqual([issue.code for issue in result.errors], [f"solver_{name}"])
+
+        defaults = SysIdRunPreflight()
+        _check_solver(SysIdRunSpec(), defaults)
+        self.assertEqual(defaults.issues, [])
+        explicit = SysIdRunSpec()
+        explicit.solver.cma_population_size = 12
+        explicit.solver.cma_batch_size = 4
+        _check_solver(explicit, defaults)
+        self.assertEqual(defaults.issues, [])
+
+    async def test_parameter_indices_the_decoder_rejects_are_reported(self) -> None:
+        """Preflight and the theta decoder agree on which joint and link indices are usable."""
+        num_joints = 2
+        trajectory = TrajectoryDataset(
+            times=np.linspace(0.0, 1.0, 4),
+            positions=np.zeros((4, num_joints), dtype=np.float32),
+            velocities=np.zeros((4, num_joints), dtype=np.float32),
+            commands=np.zeros((4, num_joints), dtype=np.float32),
+        )
+        # (parameter type, dof_index, link_index, component_index, expected error code or None)
+        rows = [
+            ("joint_stiffness", -1, -1, 0, "parameter_dof_index"),
+            ("joint_stiffness", 0, -1, 0, None),
+            ("joint_damping", 1, -1, 0, None),
+            ("joint_friction", 2, -1, 0, "parameter_dof_index"),
+            ("joint_armature", -1, -1, 0, "parameter_dof_index"),
+            ("joint_limit_lower_scale", -1, -1, 0, "parameter_dof_index"),
+            ("actuator_command_delay_seconds", -1, -1, 0, None),
+            ("actuator_command_delay_seconds", 1, -1, 0, None),
+            ("actuator_command_delay_seconds", 2, -1, 0, "parameter_dof_index"),
+            ("actuator_command_delay_seconds", -2, -1, 0, "parameter_dof_index"),
+            ("link_mass", -1, -1, 0, None),
+            ("link_mass", -1, 0, 0, None),
+            ("link_mass", -1, -2, 0, "parameter_link_index"),
+            ("link_com_offset_x", -1, -3, 0, "parameter_link_index"),
+            ("link_inertia_log_cholesky", -1, -1, 5, None),
+            ("link_inertia_log_cholesky", -1, -1, 6, "parameter_component_index"),
+        ]
+        index_codes = {"parameter_dof_index", "parameter_link_index", "parameter_component_index", "parameter_index"}
+        for param_type, dof_index, link_index, component_index, expected in rows:
+            with self.subTest(param_type=param_type, dof_index=dof_index, link_index=link_index):
+                item = ParameterRunSpec(
+                    param_type=param_type,
+                    dof_index=dof_index,
+                    link_index=link_index,
+                    component_index=component_index,
+                    initial=1.0,
+                    min=0.5,
+                    max=1.5,
+                )
+                spec = SysIdRunSpec()
+                spec.parameters.selected = [item]
+                result = SysIdRunPreflight()
+
+                _check_parameters(spec, result, trajectory=trajectory)
+
+                codes = [issue.code for issue in result.errors if issue.code in index_codes]
+                self.assertEqual(codes, [expected] if expected else [])
+                decode = lambda: decode_theta_to_apply_state(num_joints, 1, [item.to_entry()], np.ones(1))  # noqa: E731
+                if expected:
+                    with self.assertRaises(ValueError):
+                        decode()
+                else:
+                    decode()
+
+    async def test_default_joint_parameter_row_is_reported_without_telemetry(self) -> None:
+        """A row left at the default all-joints index fails preflight even before telemetry is loaded."""
+        spec = SysIdRunSpec()
+        spec.parameters.selected = [ParameterRunSpec(param_type="joint_damping", initial=1.0, min=0.5, max=1.5)]
+
+        result = preflight_sysid_run_spec(spec)
+
+        errors = [issue for issue in result.errors if issue.code == "parameter_dof_index"]
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0].section, "parameters")
+        self.assertIn("parameters.selected[0]", errors[0].message)
+
+    async def test_link_and_joint_indices_are_checked_against_the_stage(self) -> None:
+        """Without telemetry, the robot on the stage bounds joint and link indices."""
+        from pxr import Usd, UsdPhysics
+
+        stage = Usd.Stage.CreateInMemory()
+        robot = stage.DefinePrim("/Robot", "Xform")
+        UsdPhysics.ArticulationRootAPI.Apply(robot)
+        for name in ("base", "link1"):
+            UsdPhysics.RigidBodyAPI.Apply(stage.DefinePrim(f"/Robot/{name}", "Xform"))
+        UsdPhysics.RevoluteJoint.Define(stage, "/Robot/joint1")
+        spec = SysIdRunSpec()
+        spec.simulation.robot_prim_path = "/Robot"
+
+        def index_errors(**indices: int) -> list[str]:
+            param_type = "link_mass" if "link_index" in indices else "joint_friction"
+            spec.parameters.selected = [
+                ParameterRunSpec(param_type=param_type, initial=1.0, min=0.5, max=1.5, **indices)
+            ]
+            result = SysIdRunPreflight()
+            _check_parameters(spec, result, stage=stage)
+            return [issue.code for issue in result.errors if issue.code.startswith("parameter_")]
+
+        self.assertEqual(index_errors(link_index=1), [])
+        self.assertEqual(index_errors(link_index=2), ["parameter_link_index"])
+        self.assertEqual(index_errors(dof_index=0), [])
+        self.assertEqual(index_errors(dof_index=1), ["parameter_dof_index"])
+
+    async def test_parameter_rows_of_the_wrong_type_are_reported_not_raised(self) -> None:
+        """Non-integer indices and non-numeric bounds become preflight errors."""
+        spec = SysIdRunSpec()
+        spec.parameters.selected = [
+            ParameterRunSpec(param_type="joint_friction", dof_index="0", initial=1.0, min=0.5, max=1.5),
+            ParameterRunSpec(param_type="joint_friction", dof_index=0, initial=1.0, min=None, max="2"),
+        ]
+        result = SysIdRunPreflight()
+
+        _check_parameters(spec, result)
+
+        self.assertEqual([issue.code for issue in result.errors], ["parameter_index", "parameter_bounds"])

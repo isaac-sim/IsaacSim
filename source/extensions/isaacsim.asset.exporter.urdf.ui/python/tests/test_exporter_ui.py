@@ -13,7 +13,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Verifies the URDF exporter UI registration and dialog behavior. Covers option widget defaults, value updates, package name sanitization, and delegating export of a selected robot."""
+"""Verify URDF exporter UI registration and dialog behavior.
+
+Cover option defaults, value updates, package-name sanitization, and delegated robot export.
+"""
 
 from __future__ import annotations
 
@@ -21,6 +24,7 @@ import gc
 import os
 import tempfile
 import xml.etree.ElementTree as ET
+from unittest import mock
 
 import omni.kit.app
 import omni.kit.ui_test as ui_test
@@ -96,13 +100,16 @@ class TestExporterUI(MenuUITestCase):
     async def test_option_widget_defaults(self) -> None:
         """Verify OptionWidget initial property values."""
         w = OptionWidget()
+        self.assertFalse(w.make_urdf_1_0_compatible)
         self.assertEqual(w.mesh_dir_name, "meshes")
         self.assertEqual(w.mesh_path_prefix, "./")
         self.assertIsNone(w.root_prim_path)
+        self.assertIsNone(w.variant_root_prim_path)
         self.assertFalse(w.visualize_collision_meshes)
         self.assertEqual(w.package_name, "")
         self.assertTrue(w.use_physx_inertia)
         self.assertFalse(w.export_duplicate_ghost_links)
+        self.assertEqual(w.variant_selections, {})
 
     async def test_option_widget_mesh_dir_fallback(self) -> None:
         """mesh_dir_name should fall back to 'meshes' when internal value is empty."""
@@ -115,8 +122,14 @@ class TestExporterUI(MenuUITestCase):
     async def test_option_widget_value_change(self) -> None:
         """_on_value_changed should update the corresponding private attribute."""
         w = OptionWidget()
+        w._on_value_changed("make_urdf_1_0_compatible", True)
+        self.assertTrue(w.make_urdf_1_0_compatible)
+
         w._on_value_changed("root", "/World/robot")
         self.assertEqual(w.root_prim_path, "/World/robot")
+
+        w._on_value_changed("variant_root", "/World/variants")
+        self.assertEqual(w.variant_root_prim_path, "/World/variants")
 
         w._on_value_changed("mesh_dir", "custom_meshes")
         self.assertEqual(w.mesh_dir_name, "custom_meshes")
@@ -127,20 +140,145 @@ class TestExporterUI(MenuUITestCase):
         w._on_value_changed("export_duplicate_ghost_links", True)
         self.assertTrue(w.export_duplicate_ghost_links)
 
+        w._on_variant_selection_changed("Physics", "Newton")
+        w._on_variant_selection_changed("EndEffector", "gripper")
+        self.assertEqual(w.variant_selections, {"Physics": "Newton", "EndEffector": "gripper"})
+
+        w._on_variant_selection_changed("Physics", "Current Stage")
+        self.assertEqual(w.variant_selections, {"EndEffector": "gripper"})
+
+    async def test_unchanged_default_variant_root_preserves_variant_selections(self) -> None:
+        """Do not clear dropdown selections for a repeated empty variant-root callback."""
+        widget = OptionWidget()
+        widget._on_variant_selection_changed("Gripper", "Robotiq_2F_140")
+
+        widget._on_variant_root_changed("")
+
+        self.assertEqual(widget.variant_selections, {"Gripper": "Robotiq_2F_140"})
+
+        widget._on_variant_root_changed("/World/Robot")
+        self.assertEqual(widget.variant_selections, {})
+
+    async def test_export_root_change_preserves_variant_selections(self) -> None:
+        """Keep variant selections when only the articulation root changes."""
+        widget = OptionWidget()
+        widget._on_variant_selection_changed("Gripper", "Robotiq_2F_140")
+
+        widget._on_root_changed("/World/Robot")
+
+        self.assertEqual(widget.variant_selections, {"Gripper": "Robotiq_2F_140"})
+
+    async def test_option_widget_lists_all_variant_sets(self) -> None:
+        """List every variant set and its available selections."""
+        await omni.usd.get_context().new_stage_async()
+        stage = omni.usd.get_context().get_stage()
+        root = UsdGeom.Xform.Define(stage, "/World")
+        stage.SetDefaultPrim(root.GetPrim())
+        physics = root.GetPrim().GetVariantSets().AddVariantSet("Physics")
+        for name in ("None", "Newton", "PhysX"):
+            physics.AddVariant(name)
+        end_effector = root.GetPrim().GetVariantSets().AddVariantSet("EndEffector")
+        for name in ("gripper", "suction"):
+            end_effector.AddVariant(name)
+
+        available = OptionWidget()._get_available_variant_sets()
+
+        self.assertEqual(set(available["Physics"]), {"None", "Newton", "PhysX"})
+        self.assertEqual(set(available["EndEffector"]), {"gripper", "suction"})
+
+    async def test_option_widget_uses_explicit_variant_root(self) -> None:
+        """Discover variant sets on a prim separate from the stage default."""
+        await omni.usd.get_context().new_stage_async()
+        stage = omni.usd.get_context().get_stage()
+        default = UsdGeom.Xform.Define(stage, "/World")
+        stage.SetDefaultPrim(default.GetPrim())
+        variant_root = UsdGeom.Xform.Define(stage, "/World/VariantRoot")
+        tool = variant_root.GetPrim().GetVariantSets().AddVariantSet("Tool")
+        tool.AddVariant("gripper")
+
+        widget = OptionWidget()
+        widget._on_variant_root_changed("/World/VariantRoot")
+
+        self.assertEqual(widget._get_available_variant_sets(), {"Tool": ["gripper"]})
+
+    async def test_variant_selection_exposes_nested_variant_sets_without_changing_stage(self) -> None:
+        """Refresh controls from requested parent variants while preserving the active stage."""
+        await omni.usd.get_context().new_stage_async()
+        stage = omni.usd.get_context().get_stage()
+        root = UsdGeom.Xform.Define(stage, "/World")
+        stage.SetDefaultPrim(root.GetPrim())
+
+        configuration = root.GetPrim().GetVariantSets().AddVariantSet("Configuration")
+        configuration.AddVariant("none")
+        configuration.AddVariant("with_tool")
+        configuration.SetVariantSelection("with_tool")
+        with configuration.GetVariantEditContext():
+            tool = root.GetPrim().GetVariantSets().AddVariantSet("Tool")
+            tool.AddVariant("gripper")
+            tool.AddVariant("suction")
+        configuration.SetVariantSelection("none")
+
+        session_before = stage.GetSessionLayer().ExportToString()
+        widget = OptionWidget()
+        widget._variant_frame = mock.Mock()
+
+        self.assertNotIn("Tool", widget._get_available_variant_sets())
+
+        widget._on_variant_selection_changed("Configuration", "with_tool")
+
+        widget._variant_frame.rebuild.assert_called_once()
+        available = widget._get_available_variant_sets()
+        self.assertEqual(set(available["Tool"]), {"gripper", "suction"})
+
+        widget._on_variant_selection_changed("Tool", "suction")
+
+        self.assertEqual(
+            widget.variant_selections,
+            {"Configuration": "with_tool", "Tool": "suction"},
+        )
+        self.assertIn("Tool", widget._get_available_variant_sets())
+
+        dropdowns: dict[str, mock.Mock] = {}
+
+        def create_dropdown(**kwargs: object) -> mock.Mock:
+            dropdown = mock.Mock()
+            dropdowns[str(kwargs["label"])] = dropdown
+            return dropdown
+
+        with (
+            mock.patch(
+                "isaacsim.asset.exporter.urdf.ui.impl.option_widget.DropDown",
+                side_effect=create_dropdown,
+            ),
+            mock.patch("isaacsim.asset.exporter.urdf.ui.impl.option_widget.ui.VStack"),
+        ):
+            widget._build_variant_dropdowns()
+
+        dropdowns["Configuration Variant"].set_selection.assert_called_once_with("with_tool")
+        dropdowns["Tool Variant"].set_selection.assert_called_once_with("suction")
+        self.assertEqual(configuration.GetVariantSelection(), "none")
+        self.assertEqual(stage.GetSessionLayer().ExportToString(), session_before)
+
     async def test_option_widget_cleanup(self) -> None:
         """cleanup() should reset mutable state."""
         w = OptionWidget()
+        w._on_value_changed("make_urdf_1_0_compatible", True)
         w._on_value_changed("root", "/World/robot")
+        w._on_value_changed("variant_root", "/World/variants")
         w._on_value_changed("mesh_dir", "custom")
         w._on_value_changed("visualize_collision_meshes", True)
         w._on_value_changed("export_duplicate_ghost_links", True)
+        w._on_variant_selection_changed("EndEffector", "gripper")
 
         w.cleanup()
+        self.assertFalse(w.make_urdf_1_0_compatible)
         self.assertEqual(w.mesh_dir_name, "meshes")
         self.assertEqual(w.mesh_path_prefix, "")
         self.assertIsNone(w.root_prim_path)
+        self.assertIsNone(w.variant_root_prim_path)
         self.assertFalse(w.visualize_collision_meshes)
         self.assertFalse(w.export_duplicate_ghost_links)
+        self.assertEqual(w.variant_selections, {})
 
     # ------------------------------------------------------------------
     # Export options panel rendering
@@ -151,15 +289,43 @@ class TestExporterUI(MenuUITestCase):
         await self.menu_click_with_retry("File/URDF Exporter", window_name="Export As ...")
         await self.wait_n_frames(10)
 
+        urdf_1_0_compatible = ui_test.find("Export As ...//Frame/**/Label[*].text=='Make URDF 1.0 Compatible'")
         mesh_folder = ui_test.find("Export As ...//Frame/**/Label[*].text=='Mesh Folder Name'")
         root_prim = ui_test.find("Export As ...//Frame/**/Label[*].text=='Root Prim Path'")
+        variant_root_prim = ui_test.find("Export As ...//Frame/**/Label[*].text=='Variant Root Prim Path'")
         vis_collision = ui_test.find("Export As ...//Frame/**/Label[*].text=='Visualize Collisions'")
         duplicate_ghost_links = ui_test.find("Export As ...//Frame/**/Label[*].text=='Export Duplicate Ghost Links'")
+        variant_sets = ui_test.find("Export As ...//Frame/**/Label[*].text=='Variant Sets'")
 
+        self.assertIsNotNone(urdf_1_0_compatible, "Make URDF 1.0 Compatible label not found")
         self.assertIsNotNone(mesh_folder, "Mesh Folder Name label not found")
         self.assertIsNotNone(root_prim, "Root Prim Path label not found")
+        self.assertIsNotNone(variant_root_prim, "Variant Root Prim Path label not found")
         self.assertIsNotNone(vis_collision, "Visualize Collisions label not found")
         self.assertIsNotNone(duplicate_ghost_links, "Export Duplicate Ghost Links label not found")
+        self.assertIsNotNone(variant_sets, "Variant Sets label not found")
+
+    async def test_export_options_panel_renders_all_variant_sets(self) -> None:
+        """Render one dropdown for every variant set on the default prim."""
+        await omni.usd.get_context().new_stage_async()
+        stage = omni.usd.get_context().get_stage()
+        root = UsdGeom.Xform.Define(stage, "/World")
+        stage.SetDefaultPrim(root.GetPrim())
+        for set_name, variants in {
+            "Physics": ("Newton", "PhysX"),
+            "Collider": ("convexHull", "sdf"),
+            "EndEffector": ("gripper", "suction"),
+        }.items():
+            variant_set = root.GetPrim().GetVariantSets().AddVariantSet(set_name)
+            for variant in variants:
+                variant_set.AddVariant(variant)
+
+        await self.menu_click_with_retry("File/URDF Exporter", window_name="Export As ...")
+        await self.wait_n_frames(5)
+
+        for set_name in ("Physics", "Collider", "EndEffector"):
+            label = ui_test.find(f"Export As ...//Frame/**/Label[*].text=='{set_name} Variant'")
+            self.assertIsNotNone(label, f"{set_name} Variant label not found")
 
     # ------------------------------------------------------------------
     # Package name sanitization (logic in UrdfExporterDelegate._do_export)
@@ -192,6 +358,127 @@ class TestExporterUI(MenuUITestCase):
     # End-to-end export through the delegate (headless, no UI interaction)
     # ------------------------------------------------------------------
 
+    async def test_delegate_passes_explicit_variant_selection(self) -> None:
+        """Pass the selected Physics variant to the converter."""
+        await omni.usd.get_context().new_stage_async()
+        stage = omni.usd.get_context().get_stage()
+        root = UsdGeom.Xform.Define(stage, "/World")
+        stage.SetDefaultPrim(root.GetPrim())
+
+        delegate = urdf_ui_ext.UrdfExporterDelegate()
+        delegate._option_widget._use_physx_inertia = False
+        delegate._option_widget._make_urdf_1_0_compatible = True
+        delegate._option_widget._variant_root = "/World"
+        delegate._option_widget._variant_selections = {
+            "Physics": "Newton",
+            "EndEffector": "gripper",
+        }
+
+        with mock.patch.object(urdf_ui_ext, "UsdToUrdfConverter") as converter_class:
+            result = delegate._do_export(self._tmpdir, "variant")
+
+        self.assertTrue(result)
+        self.assertEqual(
+            converter_class.call_args.kwargs["variant_selections"],
+            {"Physics": "Newton", "EndEffector": "gripper"},
+        )
+        self.assertEqual(converter_class.call_args.kwargs["urdf_version"], "1.0")
+        self.assertEqual(converter_class.call_args.kwargs["variant_root_prim_path"], "/World")
+        converter_class.return_value.convert.assert_called_once_with(
+            os.path.join(self._tmpdir, "variant.urdf"), stage_preprocess=None
+        )
+        delegate.cleanup()
+
+    async def test_delegate_resolves_default_variant_root_independently(self) -> None:
+        """Pass the stage default as the variant root when exporting a nested robot."""
+        await omni.usd.get_context().new_stage_async()
+        stage = omni.usd.get_context().get_stage()
+        world = UsdGeom.Xform.Define(stage, "/World")
+        stage.SetDefaultPrim(world.GetPrim())
+        UsdGeom.Xform.Define(stage, "/World/Robot")
+
+        delegate = urdf_ui_ext.UrdfExporterDelegate()
+        delegate._option_widget._use_physx_inertia = False
+        delegate._option_widget._root = "/World/Robot"
+
+        with mock.patch.object(urdf_ui_ext, "UsdToUrdfConverter") as converter_class:
+            result = delegate._do_export(self._tmpdir, "variant")
+
+        self.assertTrue(result)
+        self.assertEqual(converter_class.call_args.kwargs["root_prim_path"], "/World/Robot")
+        self.assertEqual(converter_class.call_args.kwargs["variant_root_prim_path"], "/World")
+        delegate.cleanup()
+
+    async def test_delegate_resolves_variants_before_physx_inertia(self) -> None:
+        """Keep explicit variants composed while PhysX inertia is written and exported."""
+        await omni.usd.get_context().new_stage_async()
+        stage = omni.usd.get_context().get_stage()
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
+
+        robot = UsdGeom.Xform.Define(stage, "/Robot")
+        stage.SetDefaultPrim(robot.GetPrim())
+        UsdPhysics.ArticulationRootAPI.Apply(robot.GetPrim())
+
+        base = UsdGeom.Xform.Define(stage, "/Robot/base_link")
+        UsdPhysics.RigidBodyAPI.Apply(base.GetPrim())
+        base_mass = UsdPhysics.MassAPI.Apply(base.GetPrim())
+        base_mass.GetMassAttr().Set(1.0)
+        base_mass.GetCenterOfMassAttr().Set(Gf.Vec3f(0.0))
+        base_mass.GetDiagonalInertiaAttr().Set(Gf.Vec3f(0.1))
+        base_mass.GetPrincipalAxesAttr().Set(Gf.Quatf(1.0))
+
+        world_joint = UsdPhysics.FixedJoint.Define(stage, "/Robot/world_joint")
+        world_joint.CreateBody1Rel().SetTargets([base.GetPath()])
+
+        variant_set = robot.GetPrim().GetVariantSets().AddVariantSet("Tool")
+        variant_set.AddVariant("none")
+        variant_set.AddVariant("gripper")
+        variant_set.SetVariantSelection("gripper")
+        with variant_set.GetVariantEditContext():
+            gripper = UsdGeom.Xform.Define(stage, "/Robot/gripper_link")
+            UsdPhysics.RigidBodyAPI.Apply(gripper.GetPrim())
+            UsdPhysics.MassAPI.Apply(gripper.GetPrim())
+
+            gripper_joint = UsdPhysics.FixedJoint.Define(stage, "/Robot/gripper_joint")
+            gripper_joint.CreateBody0Rel().SetTargets([base.GetPath()])
+            gripper_joint.CreateBody1Rel().SetTargets([gripper.GetPath()])
+        variant_set.SetVariantSelection("none")
+
+        session_sublayers = list(stage.GetSessionLayer().subLayerPaths)
+        selections_during_inertia: list[str] = []
+
+        def write_selected_inertia(selected_stage: Usd.Stage) -> None:
+            selections_during_inertia.append(variant_set.GetVariantSelection())
+            gripper_prim = selected_stage.GetPrimAtPath("/Robot/gripper_link")
+            self.assertTrue(gripper_prim.IsValid())
+            mass_api = UsdPhysics.MassAPI(gripper_prim)
+            mass_api.GetMassAttr().Set(2.0)
+            mass_api.GetCenterOfMassAttr().Set(Gf.Vec3f(0.0))
+            mass_api.GetDiagonalInertiaAttr().Set(Gf.Vec3f(0.2, 0.3, 0.4))
+            mass_api.GetPrincipalAxesAttr().Set(Gf.Quatf(1.0))
+
+        delegate = urdf_ui_ext.UrdfExporterDelegate()
+        delegate._option_widget._root = "/Robot"
+        delegate._option_widget._use_physx_inertia = True
+        delegate._option_widget._variant_selections = {"Tool": "gripper"}
+        try:
+            with mock.patch.object(urdf_ui_ext, "_write_physx_inertia", side_effect=write_selected_inertia):
+                result = delegate._do_export(self._tmpdir, "variant_inertia")
+        finally:
+            delegate.cleanup()
+
+        self.assertTrue(result)
+        self.assertEqual(selections_during_inertia, ["gripper"])
+        self.assertEqual(variant_set.GetVariantSelection(), "none")
+        self.assertEqual(list(stage.GetSessionLayer().subLayerPaths), session_sublayers)
+
+        root = ET.parse(os.path.join(self._tmpdir, "variant_inertia.urdf")).getroot()
+        inertia = root.find("./link[@name='gripper_link']/inertial/inertia")
+        self.assertIsNotNone(inertia)
+        self.assertAlmostEqual(float(inertia.get("ixx")), 0.2)
+        self.assertAlmostEqual(float(inertia.get("iyy")), 0.3)
+        self.assertAlmostEqual(float(inertia.get("izz")), 0.4)
+
     async def test_delegate_export_ur10e(self) -> None:
         """UrdfExporterDelegate._do_export should produce a valid URDF for the UR10e robot."""
         assets_root = get_assets_root_path()
@@ -210,6 +497,7 @@ class TestExporterUI(MenuUITestCase):
 
         delegate = urdf_ui_ext.UrdfExporterDelegate()
         delegate._option_widget._use_physx_inertia = False
+        delegate._option_widget._make_urdf_1_0_compatible = True
 
         result = delegate._do_export(self._tmpdir, "ur10e")
 
@@ -218,8 +506,46 @@ class TestExporterUI(MenuUITestCase):
         urdf_path = os.path.join(self._tmpdir, "ur10e.urdf")
         self.assertTrue(os.path.exists(urdf_path), f"URDF file not created at {urdf_path}")
         self.assertGreater(os.path.getsize(urdf_path), 0, "URDF file is empty")
+        self.assertEqual(ET.parse(urdf_path).getroot().get("version"), "1.0")
 
         delegate.cleanup()
+
+    async def test_delegate_export_ur10e_with_robotiq_gripper(self) -> None:
+        """Export links composed by the selected UR10e Gripper variant."""
+        assets_root = get_assets_root_path()
+        if not assets_root:
+            self.skipTest("Assets root not available")
+            return
+
+        robot_usd = f"{assets_root}/Isaac/Robots_Multiphysics/UniversalRobots/ur10e/ur10e.usda"
+        await stage_utils.open_stage_async(robot_usd)
+        stage = stage_utils.get_current_stage()
+        if stage is None:
+            self.skipTest("Could not open UR10e asset")
+            return
+
+        gripper_variants = stage.GetDefaultPrim().GetVariantSet("Gripper")
+        if "Robotiq_2F_140" not in gripper_variants.GetVariantNames():
+            self.skipTest("UR10e asset does not provide the Robotiq_2F_140 variant")
+            return
+        original_selection = gripper_variants.GetVariantSelection()
+        original_load_rules = stage.GetLoadRules()
+
+        delegate = urdf_ui_ext.UrdfExporterDelegate()
+        delegate._option_widget._use_physx_inertia = False
+        delegate._option_widget._variant_selections = {"Gripper": "Robotiq_2F_140"}
+        try:
+            result = delegate._do_export(self._tmpdir, "ur10e_robotiq")
+        finally:
+            delegate.cleanup()
+
+        self.assertTrue(result, "Export returned False")
+        root = ET.parse(os.path.join(self._tmpdir, "ur10e_robotiq.urdf")).getroot()
+        link_names = {link.get("name") for link in root.findall("link")}
+        self.assertIn("robotiq_base_link", link_names)
+        self.assertIn("left_outer_knuckle", link_names)
+        self.assertEqual(gripper_variants.GetVariantSelection(), original_selection)
+        self.assertEqual(stage.GetLoadRules(), original_load_rules)
 
     async def test_delegate_export_uses_physx_inertia(self) -> None:
         """Verify PhysX-computed inertia remains composed until the converter reads it."""

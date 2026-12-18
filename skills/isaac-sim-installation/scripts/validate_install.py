@@ -30,7 +30,8 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Callable
+from types import TracebackType
+from typing import Callable, TextIO
 
 # Only inherit env vars needed to validate Isaac Sim. Other host
 # secrets are deliberately not forwarded to the subprocess.
@@ -134,37 +135,335 @@ _COMPATIBILITY_FATAL_PATTERNS = (
 DEFAULT_COMPATIBILITY_TIMEOUT_SECONDS = 600
 
 
-def stop_process_tree(process: subprocess.Popen[str]) -> None:
-    """Stop a checker that stays open after printing its semantic result."""
+class _PosixProcess:
+    """Retain a child session leader until the final process-group signal.
+
+    This object exclusively owns waits for its child. Observing exit never
+    releases the leader's PID; cleanup signals descendants before reaping it.
+    Other code must not wait for this child. Descendants that leave its process
+    group are outside the cleanup scope.
+
+    Args:
+        command: Executable and literal arguments to launch.
+        env: Child environment, or None to inherit the caller's environment.
+        stdout: Output pipe or caller-owned log file.
+        cwd: Child working directory, or None to inherit it.
+
+    Raises:
+        RuntimeError: If retained exit observation is unavailable or a custom
+            child-exit handler could reap the leader independently.
+        OSError: If the child cannot be launched.
+
+    Example:
+
+        .. code-block:: python
+
+            with _PosixProcess(["python3", "-c", "print('ready')"], stdout=subprocess.PIPE) as process:
+                line = process.stdout.readline()
+                print(line, end="")
+                status = process.finish()
+                print(status)
+    """
+
+    def __init__(
+        self,
+        command: list[str],
+        *,
+        env: dict[str, str] | None = None,
+        stdout: int | TextIO | None = None,
+        cwd: str | None = None,
+    ) -> None:
+        if not all(hasattr(os, name) for name in ("waitid", "P_PID", "WEXITED", "WNOHANG", "WNOWAIT")) or (
+            signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL
+        ):
+            raise RuntimeError(
+                "Process-group cleanup requires retained child exit status and the default SIGCHLD handler"
+            )
+        self._process = subprocess.Popen(
+            command,
+            env=env,
+            stdout=stdout,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            bufsize=1,
+            cwd=cwd,
+            start_new_session=True,
+        )
+        self._returncode: int | None = None
+        self._reaped = False
+        self._lock = threading.RLock()
+
+    def __enter__(self) -> _PosixProcess:
+        """Return the owned process for a compatibility-checker run.
+
+        Returns:
+            This process owner for use within the context.
+        """
+        return self
+
+    def __exit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None
+    ) -> None:
+        """Finish process cleanup and close an owned output pipe.
+
+        Args:
+            exc_type: Active exception class, or None for normal completion.
+            exc: Active exception, or None for normal completion.
+            traceback: Active exception traceback, or None for normal completion.
+
+        Raises:
+            ChildProcessError: If another owner has already reaped the child.
+            subprocess.TimeoutExpired: If forced shutdown does not finish.
+            OSError: If the process group cannot be signaled.
+        """
+        try:
+            self.finish()
+        finally:
+            if self.stdout is not None:
+                self.stdout.close()
+
+    @property
+    def stdout(self) -> TextIO | None:
+        """Return the owned output pipe, if one was requested.
+
+        Returns:
+            The output pipe, or None when output was inherited or sent to a
+            caller-owned file. The pipe is closed when the context exits.
+
+        Example:
+
+            .. code-block:: python
+
+                stream = process.stdout
+                print(stream)
+        """
+        return self._process.stdout
+
+    @property
+    def returncode(self) -> int | None:
+        """Observe child exit without releasing its numeric identity.
+
+        Returns:
+            The exit code or negative terminating signal number, or None
+            while the child is running.
+
+        Raises:
+            ChildProcessError: If another owner reaps the child during observation.
+
+        Example:
+
+            .. code-block:: python
+
+                status = process.returncode
+                print(status)
+        """
+        return self.poll()
+
+    def poll(self) -> int | None:
+        """Observe child exit without reaping the session leader.
+
+        Returns:
+            The exit code or negative terminating signal number, or None
+            while the child is running.
+
+        Raises:
+            ChildProcessError: If another owner reaps the child during observation.
+
+        Example:
+
+            .. code-block:: python
+
+                status = process.poll()
+                print(status)
+        """
+        with self._lock:
+            if not self._reaped and self._returncode is None:
+                result = os.waitid(os.P_PID, self._process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                if result is not None:
+                    self._returncode = result.si_status if result.si_code == os.CLD_EXITED else -result.si_status
+            return self._returncode
+
+    def terminate(self) -> None:
+        """Request graceful termination of the retained process group.
+
+        Raises:
+            ChildProcessError: If another owner has already reaped the child.
+            OSError: If the process group cannot be signaled.
+
+        Example:
+
+            .. code-block:: python
+
+                process.terminate()
+                status = process.finish(timeout=5)
+                print(status)
+        """
+        self._signal_group(signal.SIGTERM)
+
+    def finish(self, timeout: float = 10) -> int:
+        """Kill remaining descendants before the final bounded wait and reap.
+
+        Args:
+            timeout: Seconds to wait for a natural or requested graceful exit.
+
+        Returns:
+            The session leader's exit status.
+
+        Raises:
+            ChildProcessError: If another owner has already reaped the child.
+            subprocess.TimeoutExpired: If forced shutdown does not finish.
+            OSError: If the process group cannot be signaled.
+
+        Example:
+
+            .. code-block:: python
+
+                status = process.finish(timeout=5)
+                print(status)
+        """
+        with self._lock:
+            if self._reaped:
+                return self._returncode
+            try:
+                self._wait(timeout)
+            except subprocess.TimeoutExpired:
+                pass
+            # Keep the leader retained even when it exits before its descendants.
+            self._signal_group(signal.SIGKILL)
+            self._wait(10)
+            self._returncode = self._process.wait(timeout=0)
+            self._reaped = True
+            return self._returncode
+
+    def stop(self, timeout: float = 20) -> None:
+        """Terminate the owned group, escalate if needed, and reap once.
+
+        Args:
+            timeout: Maximum graceful shutdown interval in seconds.
+
+        Raises:
+            ChildProcessError: If another owner has already reaped the child.
+            subprocess.TimeoutExpired: If forced shutdown does not finish.
+            OSError: If the process group cannot be signaled.
+
+        Example:
+
+            .. code-block:: python
+
+                process.stop(timeout=5)
+        """
+        self.terminate()
+        self.finish(timeout)
+
+    def _signal_group(self, sig: int) -> None:
+        """Signal only while this object still owns the unreaped leader.
+
+        Args:
+            sig: POSIX signal to send to the owned process group.
+
+        Raises:
+            ChildProcessError: If another owner has already reaped the child.
+            OSError: If the process group cannot be signaled.
+        """
+        with self._lock:
+            if self._reaped:
+                return
+            # Reject foreign reaping before using the retained group identity.
+            os.waitid(os.P_PID, self._process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            try:
+                # This is our unreaped Popen child in a new session; callers pass only SIGTERM/SIGKILL.
+                # The lock and WNOWAIT check keep the process-group identity owned through this call.
+                os.killpg(self._process.pid, sig)
+            except ProcessLookupError:
+                pass
+
+    def _wait(self, timeout: float) -> int:
+        """Wait for exit without reaping, bounded by a monotonic deadline.
+
+        Args:
+            timeout: Maximum interval to observe child exit, in seconds.
+
+        Returns:
+            The child's exit code or negative terminating signal number.
+
+        Raises:
+            ChildProcessError: If another owner reaps the child during observation.
+            subprocess.TimeoutExpired: If the child does not exit within the interval.
+        """
+        deadline = time.monotonic() + timeout
+        while (returncode := self.poll()) is None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(self._process.args, timeout)
+            time.sleep(min(0.02, remaining))
+        return returncode
+
+
+def stop_process_tree(process: subprocess.Popen[str] | _PosixProcess) -> None:
+    """Stop a checker that stays open after printing its semantic result.
+
+    Args:
+        process: Owned POSIX process group or Windows checker process to stop.
+
+    Raises:
+        TypeError: If a POSIX process has no retained process-group owner.
+        ChildProcessError: If another owner has reaped the POSIX child.
+        OSError: If signaling or launching Windows process cleanup fails.
+
+    Example:
+
+        .. code-block:: python
+
+            stop_process_tree(process)
+    """
+    if isinstance(process, _PosixProcess):
+        process.terminate()
+        return
+    if os.name != "nt":
+        raise TypeError("POSIX checker cleanup requires an owned process group")
     if process.poll() is not None:
         return
-    if os.name == "nt":
-        subprocess.run(
-            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-            env=_safe_env(),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
-    else:
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+    subprocess.run(
+        ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+        env=_safe_env(),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
 
 
-def wait_for_process_stop(process: subprocess.Popen[str], timeout: int = 10) -> int:
-    """Wait for a stopped process, escalating to a forced stop if needed."""
+def wait_for_process_stop(process: subprocess.Popen[str] | _PosixProcess, timeout: int = 10) -> int:
+    """Wait for a stopped process, escalating to a forced stop if needed.
+
+    Args:
+        process: Owned POSIX process group or Windows checker process to wait for.
+        timeout: Seconds to wait for graceful exit before forcing termination.
+
+    Returns:
+        The child's exit status.
+
+    Raises:
+        TypeError: If a POSIX process has no retained process-group owner.
+        ChildProcessError: If another owner has reaped the POSIX child.
+        subprocess.TimeoutExpired: If forced POSIX shutdown does not finish.
+        OSError: If signaling or waiting fails.
+
+    Example:
+
+        .. code-block:: python
+
+            status = wait_for_process_stop(process, timeout=5)
+            print(status)
+    """
+    if isinstance(process, _PosixProcess):
+        return process.finish(timeout)
+    if os.name != "nt":
+        raise TypeError("POSIX checker cleanup requires an owned process group")
     try:
         return process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
-        if os.name == "nt":
-            process.kill()
-        else:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        process.kill()
         return process.wait()
 
 
@@ -176,7 +475,33 @@ def run_compatibility(
     timeout_seconds: float = DEFAULT_COMPATIBILITY_TIMEOUT_SECONDS,
     cleanup: Callable[[], None] | None = None,
 ) -> int:
-    """Run the checker and require its semantic pass marker, not just exit code 0."""
+    """Run the checker and require its semantic pass marker.
+
+    Args:
+        command: Checker executable and literal arguments to launch.
+        env: Child environment overrides, or None to use the filtered caller environment.
+        stop_after_result: Whether to stop the checker when it prints a pass or fail result.
+        timeout_seconds: Wall-clock limit for observing checker output.
+        cleanup: Optional cleanup callback invoked on timeout, interruption, or an early result stop.
+
+    Returns:
+        Zero for a verified pass, or a nonzero status for failure. A timeout returns 124.
+
+    Raises:
+        ValueError: If ``timeout_seconds`` is not positive.
+        RuntimeError: If retained POSIX process-group ownership is unavailable.
+        ChildProcessError: If another owner reaps the POSIX child.
+        subprocess.TimeoutExpired: If forced POSIX shutdown does not finish.
+        OSError: If launch, signaling, or process cleanup fails.
+        KeyboardInterrupt: If the caller interrupts the check.
+
+    Example:
+
+        .. code-block:: python
+
+            status = run_compatibility(command, timeout_seconds=180)
+            print(status)
+    """
     if timeout_seconds <= 0:
         raise ValueError("Compatibility Checker timeout must be greater than zero.")
     print_command(command)
@@ -187,15 +512,18 @@ def run_compatibility(
     first_fatal: str | None = None
     output_queue: queue.Queue[str | None] = queue.Queue()
 
-    with subprocess.Popen(
-        command,
-        env=_safe_env(env),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        errors="replace",
-        bufsize=1,
-        start_new_session=os.name != "nt",
+    with (
+        subprocess.Popen(
+            command,
+            env=_safe_env(env),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            bufsize=1,
+        )
+        if os.name == "nt"
+        else _PosixProcess(command, env=_safe_env(env), stdout=subprocess.PIPE)
     ) as process:
         assert process.stdout is not None
         stdout = process.stdout
@@ -229,8 +557,9 @@ def run_compatibility(
                 try:
                     line = output_queue.get(timeout=min(0.25, remaining))
                 except queue.Empty:
-                    if process.poll() is not None and not reader.is_alive():
-                        break
+                    if process.poll() is not None:
+                        # Descendants may still hold the output pipe open after the leader exits.
+                        wait_for_process_stop(process)
                     continue
                 if line is None:
                     break

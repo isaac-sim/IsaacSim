@@ -1,5 +1,83 @@
 # Changelog
 
+## [5.0.3] - 2026-12-17
+### Fixed
+- Included the MCAP license in the Linux ARM64 extension package.
+
+## [5.0.2] - 2026-12-10
+### Changed
+- Accept the Newton 1.9.0 final dependency cohort with Newton USD schemas 0.9.
+
+### Fixed
+- Use canonical Newton actuator controls, bias, and effort-speed clamping while retaining legacy USD input support.
+
+## [5.0.1] - 2026-12-03
+### Changed
+- Accept the bundled Newton 1.9, Newton USD schemas 0.8, and MuJoCo Core/MuJoCo Warp 4.1 dependency family.
+
+### Fixed
+- Use Newton 1.9 command-interface delays without deprecation warnings.
+
+## [5.0.0] - 2026-11-16
+
+### Changed
+
+- Breaking: organize modules into `contracts/`, `calibration/`, `ingest/`, `usd/`, `runtimes/`, and `host/`. Modules are importable only from their new paths, optimizers expose evaluation through `get_evaluator()`, and the run report is schema version 6.
+- `run_sysid` and headless jobs refuse a run before a simulation bridge is acquired: preflight errors raise `ValueError`, and Check blockers raise `SysIdCheckBlockedError` unless `solver.ignore_check_blockers` is set.
+
+### Fixed
+
+- Fix Newton MuJoCo solves on epoch-stamped recordings, writeback to referenced assets, cancellation reporting, and the default provenance sidecar of headless runs.
+
+## [4.0.1] - 2026-11-06
+### Changed
+- Accept the bundled Newton 1.8 and MuJoCo 3.17 dependency family.
+
+## [4.0.0] - 2026-10-19
+
+### Changed
+
+- Advance Newton MuJoCo rollouts and explicit actuators at the physics timestep between recorded samples.
+- Reuse captured MuJoCo interval graphs so graph construction does not expand with trajectory length.
+- Preserve source physics variants and relative asset references when creating a candidate USD.
+- Preserve drive-damping ownership when writing Newton candidates instead of adding passive joint damping.
+- Match rollout float32 gain scaling before converting optimized drive gains to USD angular units.
+- Store headless validation plots in a directory named for each result report to preserve earlier phases.
+- Moved optimizer creation to `optimizers.create_optimizer`, plot payloads to `rollout_result`, and provenance constants to `provenance`.
+- Use `OptimizerConfig.training_segments` for weighted training chunks; removed legacy chunks, weights, and labels fields.
+- Derive validation field names from shared dataclasses and consolidate Newton trajectory feedforward caching.
+- Share optimizer configuration conversions and numeric validation between serialized and interactive run settings.
+- Run report schema 5 and tuning assessment schema 3 retain measured diagnostics without canned recommendations.
+- Reused shared stage/report helpers in headless tools and removed legacy optimizer cleanup fallbacks.
+- Kept direct Newton MuJoCo and differentiable Featherstone backends and their numerical tests in Kit.
+- Focused tests on numerical correctness, telemetry ingestion, rollout execution, and writeback; removed duplicate and implementation-detail regressions.
+
+### Removed
+
+- Defer population benchmarking until library migration and remove command-shifting CLI; use `telemetry.command_alignment_seconds`.
+
+- Removed unused legacy bridge stepping, raw inertia regressors, and runtime logging helpers; use rollout and inverse-dynamics APIs.
+- Removed duplicate configuration examples and the unused `ParameterPreset.recommended_scenes` field.
+- Removed unfinished calibration scene scaffolds.
+- Removed legacy optimizer aliases; use `optimizers.create_optimizer`, `optimizer_base.OptimizerConfig`, and `optimizer_base.OptimizationIterationStatus`.
+- Removed unused parameter-space, CSV, configuration-loading, check-report validation, and single-trajectory analysis wrappers.
+- Defer standalone Python execution until library migration; remove the import gate and Kit-free fallbacks. Run through Isaac Sim.
+- Removed ignored Featherstone `num_links` and `baseline_link_inertia_lc` constructor arguments; unsupported keyword arguments now raise.
+- Removed unused resource-loading wrappers, clone debug plots, and schematic validation animation settings and artifacts.
+
+### Fixed
+
+- Resample irregular MuJoCo telemetry before rollout; reject nonuniform timestamps when sampling is disabled.
+- Honor both resampling and solver limits so generated residual weights match the rollout horizon.
+
+## [3.2.2] - 2026-10-15
+### Fixed
+- Accept the bundled Newton 1.7, Newton USD schemas 0.6, and MuJoCo 3.15 dependency family.
+
+## [3.2.1] - 2026-10-13
+### Changed
+- Remove the `isaacsim.test.utils` test dependency that only applied coverage.py NumPy workarounds.
+
 ## [3.2.0] - 2026-10-02
 
 ### Added

@@ -21,6 +21,7 @@ import omni.kit.property.usd as usd_property
 from omni.physics.isaacsimready import get_capability_manager, get_variant_switcher
 
 from .array_widget import close_all_editors
+from .mouse_interaction import NewtonMouseInteraction
 from .mujoco_schemas import MujocoUiDefinitions, get_mujoco_schema_names
 from .mujoco_widgets import MujocoWidgets
 from .mujoco_widgets import ignored_schemas as ignored_mujoco_schemas
@@ -28,6 +29,7 @@ from .newton_menu import NewtonMenu
 from .newton_schemas import NewtonUiDefinitions, get_newton_schema_names
 from .newton_widgets import NewtonWidgets
 from .newton_widgets import ignored_schemas as ignored_newton_schemas
+from .transform_manipulator import register_transform_manipulator
 
 
 class PhysicsNewtonUIExtension(omni.ext.IExt):
@@ -106,8 +108,14 @@ class PhysicsNewtonUIExtension(omni.ext.IExt):
         self._menu = NewtonMenu()
         self._menu.on_startup()
 
+        # omni.physx.ui sends viewport Shift + drag only to PhysX; route it to Newton picking too.
+        self._mouse_interaction = NewtonMouseInteraction()
+        self._mouse_interaction.on_startup()
+        self._transform_scene = register_transform_manipulator()
+
     def on_shutdown(self) -> None:
         """Unregister Newton and Mujoco property schema groups and widgets."""
+        self._transform_scene = None
         # Defer destruction of any open array editor windows out of the shutdown call stack.
         close_all_editors()
         # Unregister property widgets
@@ -122,3 +130,5 @@ class PhysicsNewtonUIExtension(omni.ext.IExt):
         # however, if we assume user will only use newton with this extension enabled, i think it is ok not to.
         self._menu.on_shutdown()
         self._menu = None
+        self._mouse_interaction.on_shutdown()
+        self._mouse_interaction = None

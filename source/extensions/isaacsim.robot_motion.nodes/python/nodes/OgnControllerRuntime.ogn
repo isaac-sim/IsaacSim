@@ -1,0 +1,60 @@
+{
+    "ControllerRuntime": {
+        "version": 1,
+        "language": "Python",
+        "description": "Run any experimental BaseController. Reset before first forward, on a reset rising edge, controller replacement, time rewind, or timeline Stop/Play. An absent estimate or setpoint is passed as None. A failed reset, exception, or None output invalidates the output and suppresses execOut. One runtime owns execution of each controller instance.",
+        "categories": {
+            "isaacSim": "Robot motion controller graph adapters"
+        },
+        "metadata": {
+            "uiName": "Controller Runtime"
+        },
+        "inputs": {
+            "execIn": {
+                "type": "execution",
+                "description": "Execute this node after all upstream state producers for this tick."
+            },
+            "controller": {
+                "type": "uint64",
+                "description": "Controller instance. Process-local managed handle; never persist a nonzero value.",
+                "default": 0
+            },
+            "estimatedState": {
+                "type": "uint64",
+                "description": "Complete RobotState, including optional joints, sites, and signals. Process-local managed handle; never persist a nonzero value.",
+                "default": 0
+            },
+            "setpointState": {
+                "type": "uint64",
+                "description": "Complete RobotState, including optional joints, sites, and signals. Process-local managed handle; never persist a nonzero value.",
+                "default": 0
+            },
+            "time": {
+                "type": "double",
+                "description": "Current simulation time in seconds; connect the same clock throughout the graph.",
+                "default": 0.0
+            },
+            "reset": {
+                "type": "bool",
+                "description": "Reset on a false-to-true transition.",
+                "default": false
+            },
+            "arguments": {
+                "type": "uint64",
+                "description": "Optional dictionary of extra keyword arguments for reset and forward. Process-local managed handle; never persist a nonzero value.",
+                "default": 0
+            }
+        },
+        "outputs": {
+            "execOut": {
+                "type": "execution",
+                "description": "Enabled only when the current invocation succeeds."
+            },
+            "desiredState": {
+                "type": "uint64",
+                "description": "Complete RobotState, including optional joints, sites, and signals. Process-local managed handle; never persist a nonzero value.",
+                "default": 0
+            }
+        }
+    }
+}

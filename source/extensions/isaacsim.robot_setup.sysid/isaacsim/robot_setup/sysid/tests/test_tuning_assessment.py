@@ -23,13 +23,13 @@ from types import SimpleNamespace
 
 import numpy as np
 import omni.kit.test
-from isaacsim.robot_setup.sysid.tuning_assessment import (
+
+from ..host.tuning_assessment import (
     ASSESSMENT_PASS,
     ASSESSMENT_UNAVAILABLE,
     ASSESSMENT_WARN,
     _check_validation_holdout,
     _check_validation_improvement,
-    _recommended_next_parameters,
     _training_normalized_cost,
 )
 
@@ -54,7 +54,6 @@ def _cost_config() -> SimpleNamespace:
         max_rollout_steps=4,
         residual_weight_config=weights,
         training_segments=[],
-        training_chunks=[],
     )
 
 
@@ -69,11 +68,6 @@ class TuningAssessmentCostTests(omni.kit.test.AsyncTestCase):
         # Segmented optimizer status costs are already per-residual weighted means.
         selected.cost = 0.5
         config.training_segments = [object()]
-        self.assertEqual(_training_normalized_cost(config, selected), 0.5)
-
-        # The legacy training_chunks path uses the same segmented optimizer contract.
-        config.training_segments = []
-        config.training_chunks = [config.trajectory]
         self.assertEqual(_training_normalized_cost(config, selected), 0.5)
 
 
@@ -104,10 +98,6 @@ class ValidationHoldoutAssessmentTests(omni.kit.test.AsyncTestCase):
 
         self.assertEqual(checks["validation_holdout"]["status"], ASSESSMENT_WARN)
         self.assertEqual([issue.code for issue in issues], ["no_configured_holdout"])
-        self.assertIn(
-            "add_independent_validation_chunks_before_broadening_parameters",
-            _recommended_next_parameters(None, issues, [object()]),
-        )
 
     async def test_unpaired_channel_cannot_pass_validation_improvement(self) -> None:
         """A channel that diverged on one chunk is a warning, not a clean pass."""

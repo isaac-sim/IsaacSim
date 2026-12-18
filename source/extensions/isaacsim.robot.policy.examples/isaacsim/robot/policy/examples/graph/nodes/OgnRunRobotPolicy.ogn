@@ -1,0 +1,57 @@
+{
+    "RunRobotPolicy": {
+        "version": 1,
+        "description": [
+            "Run a descriptor-supported locomotion policy on a prepared robot using the active PhysX or Newton engine.",
+            "Prepare through create_policy_graph while stopped. Keeps one runner per graph instance.",
+            "The scene physics timestep must match the exported environment configuration; it is checked on every execution.",
+            "Stop playback before changing artifact paths or the target. Errors latch until Stop/Play.",
+            "Stop and node removal release the model and actuators; pause retains controller history.",
+            "The runner writes joint commands directly. Do not connect another controller to the same joints."
+        ],
+        "language": "Python",
+        "categories": [
+            "robotPolicy"
+        ],
+        "categoryDefinitions": "config/CategoryDefinition.json",
+        "icon": "icons/isaac-sim.svg",
+        "metadata": {
+            "uiName": "Run Robot Policy"
+        },
+        "inputs": {
+            "execIn": {
+                "type": "execution",
+                "description": "Execute exactly once per physics step."
+            },
+            "targetPrim": {
+                "type": "target",
+                "description": "One prepared, non-instanceable robot articulation or its parent prim."
+            },
+            "modelPath": {
+                "type": "string",
+                "description": "Exported .onnx or TorchScript .pt model. Relative paths are anchored to the USD layer authoring this input."
+            },
+            "envConfigPath": {
+                "type": "string",
+                "description": "Exported env.yaml. Relative paths are anchored to the authoring USD layer."
+            },
+            "descriptorPath": {
+                "type": "string",
+                "description": "Exported IO_descriptors.yaml for a supported planar-velocity locomotion policy."
+            },
+            "modelSha256": {
+                "type": "string",
+                "description": "Trusted release SHA-256; required for TorchScript."
+            },
+            "command": {
+                "type": "float[3]",
+                "default": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "description": "Base-frame velocity command: forward m/s, lateral m/s, yaw rad/s."
+            }
+        }
+    }
+}

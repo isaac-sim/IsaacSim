@@ -21,6 +21,7 @@ import os
 from collections import defaultdict
 
 from isaacsim.asset.transformer import RuleConfigurationParam, RuleInterface
+from isaacsim.asset.transformer.authoring.layer_cleanup import remove_empty_overrides
 from pxr import Sdf, Usd
 
 from .. import utils
@@ -296,10 +297,12 @@ class PropertyRoutingRule(RuleInterface):
             properties_layer.defaultPrim = default_prim.GetName()
 
         # Export the properties layer
+        remove_empty_overrides(properties_layer)
         properties_layer.Export(properties_layer.identifier)
 
         # Save all modified source layers
         for layer in all_modified_layers:
+            remove_empty_overrides(layer)
             layer.Save()
             self.log_operation(f"Saved modified layer: {layer.identifier}")
 

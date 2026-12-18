@@ -19,7 +19,7 @@ set -e
 set -u
 
 # Tested on:
-#  - Ubuntu 22.04 / 24.04
+#  - Ubuntu 24.04
 
 install_hostdeps_ubuntu() {
     # Historically we take care of installing these deps for devs.
@@ -50,7 +50,7 @@ install_docker_ubuntu() {
     if [ -f /etc/apt/keyrings/docker.gpg ]; then
         sudo rm -f /etc/apt/keyrings/docker.gpg
     fi
-    curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+    curl --proto '=https' --proto-redir '=https' -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --dearmor -o /etc/apt/keyrings/docker.gpg
     sudo chmod a+r /etc/apt/keyrings/docker.gpg
 
     # Add the repository to Apt sources:

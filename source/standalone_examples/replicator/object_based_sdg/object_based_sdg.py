@@ -490,10 +490,10 @@ with rep.trigger.on_custom_event(event_name="randomize_lights"):
 # Create a randomizer for the dome background, manually triggered at custom events
 with rep.trigger.on_custom_event(event_name="randomize_dome_background"):
     dome_textures = [
-        assets_root_path + "/NVIDIA/Assets/Skies/Indoor/autoshop_01_4k.hdr",
-        assets_root_path + "/NVIDIA/Assets/Skies/Indoor/carpentry_shop_01_4k.hdr",
-        assets_root_path + "/NVIDIA/Assets/Skies/Indoor/hotel_room_4k.hdr",
-        assets_root_path + "/NVIDIA/Assets/Skies/Indoor/wooden_lounge_4k.hdr",
+        assets_root_path + "/Isaac/Environments/Skies/Indoor/autoshop_01_4k.hdr",
+        assets_root_path + "/Isaac/Environments/Skies/Indoor/carpentry_shop_01_4k.hdr",
+        assets_root_path + "/Isaac/Environments/Skies/Indoor/hotel_room_4k.hdr",
+        assets_root_path + "/Isaac/Environments/Skies/Indoor/wooden_lounge_4k.hdr",
     ]
     dome_light = rep.create.light(light_type="Dome")
     with dome_light:

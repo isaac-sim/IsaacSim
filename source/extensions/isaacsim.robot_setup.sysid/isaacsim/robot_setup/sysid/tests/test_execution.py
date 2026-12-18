@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,18 +27,26 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import isaacsim.robot_setup.sysid.execution as execution
-import isaacsim.robot_setup.sysid.run_session as run_session
-import isaacsim.robot_setup.sysid.runtime as runtime
+import isaacsim.robot_setup.sysid.host.authoring as run_authoring
+import isaacsim.robot_setup.sysid.host.session as run_session
+import isaacsim.robot_setup.sysid.runtimes.kit_services as runtime
 import omni.kit.test
 import torch
-from isaacsim.robot_setup.sysid.optimizer_base import OptimizationIterationStatus
-from isaacsim.robot_setup.sysid.run_spec import SIMULATION_ENGINE_NEWTON, SysIdRunSpec
-from isaacsim.robot_setup.sysid.trajectory_segments import (
-    ChunkValidationMetric,
-    TelemetryChunkRunSpec,
-    TrajectoryChunk,
+from isaacsim.robot_setup.sysid.contracts.actuator_compatibility import (
+    SIMULATION_ENGINE_ISAAC_SIM,
+    SIMULATION_ENGINE_NEWTON,
 )
-from isaacsim.robot_setup.sysid.usd_write_layer import PhysicsWriteTargets
+from isaacsim.robot_setup.sysid.run_spec import SysIdRunSpec
+
+from ..calibration.optimizers.optimizer_base import OptimizationIterationStatus
+from ..host.check_report import (
+    VERDICT_NOT_IDENTIFIABLE,
+    ParameterIdentifiabilityVerdict,
+    SysIdCheckBlockedError,
+    SysIdCheckReport,
+)
+from ..ingest.trajectory_segments import ChunkValidationMetric, TelemetryChunkRunSpec, TrajectoryChunk
+from ..usd.write_layer import PhysicsWriteTargets
 
 
 def _snapshot_capable_layer() -> SimpleNamespace:
@@ -48,18 +57,203 @@ def _snapshot_capable_layer() -> SimpleNamespace:
     )
 
 
+def _evaluator(**members: Any) -> SimpleNamespace:
+    """Stand in for the optimizer's rollout evaluator; no stop is requested unless a test sets one."""
+    return SimpleNamespace(cancel_requested=False, **members)
+
+
+def _blocked_check_prepared_run(optimizer: SimpleNamespace) -> SimpleNamespace:
+    blocked_report = SysIdCheckReport(
+        schema_version=1,
+        ok=False,
+        telemetry_quality={},
+        presolve=None,
+        parameter_verdicts=[
+            ParameterIdentifiabilityVerdict(
+                index=0, name="friction[0]", param_type="joint_friction", verdict=VERDICT_NOT_IDENTIFIABLE
+            )
+        ],
+        issues=[],
+    )
+    return SimpleNamespace(
+        simulation_engine=SIMULATION_ENGINE_ISAAC_SIM,
+        config=SimpleNamespace(trajectory=SimpleNamespace(times=[]), theta_initial=[1.0], param_entries=[]),
+        optimizer=optimizer,
+        validation_chunks=[],
+        train_chunks=[],
+        stage=None,
+        check_report=blocked_report,
+    )
+
+
 class TestExecution(omni.kit.test.AsyncTestCase):
-    async def test_session_factory_forwards_validation_thresholds(self) -> None:
+
+    async def test_evaluator_resolution_failure_still_cleans_up(self) -> None:
+        """An evaluator failure belongs inside the session cleanup lifetime."""
+        optimizer = SimpleNamespace(
+            reset_cancel=Mock(),
+            get_evaluator=Mock(side_effect=RuntimeError("evaluator unavailable")),
+            cleanup_bridge_async=AsyncMock(),
+        )
+        prepared = SimpleNamespace(config=SimpleNamespace(param_entries=[]), optimizer=optimizer)
+        session = run_session.SysIdRunSession(prepared)
+        with self.assertRaisesRegex(RuntimeError, "evaluator unavailable"):
+            await session.run_async()
+        optimizer.cleanup_bridge_async.assert_awaited_once_with(remove_clones=True)
+        self.assertEqual(session.state, run_session.RunState.ERROR)
+
+    async def test_reset_cancel_failure_still_cleans_up(self) -> None:
+        """A failing cancellation reset must not leave the bridge attached or the session running."""
+        optimizer = SimpleNamespace(
+            reset_cancel=Mock(side_effect=RuntimeError("reset failed")),
+            run_async=AsyncMock(),
+            cleanup_bridge_async=AsyncMock(),
+        )
+        prepared = SimpleNamespace(config=SimpleNamespace(param_entries=[]), optimizer=optimizer)
+        session = run_session.SysIdRunSession(prepared)
+        with self.assertRaisesRegex(RuntimeError, "reset failed"):
+            await session.run_async()
+        optimizer.run_async.assert_not_awaited()
+        optimizer.cleanup_bridge_async.assert_awaited_once_with(remove_clones=True)
+        self.assertEqual(session.state, run_session.RunState.ERROR)
+
+    async def test_run_sysid_refuses_blocked_check_and_cleans_up(self) -> None:
+        """Automation enforces the shared Check decision before optimizing."""
+        optimizer = SimpleNamespace(reset_cancel=Mock(), run_async=AsyncMock(), cleanup_bridge_async=AsyncMock())
         spec = SysIdRunSpec()
-        spec.outputs.validation_relative_change_threshold = 0.2
-        spec.outputs.validation_absolute_change_threshold = 0.01
-        prepared = object()
+        spec.simulation.engine = SIMULATION_ENGINE_ISAAC_SIM
+        with self.assertRaisesRegex(SysIdCheckBlockedError, "friction\\[0\\]") as raised:
+            await execution.run_sysid(spec, prepared_run=_blocked_check_prepared_run(optimizer))
+        self.assertFalse(raised.exception.decision.can_execute)
+        optimizer.run_async.assert_not_awaited()
+        optimizer.cleanup_bridge_async.assert_awaited_once_with(remove_clones=True)
 
-        with patch.object(run_session, "SysIdRunSession") as session_type:
-            execution.create_sysid_session(spec, prepared)
+    async def test_ignore_check_blockers_lets_the_solve_start(self) -> None:
+        """The run-spec escape hatch solves despite Check blockers."""
+        optimizer = SimpleNamespace(
+            reset_cancel=Mock(),
+            get_evaluator=Mock(return_value=_evaluator()),
+            run_async=AsyncMock(side_effect=asyncio.CancelledError()),
+            cleanup_bridge_async=AsyncMock(),
+        )
+        spec = SysIdRunSpec()
+        spec.simulation.engine = SIMULATION_ENGINE_ISAAC_SIM
+        spec.solver.ignore_check_blockers = True
+        with self.assertRaises(asyncio.CancelledError):
+            await execution.run_sysid(spec, prepared_run=_blocked_check_prepared_run(optimizer))
+        optimizer.run_async.assert_awaited_once()
+        optimizer.cleanup_bridge_async.assert_awaited_once_with(remove_clones=True)
 
-        self.assertEqual(session_type.call_args.kwargs["validation_relative_change_threshold"], 0.2)
-        self.assertEqual(session_type.call_args.kwargs["validation_absolute_change_threshold"], 0.01)
+    async def test_cancellation_skips_authoring_and_cleans_up_once(self) -> None:
+        optimizer = SimpleNamespace(
+            reset_cancel=Mock(),
+            get_evaluator=Mock(return_value=_evaluator()),
+            run_async=AsyncMock(side_effect=asyncio.CancelledError()),
+            cleanup_bridge_async=AsyncMock(),
+        )
+        prepared = SimpleNamespace(
+            config=SimpleNamespace(trajectory=SimpleNamespace(times=[]), theta_initial=[1.0], param_entries=[]),
+            optimizer=optimizer,
+            validation_chunks=[],
+            train_chunks=[],
+            stage=None,
+        )
+        session = run_session.SysIdRunSession(prepared)
+        with patch.object(run_authoring, "write_optimized_parameters_to_usd") as write:
+            with self.assertRaises(asyncio.CancelledError):
+                await session.run_async()
+        write.assert_not_called()
+        optimizer.cleanup_bridge_async.assert_awaited_once_with(remove_clones=True)
+        self.assertEqual(session.state, run_session.RunState.CANCELLED)
+
+    async def test_stop_requested_after_the_last_rollout_writes_nothing(self) -> None:
+        """A stop the rollouts no longer see must not reach the stage; the best result is still returned."""
+        root_layer = _snapshot_capable_layer()
+        stage = SimpleNamespace(
+            GetRootLayer=lambda: root_layer,
+            GetSessionLayer=lambda: None,
+            GetEditTarget=lambda: root_layer,
+        )
+        final = OptimizationIterationStatus(iteration=2, cost=0.5, damping=0.1, accepted=True, theta=[1.5])
+        evaluator = _evaluator()
+        bridge = SimpleNamespace(apply_accepted_parameters_to_live_articulation=Mock(return_value=True))
+
+        async def solve(_config: Any, on_iteration: Any = None, on_progress: Any = None) -> OptimizationIterationStatus:
+            # The optimizer's own stop checks have all passed when the request arrives.
+            evaluator.cancel_requested = True
+            return final
+
+        def prepared_run() -> SimpleNamespace:
+            optimizer = SimpleNamespace(
+                reset_cancel=Mock(),
+                get_evaluator=Mock(return_value=evaluator),
+                run_async=solve,
+                get_bridge=Mock(return_value=bridge),
+                cleanup_bridge_async=AsyncMock(),
+            )
+            return SimpleNamespace(
+                config=SimpleNamespace(trajectory=SimpleNamespace(times=[]), param_entries=[object()]),
+                optimizer=optimizer,
+                stage=stage,
+                parameter_space=object(),
+                link_paths=["/Robot/link"],
+                joint_paths=[],
+                validation_chunks=[],
+                train_chunks=[],
+                physics_backend="physx",
+                physics_solver="",
+                backend_label="LM",
+            )
+
+        def session_for(prepared: SimpleNamespace) -> Any:
+            return run_session.SysIdRunSession(
+                prepared,
+                apply_params_to_usd=True,
+                write_usd_provenance=True,
+                export_provenance_sidecar=True,
+                provenance_sidecar_path="provenance.json",
+                robot_path="/Robot",
+                compute_parameter_confidence=False,
+                instance_local_writeback=True,
+            )
+
+        with (
+            patch.object(run_authoring, "write_optimized_parameters_to_usd", return_value=True) as write,
+            patch.object(run_authoring, "_write_provenance", return_value="provenance.json") as provenance,
+        ):
+            prepared = prepared_run()
+            session = session_for(prepared)
+            result = await session.run_async()
+
+            write.assert_not_called()
+            provenance.assert_not_called()
+            bridge.apply_accepted_parameters_to_live_articulation.assert_not_called()
+            root_layer.ImportFromString.assert_not_called()
+            self.assertTrue(result.cancelled)
+            self.assertFalse(result.parameters_written)
+            self.assertFalse(result.live_parameters_applied)
+            self.assertEqual(result.provenance_path, "")
+            self.assertEqual(result.selected_status.theta, [1.5])
+            self.assertEqual(session.state, run_session.RunState.CANCELLED)
+            prepared.optimizer.cleanup_bridge_async.assert_awaited_once_with(remove_clones=True)
+
+            # The same run without a stop request authors parameters and provenance.
+            evaluator.cancel_requested = False
+
+            async def solve_to_completion(
+                _config: Any, on_iteration: Any = None, on_progress: Any = None
+            ) -> OptimizationIterationStatus:
+                return final
+
+            prepared = prepared_run()
+            prepared.optimizer.run_async = solve_to_completion
+            session = session_for(prepared)
+            result = await session.run_async()
+            write.assert_called_once()
+            provenance.assert_called_once()
+            self.assertFalse(result.cancelled)
+            self.assertTrue(result.parameters_written)
+            self.assertEqual(session.state, run_session.RunState.DONE)
 
     async def test_session_solves_then_validates_authored_and_tuned_before_writeback(self) -> None:
         events: list[str] = []
@@ -71,22 +265,18 @@ class TestExecution(omni.kit.test.AsyncTestCase):
             theta=[1.5],
         )
 
-        async def evaluate(_config: Any, _chunks: Any, theta: Any, on_progress: Any = None) -> list[SimpleNamespace]:
-            value = float(torch.as_tensor(theta).reshape(-1)[0])
-            events.append(f"validate:{value:.1f}")
-            metric = ChunkValidationMetric(
-                "holdout",
-                "validation",
-                "step",
-                0.0,
-                1.0,
-                10,
-                value,
-                value,
-                value,
-                value,
-            )
-            return [SimpleNamespace(metric=metric, rollout=None)]
+        async def evaluate(
+            _config: Any, _chunks: Any, theta_values: Any, on_progress: Any = None
+        ) -> list[list[SimpleNamespace]]:
+            grouped = []
+            for theta in theta_values:
+                value = float(torch.as_tensor(theta).reshape(-1)[0])
+                events.append(f"validate:{value:.1f}")
+                metric = ChunkValidationMetric(
+                    "holdout", "validation", "step", 0.0, 1.0, 10, value, value, value, value
+                )
+                grouped.append([SimpleNamespace(metric=metric, rollout=None)])
+            return grouped
 
         async def solve(_config: Any, on_iteration: Any = None, on_progress: Any = None) -> OptimizationIterationStatus:
             events.append("solve")
@@ -94,8 +284,8 @@ class TestExecution(omni.kit.test.AsyncTestCase):
 
         optimizer = SimpleNamespace(
             reset_cancel=Mock(),
+            get_evaluator=Mock(return_value=_evaluator(evaluate_validation_parameter_sets_with_rollouts=evaluate)),
             run_async=solve,
-            evaluate_validation_chunks_with_rollouts=evaluate,
             get_bridge=Mock(return_value=None),
             cleanup_bridge_async=AsyncMock(),
         )
@@ -128,7 +318,7 @@ class TestExecution(omni.kit.test.AsyncTestCase):
             events.append("write")
             return True
 
-        with patch.object(run_session, "write_optimized_parameters_to_usd", side_effect=write):
+        with patch.object(run_authoring, "write_optimized_parameters_to_usd", side_effect=write):
             result = await session.run_async()
 
         self.assertEqual(events, ["solve", "validate:1.0", "validate:1.5", "write"])
@@ -136,71 +326,25 @@ class TestExecution(omni.kit.test.AsyncTestCase):
         self.assertEqual(result.untuned_validation_metrics[0].extra["parameter_state"], "untuned")
         self.assertEqual(result.tuned_validation_metrics[0].extra["parameter_state"], "tuned")
 
-    async def test_prepared_run_uses_public_runner_and_callbacks(self) -> None:
-        spec = SysIdRunSpec()
-        prepared = SimpleNamespace(simulation_engine=spec.simulation.engine)
-        expected = object()
-        session = SimpleNamespace(run_async=AsyncMock(return_value=expected))
-        on_iteration = Mock()
-        on_progress = Mock()
-
-        with patch.object(execution, "create_sysid_session", return_value=session) as create:
-            result = await execution.run_sysid(
-                spec,
-                on_iteration=on_iteration,
-                on_progress=on_progress,
-                prepared_run=prepared,
-                provenance_sidecar_path="result.json",
-            )
-
-        self.assertIs(result, expected)
-        create.assert_called_once_with(
-            spec,
-            prepared,
-            provenance_sidecar_path="result.json",
-            instance_local_writeback=False,
-        )
-        session.run_async.assert_awaited_once_with(on_iteration=on_iteration, on_progress=on_progress)
-
-    async def test_direct_run_waits_for_optional_runtime_extensions_before_preparation(self) -> None:
-        spec = SysIdRunSpec()
-        stage = object()
-        trajectory = object()
-        prepared = SimpleNamespace(simulation_engine=spec.simulation.engine)
-        controller = SimpleNamespace(
-            load_trajectory=Mock(return_value=trajectory),
-            prepare=Mock(return_value=prepared),
-        )
-        session = SimpleNamespace(run_async=AsyncMock(return_value=object()))
-
-        with (
-            patch.object(runtime, "ensure_required_runtime_extensions_async", AsyncMock()) as ensure_runtime,
-            patch.object(execution, "_resolve_stage", AsyncMock(return_value=stage)) as resolve_stage,
-            patch("isaacsim.robot_setup.sysid.run_controller.SysIdRunController", return_value=controller),
-            patch.object(execution, "create_sysid_session", return_value=session),
-        ):
-            await execution.run_sysid(spec)
-
-        ensure_runtime.assert_awaited_once_with(spec.simulation)
-        resolve_stage.assert_awaited_once_with(spec, spec.simulation.engine)
-        controller.prepare.assert_called_once_with(stage, trajectory=trajectory, timeline_playing=None)
-
-    async def test_newton_input_path_wins_over_current_kit_stage(self) -> None:
-        spec = SysIdRunSpec()
-        spec.simulation.engine = SIMULATION_ENGINE_NEWTON
-        spec.stage.input_path = "robot.usd"
-        opened_stage = object()
-
-        with (
-            patch.object(runtime, "kit_runtime_available", return_value=True),
-            patch.object(runtime, "open_stage_async", AsyncMock(return_value=opened_stage)) as opener,
-            patch.object(runtime, "get_current_stage", return_value=object()) as current,
-        ):
-            stage = await execution._resolve_stage(spec, SIMULATION_ENGINE_NEWTON)
-
-        self.assertIs(stage, opened_stage)
-        opener.assert_awaited_once_with("robot.usd")
-        current.assert_not_called()
+    async def test_engines_resolve_explicit_or_current_kit_stage(self) -> None:
+        for engine in (SIMULATION_ENGINE_ISAAC_SIM, SIMULATION_ENGINE_NEWTON):
+            with self.subTest(engine=engine):
+                spec = SysIdRunSpec()
+                spec.simulation.engine = engine
+                spec.stage.input_path = "robot.usd"
+                opened_stage, current_stage = object(), object()
+                with (
+                    patch.object(runtime, "open_stage_async", AsyncMock(return_value=opened_stage)) as opener,
+                    patch.object(runtime, "get_current_stage", return_value=current_stage) as current,
+                ):
+                    self.assertIs(await execution._resolve_stage(spec, engine), opened_stage)
+                    opener.assert_awaited_once_with("robot.usd")
+                    current.assert_not_called()
+                    spec.stage.input_path = ""
+                    self.assertIs(await execution._resolve_stage(spec, engine), current_stage)
+                    current.return_value = None
+                    with self.assertRaisesRegex(RuntimeError, "active USD stage"):
+                        await execution._resolve_stage(spec, engine)
 
     async def test_prepared_run_engine_must_match_spec(self) -> None:
         spec = SysIdRunSpec()
@@ -208,21 +352,6 @@ class TestExecution(omni.kit.test.AsyncTestCase):
 
         with self.assertRaisesRegex(ValueError, "simulation engine does not match"):
             await execution.run_sysid(spec, prepared_run=prepared)
-
-    async def test_yield_control_uses_asyncio_without_bootstrapped_kit(self) -> None:
-        sleeper = AsyncMock()
-        with (
-            patch.object(runtime, "kit_runtime_available", return_value=False),
-            patch.object(runtime.asyncio, "sleep", sleeper),
-        ):
-            await runtime.yield_control()
-
-        sleeper.assert_awaited_once_with(0)
-
-    def test_kit_runtime_is_unavailable_when_iapp_is_not_bootstrapped(self) -> None:
-        """An installed Kit module is not proof that a live application exists."""
-        with patch("omni.kit.app.get_app", side_effect=RuntimeError("no IApp")):
-            self.assertFalse(runtime.kit_runtime_available())
 
     async def test_requested_usd_writeback_fails_closed_when_nothing_is_written(self) -> None:
         final = OptimizationIterationStatus(
@@ -234,6 +363,7 @@ class TestExecution(omni.kit.test.AsyncTestCase):
         )
         optimizer = SimpleNamespace(
             reset_cancel=Mock(),
+            get_evaluator=Mock(return_value=_evaluator()),
             run_async=AsyncMock(return_value=final),
             get_bridge=Mock(return_value=None),
             cleanup_bridge_async=AsyncMock(),
@@ -253,60 +383,13 @@ class TestExecution(omni.kit.test.AsyncTestCase):
         )
 
         with (
-            patch.object(run_session, "write_optimized_parameters_to_usd", return_value=False),
+            patch.object(run_authoring, "write_optimized_parameters_to_usd", return_value=False),
             self.assertRaisesRegex(RuntimeError, "no selected parameter was written"),
         ):
             await session.run_async()
 
         self.assertEqual(session.state, run_session.RunState.ERROR)
         optimizer.cleanup_bridge_async.assert_awaited_once_with(remove_clones=True)
-
-    async def test_ui_writeback_passes_composition_targets_to_writer(self) -> None:
-        final = OptimizationIterationStatus(
-            iteration=1,
-            cost=1.0,
-            damping=0.1,
-            accepted=True,
-            theta=[1.0],
-        )
-        optimizer = SimpleNamespace(
-            reset_cancel=Mock(),
-            run_async=AsyncMock(return_value=final),
-            get_bridge=Mock(return_value=None),
-            cleanup_bridge_async=AsyncMock(),
-        )
-        prepared = SimpleNamespace(
-            config=SimpleNamespace(trajectory=SimpleNamespace(times=[]), param_entries=[]),
-            optimizer=optimizer,
-            stage=object(),
-            parameter_space=object(),
-            link_paths=["/Robot/link"],
-            validation_chunks=[],
-            train_chunks=[],
-            physics_backend="physx",
-            physics_solver="mujoco",
-        )
-        neutral_target = _snapshot_capable_layer()
-        solver_target = _snapshot_capable_layer()
-        targets = PhysicsWriteTargets(neutral=neutral_target, solver=solver_target)
-        session = run_session.SysIdRunSession(
-            prepared,
-            apply_params_to_usd=True,
-            write_usd_provenance=False,
-            robot_path="/Robot",
-            compute_parameter_confidence=False,
-        )
-
-        with (
-            patch.object(run_session, "resolve_multiphysics_write_targets", return_value=targets) as resolver,
-            patch.object(run_session, "write_optimized_parameters_to_usd", return_value=True) as writer,
-        ):
-            result = await session.run_async()
-
-        self.assertTrue(result.parameters_written)
-        resolver.assert_called_once_with(prepared.stage, "/Robot", solver_layer_name="physx")
-        self.assertIs(writer.call_args.kwargs["neutral_write_layer"], neutral_target)
-        self.assertIs(writer.call_args.kwargs["solver_write_layer"], solver_target)
 
     async def test_instance_local_writeback_targets_root_and_refreshes_live_physx(self) -> None:
         root_layer = _snapshot_capable_layer()
@@ -325,6 +408,7 @@ class TestExecution(omni.kit.test.AsyncTestCase):
         bridge = SimpleNamespace(apply_accepted_parameters_to_live_articulation=Mock(return_value=True))
         optimizer = SimpleNamespace(
             reset_cancel=Mock(),
+            get_evaluator=Mock(return_value=_evaluator()),
             run_async=AsyncMock(return_value=final),
             get_bridge=Mock(return_value=bridge),
             cleanup_bridge_async=AsyncMock(),
@@ -351,8 +435,8 @@ class TestExecution(omni.kit.test.AsyncTestCase):
         )
 
         with (
-            patch.object(run_session, "resolve_multiphysics_write_targets") as resolver,
-            patch.object(run_session, "write_optimized_parameters_to_usd", return_value=True) as writer,
+            patch.object(run_authoring, "resolve_multiphysics_write_targets") as resolver,
+            patch.object(run_authoring, "write_optimized_parameters_to_usd", return_value=True) as writer,
         ):
             result = await session.run_async()
 
@@ -400,6 +484,7 @@ class TestExecution(omni.kit.test.AsyncTestCase):
         )
         optimizer = SimpleNamespace(
             reset_cancel=Mock(),
+            get_evaluator=Mock(return_value=_evaluator()),
             run_async=AsyncMock(return_value=final),
             get_bridge=Mock(return_value=None),
             cleanup_bridge_async=AsyncMock(),
@@ -424,16 +509,16 @@ class TestExecution(omni.kit.test.AsyncTestCase):
             compute_parameter_confidence=False,
         )
 
-        def mutate_layers(*_args: Any, **_kwargs: Any) -> bool:
+        def mutate_layers(*_args: Any, **kwargs: Any) -> bool:
             root_layer.content = "root-tuned"
-            neutral_layer.content = "neutral-tuned"
-            solver_layer.content = "solver-tuned"
+            kwargs["neutral_write_layer"].GetLayer().content = "neutral-tuned"
+            kwargs["solver_write_layer"].GetLayer().content = "solver-tuned"
             return True
 
         with (
-            patch.object(run_session, "resolve_multiphysics_write_targets", return_value=targets),
-            patch.object(run_session, "write_optimized_parameters_to_usd", side_effect=mutate_layers),
-            patch.object(run_session, "_write_provenance", side_effect=RuntimeError("provenance failed")),
+            patch.object(run_authoring, "resolve_multiphysics_write_targets", return_value=targets),
+            patch.object(run_authoring, "write_optimized_parameters_to_usd", side_effect=mutate_layers),
+            patch.object(run_authoring, "_write_provenance", side_effect=RuntimeError("provenance failed")),
         ):
             with self.assertRaisesRegex(RuntimeError, "provenance failed"):
                 await session.run_async()
@@ -466,6 +551,7 @@ class TestExecution(omni.kit.test.AsyncTestCase):
         )
         optimizer = SimpleNamespace(
             reset_cancel=Mock(),
+            get_evaluator=Mock(return_value=_evaluator()),
             run_async=AsyncMock(return_value=final),
             get_bridge=Mock(return_value=bridge),
             cleanup_bridge_async=AsyncMock(),
@@ -496,8 +582,8 @@ class TestExecution(omni.kit.test.AsyncTestCase):
         )
 
         with (
-            patch.object(run_session, "write_optimized_parameters_to_usd", return_value=True),
-            patch.object(run_session, "_write_provenance", side_effect=RuntimeError("provenance failed")),
+            patch.object(run_authoring, "write_optimized_parameters_to_usd", return_value=True),
+            patch.object(run_authoring, "_write_provenance", side_effect=RuntimeError("provenance failed")),
             self.assertRaisesRegex(RuntimeError, "provenance failed"),
         ):
             await session.run_async()
@@ -506,7 +592,7 @@ class TestExecution(omni.kit.test.AsyncTestCase):
 
     async def test_snapshot_rejects_write_target_without_rollback_support(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "Cannot snapshot write-target layer"):
-            run_session._snapshot_stage_layers(object(), ["/Robot/joint"], object())
+            run_authoring._snapshot_stage_layers(object(), ["/Robot/joint"], object())
 
     async def test_prim_scoped_snapshot_restores_changed_and_created_specs(self) -> None:
         from pxr import Sdf, Usd
@@ -515,7 +601,7 @@ class TestExecution(omni.kit.test.AsyncTestCase):
         root_layer = stage.GetRootLayer()
         joint = stage.DefinePrim("/World/Robot/joint")
         joint.CreateAttribute("test:value", Sdf.ValueTypeNames.Float, custom=True).Set(1.0)
-        snapshots = run_session._snapshot_stage_layers(
+        snapshots = run_authoring._snapshot_stage_layers(
             stage,
             ["/World/Robot/joint", "/World/Robot/created"],
             root_layer,
@@ -526,7 +612,7 @@ class TestExecution(omni.kit.test.AsyncTestCase):
         joint.GetAttribute("test:value").Set(9.0)
         stage.DefinePrim("/World/Robot/created")
 
-        run_session._restore_stage_layers(snapshots)
+        run_authoring._restore_stage_layers(snapshots)
 
         self.assertEqual(stage.GetPrimAtPath("/World/Robot/joint").GetAttribute("test:value").Get(), 1.0)
         self.assertFalse(stage.GetPrimAtPath("/World/Robot/created").IsValid())
@@ -565,19 +651,19 @@ class TestExecution(omni.kit.test.AsyncTestCase):
 
             stage = Usd.Stage.Open(str(stage_path))
             stage.GetPrimAtPath("/Robot").GetVariantSet("Physics").SetVariantSelection("physx")
-            targets = run_session.resolve_multiphysics_write_targets(stage, "/Robot", solver_layer_name="physx")
+            targets = run_authoring.resolve_multiphysics_write_targets(stage, "/Robot", solver_layer_name="physx")
             self.assertIsNotNone(targets)
-            snapshots = run_session._snapshot_stage_layers(stage, ["/Robot/joint"], targets.neutral)
+            snapshots = run_authoring._snapshot_stage_layers(stage, ["/Robot/joint"], targets.neutral)
 
             with Usd.EditContext(stage, targets.neutral):
                 stage.GetPrimAtPath("/Robot/joint").GetAttribute("test:value").Set(9.0)
             self.assertEqual(physics_stage.GetAttributeAtPath("/PayloadRobot/joint.test:value").Get(), 9.0)
 
-            run_session._restore_stage_layers(snapshots)
+            run_authoring._restore_stage_layers(snapshots)
 
             self.assertEqual(physics_stage.GetAttributeAtPath("/PayloadRobot/joint.test:value").Get(), 1.0)
 
-    async def test_training_replay_fallback_keeps_every_prepared_training_chunk(self) -> None:
+    async def test_training_replay_without_a_holdout_keeps_every_prepared_training_chunk(self) -> None:
         def chunk(name: str, start: float, end: float) -> TrajectoryChunk:
             trajectory = SimpleNamespace(times=[start, end])
             return TrajectoryChunk(
@@ -589,14 +675,12 @@ class TestExecution(omni.kit.test.AsyncTestCase):
 
         training = [chunk("sweep", 0.0, 1.0), chunk("chirp", 2.0, 3.0)]
 
-        replay = run_session._training_replay_validation_chunks(
-            SimpleNamespace(train_chunks=training),
-            SimpleNamespace(trajectory=training[0].trajectory),
-        )
+        replay = run_session._training_replay_validation_chunks(SimpleNamespace(train_chunks=training))
 
         self.assertEqual([item.spec.name for item in replay], ["Training replay: sweep", "Training replay: chirp"])
         self.assertEqual([item.spec.role for item in replay], ["validation", "validation"])
         self.assertEqual([item.trajectory for item in replay], [item.trajectory for item in training])
+        self.assertEqual(run_session._training_replay_validation_chunks(SimpleNamespace(train_chunks=[])), [])
 
     async def test_provenance_only_failure_restores_its_edit_target(self) -> None:
         class Layer:
@@ -624,6 +708,7 @@ class TestExecution(omni.kit.test.AsyncTestCase):
         )
         optimizer = SimpleNamespace(
             reset_cancel=Mock(),
+            get_evaluator=Mock(return_value=_evaluator()),
             run_async=AsyncMock(return_value=final),
             get_bridge=Mock(return_value=None),
             cleanup_bridge_async=AsyncMock(),
@@ -654,7 +739,7 @@ class TestExecution(omni.kit.test.AsyncTestCase):
             raise RuntimeError("provenance failed")
 
         with (
-            patch.object(run_session, "_write_provenance", side_effect=fail_provenance),
+            patch.object(run_authoring, "_write_provenance", side_effect=fail_provenance),
             self.assertRaisesRegex(RuntimeError, "provenance failed"),
         ):
             await session.run_async()

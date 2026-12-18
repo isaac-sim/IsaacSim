@@ -24,13 +24,13 @@ import io
 import sys
 import tempfile
 import warnings
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any, Protocol
+from urllib.parse import unquote, urlsplit
 
 import carb
 import numpy as np
-
-from .spec import read_artifact_bytes
+from isaacsim.robot.policy.examples.spec import _is_url, read_artifact_bytes
 
 if TYPE_CHECKING:
     from .binding import BoundPolicy
@@ -200,6 +200,26 @@ def _validate_onnx_port(ports: list, side: str, requested: int | None, model_pat
     return port.name, rank, requested
 
 
+def _verify_model_sha256(model_path: str, model_bytes: bytes, model_sha256: str) -> None:
+    """Refuse model bytes that differ from the artifact's trusted digest.
+
+    Args:
+        model_path: Path to the policy model file, named in the error.
+        model_bytes: Model file content that is about to be loaded.
+        model_sha256: Full SHA-256 digest obtained from a trusted source.
+
+    Raises:
+        RuntimeError: If the model bytes do not match ``model_sha256``.
+    """
+    actual_sha256 = hashlib.sha256(model_bytes).hexdigest()
+    if not hmac.compare_digest(actual_sha256, model_sha256):
+        raise RuntimeError(
+            f"Policy model {model_path!r} failed SHA-256 verification: "
+            f"expected {model_sha256}, got {actual_sha256}. "
+            "Update the artifact's model_sha256 only if the new model file comes from a trusted source."
+        )
+
+
 class OnnxPolicyModel:
     """ONNX policy model with I/O metadata introspected and validated at construction.
 
@@ -213,6 +233,12 @@ class OnnxPolicyModel:
         device: Compute device the model runs on.
         input_width: Expected observation width, or None to accept the model's.
         output_width: Expected action width, or None to accept the model's.
+        model_sha256: Full SHA-256 digest of the model file obtained from a trusted source, or
+            None to load the file unverified. The digest does not cover an external-data sidecar.
+
+    Raises:
+        RuntimeError: If the model bytes do not match ``model_sha256``.
+        ValueError: If a downloaded model's filename is invalid on Windows or Linux.
     """
 
     def __init__(
@@ -222,12 +248,13 @@ class OnnxPolicyModel:
         device: str = "cpu",
         input_width: int | None = None,
         output_width: int | None = None,
+        model_sha256: str | None = None,
     ) -> None:
         self._session: Any | None = None
         self._temp_dir: tempfile.TemporaryDirectory[str] | None = None
         self.device = str(device)
         try:
-            local_model_path = self._materialize_model(model_path)
+            local_model_path = self._materialize_model(model_path, model_sha256)
             session = self._create_session(_import_onnxruntime(), local_model_path)
             self._session = session
             self._input_name, self._input_rank, self.input_width = _validate_onnx_port(
@@ -280,29 +307,58 @@ class OnnxPolicyModel:
             self._temp_dir.cleanup()
             self._temp_dir = None
 
-    def _materialize_model(self, model_path: str) -> str:
+    def _materialize_model(self, model_path: str, model_sha256: str | None) -> str:
         """Return a local model path, materializing remote model files when needed.
 
         Args:
             model_path: Path to the policy model file.
+            model_sha256: Trusted digest the model bytes must match, or None to skip verification.
 
         Returns:
             The resolved string.
-        """
-        local_path = Path(model_path)
-        if local_path.is_file():
-            return str(local_path)
 
+        Raises:
+            RuntimeError: If the model bytes do not match ``model_sha256``.
+            ValueError: If the model cannot be materialized under a portable filename.
+        """
+        if _is_url(model_path):
+            url = urlsplit(model_path)
+            filename = unquote(PurePosixPath(url.path).name, errors="strict")
+            sidecar_source = url._replace(path=f"{url.path}.data").geturl()
+        else:
+            local_path = Path(model_path)
+            if local_path.is_file():
+                if model_sha256 is not None:
+                    _verify_model_sha256(model_path, local_path.read_bytes(), model_sha256)
+                return str(local_path)
+            filename = local_path.name
+            sidecar_source = f"{model_path}.data"
+
+        # Preserve the basename because the graph can reference the matching .data file by name.
+        if (
+            not filename
+            or filename.endswith((".", " "))
+            or PureWindowsPath(filename).is_reserved()
+            or any(ord(character) < 32 or character in '<>:"/\\|?*' for character in filename)
+        ):
+            raise ValueError(f"Invalid ONNX policy model filename: {filename!r}")
+
+        model_bytes = read_artifact_bytes(model_path)
+        if model_sha256 is not None:
+            _verify_model_sha256(model_path, model_bytes, model_sha256)
         self._temp_dir = tempfile.TemporaryDirectory(prefix="isaac_policy_onnx_")
-        materialized_path = Path(self._temp_dir.name) / local_path.name
-        materialized_path.write_bytes(read_artifact_bytes(model_path))
+        directory = Path(self._temp_dir.name)
+        materialized_path = directory / filename
+        with materialized_path.open("xb") as model_file:
+            model_file.write(model_bytes)
 
         try:
-            sidecar_content = read_artifact_bytes(f"{model_path}.data")
+            sidecar_content = read_artifact_bytes(sidecar_source)
         except FileNotFoundError:
             pass
         else:
-            Path(f"{materialized_path}.data").write_bytes(sidecar_content)
+            with (directory / f"{filename}.data").open("xb") as sidecar_file:
+                sidecar_file.write(sidecar_content)
         return str(materialized_path)
 
     def _create_session(self, ort: Any, model_path: str) -> Any:
@@ -363,12 +419,7 @@ class TorchScriptPolicyModel:
         self.device = str(device)
 
         model_bytes = read_artifact_bytes(model_path)
-        actual_sha256 = hashlib.sha256(model_bytes).hexdigest()
-        if not hmac.compare_digest(actual_sha256, model_sha256):
-            raise RuntimeError(
-                f"TorchScript policy {model_path!r} failed SHA-256 verification: "
-                f"expected {model_sha256}, got {actual_sha256}."
-            )
+        _verify_model_sha256(model_path, model_bytes, model_sha256)
 
         self._torch = _import_torch()
         file = io.BytesIO(model_bytes)
@@ -432,6 +483,12 @@ def load_policy_model(artifact: PolicyArtifact, interface: BoundPolicy, device: 
         # the Isaac Lab exporter silently skips undecorated observation terms, and a truncated
         # export (real franka case: 28-wide model vs the trained 31-term program) refuses to
         # load instead of binding misaligned observation data.
-        return OnnxPolicyModel(artifact.model_path, device=device, input_width=input_width, output_width=output_width)
+        return OnnxPolicyModel(
+            artifact.model_path,
+            device=device,
+            input_width=input_width,
+            output_width=output_width,
+            model_sha256=artifact.model_sha256,
+        )
 
     raise ValueError(f"Cannot load policy backend {artifact.backend!r}.")

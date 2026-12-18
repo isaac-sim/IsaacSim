@@ -1,46 +1,3 @@
-[isaacsim-asset-isolated]
-# pyproject.toml
-pyproject.description = "Isaac Sim isolated modules for asset import, export and management"
-pyproject.keywords = ["nvidia", "omniverse", "isaacsim", "asset", "import", "export", "management"]
-pyproject.classifiers = [
-    "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.12",
-]
-pyproject.license = "Apache-2.0"
-pyproject.license-files = ["APACHE-2.0-LICENSE.txt"]
-pyproject.dependencies.all = [
-    "isaacsim-robot-schema==${version}",
-    "usd-exchange==2.3.0",
-    "urdf-usd-converter==0.3.2",
-    "mujoco==3.12.0",
-    "newton-usd-schemas==0.5.0",
-    "mujoco-usd-converter==0.6.1",
-    # Keep the optimizer's native OpenUSD ABI aligned with usd-exchange.
-    "usd-optimize==1.1.0",
-]
-# inventory (relative to the build config)
-inventory.includes.all = [
-    [ "APACHE-2.0-LICENSE.txt", "../.." ],
-    [ "exts/isaacsim.asset.exporter.urdf/pip_prebundle/isaacsim/asset/exporter/urdf/*", "./asset/exporter/urdf" ],
-    [ "exts/isaacsim.asset.importer.mjcf/pip_prebundle/isaacsim/asset/importer/mjcf/*", "./asset/importer/mjcf" ],
-    [ "exts/isaacsim.asset.importer.urdf/pip_prebundle/isaacsim/asset/importer/urdf/*", "./asset/importer/urdf" ],
-    [ "exts/isaacsim.asset.importer.utils/pip_prebundle/isaacsim/asset/importer/utils/*", "./asset/importer/utils" ],
-    [ "exts/isaacsim.asset.transformer/pip_prebundle/isaacsim/asset/transformer/*", "./asset/transformer" ],
-    [ "exts/isaacsim.asset.transformer.rules/isaacsim/asset/transformer/rules/*", "./asset/transformer/rules" ],
-    [ "exts/isaacsim.asset.transformer.rules/data/isaacsim_structure.json", "./asset/transformer/rules/data" ],
-]
-inventory.excludes.all = [
-    "exts/isaacsim.asset.exporter.urdf/pip_prebundle/isaacsim/asset/exporter/urdf/tests",
-    "exts/isaacsim.asset.importer.mjcf/pip_prebundle/isaacsim/asset/importer/mjcf/tests",
-    "exts/isaacsim.asset.importer.urdf/pip_prebundle/isaacsim/asset/importer/urdf/tests",
-    "exts/isaacsim.asset.importer.utils/pip_prebundle/isaacsim/asset/importer/utils/tests",
-    "exts/isaacsim.asset.transformer/pip_prebundle/isaacsim/asset/transformer/tests",
-    "exts/isaacsim.asset.transformer.rules/isaacsim/asset/transformer/rules/tests",
-]
-# wheel specifications
-wheel.platforms = {"linux-x86_64" = "any", "windows-x86_64" = "any", "linux-aarch64" = "any"}
-wheel.python = "py3"
-
 [isaacsim-robot-schema]
 # pyproject.toml
 pyproject.description = "Isaac Sim USD robot schema helpers and applied schema utilities"
@@ -52,7 +9,7 @@ pyproject.classifiers = [
 pyproject.license = "Apache-2.0"
 pyproject.license-files = ["APACHE-2.0-LICENSE.txt"]
 pyproject.dependencies.all = [
-    "usd-exchange==2.3.0",
+    "usd-exchange==3.0.1",
 ]
 templates.pyproject = """
 [build-system]
@@ -80,27 +37,20 @@ include = [
 "usd.schema.isaac.robot_schema" = ["*.usda", "plugInfo.json"]
 "usd.schema.isaac.sensor_schema" = ["*.usda", "plugInfo.json"]
 
-[tool.setuptools.data-files]
-"share/isaacsim/packages/isaacsim_robot_schema" = [
-    "share/isaacsim/packages/isaacsim_robot_schema/package.json",
-    "share/isaacsim/packages/isaacsim_robot_schema/VERSION",
-]
-
 [project.scripts]
 isaacsim = "isaacsim:main"
 """
 # inventory (relative to the build config)
 inventory.includes.all = [
     [ "APACHE-2.0-LICENSE.txt", "../.." ],
-    [ "exts/isaacsim.robot.schema/pip_prebundle/usd/schema/isaac/*", "../usd/schema/isaac" ],
-    [ "exts/isaacsim.robot.schema/pip_prebundle/omni/isaac/IsaacSensorSchema/*", "../omni/isaac/IsaacSensorSchema" ],
-    [ "exts/isaacsim.robot.schema/pip_prebundle/omni/isaac/RangeSensorSchema/*", "../omni/isaac/RangeSensorSchema" ],
-    [ "exts/isaacsim.robot.schema/pip_prebundle/share/isaacsim/packages/isaacsim_robot_schema/*", "../../share/isaacsim/packages/isaacsim_robot_schema" ],
+    [ "exts/isaacsim.robot.schema/usd/schema/isaac/*", "../usd/schema/isaac" ],
+    [ "exts/isaacsim.robot.schema/omni/isaac/IsaacSensorSchema/*", "../omni/isaac/IsaacSensorSchema" ],
+    [ "exts/isaacsim.robot.schema/omni/isaac/RangeSensorSchema/*", "../omni/isaac/RangeSensorSchema" ],
 ]
 inventory.excludes.all = [
-    "exts/isaacsim.robot.schema/pip_prebundle/usd/schema/isaac/__pycache__",
-    "exts/isaacsim.robot.schema/pip_prebundle/omni/isaac/IsaacSensorSchema/__pycache__",
-    "exts/isaacsim.robot.schema/pip_prebundle/omni/isaac/RangeSensorSchema/__pycache__",
+    "exts/isaacsim.robot.schema/usd/schema/isaac/__pycache__",
+    "exts/isaacsim.robot.schema/omni/isaac/IsaacSensorSchema/__pycache__",
+    "exts/isaacsim.robot.schema/omni/isaac/RangeSensorSchema/__pycache__",
 ]
 # wheel specifications
 wheel.platforms = {"linux-x86_64" = "any", "windows-x86_64" = "any", "linux-aarch64" = "any"}

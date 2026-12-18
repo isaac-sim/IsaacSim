@@ -79,6 +79,9 @@ _JOINT_NAMES = ["joint1", "joint2", "joint3"]
 _TOOL_FRAME = "end_effector"
 
 
+SPEC = mg.RobotSpec(joint_space=_JOINT_NAMES, site_space=[_TOOL_FRAME, "wrong_frame"])
+
+
 def _make_estimated_state(joint_names: list[str], positions: np.ndarray) -> mg.RobotState:
     """Build a RobotState with joint positions and zero velocities.
 
@@ -90,12 +93,13 @@ def _make_estimated_state(joint_names: list[str], positions: np.ndarray) -> mg.R
         Robot state containing joint positions and zero velocities.
     """
     return mg.RobotState(
+        robot_spec=SPEC,
         joints=mg.JointState.from_name(
-            robot_joint_space=joint_names,
+            robot_joint_space=SPEC.joint_space,
             positions=(joint_names, wp.from_numpy(positions.astype(np.float32))),
             velocities=(joint_names, wp.zeros(len(joint_names), dtype=wp.float32)),
             efforts=None,
-        )
+        ),
     )
 
 
@@ -111,8 +115,9 @@ def _make_site_setpoint(tool_frame: str, position: np.ndarray, quaternion: np.nd
         Robot state containing the target site pose.
     """
     return mg.RobotState(
+        robot_spec=SPEC,
         sites=mg.SpatialState.from_name(
-            spatial_space=[tool_frame],
+            spatial_space=SPEC.site_space,
             positions=([tool_frame], wp.array([position.astype(np.float32)])),
             orientations=([tool_frame], wp.array([quaternion.astype(np.float32)])),
         ),
@@ -141,12 +146,24 @@ class TestPinkIKController(omni.kit.test.AsyncTestCase):
     # Initialization
     # ========================================================================
 
+    async def test_missing_estimated_state(self) -> None:
+        """Reject missing feedback before reset and during initialized execution."""
+        controller = PinkIKController(
+            pink_robot=self.pink_robot,
+            robot_spec=SPEC,
+            tool_frame=_TOOL_FRAME,
+            dt=1.0 / 60.0,
+        )
+        self.assertFalse(controller.reset(t=0.0))
+        state = _make_estimated_state(_JOINT_NAMES, np.zeros(3))
+        self.assertTrue(controller.reset(estimated_state=state, setpoint_state=None, t=0.0))
+        self.assertIsNone(controller.forward(t=0.01))
+
     async def test_initialization_default(self) -> None:
         """Default initialization succeeds."""
         controller = PinkIKController(
             pink_robot=self.pink_robot,
-            robot_joint_space=_JOINT_NAMES,
-            robot_site_space=[_TOOL_FRAME],
+            robot_spec=SPEC,
             tool_frame=_TOOL_FRAME,
             dt=1.0 / 60.0,
         )
@@ -158,8 +175,7 @@ class TestPinkIKController(omni.kit.test.AsyncTestCase):
         """Custom position, orientation, and posture costs are accepted."""
         controller = PinkIKController(
             pink_robot=self.pink_robot,
-            robot_joint_space=_JOINT_NAMES,
-            robot_site_space=[_TOOL_FRAME],
+            robot_spec=SPEC,
             tool_frame=_TOOL_FRAME,
             position_cost=2.0,
             orientation_cost=0.5,
@@ -172,8 +188,7 @@ class TestPinkIKController(omni.kit.test.AsyncTestCase):
         """Setting posture_cost=None disables the PostureTask."""
         controller = PinkIKController(
             pink_robot=self.pink_robot,
-            robot_joint_space=_JOINT_NAMES,
-            robot_site_space=[_TOOL_FRAME],
+            robot_spec=SPEC,
             tool_frame=_TOOL_FRAME,
             posture_cost=None,
             dt=1.0 / 60.0,
@@ -185,8 +200,7 @@ class TestPinkIKController(omni.kit.test.AsyncTestCase):
         damping = pink.tasks.DampingTask(cost=1e-4)
         controller = PinkIKController(
             pink_robot=self.pink_robot,
-            robot_joint_space=_JOINT_NAMES,
-            robot_site_space=[_TOOL_FRAME],
+            robot_spec=SPEC,
             tool_frame=_TOOL_FRAME,
             extra_tasks=[damping],
             dt=1.0 / 60.0,
@@ -198,14 +212,13 @@ class TestPinkIKController(omni.kit.test.AsyncTestCase):
         extra_limit = object()
         controller = PinkIKController(
             pink_robot=self.pink_robot,
-            robot_joint_space=_JOINT_NAMES,
-            robot_site_space=[_TOOL_FRAME],
+            robot_spec=SPEC,
             tool_frame=_TOOL_FRAME,
             extra_limits=[extra_limit],
             dt=1.0 / 60.0,
         )
         state = _make_estimated_state(_JOINT_NAMES, np.zeros(3))
-        controller.reset(state, None, 0.0)
+        controller.reset(estimated_state=state, setpoint_state=None, t=0.0)
 
         limits = controller._get_limits()
         self.assertEqual(len(limits), 3)
@@ -218,8 +231,7 @@ class TestPinkIKController(omni.kit.test.AsyncTestCase):
         with self.assertRaises(ValueError):
             PinkIKController(
                 pink_robot=self.pink_robot,
-                robot_joint_space=["joint1"],
-                robot_site_space=[_TOOL_FRAME],
+                robot_spec=mg.RobotSpec(joint_space=["joint1"], site_space=[_TOOL_FRAME]),
                 tool_frame=_TOOL_FRAME,
                 dt=1.0 / 60.0,
             )
@@ -229,8 +241,7 @@ class TestPinkIKController(omni.kit.test.AsyncTestCase):
         with self.assertRaises(ValueError):
             PinkIKController(
                 pink_robot=self.pink_robot,
-                robot_joint_space=_JOINT_NAMES,
-                robot_site_space=[_TOOL_FRAME],
+                robot_spec=SPEC,
                 tool_frame="nonexistent_frame",
                 dt=1.0 / 60.0,
             )
@@ -240,8 +251,7 @@ class TestPinkIKController(omni.kit.test.AsyncTestCase):
         with self.assertRaises(ValueError):
             PinkIKController(
                 pink_robot=self.pink_robot,
-                robot_joint_space=_JOINT_NAMES,
-                robot_site_space=["ghost_frame"],
+                robot_spec=mg.RobotSpec(joint_space=_JOINT_NAMES, site_space=["ghost_frame"]),
                 tool_frame="ghost_frame",
                 dt=1.0 / 60.0,
             )
@@ -254,8 +264,7 @@ class TestPinkIKController(omni.kit.test.AsyncTestCase):
         """Reset returns True with valid joint positions."""
         controller = PinkIKController(
             pink_robot=self.pink_robot,
-            robot_joint_space=_JOINT_NAMES,
-            robot_site_space=[_TOOL_FRAME],
+            robot_spec=SPEC,
             tool_frame=_TOOL_FRAME,
             dt=1.0 / 60.0,
         )
@@ -267,12 +276,11 @@ class TestPinkIKController(omni.kit.test.AsyncTestCase):
         """Reset returns False when estimated_state has no joints."""
         controller = PinkIKController(
             pink_robot=self.pink_robot,
-            robot_joint_space=_JOINT_NAMES,
-            robot_site_space=[_TOOL_FRAME],
+            robot_spec=SPEC,
             tool_frame=_TOOL_FRAME,
             dt=1.0 / 60.0,
         )
-        state = mg.RobotState()
+        state = mg.RobotState(robot_spec=SPEC)
         success = controller.reset(estimated_state=state, setpoint_state=None, t=0.0)
         self.assertFalse(success)
 
@@ -280,8 +288,7 @@ class TestPinkIKController(omni.kit.test.AsyncTestCase):
         """Reset returns False when not all controlled joints are present."""
         controller = PinkIKController(
             pink_robot=self.pink_robot,
-            robot_joint_space=_JOINT_NAMES,
-            robot_site_space=[_TOOL_FRAME],
+            robot_spec=SPEC,
             tool_frame=_TOOL_FRAME,
             dt=1.0 / 60.0,
         )
@@ -293,14 +300,13 @@ class TestPinkIKController(omni.kit.test.AsyncTestCase):
         """Resetting twice both succeed."""
         controller = PinkIKController(
             pink_robot=self.pink_robot,
-            robot_joint_space=_JOINT_NAMES,
-            robot_site_space=[_TOOL_FRAME],
+            robot_spec=SPEC,
             tool_frame=_TOOL_FRAME,
             dt=1.0 / 60.0,
         )
         state = _make_estimated_state(_JOINT_NAMES, np.zeros(3))
-        self.assertTrue(controller.reset(state, None, 0.0))
-        self.assertTrue(controller.reset(state, None, 0.5))
+        self.assertTrue(controller.reset(estimated_state=state, setpoint_state=None, t=0.0))
+        self.assertTrue(controller.reset(estimated_state=state, setpoint_state=None, t=0.5))
 
     # ========================================================================
     # Forward
@@ -310,8 +316,7 @@ class TestPinkIKController(omni.kit.test.AsyncTestCase):
         """Forward returns None before reset is called."""
         controller = PinkIKController(
             pink_robot=self.pink_robot,
-            robot_joint_space=_JOINT_NAMES,
-            robot_site_space=[_TOOL_FRAME],
+            robot_spec=SPEC,
             tool_frame=_TOOL_FRAME,
             dt=1.0 / 60.0,
         )
@@ -323,13 +328,12 @@ class TestPinkIKController(omni.kit.test.AsyncTestCase):
         """Forward returns a valid RobotState after reset."""
         controller = PinkIKController(
             pink_robot=self.pink_robot,
-            robot_joint_space=_JOINT_NAMES,
-            robot_site_space=[_TOOL_FRAME],
+            robot_spec=SPEC,
             tool_frame=_TOOL_FRAME,
             dt=1.0 / 60.0,
         )
         state = _make_estimated_state(_JOINT_NAMES, np.zeros(3))
-        controller.reset(state, None, 0.0)
+        controller.reset(estimated_state=state, setpoint_state=None, t=0.0)
 
         result = controller.forward(estimated_state=state, setpoint_state=None, t=0.1)
         self.assertIsNotNone(result)
@@ -348,15 +352,14 @@ class TestPinkIKController(omni.kit.test.AsyncTestCase):
             pink_robot = load_pink_robot(urdf_path)
             controller = PinkIKController(
                 pink_robot=pink_robot,
-                robot_joint_space=_JOINT_NAMES,
-                robot_site_space=[_TOOL_FRAME],
+                robot_spec=SPEC,
                 tool_frame=_TOOL_FRAME,
                 dt=1.0 / 60.0,
             )
             positions = np.array([0.1, 4.0 * np.pi + 0.22, 0.3])
             state = _make_estimated_state(_JOINT_NAMES, positions)
 
-            self.assertTrue(controller.reset(state, None, 0.0))
+            self.assertTrue(controller.reset(estimated_state=state, setpoint_state=None, t=0.0))
             joint = pink_robot.model.joints[pink_robot.model.getJointId("joint2")]
             continuous_configuration = controller._q[joint.idx_q : joint.idx_q + joint.nq]
             self.assertAlmostEqual(np.dot(continuous_configuration, continuous_configuration), 1.0)
@@ -371,13 +374,12 @@ class TestPinkIKController(omni.kit.test.AsyncTestCase):
         """Forward with an end-effector target pose returns a valid result."""
         controller = PinkIKController(
             pink_robot=self.pink_robot,
-            robot_joint_space=_JOINT_NAMES,
-            robot_site_space=[_TOOL_FRAME],
+            robot_spec=SPEC,
             tool_frame=_TOOL_FRAME,
             dt=1.0 / 60.0,
         )
         state = _make_estimated_state(_JOINT_NAMES, np.zeros(3))
-        controller.reset(state, None, 0.0)
+        controller.reset(estimated_state=state, setpoint_state=None, t=0.0)
 
         target_pos = np.array([0.3, 0.0, 0.8])
         target_quat = np.array([1.0, 0.0, 0.0, 0.0])
@@ -390,13 +392,12 @@ class TestPinkIKController(omni.kit.test.AsyncTestCase):
         """All output joint positions and velocities are finite."""
         controller = PinkIKController(
             pink_robot=self.pink_robot,
-            robot_joint_space=_JOINT_NAMES,
-            robot_site_space=[_TOOL_FRAME],
+            robot_spec=SPEC,
             tool_frame=_TOOL_FRAME,
             dt=1.0 / 60.0,
         )
         state = _make_estimated_state(_JOINT_NAMES, np.zeros(3))
-        controller.reset(state, None, 0.0)
+        controller.reset(estimated_state=state, setpoint_state=None, t=0.0)
 
         result = controller.forward(estimated_state=state, setpoint_state=None, t=0.1)
         self.assertIsNotNone(result)
@@ -410,13 +411,12 @@ class TestPinkIKController(omni.kit.test.AsyncTestCase):
         """Forward with None setpoint does not crash."""
         controller = PinkIKController(
             pink_robot=self.pink_robot,
-            robot_joint_space=_JOINT_NAMES,
-            robot_site_space=[_TOOL_FRAME],
+            robot_spec=SPEC,
             tool_frame=_TOOL_FRAME,
             dt=1.0 / 60.0,
         )
         state = _make_estimated_state(_JOINT_NAMES, np.zeros(3))
-        controller.reset(state, None, 0.0)
+        controller.reset(estimated_state=state, setpoint_state=None, t=0.0)
 
         result = controller.forward(estimated_state=state, setpoint_state=None, t=0.1)
         self.assertIsNotNone(result)
@@ -425,13 +425,12 @@ class TestPinkIKController(omni.kit.test.AsyncTestCase):
         """Multiple consecutive forward calls all return valid states."""
         controller = PinkIKController(
             pink_robot=self.pink_robot,
-            robot_joint_space=_JOINT_NAMES,
-            robot_site_space=[_TOOL_FRAME],
+            robot_spec=SPEC,
             tool_frame=_TOOL_FRAME,
             dt=1.0 / 60.0,
         )
         state = _make_estimated_state(_JOINT_NAMES, np.zeros(3))
-        controller.reset(state, None, 0.0)
+        controller.reset(estimated_state=state, setpoint_state=None, t=0.0)
 
         for i in range(5):
             result = controller.forward(estimated_state=state, setpoint_state=None, t=0.1 * (i + 1))
@@ -442,14 +441,13 @@ class TestPinkIKController(omni.kit.test.AsyncTestCase):
         """Forward with a joint-space setpoint updates the posture target."""
         controller = PinkIKController(
             pink_robot=self.pink_robot,
-            robot_joint_space=_JOINT_NAMES,
-            robot_site_space=[_TOOL_FRAME],
+            robot_spec=SPEC,
             tool_frame=_TOOL_FRAME,
             posture_cost=1.0,
             dt=1.0 / 60.0,
         )
         state = _make_estimated_state(_JOINT_NAMES, np.zeros(3))
-        controller.reset(state, None, 0.0)
+        controller.reset(estimated_state=state, setpoint_state=None, t=0.0)
 
         q_target = np.array([0.5, 0.3, -0.2], dtype=np.float32)
         setpoint = _make_estimated_state(_JOINT_NAMES, q_target)
@@ -461,13 +459,12 @@ class TestPinkIKController(omni.kit.test.AsyncTestCase):
         """Changing site targets across steps works correctly."""
         controller = PinkIKController(
             pink_robot=self.pink_robot,
-            robot_joint_space=_JOINT_NAMES,
-            robot_site_space=[_TOOL_FRAME],
+            robot_spec=SPEC,
             tool_frame=_TOOL_FRAME,
             dt=1.0 / 60.0,
         )
         state = _make_estimated_state(_JOINT_NAMES, np.zeros(3))
-        controller.reset(state, None, 0.0)
+        controller.reset(estimated_state=state, setpoint_state=None, t=0.0)
 
         for i in range(3):
             target_pos = np.array([0.2 + i * 0.1, 0.0, 0.8])
@@ -484,32 +481,29 @@ class TestPinkIKController(omni.kit.test.AsyncTestCase):
         """Output RobotState has joints populated but root/links/sites None."""
         controller = PinkIKController(
             pink_robot=self.pink_robot,
-            robot_joint_space=_JOINT_NAMES,
-            robot_site_space=[_TOOL_FRAME],
+            robot_spec=SPEC,
             tool_frame=_TOOL_FRAME,
             dt=1.0 / 60.0,
         )
         state = _make_estimated_state(_JOINT_NAMES, np.zeros(3))
-        controller.reset(state, None, 0.0)
+        controller.reset(estimated_state=state, setpoint_state=None, t=0.0)
         result = controller.forward(estimated_state=state, setpoint_state=None, t=0.1)
 
         self.assertIsNotNone(result)
         self.assertIsNotNone(result.joints)
-        self.assertIsNone(result.root)
-        self.assertIsNone(result.links)
+        self.assertIsInstance(result.robot_spec, mg.RobotSpec)
         self.assertIsNone(result.sites)
 
     async def test_output_joint_names_match(self) -> None:
         """Output joint names match the controlled joint names."""
         controller = PinkIKController(
             pink_robot=self.pink_robot,
-            robot_joint_space=_JOINT_NAMES,
-            robot_site_space=[_TOOL_FRAME],
+            robot_spec=SPEC,
             tool_frame=_TOOL_FRAME,
             dt=1.0 / 60.0,
         )
         state = _make_estimated_state(_JOINT_NAMES, np.zeros(3))
-        controller.reset(state, None, 0.0)
+        controller.reset(estimated_state=state, setpoint_state=None, t=0.0)
         result = controller.forward(estimated_state=state, setpoint_state=None, t=0.1)
 
         self.assertEqual(set(result.joints.position_names), set(_JOINT_NAMES))
@@ -523,14 +517,13 @@ class TestPinkIKController(omni.kit.test.AsyncTestCase):
         """Controller works with the osqp solver backend."""
         controller = PinkIKController(
             pink_robot=self.pink_robot,
-            robot_joint_space=_JOINT_NAMES,
-            robot_site_space=[_TOOL_FRAME],
+            robot_spec=SPEC,
             tool_frame=_TOOL_FRAME,
             solver="osqp",
             dt=1.0 / 60.0,
         )
         state = _make_estimated_state(_JOINT_NAMES, np.zeros(3))
-        controller.reset(state, None, 0.0)
+        controller.reset(estimated_state=state, setpoint_state=None, t=0.0)
         result = controller.forward(estimated_state=state, setpoint_state=None, t=0.1)
         self.assertIsNotNone(result)
 
@@ -538,14 +531,13 @@ class TestPinkIKController(omni.kit.test.AsyncTestCase):
         """OSQP receives sparse matrices directly to keep stderr clean."""
         controller = PinkIKController(
             pink_robot=self.pink_robot,
-            robot_joint_space=_JOINT_NAMES,
-            robot_site_space=[_TOOL_FRAME],
+            robot_spec=SPEC,
             tool_frame=_TOOL_FRAME,
             solver="osqp",
             dt=1.0 / 60.0,
         )
         state = _make_estimated_state(_JOINT_NAMES, np.zeros(3))
-        controller.reset(state, None, 0.0)
+        controller.reset(estimated_state=state, setpoint_state=None, t=0.0)
 
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
@@ -562,8 +554,7 @@ class TestPinkIKController(omni.kit.test.AsyncTestCase):
         """get_frame_task returns a FrameTask instance."""
         controller = PinkIKController(
             pink_robot=self.pink_robot,
-            robot_joint_space=_JOINT_NAMES,
-            robot_site_space=[_TOOL_FRAME],
+            robot_spec=SPEC,
             tool_frame=_TOOL_FRAME,
             dt=1.0 / 60.0,
         )
@@ -573,8 +564,7 @@ class TestPinkIKController(omni.kit.test.AsyncTestCase):
         """get_posture_task returns a PostureTask instance when configured."""
         controller = PinkIKController(
             pink_robot=self.pink_robot,
-            robot_joint_space=_JOINT_NAMES,
-            robot_site_space=[_TOOL_FRAME],
+            robot_spec=SPEC,
             tool_frame=_TOOL_FRAME,
             posture_cost=1e-3,
             dt=1.0 / 60.0,

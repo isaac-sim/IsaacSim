@@ -4,8 +4,9 @@
 
 - class IsaacLabPolicyController(mg.BaseController)
   - def __init__(self, model: PolicyModel, interface: BoundPolicy)
-  - def reset(self, estimated_state: mg.RobotState, setpoint_state: mg.RobotState | None, t: float, **kwargs: object) -> bool
-  - def forward(self, estimated_state: mg.RobotState, setpoint_state: mg.RobotState | None, t: float, **kwargs: object) -> mg.RobotState
+  - [property] def robot_spec(self) -> mg.RobotSpec
+  - def reset(self, *, estimated_state: mg.RobotState | None=None, setpoint_state: mg.RobotState | None=None, t: float, **kwargs: object) -> bool
+  - def forward(self, *, estimated_state: mg.RobotState | None=None, setpoint_state: mg.RobotState | None=None, t: float, **kwargs: object) -> mg.RobotState | None
   - def close(self)
 
 - class PolicyArtifact
@@ -51,11 +52,13 @@
 
 ## Functions
 
+- def disable_usd_actuators(prim_path: str)
 - def get_anymal_spec() -> PolicySpec
 - def get_cartpole_spec() -> PolicySpec
 - def get_franka_spec() -> PolicySpec
 - def get_go2_spec() -> PolicySpec
 - def get_h1_spec() -> PolicySpec
+- def get_microduck_spec() -> PolicySpec
 - def get_spot_spec() -> PolicySpec
 - def make_franka_task_state_provider(cabinet: Articulation, env_config: PolicyEnvConfig) -> Callable[[Articulation], FrankaTaskStateProvider]
 
@@ -83,6 +86,20 @@
 ## Classes
 
 - class HumanoidExample(LocomotionPolicySample)
+
+# Public API for module isaacsim.robot.policy.examples.interactive.microduck:
+
+## Classes
+
+- class MicroDuckNavigationExample(PolicySampleBase)
+  - def __init__(self)
+  - def setup_scene(self)
+  - async def setup_post_load(self)
+  - def set_goal_preset(self, name: str)
+  - def restart_robot(self)
+  - def status_text(self) -> str
+  - def on_physics_step(self, dt: float, context: object)
+  - def physics_cleanup(self)
 
 # Public API for module isaacsim.robot.policy.examples.interactive.quadruped:
 

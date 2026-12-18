@@ -1,5 +1,48 @@
 # Changelog
 
+## [2.5.0] - 2026-12-08
+### Changed
+- Ship the implementation in this extension instead of loading it from the published `isaacsim-asset` wheel.
+- Log through `carb.log_*` instead of Isaac Sim common logging. Records keep their module source names; per-channel `/log/channels/<name>` thresholds no longer apply to them.
+- Profile with `carb.profiler.profile`. Zones are recorded only when Kit's profiler is enabled before the extension loads.
+
+## [2.4.1] - 2026-11-16
+### Changed
+
+- Route asset-library diagnostics through Isaac Sim common logging.
+
+## [2.4.0] - 2026-10-27
+### Added
+- Allow variant selection from a configurable root prim while preserving the articulation root as the Python API fallback. The UI defaults its independent variant root to the stage default prim.
+
+### Fixed
+- Resolve nested variant-set requests independently of request order, reject unresolved requests, and load selected payloads even when the selection already matches.
+- Orient reversed USD joint body relationships away from the articulation root before URDF export.
+
+## [2.3.2] - 2026-10-27
+### Changed
+- Speed up OBJ mesh export with batched NumPy formatting; depend on omni.kit.pip_archive for NumPy.
+
+## [2.3.1] - 2026-10-26
+### Changed
+- Add selectable URDF 1.0 compatibility output with capsule approximation and required effort and velocity placeholders.
+
+### Fixed
+- Keep geometry below nested rigid bodies and joints out of the parent URDF link.
+- Preserve rigid links connected through joint targets on non-rigid descendant frames.
+- Preserve colors and scalar properties connected through USD material-interface inputs.
+
+## [2.3.0] - 2026-10-05
+### Changed
+- Export to the URDF 1.2 standard.
+- Export native URDF 1.2 capsules and authored acceleration, deceleration, and jerk limits.
+- Retain RPY origins for broad compatibility with existing URDF consumers.
+- Omit unavailable effort and velocity limits as unbounded.
+- Respect current stage variants, load explicit or fallback payloads, and restore temporary selections and load rules.
+
+### Fixed
+- Generate unique UDIM material variants when authored material names collide.
+
 ## [2.2.10] - 2026-10-02
 ### Fixed
 - Update texture collision regression tests to verify unique filenames and preserved payloads.

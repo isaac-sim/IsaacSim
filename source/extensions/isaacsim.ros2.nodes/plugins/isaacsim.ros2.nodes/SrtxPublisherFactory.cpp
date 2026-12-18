@@ -33,7 +33,17 @@ SrtxFrameCallbackDescriptor* createImagePublisherDescriptor(const std::string& t
                                                             uint64_t queueSize,
                                                             const std::string& qosProfile)
 {
-    auto* pub = new Ros2SrtxImagePublisher();
+    return createImagePublisherDescriptor(topicName, frameId, nodeNamespace, queueSize, qosProfile, "");
+}
+
+SrtxFrameCallbackDescriptor* createImagePublisherDescriptor(const std::string& topicName,
+                                                            const std::string& frameId,
+                                                            const std::string& nodeNamespace,
+                                                            uint64_t queueSize,
+                                                            const std::string& qosProfile,
+                                                            const std::string& outputEncoding)
+{
+    auto* pub = new Ros2SrtxImagePublisher(outputEncoding);
     if (!pub->initialize(topicName, frameId, nodeNamespace, queueSize, qosProfile))
     {
         delete pub;

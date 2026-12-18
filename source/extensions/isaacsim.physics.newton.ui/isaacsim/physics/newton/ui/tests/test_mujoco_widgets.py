@@ -17,13 +17,14 @@
 
 from unittest.mock import patch
 
+import omni.usd
 from omni.kit.property.usd.usd_property_widget import UsdPropertyUiEntry
 from omni.kit.test.async_unittest import AsyncTestCase
 from pxr import Sdf, Usd, UsdGeom, UsdPhysics
 
 from ..array_widget import _ARRAY_CONSTRAINTS
 from ..mujoco_widgets import _can_apply_to_type, ignored_schemas, mujoco_schema_menu_items
-from ..utils import NewtonWidgetBase, apply_codeless_api_with_dependencies
+from ..utils import NewtonWidgetBase, apply_codeless_api_with_dependencies, switch_solver
 
 
 class MujocoWidgetTests(AsyncTestCase):
@@ -73,18 +74,20 @@ class MujocoWidgetTests(AsyncTestCase):
         self._scene.ApplyAPI("MjcSceneAPI")
         self.assertFalse(_can_apply_to_type(self._scene, "MjcSceneAPI", ("PhysicsScene",)))
 
-    def test_composed_scene_application(self) -> None:
-        """Apply `NewtonSceneAPI` before `MjcSceneAPI`."""
-        with patch(
-            "isaacsim.physics.newton.ui.utils.execute",
-            side_effect=lambda _command, api, prim: prim.ApplyAPI(api),
-        ) as execute_mock:
-            apply_codeless_api_with_dependencies(self._scene, ("NewtonSceneAPI",), "MjcSceneAPI")
-        self.assertTrue(self._scene.HasAPI("NewtonSceneAPI"))
-        self.assertTrue(self._scene.HasAPI("MjcSceneAPI"))
-        self.assertEqual(
-            [call.kwargs["api"] for call in execute_mock.call_args_list], ["NewtonSceneAPI", "MjcSceneAPI"]
-        )
+    async def test_composed_scene_application(self) -> None:
+        """Apply the MuJoCo scene API chain and reconcile the previous solver selection."""
+        context = omni.usd.get_context()
+        await context.new_stage_async()
+        try:
+            scene = UsdPhysics.Scene.Define(context.get_stage(), "/World/PhysicsScene").GetPrim()
+            scene.ApplyAPI("NewtonKaminoSceneAPI")
+            switch_solver(scene, "mujoco")
+            self.assertTrue(scene.HasAPI("NewtonSceneAPI"))
+            self.assertTrue(scene.HasAPI("MjcSceneAPI"))
+            self.assertFalse(scene.HasAPI("NewtonKaminoSceneAPI"))
+            self.assertEqual(scene.GetAttribute("newton:solver").Get(), "mujoco")
+        finally:
+            await context.close_stage_async()
 
     def test_composed_mesh_collider_application(self) -> None:
         """Apply the collision API chain required by a MuJoCo mesh collider."""

@@ -21,6 +21,7 @@ from typing import Literal
 
 from pxr import Gf, Usd
 
+from .newton_solver import switch_newton_solver
 from .physics_scene import PhysicsScene
 
 
@@ -51,45 +52,33 @@ class NewtonMjcScene(PhysicsScene):
 
     def __init__(self, prim: str | Usd.Prim) -> None:
         super().__init__(prim)
-        if not self._prim.HasAPI("MjcSceneAPI"):
-            self._prim.ApplyAPI("MjcSceneAPI")
+        switch_newton_solver("mujoco", self._prim)
 
     def get_dt(self) -> float:
-        """Get the MuJoCo Scene's delta time (timestep).
+        """Get the Physics Scene's delta time (DT).
 
         Returns:
-            MuJoCo Scene's delta time in seconds.
+            Physics Scene's delta time (DT) for the active physics engine.
 
         Example:
 
         .. code-block:: python
 
             >>> mjc_scene.get_dt()
-            0.002
+            0.001
         """
+        # If ``newton:timeStepsPerSecond`` is authored, use ``newton:timeStepsPerSecond``
+        attr = self._prim.GetAttribute("newton:timeStepsPerSecond")
+        if attr and attr.HasAuthoredValueOpinion():
+            steps_per_second = attr.Get()
+            return 1.0 / steps_per_second if steps_per_second else 0.0
+
+        # Otherwise, if ``mjc:option:timestep`` is authored, use ``mjc:option:timestep``
         attr = self._prim.GetAttribute("mjc:option:timestep")
-        return attr.Get() if attr else 0.002
-
-    def set_dt(self, dt: float) -> None:
-        """Set the MuJoCo Scene's delta time (timestep).
-
-        Args:
-            dt: MuJoCo Scene's delta time in seconds.
-
-        Raises:
-            ValueError: If the delta time is less than or equal to 0.
-
-        Example:
-
-        .. code-block:: python
-
-            >>> mjc_scene.set_dt(0.002)
-        """
-        if dt <= 0.0:
-            raise ValueError(f"The delta time (DT) must be greater than 0, got {dt}")
-        attr = self._prim.GetAttribute("mjc:option:timestep")
-        if attr:
-            attr.Set(float(dt))
+        if attr and attr.HasAuthoredValueOpinion():
+            return attr.Get()
+        # If neither is authored, use ``newton:timeStepsPerSecond`` default
+        return 0.001
 
     def get_integrator(self) -> Literal["euler", "rk4", "implicit", "implicitfast"]:
         """Get the MuJoCo Scene's integrator type.
@@ -414,4 +403,9 @@ class NewtonMjcScene(PhysicsScene):
             attr.Set(float(viscosity))
 
     def get_newton_solver_type(self) -> str:
+        """Return the solver identifier.
+
+        Returns:
+            The solver identifier.
+        """
         return "mujoco"

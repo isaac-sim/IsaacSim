@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.7.2] - 2026-11-06
+
+### Fixed
+- Keep the menu check mark in sync with window visibility.
+
+## [3.7.1] - 2026-11-05
+### Fixed
+- `CollisionSphereEditor.save_spheres`: fix `TypeError` when saving collision spheres with NumPy 2.4, which no longer converts one-element arrays to Python floats.
+
 ## [3.7.0] - 2026-08-31
 ### Added
 - Nested links support.

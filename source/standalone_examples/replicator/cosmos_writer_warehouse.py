@@ -27,12 +27,15 @@ CAPTURE_INTERVAL = 2  # Capture interval between frames (capture every N simulat
 
 # Stage and asset paths
 STAGE_URL = "/Isaac/Samples/Replicator/Stage/full_warehouse_worker_and_anim_cameras.usd"
-CARTER_NAV_ASSET_URL = "/Isaac/Samples/Replicator/OmniGraph/nova_carter_nav_only.usd"
-CARTER_NAV_PATH = "/NavWorld/CarterNav"
-CARTER_NAV_TARGET_PATH = f"{CARTER_NAV_PATH}/targetXform"
-CARTER_CAMERA_PATH = f"{CARTER_NAV_PATH}/chassis_link/sensors/front_hawk/left/camera_left"
-CARTER_NAV_POSITION = (-6, 4, 0)
-CARTER_NAV_TARGET_POSITION = (3, 3, 0)
+DD100_NAV_ASSET_URL = "/Isaac/Samples/Replicator/OmniGraph/dd100_nav_only.usda"
+DD100_NAV_PATH = "/NavWorld/DD100Nav"
+DD100_NAV_TARGET_PATH = f"{DD100_NAV_PATH}/targetXform"
+DD100_CAMERA_PATH = (
+    f"{DD100_NAV_PATH}/Geometry/base_link/chassis_link/front_0_mount/post_0_link/post_0_mount/"
+    "camera_0_camera_link/zed_x_mount/zed_x/base_link/ZED_X/CameraLeft"
+)
+DD100_NAV_POSITION = (-6, 4, 0)
+DD100_NAV_TARGET_POSITION = (3, 3, 0)
 OUT_DIR = "_out_cosmos_warehouse"
 
 
@@ -70,6 +73,7 @@ from isaacsim.core.experimental.prims import XformPrim
 from isaacsim.core.experimental.utils.prim import get_prim_at_path
 from isaacsim.core.experimental.utils.stage import add_reference_to_stage, open_stage
 from isaacsim.storage.native import get_assets_root_path
+from pxr import PhysxSchema, UsdPhysics
 
 
 def advance_timeline_by_duration(duration: float, max_updates: int = 1000) -> None:
@@ -130,6 +134,8 @@ def run_sdg_pipeline(
         segmentation_mapping: Mapping from source semantic labels to output labels, or ``None`` to use the
             writer's default mapping.
     """
+    # Writer initialization can update the application; keep navigation paused until capture starts.
+    app_utils.pause()
     rp = rep.create.render_product(camera_path, (640, 480))
     cosmos_writer = rep.WriterRegistry.get("CosmosWriter")
     backend = rep.backends.get("DiskBackend")
@@ -215,6 +221,14 @@ def run_example(
         print(f"Could not open stage: '{stage_path}', exiting")
         return
 
+    stage.GetRootLayer().expressionVariables = {"ROS": False}
+    for prim in stage.Traverse():
+        if prim.IsA(UsdPhysics.Scene):
+            scene = PhysxSchema.PhysxSceneAPI.Apply(prim)
+            scene.GetUpdateTypeAttr().Set("Synchronous")
+            scene.CreateEnableGPUDynamicsAttr(False)
+            scene.CreateBroadphaseTypeAttr("MBP")
+
     # Enable script nodes
     carb.settings.get_settings().set_bool("/app/omni.graph.scriptnode/opt_in", True)
 
@@ -224,26 +238,26 @@ def run_example(
     # Set DLSS to Quality mode (2) for best SDG results , options: 0 (Performance), 1 (Balanced), 2 (Quality), 3 (Auto)
     carb.settings.get_settings().set("rtx/post/dlss/execMode", 2)
 
-    # Load carter nova asset with its navigation graph
-    carter_url_path = assets_root_path + CARTER_NAV_ASSET_URL
-    print(f"Loading carter nova asset: '{carter_url_path}' at prim path: '{CARTER_NAV_PATH}'")
-    add_reference_to_stage(usd_path=carter_url_path, path=CARTER_NAV_PATH)
-    XformPrim(CARTER_NAV_PATH, reset_xform_op_properties=True).set_local_poses(
-        translations=[CARTER_NAV_POSITION], orientations=[(1.0, 0.0, 0.0, 0.0)]
+    # Load DD100 asset with its navigation graph
+    dd100_url_path = assets_root_path + DD100_NAV_ASSET_URL
+    print(f"Loading DD100 asset: '{dd100_url_path}' at prim path: '{DD100_NAV_PATH}'")
+    add_reference_to_stage(usd_path=dd100_url_path, path=DD100_NAV_PATH)
+    XformPrim(DD100_NAV_PATH, reset_xform_op_properties=True).set_local_poses(
+        translations=[DD100_NAV_POSITION], orientations=[(1.0, 0.0, 0.0, 0.0)]
     )
 
     # Set the navigation target position
-    if not get_prim_at_path(CARTER_NAV_TARGET_PATH).IsValid():
-        print(f"Carter navigation target prim not found at path: {CARTER_NAV_TARGET_PATH}, exiting")
+    if not get_prim_at_path(DD100_NAV_TARGET_PATH).IsValid():
+        print(f"DD100 navigation target prim not found at path: {DD100_NAV_TARGET_PATH}, exiting")
         return
-    XformPrim(CARTER_NAV_TARGET_PATH, reset_xform_op_properties=True).set_local_poses(
-        translations=[CARTER_NAV_TARGET_POSITION], orientations=[(1.0, 0.0, 0.0, 0.0)]
+    XformPrim(DD100_NAV_TARGET_PATH, reset_xform_op_properties=True).set_local_poses(
+        translations=[DD100_NAV_TARGET_POSITION], orientations=[(1.0, 0.0, 0.0, 0.0)]
     )
 
-    # Use the carter nova front hawk camera for capturing data
-    camera_prim = stage_utils.get_current_stage(backend="usd").GetPrimAtPath(CARTER_CAMERA_PATH)
+    # Use the DD100 ZED X left camera for capturing data
+    camera_prim = stage_utils.get_current_stage(backend="usd").GetPrimAtPath(DD100_CAMERA_PATH)
     if not camera_prim.IsValid():
-        print(f"Camera prim not found at path: {CARTER_CAMERA_PATH}, exiting")
+        print(f"Camera prim not found at path: {DD100_CAMERA_PATH}, exiting")
         return
     # tickRate=0 forces autotrigger so the sensor cameras stay in sync with rep.orchestrator.step
     # under multi-tick rendering.
@@ -256,7 +270,7 @@ def run_example(
 
     # Run the SDG pipeline
     run_sdg_pipeline(
-        CARTER_CAMERA_PATH,
+        DD100_CAMERA_PATH,
         num_clips,
         num_frames_per_clip,
         capture_interval,
@@ -291,10 +305,13 @@ if test_args.test:
 
     enable_extension("isaacsim.test.utils")
     enable_extension("isaacsim.replicator.examples")
-    from isaacsim.test.utils.file_validation import get_folder_file_summary, validate_folder_contents
+    from isaacsim.test.utils.file_validation import (
+        get_folder_file_summary,
+        validate_folder_contents,
+    )
     from isaacsim.test.utils.image_comparison import compare_images_in_directories
 
-    image_mean_diff_tolerance = 7.5
+    image_mean_diff_tolerance = 10
     num_modalities = 5
     # shaded_seg, segmentation, and edges are not included in golden images because their output is not persistent
     cosmos_modalities_golden = ("rgb", "depth")

@@ -64,6 +64,14 @@ struct PointCloudMetadata
     float* radialVelocityMSPtr = nullptr; ///< Per-point radial velocity (m/s).
 };
 
+/// Organization and validity of a point cloud. Points remain in their input order.
+struct PointCloudShape
+{
+    uint32_t height = 1; ///< Number of rows; must be positive.
+    uint32_t width = 0; ///< Points per row, or zero to infer from the point count and height.
+    bool isDense = true; ///< Whether all points are valid.
+};
+
 /// Standalone ROS 2 point cloud publisher that can be used from OmniGraph
 /// nodes or registered as a callback for SRTX frame delivery.
 ///
@@ -78,32 +86,46 @@ public:
     ~PointCloudPublisher() override;
 
     /// Fill the message from host (CPU) data without publishing.
-    bool prepareFromHost(const void* data, size_t dataSize, double timestamp, const PointCloudMetadata& metadata = {});
+    bool prepareFromHost(const void* data,
+                         size_t dataSize,
+                         double timestamp,
+                         const PointCloudMetadata& metadata = {},
+                         const PointCloudShape& shape = {});
 
     /// Convenience: prepareFromHost() + send().
-    bool publishFromHost(const void* data, size_t dataSize, double timestamp, const PointCloudMetadata& metadata = {});
+    bool publishFromHost(const void* data,
+                         size_t dataSize,
+                         double timestamp,
+                         const PointCloudMetadata& metadata = {},
+                         const PointCloudShape& shape = {});
 
     /// Fill the message from CUDA device memory without publishing.
     bool prepareFromDevice(const void* devicePtr,
                            size_t bufferSize,
                            double timestamp,
                            int cudaDeviceIndex,
-                           const PointCloudMetadata& metadata = {});
+                           const PointCloudMetadata& metadata = {},
+                           const PointCloudShape& shape = {});
 
     /// Convenience: prepareFromDevice() + send().
     bool publishFromDevice(const void* devicePtr,
                            size_t bufferSize,
                            double timestamp,
                            int cudaDeviceIndex,
-                           const PointCloudMetadata& metadata = {});
+                           const PointCloudMetadata& metadata = {},
+                           const PointCloudShape& shape = {});
 
     /// @copydoc PublisherBase::reset()
     void reset() override;
 
-    /// Access to the underlying message for fill-from-host flows that need
-    /// generateBuffer + fillPointCloudBufferHost. Used by OgnROS2PublishPointCloud.
+    /// Access a CPU message for fill-from-host flows that need
+    /// generateBuffer + fillPointCloudBufferHost. Replaces a native-backed sample so its payload remains immutable.
     isaacsim::ros2::core::Ros2PointCloudMessage* getPointCloudMessage()
     {
+        if (m_message->getNativeBuffer())
+        {
+            m_message = m_factory->createPointCloudMessage();
+        }
         return m_message.get();
     }
 

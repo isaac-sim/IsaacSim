@@ -36,7 +36,14 @@ from isaacsim.sensors.experimental.physics import Contact, ContactSensor, Contac
 from isaacsim.storage.native import get_assets_root_path_async
 from pxr import Gf, PhysicsSchemaTools, Usd, UsdGeom, UsdPhysics
 
-from .common import is_physx_engine, reset_timeline, setup_ant_scene, step_simulation
+from .common import (
+    is_physx_engine,
+    reset_timeline,
+    run_on_physics_solvers,
+    setup_ant_scene,
+    setup_test_simulation,
+    step_simulation,
+)
 
 # Having a test class dervived from omni.kit.test.AsyncTestCase declared on the root of module will make it auto-discoverable by omni.kit.test
 
@@ -75,6 +82,7 @@ async def add_cube(stage: Any, path: Any, size: Any, offset: Any, physics: Any =
     return cube_prim
 
 
+@run_on_physics_solvers
 class TestContactSensor(omni.kit.test.AsyncTestCase):
     """Test contact sensor."""
 
@@ -107,7 +115,7 @@ class TestContactSensor(omni.kit.test.AsyncTestCase):
 
     async def _setup_ant(self) -> None:
         """Load the ant scene and configure ant-specific test data."""
-        self._ant_config = await setup_ant_scene(self._physics_rate)
+        self._ant_config = await setup_ant_scene(self._physics_rate, solver=getattr(self, "_newton_solver", None))
         self._stage = stage_utils.get_current_stage()
 
     # Convenience properties for ant configuration
@@ -164,7 +172,7 @@ class TestContactSensor(omni.kit.test.AsyncTestCase):
         """ContactSensor produces data when stepping physics without app/render updates."""
         await stage_utils.create_new_stage_async()
         stage_utils.set_stage_units(meters_per_unit=1.0)
-        SimulationManager.setup_simulation(dt=1.0 / self._physics_rate)
+        setup_test_simulation(self, dt=1.0 / self._physics_rate)
 
         GroundPlane("/World/GroundPlane", sizes=10.0)
         Cube("/World/Cube", sizes=1.0, positions=[0.0, 0.0, 0.5])
@@ -185,6 +193,11 @@ class TestContactSensor(omni.kit.test.AsyncTestCase):
             self._timeline.play()
             SimulationManager.initialize_physics()
             SimulationManager.step(steps=10, update_fabric=False)
+            if SimulationManager.get_active_physics_engine() == "newton":
+                from isaacsim.physics.newton import acquire_stage
+
+                self.assertTrue(acquire_stage().initialized)
+                self.assertEqual(acquire_stage().cfg.solver_cfg.solver_type, self._newton_solver)
 
             reading = sensor.get_sensor_reading()
             self.assertTrue(reading.is_valid, "Reading should be valid after physics-only steps")
@@ -248,7 +261,7 @@ class TestContactSensor(omni.kit.test.AsyncTestCase):
         """Clear contact data after rebuilding a scene without the supporting collider."""
         await stage_utils.create_new_stage_async()
         stage_utils.set_stage_units(meters_per_unit=1.0)
-        SimulationManager.setup_simulation(dt=1.0 / self._physics_rate)
+        setup_test_simulation(self, dt=1.0 / self._physics_rate)
 
         GroundPlane("/World/GroundPlane", sizes=10.0)
         Cube("/World/Cube", sizes=1.0, positions=[0.0, 0.0, 0.5])
@@ -286,7 +299,7 @@ class TestContactSensor(omni.kit.test.AsyncTestCase):
         """Test raw contact data retrieval between rigid bodies without using ant."""
         await stage_utils.create_new_stage_async()
         stage_utils.set_stage_units(meters_per_unit=1.0)
-        SimulationManager.setup_simulation(dt=1.0 / self._physics_rate)
+        setup_test_simulation(self, dt=1.0 / self._physics_rate)
 
         GroundPlane("/World/GroundPlane", sizes=10.0)
 
@@ -606,7 +619,7 @@ class TestContactSensor(omni.kit.test.AsyncTestCase):
         """Test contact sensor force calculations with stacked cubes in equilibrium."""
         await stage_utils.create_new_stage_async()
         stage_utils.set_stage_units(meters_per_unit=1.0)
-        SimulationManager.setup_simulation(dt=1.0 / 60.0)
+        setup_test_simulation(self, dt=1.0 / 60.0)
         physics_scene = SimulationManager.get_physics_scenes()[0]
         GroundPlane("/World/groundPlane", sizes=10.0, colors=[0.5, 0.5, 0.5])
         physics_scene.set_gravity(Gf.Vec3f(0.0, 0.0, -10.0))
@@ -697,7 +710,7 @@ class TestContactSensor(omni.kit.test.AsyncTestCase):
     async def test_is_contact_sensor(self) -> None:
         """Test is_contact_sensor returns correct values for valid sensor, invalid prim, and non-existent prim."""
         await stage_utils.create_new_stage_async()
-        SimulationManager.setup_simulation(dt=1.0 / 60.0)
+        setup_test_simulation(self, dt=1.0 / 60.0)
 
         # Create a cube with rigid body
         Cube("/World/Cube", sizes=1.0, positions=[0.0, 0.0, 1.0])
@@ -768,6 +781,7 @@ class TestContactSensor(omni.kit.test.AsyncTestCase):
         self.assertFalse(reading.is_valid)
 
 
+@run_on_physics_solvers
 class TestContactSensorRuntimeData(omni.kit.test.AsyncTestCase):
     """Test ContactSensor runtime data helpers."""
 
@@ -775,7 +789,7 @@ class TestContactSensorRuntimeData(omni.kit.test.AsyncTestCase):
     async def setUp(self) -> None:
         """Create a cube-on-ground contact sensor scene for runtime data tests."""
         await stage_utils.create_new_stage_async()
-        SimulationManager.setup_simulation(dt=1.0 / 60.0)
+        setup_test_simulation(self, dt=1.0 / 60.0)
         self._timeline = omni.timeline.get_timeline_interface()
         GroundPlane("/World/defaultGroundPlane", positions=[0.0, 0.0, 0.0])
         Cube(

@@ -26,14 +26,14 @@ import pathlib
 
 import omni.kit.test
 import yaml
-from isaacsim.replicator.mobility_gen.examples import CarterRobot, H1Robot, JetbotRobot, SpotRobot
+from isaacsim.replicator.mobility_gen.examples import CarterRobot, DD100Robot, H1Robot, JetbotRobot, SpotRobot
 
 
 class TestAssetUrlResolution(omni.kit.test.AsyncTestCase):
     """Robot asset URL resolution regression tests."""
 
     # Every robot that declares a hard-coded asset path.
-    _ROBOTS = (JetbotRobot, CarterRobot, H1Robot, SpotRobot)
+    _ROBOTS = (JetbotRobot, CarterRobot, DD100Robot, H1Robot, SpotRobot)
 
     async def test_usd_url_is_relative_to_assets_root(self) -> None:
         """Verify usd_url is a bare suffix, not an already-resolved absolute URL."""
@@ -52,6 +52,7 @@ class TestAssetUrlResolution(omni.kit.test.AsyncTestCase):
         expected = {
             "jetbot.yaml": JetbotRobot.usd_url,
             "carter.yaml": CarterRobot.usd_url,
+            "dd100.yaml": DD100Robot.usd_url,
             "h1.yaml": H1Robot.usd_url,
             "spot.yaml": SpotRobot.usd_url,
         }

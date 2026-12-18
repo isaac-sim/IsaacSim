@@ -29,7 +29,9 @@ floating_controller:
   position_kd: 0.5
   orientation_kp: 20.0
   orientation_kd: 0.2
-  # Align this asset's tool approach direction with target-local +X forward.
+  # Align this asset's tool approach direction with target-local -Z (OpenXR
+  # forward). Under the canonical teleop target orientation that resolves to
+  # Isaac Sim world +X.
   rotation_offset_degrees: [-90.0, 0.0, 90.0]
 grasp_controller:
   config_path: builtin://dex3_grasp

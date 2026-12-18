@@ -1,5 +1,9 @@
 # Changelog
 
+## [5.2.0] - 2026-11-08
+### Removed
+- Remove `carter_stereo.py` and `carter_multiple_robot_navigation.py`; use `dd100_stereo.py` and `dd100_navigation.py` instead.
+
 ## [5.1.4] - 2026-08-04
 ### Fixed
 - `carter_stereo.py`: update Nova Carter stereo camera graph paths and enable separate CameraInfo render products for the current scenario asset layout.

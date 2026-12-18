@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.2.3] - 2026-10-30
+
+### Changed
+- Open the tool directly from Tools > Robotics under its section separator.
+
 ## [2.2.2] - 2026-07-28
 ### Changed
 - Point the deprecation warning to `isaacsim.robot_motion.examples`.

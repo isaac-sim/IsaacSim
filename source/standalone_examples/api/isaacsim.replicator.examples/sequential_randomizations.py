@@ -83,10 +83,10 @@ FORKLIFT_PATH = "/Isaac/Props/Forklift/forklift.usd"
 PALLET_PATH = "/Isaac/Props/Pallet/pallet.usd"
 BIN_PATH = "/Isaac/Props/KLT_Bin/small_KLT_visual.usd"
 DOME_TEXTURES = [
-    "/NVIDIA/Assets/Skies/Cloudy/champagne_castle_1_4k.hdr",
-    "/NVIDIA/Assets/Skies/Clear/evening_road_01_4k.hdr",
-    "/NVIDIA/Assets/Skies/Clear/mealie_road_4k.hdr",
-    "/NVIDIA/Assets/Skies/Clear/qwantani_4k.hdr",
+    "/Isaac/Environments/Skies/Cloudy/champagne_castle_1_4k.hdr",
+    "/Isaac/Environments/Skies/Clear/evening_road_01_4k.hdr",
+    "/Isaac/Environments/Skies/Clear/mealie_road_4k.hdr",
+    "/Isaac/Environments/Skies/Clear/qwantani_4k.hdr",
 ]
 
 

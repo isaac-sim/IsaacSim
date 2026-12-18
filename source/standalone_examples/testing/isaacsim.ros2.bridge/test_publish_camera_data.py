@@ -227,17 +227,30 @@ def publish_camera_tf(camera: Camera) -> None:
                 og.Controller.Keys.CREATE_NODES: [
                     ("ComputeTF_" + camera_frame_id, "isaacsim.core.nodes.IsaacComputeTransformTree"),
                     ("PublishTF_" + camera_frame_id, "isaacsim.ros2.bridge.ROS2PublishTransformTree"),
-                    ("PublishRawTF_" + camera_frame_id + "_world", "isaacsim.ros2.bridge.ROS2PublishRawTransformTree"),
+                    (
+                        "PublishTransformTree_" + camera_frame_id + "_world",
+                        "isaacsim.ros2.bridge.ROS2PublishTransformTree",
+                    ),
                 ],
                 og.Controller.Keys.SET_VALUES: [
                     ("PublishTF_" + camera_frame_id + ".inputs:topicName", "/tf"),
                     # Note if topic_name is changed to something else besides "/tf",
                     # it will not be captured by the ROS tf broadcaster.
-                    ("PublishRawTF_" + camera_frame_id + "_world.inputs:topicName", "/tf"),
-                    ("PublishRawTF_" + camera_frame_id + "_world.inputs:parentFrameId", camera_frame_id),
-                    ("PublishRawTF_" + camera_frame_id + "_world.inputs:childFrameId", camera_frame_id + "_world"),
+                    ("PublishTransformTree_" + camera_frame_id + "_world.inputs:topicName", "/tf"),
+                    ("PublishTransformTree_" + camera_frame_id + "_world.inputs:mode", "Manual"),
+                    (
+                        "PublishTransformTree_" + camera_frame_id + "_world.inputs:manualParentFrameId",
+                        camera_frame_id,
+                    ),
+                    (
+                        "PublishTransformTree_" + camera_frame_id + "_world.inputs:manualChildFrameId",
+                        camera_frame_id + "_world",
+                    ),
                     # Static transform from ROS camera convention to world (+Z up, +X forward) convention:
-                    ("PublishRawTF_" + camera_frame_id + "_world.inputs:rotation", [0.5, -0.5, 0.5, 0.5]),
+                    (
+                        "PublishTransformTree_" + camera_frame_id + "_world.inputs:manualRotation",
+                        [0.5, -0.5, 0.5, 0.5],
+                    ),
                 ],
                 og.Controller.Keys.CONNECT: [
                     (
@@ -266,7 +279,7 @@ def publish_camera_tf(camera: Camera) -> None:
                     ),
                     (
                         ros_camera_graph_path + "/OnTick.outputs:tick",
-                        "PublishRawTF_" + camera_frame_id + "_world.inputs:execIn",
+                        "PublishTransformTree_" + camera_frame_id + "_world.inputs:execIn",
                     ),
                     (
                         ros_camera_graph_path + "/IsaacClock.outputs:simulationTime",
@@ -274,7 +287,7 @@ def publish_camera_tf(camera: Camera) -> None:
                     ),
                     (
                         ros_camera_graph_path + "/IsaacClock.outputs:simulationTime",
-                        "PublishRawTF_" + camera_frame_id + "_world.inputs:timeStamp",
+                        "PublishTransformTree_" + camera_frame_id + "_world.inputs:timeStamp",
                     ),
                 ],
             },
@@ -464,20 +477,21 @@ checker_thread.start()
 
 ####################################################################
 
-# Initialize physics and start simulation
-app_utils.play()
-simulation_app.update()
-
-for _ in range(args.test_steps):
+try:
+    app_utils.play()
     simulation_app.update()
-    if checker.error_detected:
-        print("[error] Exiting simulation loop due to timestamp error")
-        break
 
-# Clean up
-checker.stop()
-rclpy.shutdown()
-checker_thread.join()
-checker.destroy_node()
+    for _ in range(args.test_steps):
+        simulation_app.update()
+        if checker.error_detected:
+            print("[error] Exiting simulation loop due to timestamp error")
+            break
+finally:
+    # Let an in-flight spin_once finish while its node and ROS context are still valid.
+    checker.stop()
+    checker_thread.join()
+    checker.destroy_node()
+    rclpy.shutdown()
+
 app_utils.stop()
 simulation_app.close()

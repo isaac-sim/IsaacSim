@@ -29,14 +29,17 @@ from .cartpole import get_cartpole_spec
 from .franka import get_franka_spec, make_franka_task_state_provider
 from .go2 import get_go2_spec
 from .h1 import get_h1_spec
+from .microduck import disable_usd_actuators, get_microduck_spec
 from .spot import get_spot_spec
 
 __all__ = [
+    "disable_usd_actuators",
     "get_anymal_spec",
     "get_cartpole_spec",
     "get_franka_spec",
     "get_go2_spec",
     "get_h1_spec",
+    "get_microduck_spec",
     "get_spot_spec",
     "make_franka_task_state_provider",
 ]

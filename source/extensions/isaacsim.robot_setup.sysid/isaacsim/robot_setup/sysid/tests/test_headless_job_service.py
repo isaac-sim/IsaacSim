@@ -19,10 +19,11 @@
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import importlib.util
 import json
+import os
+import shutil
 import sys
 import tempfile
 import types
@@ -44,6 +45,7 @@ class TestHeadlessSysIdJob(omni.kit.test.AsyncTestCase):
             stage=SimpleNamespace(input_path="robot.usd"),
             telemetry=SimpleNamespace(chunks=[]),
             simulation=SimpleNamespace(engine="isaac_sim"),
+            outputs=SimpleNamespace(export_provenance_sidecar=False, provenance_path=""),
             to_dict=Mock(return_value={}),
         )
         stage = object()
@@ -55,7 +57,7 @@ class TestHeadlessSysIdJob(omni.kit.test.AsyncTestCase):
         quality = object()
         prepared = SimpleNamespace(telemetry_quality=quality)
         schema_issues = [object()]
-        raw_spec_payload = {"solver": {"max_iteration": 3}}
+        raw_spec_payload = {"solver": {"max_iterations": 3}}
         controller = SimpleNamespace(
             load_trajectory=Mock(return_value=trajectory),
             preflight=Mock(return_value=preflight),
@@ -71,7 +73,7 @@ class TestHeadlessSysIdJob(omni.kit.test.AsyncTestCase):
 
         execution_module = types.ModuleType("isaacsim.robot_setup.sysid.execution")
         execution_module.run_sysid = AsyncMock(side_effect=_solve)
-        controller_module = types.ModuleType("isaacsim.robot_setup.sysid.run_controller")
+        controller_module = types.ModuleType("isaacsim.robot_setup.sysid.host.controller")
         controller_module.SysIdRunController = Mock(return_value=controller)
         schema_module = types.ModuleType("isaacsim.robot_setup.sysid.schema_validation")
         schema_module.validate_sysid_run_spec_payload = Mock(return_value=schema_issues)
@@ -88,13 +90,13 @@ class TestHeadlessSysIdJob(omni.kit.test.AsyncTestCase):
             ),
             patch.object(headless_job, "_enable_backend_extension", AsyncMock()) as enable,
             patch(
-                "isaacsim.robot_setup.sysid.runtime.ensure_required_runtime_extensions_async",
+                "isaacsim.robot_setup.sysid.runtimes.kit_services.ensure_required_runtime_extensions_async",
                 new_callable=AsyncMock,
                 return_value=[],
             ) as ensure_runtime,
-            patch.object(headless_job, "_resolve_stage", AsyncMock(return_value=stage)) as resolve,
-            patch.object(headless_job, "_start_timeline", AsyncMock()) as start,
-            patch.object(headless_job, "_save_stage", AsyncMock(return_value=True)) as save,
+            patch.object(headless_job, "resolve_stage", AsyncMock(return_value=stage)) as resolve,
+            patch.object(headless_job, "start_timeline", AsyncMock()) as start,
+            patch.object(headless_job, "save_stage", AsyncMock(return_value=True)) as save,
         ):
             outcome = await headless_job.run_headless_sysid_job(
                 headless_job.HeadlessSysIdJobRequest(
@@ -126,9 +128,226 @@ class TestHeadlessSysIdJob(omni.kit.test.AsyncTestCase):
         self.assertIs(outcome.telemetry_quality, quality)
         self.assertTrue(outcome.stage_saved)
 
+    async def _run_job_with_fake_solve(self, request: headless_job.HeadlessSysIdJobRequest, stage: Any) -> Mock:
+        """Run a job whose stage, telemetry, preparation, and solve are stand-ins.
+
+        Args:
+            request: Job request under test.
+            stage: Stage returned when the job opens one.
+
+        Returns:
+            The stage-opening mock.
+        """
+        controller = SimpleNamespace(
+            load_trajectory=Mock(return_value=object()),
+            preflight=Mock(return_value=SimpleNamespace(raise_for_errors=Mock())),
+            prepare=Mock(return_value=SimpleNamespace(telemetry_quality=object())),
+        )
+        execution_module = types.ModuleType("isaacsim.robot_setup.sysid.execution")
+        execution_module.run_sysid = AsyncMock(return_value=object())
+        controller_module = types.ModuleType("isaacsim.robot_setup.sysid.host.controller")
+        controller_module.SysIdRunController = Mock(return_value=controller)
+        with (
+            patch.dict(
+                sys.modules,
+                {execution_module.__name__: execution_module, controller_module.__name__: controller_module},
+            ),
+            patch(
+                "isaacsim.robot_setup.sysid.runtimes.kit_services.ensure_required_runtime_extensions_async",
+                new_callable=AsyncMock,
+                return_value=[],
+            ),
+            patch.object(headless_job, "resolve_stage", AsyncMock(return_value=stage)) as resolve,
+        ):
+            await headless_job.run_headless_sysid_job(request)
+        return resolve
+
+    async def test_malformed_spec_fails_before_the_stage_and_telemetry_are_touched(self) -> None:
+        """A spec that violates its contract is rejected before any Kit work starts."""
+        from ..errors import SysIdSchemaError
+        from ..run_spec import SysIdRunSpec
+
+        payload = {"solver": {"max_iterations": 0}}
+        controller_module = types.ModuleType("isaacsim.robot_setup.sysid.host.controller")
+        controller_module.SysIdRunController = Mock()
+        with (
+            patch.dict(sys.modules, {controller_module.__name__: controller_module}),
+            patch.object(headless_job, "_enable_backend_extension", AsyncMock()) as enable,
+            patch(
+                "isaacsim.robot_setup.sysid.runtimes.kit_services.ensure_required_runtime_extensions_async",
+                new_callable=AsyncMock,
+                return_value=[],
+            ) as ensure_runtime,
+            patch.object(headless_job, "resolve_stage", AsyncMock(return_value=object())) as resolve,
+            self.assertRaisesRegex(SysIdSchemaError, "max_iterations"),
+        ):
+            await headless_job.run_headless_sysid_job(
+                headless_job.HeadlessSysIdJobRequest(spec=SysIdRunSpec.from_dict(payload), raw_spec_payload=payload)
+            )
+
+        enable.assert_not_awaited()
+        ensure_runtime.assert_not_awaited()
+        resolve.assert_not_awaited()
+        controller_module.SysIdRunController.assert_not_called()
+
+    async def test_requested_sidecar_without_a_path_is_written_next_to_the_telemetry(self) -> None:
+        """A headless run names the sidecar it was asked for, as the UI does."""
+        from ..run_spec import SysIdRunSpec
+
+        with tempfile.TemporaryDirectory() as folder:
+            telemetry = Path(folder) / "run.csv"
+            spec = SysIdRunSpec()
+            spec.telemetry.source_path = str(telemetry)
+            self.assertTrue(spec.outputs.export_provenance_sidecar)
+            self.assertEqual(spec.outputs.provenance_path, "")
+
+            await self._run_job_with_fake_solve(
+                headless_job.HeadlessSysIdJobRequest(spec=spec, enable_extension=False, start_timeline=False),
+                stage=object(),
+            )
+            self.assertEqual(
+                Path(spec.outputs.provenance_path).resolve(), (Path(folder) / "run_sysid_provenance.json").resolve()
+            )
+
+            # A relative telemetry path is relative to the working directory.
+            (Path(folder) / "data").mkdir()
+            relative = SysIdRunSpec()
+            relative.telemetry.source_path = str(Path("data") / "run.csv")
+            working_directory = os.getcwd()
+            os.chdir(folder)
+            try:
+                await self._run_job_with_fake_solve(
+                    headless_job.HeadlessSysIdJobRequest(spec=relative, enable_extension=False, start_timeline=False),
+                    stage=object(),
+                )
+            finally:
+                os.chdir(working_directory)
+            self.assertEqual(
+                Path(relative.outputs.provenance_path).resolve(),
+                (Path(folder) / "data" / "run_sysid_provenance.json").resolve(),
+            )
+
+            # A run with neither a telemetry path nor a saved stage leaves nothing in the working directory.
+            unplaced = SysIdRunSpec()
+            await self._run_job_with_fake_solve(
+                headless_job.HeadlessSysIdJobRequest(spec=unplaced, enable_extension=False, start_timeline=False),
+                stage=object(),
+            )
+            self.assertEqual(unplaced.outputs.provenance_path, "")
+
+            # A folder that cannot be written, such as a read-only dataset, gets no sidecar
+            # and does not fail the run.
+            unwritable = SysIdRunSpec()
+            unwritable.telemetry.source_path = str(Path(folder) / "missing" / "run.csv")
+            await self._run_job_with_fake_solve(
+                headless_job.HeadlessSysIdJobRequest(spec=unwritable, enable_extension=False, start_timeline=False),
+                stage=object(),
+            )
+            self.assertEqual(unwritable.outputs.provenance_path, "")
+
+            explicit = SysIdRunSpec()
+            explicit.telemetry.source_path = str(telemetry)
+            explicit.outputs.provenance_path = str(Path(folder) / "chosen.json")
+            disabled = SysIdRunSpec()
+            disabled.telemetry.source_path = str(telemetry)
+            disabled.outputs.export_provenance_sidecar = False
+            for unchanged in (explicit, disabled):
+                expected = unchanged.outputs.provenance_path
+                await self._run_job_with_fake_solve(
+                    headless_job.HeadlessSysIdJobRequest(spec=unchanged, enable_extension=False, start_timeline=False),
+                    stage=object(),
+                )
+                self.assertEqual(unchanged.outputs.provenance_path, expected)
+
+    async def test_spec_records_the_stage_that_was_used(self) -> None:
+        """A stage override, or an already opened stage, replaces the spec's stage path in reports."""
+        from ..run_spec import SysIdRunSpec
+
+        spec = SysIdRunSpec()
+        spec.stage.input_path = "from_spec.usd"
+        spec.outputs.export_provenance_sidecar = False
+        resolve = await self._run_job_with_fake_solve(
+            headless_job.HeadlessSysIdJobRequest(
+                spec=spec, stage_path="override.usd", enable_extension=False, start_timeline=False
+            ),
+            stage=object(),
+        )
+        resolve.assert_awaited_once_with("override.usd")
+        self.assertEqual(spec.stage.input_path, "override.usd")
+
+        opened = SimpleNamespace(GetRootLayer=lambda: SimpleNamespace(realPath="/data/opened.usd", identifier="x"))
+        spec = SysIdRunSpec()
+        spec.stage.input_path = "from_spec.usd"
+        spec.outputs.export_provenance_sidecar = False
+        resolve = await self._run_job_with_fake_solve(
+            headless_job.HeadlessSysIdJobRequest(spec=spec, stage=opened, enable_extension=False, start_timeline=False),
+            stage=object(),
+        )
+        resolve.assert_not_awaited()
+        self.assertEqual(spec.stage.input_path, "/data/opened.usd")
+
+    async def test_summary_statuses_use_the_report_serialization(self) -> None:
+        """The job summary and the run report serialize an optimizer status identically."""
+        from ..calibration.optimizers.optimizer_base import OptimizationIterationStatus
+        from ..host.run_report import status_to_dict
+        from ..host.session import SysIdRunResult
+        from ..run_spec import SysIdRunSpec
+
+        status = OptimizationIterationStatus(iteration=3, cost=0.25, damping=0.01, accepted=True, theta=[1.5])
+        result = SysIdRunResult(final_status=status, selected_status=status, selected_status_source="final")
+        outcome = headless_job.HeadlessSysIdJobOutcome(
+            request=headless_job.HeadlessSysIdJobRequest(spec=SysIdRunSpec()),
+            stage=None,
+            trajectory=None,
+            prepared=SimpleNamespace(backend_label="test"),
+            preflight=None,
+            telemetry_quality=None,
+            schema_issues=[],
+            result=result,
+        )
+
+        summary = headless_job.summarize_headless_sysid_job(outcome)
+
+        self.assertEqual(summary["final_status"], status_to_dict(status))
+        self.assertEqual(summary["selected_status"], status_to_dict(status, source="final"))
+        self.assertIsNone(summary["last_accepted_status"])
+        self.assertIsNone(status_to_dict(None))
+        self.assertFalse(hasattr(headless_job, "_status_to_dict"))
+        self.assertTrue(summary["ok"])
+        self.assertFalse(summary["cancelled"])
+
+        # A run stopped after its last rollout wrote nothing, so it is not a completed job.
+        result.cancelled = True
+        cancelled = headless_job.summarize_headless_sysid_job(outcome)
+        self.assertTrue(cancelled["cancelled"])
+        self.assertFalse(cancelled["ok"])
+
+    async def test_start_timeline_plays_and_waits_only_for_the_requested_updates(self) -> None:
+        """One timeline helper serves the job and the tools; it warms up only when asked to."""
+        from isaacsim.core.experimental.utils import app as app_utils
+
+        with (
+            patch.object(app_utils, "is_playing", Mock(return_value=False), create=True),
+            patch.object(app_utils, "play", Mock(), create=True) as play,
+            patch.object(app_utils, "update_app_async", AsyncMock(), create=True) as update,
+        ):
+            await headless_job.start_timeline()
+            play.assert_called_once_with()
+            update.assert_not_awaited()
+            await headless_job.start_timeline(3)
+            update.assert_awaited_once_with(steps=3)
+
+        with (
+            patch.object(app_utils, "is_playing", Mock(return_value=True), create=True),
+            patch.object(app_utils, "play", Mock(), create=True) as play,
+            patch.object(app_utils, "update_app_async", AsyncMock(), create=True),
+        ):
+            await headless_job.start_timeline(1)
+            play.assert_not_called()
+
     async def test_required_runtime_extension_enables_isaac_newton(self) -> None:
         """Enable Isaac-hosted Newton before a headless preflight uses it."""
-        from isaacsim.robot_setup.sysid import runtime
+        from ..runtimes import kit_services as runtime
 
         # Keyed by extension name rather than call order so an extra probe does
         # not exhaust a positional `side_effect` list.
@@ -152,10 +371,7 @@ class TestHeadlessSysIdJob(omni.kit.test.AsyncTestCase):
             newton=SimpleNamespace(solver="mujoco"),
         )
 
-        with (
-            patch.object(runtime, "require_kit_runtime"),
-            patch("omni.kit.app.get_app", return_value=app),
-        ):
+        with patch("omni.kit.app.get_app", return_value=app):
             enabled = runtime.ensure_required_runtime_extensions(simulation)
 
         self.assertEqual(enabled, ["isaacsim.physics.newton", "isaacsim.physics.newton.tensors"])
@@ -163,53 +379,112 @@ class TestHeadlessSysIdJob(omni.kit.test.AsyncTestCase):
         manager.set_extension_enabled_immediate.assert_any_call("isaacsim.physics.newton", True)
         manager.set_extension_enabled_immediate.assert_any_call("isaacsim.physics.newton.tensors", True)
 
-    async def test_required_runtime_extension_ignores_standalone_newton(self) -> None:
-        """Keep standalone Newton independent of the Isaac-hosted physics extension."""
-        from isaacsim.robot_setup.sysid import runtime
-
-        simulation = SimpleNamespace(
-            engine="newton",
-            physics_backend="newton",
-            actuator_runtime="newton_explicit",
-            newton=SimpleNamespace(solver="mujoco"),
-        )
-        with patch.object(runtime, "require_kit_runtime"):
-            enabled = runtime.ensure_required_runtime_extensions(simulation)
-
-        self.assertEqual(enabled, [])
-
-    async def test_async_runtime_activation_waits_for_extension_registration(self) -> None:
-        from isaacsim.robot_setup.sysid import runtime
-
-        simulation = object()
-        app = SimpleNamespace(next_update_async=AsyncMock())
-        with (
-            patch.object(runtime, "ensure_required_runtime_extensions", return_value=["optional.ext"]),
-            patch("omni.kit.app.get_app", return_value=app),
-        ):
-            enabled = await runtime.ensure_required_runtime_extensions_async(simulation)
-
-        self.assertEqual(enabled, ["optional.ext"])
-        app.next_update_async.assert_awaited_once_with()
-
     async def test_save_stage_targets_explicit_non_current_stage(self) -> None:
+        """Persist the supplied stage even when another stage is current."""
+        from isaacsim.core.experimental.utils import stage as stage_utils
+        from pxr import Sdf, Usd
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "robot.usda"
+            stage = Usd.Stage.CreateNew(str(path))
+            stage.DefinePrim("/Robot", "Xform")
+            with patch.object(stage_utils, "get_current_stage", return_value=object()):
+                self.assertTrue(await headless_job.save_stage(stage))
+            self.assertIsNotNone(Sdf.Layer.OpenAsAnonymous(str(path)).GetPrimAtPath("/Robot"))
+
+    async def test_followup_save_current_stage_persists_without_save_as_path(self) -> None:
+        """Saving an already named current stage does not call save-as without a path."""
+        from isaacsim.core.experimental.utils import stage as stage_utils
+        from pxr import Sdf, Usd
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "robot.usda"
+            stage = Usd.Stage.CreateNew(str(path))
+            stage.DefinePrim("/CalibratedRobot", "Xform")
+            with patch.object(stage_utils, "get_current_stage", return_value=stage):
+                self.assertTrue(await headless_job.save_stage(stage))
+            self.assertIsNotNone(Sdf.Layer.OpenAsAnonymous(str(path)).GetPrimAtPath("/CalibratedRobot"))
+
+    async def test_followup_save_persists_physics_and_solver_layers_on_reopen(self) -> None:
+        """Dirty neutral and solver layers survive an uncached disk reopen; session edits do not."""
+        from isaacsim.core.experimental.utils import stage as stage_utils
+        from pxr import Sdf, Usd, UsdPhysics
+
+        from ..usd.write_layer import resolve_multiphysics_write_targets
+
+        with tempfile.TemporaryDirectory() as folder:
+            original = Path(folder) / "original"
+            original.mkdir()
+            physics = Usd.Stage.CreateNew(str(original / "physics.usda"))
+            robot = physics.DefinePrim("/Robot", "Xform")
+            joint = UsdPhysics.RevoluteJoint.Define(physics, "/Robot/joint")
+            drive = UsdPhysics.DriveAPI.Apply(joint.GetPrim(), "angular")
+            drive.CreateStiffnessAttr(4.0)
+            physics.Save()
+            solver = Sdf.Layer.CreateNew(str(original / "physx.usda"))
+            solver.subLayerPaths = ["physics.usda"]
+            solver.Save()
+            root = Sdf.Layer.CreateNew(str(original / "robot.usda"))
+            root.subLayerPaths = ["physx.usda"]
+            root.Save()
+            stage = Usd.Stage.Open(root)
+            targets = resolve_multiphysics_write_targets(stage, "/Robot", solver_layer_name="physx")
+            self.assertIsNotNone(targets)
+            with Usd.EditContext(stage, targets.neutral):
+                UsdPhysics.DriveAPI(stage.GetPrimAtPath("/Robot/joint"), "angular").GetStiffnessAttr().Set(20.0)
+            with Usd.EditContext(stage, targets.solver):
+                stage.GetPrimAtPath("/Robot/joint").CreateAttribute(
+                    "physxJoint:jointFriction", Sdf.ValueTypeNames.Float
+                ).Set(0.75)
+            with Usd.EditContext(stage, stage.GetSessionLayer()):
+                stage.GetPrimAtPath("/Robot").CreateAttribute("temporary", Sdf.ValueTypeNames.Bool).Set(True)
+            with patch.object(stage_utils, "get_current_stage", return_value=object()):
+                self.assertTrue(await headless_job.save_stage(stage))
+            # Different identifiers ensure the reopen cannot see dirty cached layers.
+            reopened = Path(folder) / "reopened"
+            shutil.copytree(original, reopened)
+            restored = Usd.Stage.Open(str(reopened / "robot.usda"))
+            joint = restored.GetPrimAtPath("/Robot/joint")
+            self.assertAlmostEqual(UsdPhysics.DriveAPI(joint, "angular").GetStiffnessAttr().Get(), 20.0)
+            self.assertAlmostEqual(joint.GetAttribute("physxJoint:jointFriction").Get(), 0.75)
+            self.assertFalse(restored.GetPrimAtPath("/Robot").GetAttribute("temporary").IsValid())
+            self.assertTrue(stage.GetSessionLayer().dirty)
+
+    async def test_followup_save_rejects_dirty_anonymous_sublayer_before_writing(self) -> None:
+        """An unsaveable parameter layer cannot be reported as a successful save."""
+        from isaacsim.core.experimental.utils import stage as stage_utils
+        from pxr import Sdf, Usd
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "robot.usda"
+            stage = Usd.Stage.CreateNew(str(path))
+            before = path.read_bytes()
+            layer = Sdf.Layer.CreateAnonymous()
+            stage.GetRootLayer().subLayerPaths.append(layer.identifier)
+            with Usd.EditContext(stage, layer):
+                stage.DefinePrim("/UnsavedParameters", "Xform")
+            with (
+                patch.object(stage_utils, "get_current_stage", return_value=object()),
+                self.assertRaisesRegex(RuntimeError, "anonymous"),
+            ):
+                await headless_job.save_stage(stage)
+            self.assertEqual(path.read_bytes(), before)
+
+    async def test_followup_save_returns_false_when_a_dirty_layer_is_not_saved(self) -> None:
+        """A save API returning without persisting edits must not claim durability."""
         from isaacsim.core.experimental.utils import stage as stage_utils
 
-        root_layer = SimpleNamespace(
-            anonymous=False,
-            realPath="C:/runs/robot.usd",
-            Save=Mock(return_value=True),
+        layer = SimpleNamespace(
+            anonymous=False, realPath="robot.usda", identifier="robot.usda", dirty=True, Save=lambda: True
         )
-        stage = SimpleNamespace(GetRootLayer=Mock(return_value=root_layer))
-        with (
-            patch.object(stage_utils, "get_current_stage", return_value=object()),
-            patch.object(stage_utils, "save_stage") as save_current,
-        ):
-            saved = await headless_job._save_stage(stage)
-
-        self.assertTrue(saved)
-        root_layer.Save.assert_called_once_with()
-        save_current.assert_not_called()
+        stage = SimpleNamespace(
+            GetRootLayer=lambda: layer,
+            GetLayerStack=lambda **kwargs: [],
+            GetUsedLayers=lambda: [layer],
+            Save=lambda: None,
+        )
+        with patch.object(stage_utils, "get_current_stage", return_value=object()):
+            self.assertFalse(await headless_job.save_stage(stage))
 
 
 class TestSysIdJobService(omni.kit.test.AsyncTestCase):
@@ -219,6 +494,47 @@ class TestSysIdJobService(omni.kit.test.AsyncTestCase):
         service = getattr(self, "service", None)
         if service is not None:
             await service.shutdown_async()
+
+    async def test_followup_failed_save_marks_service_failed_and_persists_result(self) -> None:
+        """The service terminal state agrees with a real unsuccessful job summary."""
+        from ..calibration.optimizers.optimizer_base import OptimizationIterationStatus
+        from ..host.session import SysIdRunResult
+        from ..run_spec import SysIdRunSpec
+
+        spec = SysIdRunSpec()
+        status = OptimizationIterationStatus(iteration=1, cost=0.1, damping=0.01, accepted=True, theta=[1.0])
+        result = SysIdRunResult(final_status=status, selected_status=status, selected_status_source="final")
+
+        async def runner(request, **callbacks):
+            return headless_job.HeadlessSysIdJobOutcome(
+                request=request,
+                stage=None,
+                trajectory=None,
+                prepared=SimpleNamespace(backend_label="test"),
+                preflight=None,
+                telemetry_quality=None,
+                schema_issues=[],
+                result=result,
+                stage_saved=False,
+            )
+
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "result.json"
+            self.service = job_service.SysIdJobService(
+                runner=runner, runtime_resetter=AsyncMock(), spec_loader=lambda request: spec, allowed_roots=[folder]
+            )
+            failed = self.service.submit({"run_spec": {}, "save_stage": True, "result_json": str(output)})
+            subsequent = self.service.submit({"run_spec": {}, "save_stage": False})
+            await self._wait_for_state(subsequent, "succeeded")
+            snapshot = self.service.status(failed)
+            self.assertEqual(snapshot["state"], "failed")
+            self.assertFalse(snapshot["result"]["ok"])
+            self.assertFalse(snapshot["result"]["stage_saved"])
+            self.assertIsNotNone(snapshot["error"])
+            persisted = json.loads(output.read_text())
+            self.assertEqual(persisted["job_state"], "failed")
+            self.assertFalse(persisted["ok"])
+            self.assertEqual(self.service.status(subsequent)["state"], "succeeded")
 
     async def test_jobs_run_serially_and_publish_json_safe_status(self) -> None:
         active = 0
@@ -285,60 +601,6 @@ class TestSysIdJobService(omni.kit.test.AsyncTestCase):
             release.set()
             await self._wait_for_state(first, "succeeded")
             await self._wait_for_state(second, "succeeded")
-
-    async def test_terminal_job_retention_prunes_oldest_snapshot(self) -> None:
-        async def runner(_request, **_callbacks):
-            return object()
-
-        self.service = job_service.SysIdJobService(
-            runner=runner,
-            runtime_resetter=AsyncMock(),
-            spec_loader=lambda _request: SimpleNamespace(),
-            max_retained_jobs=2,
-        )
-        with patch.object(job_service, "summarize_headless_sysid_job", return_value={"ok": True}):
-            first = self.service.submit({"run_spec": {}})
-            await self._wait_for_state(first, "succeeded")
-            second = self.service.submit({"run_spec": {}})
-            await self._wait_for_state(second, "succeeded")
-            third = self.service.submit({"run_spec": {}})
-            await self._wait_for_state(third, "succeeded")
-
-        with self.assertRaises(KeyError):
-            self.service.status(first)
-        self.assertEqual([row["job_id"] for row in self.service.list_jobs()], [second, third])
-
-    async def test_queued_job_can_be_cancelled_without_running(self) -> None:
-        release = asyncio.Event()
-        runner_calls = 0
-
-        async def runner(_request, **callbacks):
-            nonlocal runner_calls
-            runner_calls += 1
-            callbacks["on_prepared"](
-                SimpleNamespace(backend_label="test", optimizer=object()),
-                None,
-                None,
-                [],
-            )
-            await release.wait()
-            return object()
-
-        self.service = job_service.SysIdJobService(
-            runner=runner,
-            runtime_resetter=AsyncMock(),
-            spec_loader=lambda _request: SimpleNamespace(),
-        )
-        with patch.object(job_service, "summarize_headless_sysid_job", return_value={"ok": True}):
-            first = self.service.submit({"run_spec": {}})
-            second = self.service.submit({"run_spec": {}})
-            await self._wait_for_state(first, "running")
-            self.assertTrue(self.service.cancel(second))
-            release.set()
-            await self._wait_for_state(first, "succeeded")
-
-        self.assertEqual(self.service.status(second)["state"], "cancelled")
-        self.assertEqual(runner_calls, 1)
 
     async def test_cancelled_queued_job_immediately_frees_queue_capacity(self) -> None:
         runner_started = asyncio.Event()
@@ -422,27 +684,6 @@ class TestSysIdJobService(omni.kit.test.AsyncTestCase):
         allow_prepare.set()
         await self._wait_for_state(job_id, "cancelled")
 
-    async def test_shutdown_async_drains_cancelled_worker(self) -> None:
-        runner_started = asyncio.Event()
-
-        async def runner(_request, **_callbacks):
-            runner_started.set()
-            await asyncio.Event().wait()
-            return object()
-
-        self.service = job_service.SysIdJobService(
-            runner=runner,
-            runtime_resetter=AsyncMock(),
-            spec_loader=lambda _request: SimpleNamespace(),
-        )
-        job_id = self.service.submit({"run_spec": {}})
-        await runner_started.wait()
-
-        await self.service.shutdown_async()
-
-        self.assertEqual(self.service.status(job_id)["state"], "cancelled")
-        self.assertIsNone(self.service._worker_task)
-
     async def test_shutdown_marks_every_queued_job_cancelled(self) -> None:
         runner_started = asyncio.Event()
 
@@ -463,6 +704,7 @@ class TestSysIdJobService(omni.kit.test.AsyncTestCase):
         await self.service.shutdown_async()
 
         self.assertEqual(self.service.status(active)["state"], "cancelled")
+        self.assertIsNone(self.service._worker_task)
         for job_id in queued:
             snapshot = self.service.status(job_id)
             self.assertEqual(snapshot["state"], "cancelled")
@@ -538,7 +780,6 @@ class TestSysIdJobService(omni.kit.test.AsyncTestCase):
                 },
                 "outputs": {
                     "provenance_path": "results/provenance.json",
-                    "validation_animation_path": "results/validation.mp4",
                 },
             }
             spec_path.write_text(json.dumps(payload), encoding="utf-8")
@@ -553,7 +794,6 @@ class TestSysIdJobService(omni.kit.test.AsyncTestCase):
                 ("telemetry", "mapping_path"): root / "data" / "topic_map.yaml",
                 ("telemetry", "chunk_manifest_path"): root / "data" / "collection_manifest.json",
                 ("outputs", "provenance_path"): root / "results" / "provenance.json",
-                ("outputs", "validation_animation_path"): root / "results" / "validation.mp4",
             }
             for (owner_name, field_name), expected in expected_paths.items():
                 self.assertEqual(Path(getattr(getattr(public_spec, owner_name), field_name)), expected.resolve())
@@ -571,7 +811,6 @@ class TestSysIdJobService(omni.kit.test.AsyncTestCase):
             },
             "outputs": {
                 "provenance_path": "omniverse://server/Results/provenance.json",
-                "validation_animation_path": "omniverse://server/Results/validation.mp4",
             },
         }
         request = job_service.SysIdServiceJobRequest(run_spec=payload)
@@ -638,6 +877,90 @@ class TestSysIdJobService(omni.kit.test.AsyncTestCase):
                     }
                 )
 
+    async def test_default_provenance_sidecar_is_confined_to_allowed_roots(self) -> None:
+        """A sidecar path the run derives is jailed like one the specification names."""
+        with tempfile.TemporaryDirectory(prefix="sysid_job_sidecar_jail_") as tmp_dir:
+            # The allowed root is the dataset folder itself, so the sidecar named after it lands beside it.
+            jail = Path(tmp_dir).resolve() / "dataset"
+            jail.mkdir()
+            roots = (jail,)
+            escaping = {"telemetry": {"source_path": str(jail)}}
+            request = job_service.SysIdServiceJobRequest(run_spec=escaping)
+            # Every path the request names is inside the root.
+            job_service._validate_service_request_paths(request, roots)
+            with self.assertRaisesRegex(ValueError, "default outputs.provenance_path resolves outside"):
+                job_service._load_service_spec(request, allowed_roots=roots)
+            with self.assertRaisesRegex(ValueError, "outside"):
+                request.load_spec(allowed_roots=[jail])
+            # The stage the request names decides the default when the telemetry is not a local file.
+            remote = {"telemetry": {"source_path": "omniverse://server/run.mcap"}}
+            with self.assertRaisesRegex(ValueError, "outside"):
+                job_service._load_service_spec(
+                    job_service.SysIdServiceJobRequest(run_spec=remote, stage_path=str(jail)), allowed_roots=roots
+                )
+
+            accepted = [
+                {"telemetry": {"source_path": str(jail / "run.csv")}},
+                {**escaping, "outputs": {"provenance_path": str(jail / "chosen.json")}},
+                {**escaping, "outputs": {"export_provenance_sidecar": False}},
+                # Neither a local telemetry file nor a stage path: the run decides, and is checked then.
+                remote,
+            ]
+            for payload in accepted:
+                spec, _raw = job_service._load_service_spec(
+                    job_service.SysIdServiceJobRequest(run_spec=payload), allowed_roots=roots
+                )
+                self.assertEqual(spec.outputs.provenance_path, payload.get("outputs", {}).get("provenance_path", ""))
+
+            # A queued job fails before the runner opens a stage or writes anything.
+            runner = AsyncMock()
+            self.service = job_service.SysIdJobService(
+                runner=runner, runtime_resetter=AsyncMock(), allowed_roots=[jail]
+            )
+            job_id = self.service.submit({"run_spec": escaping})
+            await self._wait_for_state(job_id, "failed")
+            runner.assert_not_awaited()
+            snapshot = self.service.status(job_id)
+            self.assertEqual(snapshot["error"]["type"], "ValueError")
+            self.assertIn("outside", snapshot["error"]["message"])
+            self.assertFalse(list(jail.parent.glob("*sysid_provenance.json")))
+
+    async def test_sidecar_path_derived_from_the_opened_stage_is_confined(self) -> None:
+        """A default the run takes from the stage it opened is refused before the solve starts."""
+        with tempfile.TemporaryDirectory(prefix="sysid_job_sidecar_stage_") as tmp_dir:
+            root = Path(tmp_dir).resolve()
+            jail = root / "allowed"
+            jail.mkdir()
+            solved: list[str] = []
+
+            def runner_writing_beside(stage_folder: Path):
+                async def runner(request, **callbacks):
+                    # What the headless job does for an open stage saved in ``stage_folder``.
+                    request.spec.outputs.provenance_path = str(stage_folder / "robot_sysid_provenance.json")
+                    callbacks["on_prepared"](SimpleNamespace(backend_label="test", optimizer=object()), None, None, [])
+                    solved.append(request.spec.outputs.provenance_path)
+                    return object()
+
+                return runner
+
+            payload = {"run_spec": {"telemetry": {"source_path": "omniverse://server/run.mcap"}}}
+            self.service = job_service.SysIdJobService(
+                runner=runner_writing_beside(root / "outside"), runtime_resetter=AsyncMock(), allowed_roots=[jail]
+            )
+            job_id = self.service.submit(payload)
+            await self._wait_for_state(job_id, "failed")
+            self.assertEqual(solved, [])
+            self.assertIn("outside", self.service.status(job_id)["error"]["message"])
+            await self.service.shutdown_async()
+
+            self.service = job_service.SysIdJobService(
+                runner=runner_writing_beside(jail), runtime_resetter=AsyncMock(), allowed_roots=[jail]
+            )
+            with patch.object(job_service, "summarize_headless_sysid_job", return_value={"ok": True}):
+                job_id = self.service.submit(payload)
+                await self._wait_for_state(job_id, "succeeded")
+            self.assertEqual([Path(path).resolve() for path in solved], [jail / "robot_sysid_provenance.json"])
+
     async def test_path_backed_request_is_disabled_without_allowed_roots(self) -> None:
         self.service = job_service.SysIdJobService(
             runtime_resetter=AsyncMock(),
@@ -646,34 +969,6 @@ class TestSysIdJobService(omni.kit.test.AsyncTestCase):
 
         with self.assertRaisesRegex(ValueError, "no allowed_roots"):
             self.service.submit({"run_spec": {}, "result_json": "result.json"})
-
-    async def test_runtime_reset_failure_is_published_as_failed_result(self) -> None:
-        async def runner(_request, **_callbacks):
-            return object()
-
-        self.service = job_service.SysIdJobService(
-            runner=runner,
-            runtime_resetter=AsyncMock(side_effect=RuntimeError("reset boom")),
-            spec_loader=lambda _request: SimpleNamespace(),
-            allowed_roots=[Path.cwd()],
-        )
-        with (
-            patch.object(
-                job_service,
-                "summarize_headless_sysid_job",
-                return_value={"ok": True},
-            ),
-            patch.object(job_service, "_write_json") as write_json,
-        ):
-            job_id = self.service.submit({"run_spec": {}, "result_json": "result.json"})
-            await self._wait_for_state(job_id, "failed")
-
-        snapshot = self.service.status(job_id)
-        self.assertEqual(snapshot["message"], "Runtime reset failed")
-        self.assertEqual(snapshot["error"]["message"], "Runtime reset failed: reset boom")
-        self.assertFalse(snapshot["result"]["ok"])
-        self.assertEqual(snapshot["result"]["job_state"], "failed")
-        self.assertEqual(write_json.call_args.args[1], snapshot["result"])
 
     async def test_runtime_reset_stops_timeline_before_replacing_stage(self) -> None:
         from isaacsim.core.experimental.utils import app as app_utils
@@ -791,168 +1086,18 @@ class TestSysIdJobService(omni.kit.test.AsyncTestCase):
             job_id: Value supplied for ``job_id``.
             expected: Value supplied for ``expected``.
         """
-        for _ in range(200):
+        # Bound the wait by wall-clock time: a loaded machine can take far longer than a fixed number of polls.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 60.0
+        while loop.time() < deadline:
             if self.service.status(job_id)["state"] == expected:
                 return
-            await asyncio.sleep(0.001)
+            await asyncio.sleep(0.005)
         self.fail(f"Job {job_id} did not reach state {expected}: {self.service.status(job_id)}")
 
 
 class TestHeadlessToolHelpers(omni.kit.test.AsyncTestCase):
     """Verify reliability helpers used by the standalone headless tool."""
-
-    async def test_simsim_generation_uses_controller_bridge_and_finally_cleanup(self) -> None:
-        """Keep synthetic rollouts on the production bridge-selection contract."""
-        tool_path = Path(__file__).resolve().parents[4] / "tools" / "headless_sysid_simsim.py"
-        tree = ast.parse(tool_path.read_text(encoding="utf-8"), filename=str(tool_path))
-        functions = {node.name: node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
-        generate = functions["_generate"]
-        run = functions["_run"]
-
-        self.assertTrue(
-            any(
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "_create_bridge"
-                for node in ast.walk(generate)
-            )
-        )
-        self.assertFalse(
-            any(
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id in {"NewtonDifferentiableSysIdBridge", "NewtonSysIdBridge"}
-                for node in ast.walk(generate)
-            )
-        )
-        self.assertTrue(
-            any(
-                isinstance(node, ast.Try)
-                and any(
-                    isinstance(child, ast.Call)
-                    and isinstance(child.func, ast.Name)
-                    and child.func.id == "_cleanup_generation_bridges"
-                    for statement in node.finalbody
-                    for child in ast.walk(statement)
-                )
-                for node in ast.walk(run)
-            )
-        )
-
-    async def test_apply_theta_provenance_includes_prepared_runtime_context(self) -> None:
-        """Keep apply-theta provenance aligned with the main run session."""
-        tool_path = Path(__file__).resolve().parents[4] / "tools" / "headless_sysid_apply_theta_to_stage.py"
-        tree = ast.parse(tool_path.read_text(encoding="utf-8"), filename=str(tool_path))
-        calls = [
-            node
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "build_provenance_record"
-        ]
-
-        self.assertEqual(len(calls), 1)
-        keywords = {keyword.arg: keyword.value for keyword in calls[0].keywords}
-        self.assertEqual(
-            ast.unparse(keywords["simulation_engine"]),
-            "str(getattr(prepared, 'simulation_engine', ''))",
-        )
-        self.assertEqual(
-            ast.unparse(keywords["newton_config"]),
-            "getattr(prepared, 'newton_config', None)",
-        )
-
-    async def test_load_spec_helpers_expose_single_spec_and_raw_payload_contracts(self) -> None:
-        """Keep sibling CLI callers on the single-object loader contract."""
-        from isaacsim.robot_setup.sysid.run_spec import SysIdRunSpec
-
-        tool_path = Path(__file__).resolve().parents[4] / "tools" / "headless_sysid_solve.py"
-        spec = importlib.util.spec_from_file_location("_sysid_headless_solve_loader_test", tool_path)
-        self.assertIsNotNone(spec)
-        self.assertIsNotNone(spec.loader)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-
-        with tempfile.TemporaryDirectory(prefix="sysid_load_spec_") as tmp_dir:
-            path = Path(tmp_dir) / "run_spec.json"
-            path.write_text(
-                """{
-  "stage": {"input_path": "assets/robot.usd"},
-  "telemetry": {
-    "source_path": "data/bag_0.mcap",
-    "mapping_path": "data/topic_map.yaml",
-    "chunk_manifest_path": "data/collection_manifest.json"
-  },
-  "outputs": {
-    "provenance_path": "results/provenance.json",
-    "validation_animation_path": "results/validation.mp4"
-  }
-}\n""",
-                encoding="utf-8",
-            )
-
-            loaded = module._load_spec(path)
-            loaded_with_payload, payload = module._load_spec_and_payload(path)
-
-            self.assertIsInstance(loaded, SysIdRunSpec)
-            self.assertIsInstance(loaded_with_payload, SysIdRunSpec)
-            root = Path(tmp_dir)
-            self.assertEqual(Path(loaded.stage.input_path), (root / "assets" / "robot.usd").resolve())
-            self.assertEqual(Path(loaded.telemetry.source_path), (root / "data" / "bag_0.mcap").resolve())
-            self.assertEqual(Path(loaded.telemetry.mapping_path), (root / "data" / "topic_map.yaml").resolve())
-            self.assertEqual(
-                Path(loaded.telemetry.chunk_manifest_path),
-                (root / "data" / "collection_manifest.json").resolve(),
-            )
-            self.assertEqual(Path(loaded.outputs.provenance_path), (root / "results" / "provenance.json").resolve())
-            self.assertEqual(
-                Path(loaded.outputs.validation_animation_path),
-                (root / "results" / "validation.mp4").resolve(),
-            )
-            self.assertEqual(loaded_with_payload.to_dict(), loaded.to_dict())
-            self.assertEqual(payload["stage"]["input_path"], "assets/robot.usd")
-            self.assertEqual(payload["telemetry"]["source_path"], "data/bag_0.mcap")
-
-    async def test_load_spec_preserves_urls_and_absolute_paths(self) -> None:
-        """Do not rebase absolute paths or non-local asset URLs."""
-        tool_path = Path(__file__).resolve().parents[4] / "tools" / "headless_sysid_solve.py"
-        spec = importlib.util.spec_from_file_location("_sysid_headless_solve_absolute_path_test", tool_path)
-        self.assertIsNotNone(spec)
-        self.assertIsNotNone(spec.loader)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-
-        with tempfile.TemporaryDirectory(prefix="sysid_absolute_spec_") as tmp_dir:
-            root = Path(tmp_dir)
-            absolute_stage = root / "robot.usd"
-            path = root / "run_spec.json"
-            url_paths = {
-                "source_path": "omniverse://server/Samples/SystemIdentification/bag_0.mcap",
-                "mapping_path": "omniverse://server/Samples/SystemIdentification/topic_map.yaml",
-                "chunk_manifest_path": "omniverse://server/Samples/SystemIdentification/manifest.json",
-            }
-            output_urls = {
-                "provenance_path": "omniverse://server/Results/provenance.json",
-                "validation_animation_path": "omniverse://server/Results/validation.mp4",
-            }
-            path.write_text(
-                json.dumps(
-                    {
-                        "stage": {"input_path": str(absolute_stage)},
-                        "telemetry": url_paths,
-                        "outputs": output_urls,
-                    }
-                ),
-                encoding="utf-8",
-            )
-
-            loaded = module._load_spec(path)
-
-            self.assertEqual(Path(loaded.stage.input_path), absolute_stage.resolve())
-            for field_name, expected in url_paths.items():
-                self.assertEqual(getattr(loaded.telemetry, field_name), expected)
-            for field_name, expected in output_urls.items():
-                self.assertEqual(getattr(loaded.outputs, field_name), expected)
 
     async def test_json_write_preserves_previous_file_when_serialization_fails(self) -> None:
         """Keep the last complete checkpoint if a replacement write fails."""

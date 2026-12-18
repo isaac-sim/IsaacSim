@@ -20,31 +20,19 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from pathlib import Path
 
 import numpy as np
 import omni.kit.test
-from isaacsim.robot_setup.sysid.preflight import SysIdRunPreflight, _check_residuals
-from isaacsim.robot_setup.sysid.preset_loader import (
-    ParameterPreset,
-    load_builtin_parameter_preset,
-)
-from isaacsim.robot_setup.sysid.provenance import TrajectoryDatasetMetadata
-from isaacsim.robot_setup.sysid.recipes import (
-    RECIPE_DEFAULT_CONTACT_WEIGHT,
-    RECIPE_DEFAULT_TORQUE_WEIGHT,
-    apply_recipe_to_run_spec,
-    derive_residual_weights,
-    infer_telemetry_source_type,
-    synthesize_run_spec_from_quickstart,
-)
-from isaacsim.robot_setup.sysid.residual_config import ResidualWeightConfig
 from isaacsim.robot_setup.sysid.run_spec import (
     ParameterRunSpec,
     SysIdRunSpec,
 )
-from isaacsim.robot_setup.sysid.schema_validation import validate_sysid_run_spec_payload
-from isaacsim.robot_setup.sysid.trajectory_csv import TrajectoryDataset
+
+from ..calibration.residual_config import ResidualWeightConfig
+from ..contracts.trajectory import TrajectoryDataset, TrajectoryDatasetMetadata
+from ..host.preflight import SysIdRunPreflight, _check_residuals
+from ..host.preset_loader import ParameterPreset, load_builtin_parameter_preset
+from ..host.recipes import apply_recipe_to_run_spec, derive_residual_weights, synthesize_run_spec_from_quickstart
 
 
 def _trajectory(
@@ -94,57 +82,20 @@ class DeriveResidualWeightsTests(omni.kit.test.AsyncTestCase):
         self.assertEqual(derived.torque_weight, 0.4)
         self.assertEqual(derived.contact_force_weight, 0.8)
 
-    async def test_present_channels_with_zero_base_get_defaults(self) -> None:
-        derived = derive_residual_weights(
-            _trajectory(with_torques=True, with_contacts=True, torque_semantics="link_side")
-        )
-        self.assertEqual(derived.torque_weight, RECIPE_DEFAULT_TORQUE_WEIGHT)
-        self.assertEqual(derived.contact_force_weight, RECIPE_DEFAULT_CONTACT_WEIGHT)
-
-    async def test_external_torque_channel_is_not_auto_enabled(self) -> None:
-        trajectory = _trajectory(with_torques=True, torque_semantics="external")
-        derived = derive_residual_weights(trajectory, ResidualWeightConfig(torque_weight=0.4))
-        self.assertEqual(derived.torque_weight, 0.0)
-
-    async def test_unspecified_torque_channel_is_not_auto_enabled(self) -> None:
-        derived = derive_residual_weights(_trajectory(with_torques=True), ResidualWeightConfig(torque_weight=0.4))
-        self.assertEqual(derived.torque_weight, 0.0)
-
-    async def test_base_config_is_not_mutated(self) -> None:
-        base = ResidualWeightConfig(torque_weight=0.4)
-        derive_residual_weights(_trajectory(), base)
-        self.assertEqual(base.torque_weight, 0.4)
-
-
-class TorqueResidualPreflightTests(omni.kit.test.AsyncTestCase):
-    async def test_external_torque_semantics_are_rejected(self) -> None:
-        spec = SysIdRunSpec()
-        spec.residuals.torque_weight = 0.2
-        result = SysIdRunPreflight()
-        _check_residuals(
-            spec,
-            result,
-            trajectory=_trajectory(with_torques=True, torque_semantics="external"),
-        )
-        self.assertTrue(any(issue.code == "residual_torque_semantics" for issue in result.errors))
-
-    async def test_unspecified_torque_semantics_are_rejected(self) -> None:
-        spec = SysIdRunSpec()
-        spec.residuals.torque_weight = 0.2
-        result = SysIdRunPreflight()
-        _check_residuals(spec, result, trajectory=_trajectory(with_torques=True))
-        self.assertTrue(any(issue.code == "residual_torque_semantics" for issue in result.errors))
+    async def test_unsupported_torque_semantics_disable_auto_weights_and_fail_preflight(self) -> None:
+        for semantics in ("external", None):
+            with self.subTest(semantics=semantics):
+                trajectory = _trajectory(with_torques=True, torque_semantics=semantics)
+                derived = derive_residual_weights(trajectory, ResidualWeightConfig(torque_weight=0.4))
+                self.assertEqual(derived.torque_weight, 0.0)
+                spec = SysIdRunSpec()
+                spec.residuals.torque_weight = 0.2
+                result = SysIdRunPreflight()
+                _check_residuals(spec, result, trajectory=trajectory)
+                self.assertTrue(any(issue.code == "residual_torque_semantics" for issue in result.errors))
 
 
 class ApplyRecipeTests(omni.kit.test.AsyncTestCase):
-    async def test_quadruped_preset_maps_backend_and_flags(self) -> None:
-        spec = SysIdRunSpec()
-        preset = load_builtin_parameter_preset("quadruped")
-        notes = apply_recipe_to_run_spec(spec, preset)
-        self.assertEqual(spec.solver.optimizer, "cma_es")
-        self.assertAlmostEqual(spec.solver.cma_sigma, 0.25)
-        self.assertTrue(spec.parameters.space.include_joint_limit_scales)
-        self.assertTrue(any("telemetry" in note.lower() for note in notes))
 
     async def test_apply_with_trajectory_zeroes_missing_contact_channel(self) -> None:
         spec = SysIdRunSpec()
@@ -157,17 +108,6 @@ class ApplyRecipeTests(omni.kit.test.AsyncTestCase):
         self.assertEqual(spec.residuals.contact_force_weight, 0.0)
         self.assertGreater(spec.residuals.torque_weight, 0.0)
         self.assertTrue(any("contact force" in note.lower() for note in notes))
-
-    async def test_apply_explains_incompatible_external_torque(self) -> None:
-        spec = SysIdRunSpec()
-        preset = load_builtin_parameter_preset("drive_calibration_inair")
-        notes = apply_recipe_to_run_spec(
-            spec,
-            preset,
-            trajectory=_trajectory(with_torques=True, torque_semantics="external"),
-        )
-        self.assertEqual(spec.residuals.torque_weight, 0.0)
-        self.assertTrue(any("not link-side" in note.lower() for note in notes))
 
     async def test_flag_change_with_selection_adds_note(self) -> None:
         spec = SysIdRunSpec()
@@ -193,12 +133,6 @@ class RecipeYamlTests(omni.kit.test.AsyncTestCase):
         self.assertTrue(spec.telemetry.auto_split)
         self.assertAlmostEqual(spec.telemetry.auto_split_train_fraction, 0.8)
 
-    async def test_full_inertial_recipe_enables_per_link_families(self) -> None:
-        recipe = load_builtin_parameter_preset("full_inertial_inair")
-        self.assertTrue(recipe.include_per_link_mass)
-        self.assertTrue(recipe.include_inertia_log_cholesky)
-        self.assertEqual(recipe.residual_weights_mode, "auto")
-
     async def test_solver_section_overrides_backend_fields(self) -> None:
         spec = SysIdRunSpec()
         preset = ParameterPreset(
@@ -212,56 +146,6 @@ class RecipeYamlTests(omni.kit.test.AsyncTestCase):
         self.assertEqual(spec.solver.cma_seed, 11)
         self.assertEqual(spec.solver.bo_seed, 13)
         self.assertEqual(spec.solver.gd_seed, 19)
-
-    async def test_simulation_section_applies_valid_feedforward(self) -> None:
-        spec = SysIdRunSpec()
-        preset = ParameterPreset(
-            name="test",
-            simulation={"engine": "newton", "newton": {"solver": "featherstone_diff", "feedforward": "gravity"}},
-        )
-        apply_recipe_to_run_spec(spec, preset)
-        self.assertEqual(spec.simulation.newton.feedforward, "gravity")
-
-    async def test_simulation_section_skips_unknown_feedforward_with_note(self) -> None:
-        spec = SysIdRunSpec()
-        preset = ParameterPreset(
-            name="test",
-            simulation={"engine": "newton", "newton": {"feedforward": "warp_drive"}},
-        )
-        notes = apply_recipe_to_run_spec(spec, preset)
-        self.assertEqual(spec.simulation.newton.feedforward, "none")
-        self.assertTrue(any("feedforward" in note.lower() for note in notes))
-
-    async def test_inair_presets_declare_explicit_feedforward(self) -> None:
-        for name in ("drive_calibration_inair", "full_inertial_inair"):
-            with self.subTest(preset=name):
-                spec = SysIdRunSpec()
-                apply_recipe_to_run_spec(spec, load_builtin_parameter_preset(name))
-                self.assertEqual(spec.simulation.newton.feedforward, "none")
-                self.assertEqual(spec.simulation.physics_backend, "newton")
-                self.assertEqual(spec.simulation.actuator_runtime, "auto")
-                self.assertEqual(spec.residuals.end_effector_pose_weight, 0.0)
-                self.assertEqual(spec.residuals.contact_force_weight, 0.0)
-
-    async def test_benchmark_scenes_author_physics_gravity_and_contact_colliders(self) -> None:
-        from pxr import Gf, Usd, UsdPhysics
-
-        scene_dir = Path(__file__).resolve().parents[4] / "data" / "scenes"
-        for name in ("free_space", "gravity_comp", "contact_probing", "benchtop_force"):
-            with self.subTest(scene=name):
-                stage = Usd.Stage.Open(str(scene_dir / f"{name}.usda"))
-                self.assertIsNotNone(stage)
-                physics_scene = UsdPhysics.Scene(stage.GetPrimAtPath("/World/physicsScene"))
-                self.assertEqual(physics_scene.GetGravityDirectionAttr().Get(), Gf.Vec3f(0.0, 0.0, -1.0))
-                self.assertAlmostEqual(physics_scene.GetGravityMagnitudeAttr().Get(), 9.81, places=6)
-
-        for name, path in (
-            ("contact_probing", "/World/ProbeSurface/RigidPad"),
-            ("benchtop_force", "/World/ForceGauge/LoadCellFace"),
-        ):
-            with self.subTest(collider=name):
-                stage = Usd.Stage.Open(str(scene_dir / f"{name}.usda"))
-                self.assertTrue(stage.GetPrimAtPath(path).HasAPI(UsdPhysics.CollisionAPI))
 
 
 class QuickstartSynthesisTests(omni.kit.test.AsyncTestCase):
@@ -291,7 +175,7 @@ class QuickstartSynthesisTests(omni.kit.test.AsyncTestCase):
         self.assertTrue(any("registry defaults" in note for note in notes))
         self.assertTrue(any("unsupported" in note.lower() for note in notes))
 
-    async def test_synthesis_filters_joint_limits_for_standalone_mujoco(self) -> None:
+    async def test_synthesis_filters_joint_limits_for_direct_mujoco(self) -> None:
         """Quick-start must not emit a run spec that its selected bridge rejects."""
         base = load_builtin_parameter_preset("manipulator")
         recipe = replace(
@@ -326,40 +210,3 @@ class QuickstartSynthesisTests(omni.kit.test.AsyncTestCase):
         self.assertTrue(spec.simulation.parallel_clones)
         self.assertEqual(spec.simulation.source_env_path, "/World/envs/env_0")
         self.assertFalse(any("clones disabled" in note.lower() for note in notes))
-
-    async def test_source_type_inference(self) -> None:
-        self.assertEqual(infer_telemetry_source_type("a/b/data.csv"), "csv")
-        self.assertEqual(infer_telemetry_source_type("a/b/data.mcap"), "mcap")
-        self.assertEqual(infer_telemetry_source_type("a/b/rosbag.db3"), "ros2_bag")
-        with self.assertRaisesRegex(ValueError, "Could not infer"):
-            infer_telemetry_source_type("a/b/data.unknown")
-
-
-class NewtonSolverEnumTests(omni.kit.test.AsyncTestCase):
-    async def test_default_serialization_is_canonical_and_schema_clean(self) -> None:
-        payload = SysIdRunSpec().to_dict()
-
-        self.assertEqual(payload["simulation"]["newton"]["feedforward"], "none")
-        self.assertNotIn("gravity_compensation", payload["simulation"]["newton"])
-        issues = validate_sysid_run_spec_payload(payload)
-        self.assertEqual([issue.to_dict() for issue in issues], [])
-
-    async def test_cma_seed_is_known_and_must_be_an_integer(self) -> None:
-        payload = SysIdRunSpec().to_dict()
-        payload["solver"]["cma_seed"] = "seed"
-
-        issues = validate_sysid_run_spec_payload(payload)
-
-        self.assertEqual(
-            [issue.path for issue in issues if issue.severity == "error"],
-            ["$.solver.cma_seed"],
-        )
-        self.assertFalse(any(issue.severity == "warning" and "cma_seed" in issue.path for issue in issues))
-
-    async def test_schema_rejects_removed_surrogate_and_legacy_bool(self) -> None:
-        payload = SysIdRunSpec().to_dict()
-        payload["simulation"]["newton"]["solver"] = "surrogate"
-        payload["simulation"]["newton"]["use_newton_physics"] = True
-        issues = validate_sysid_run_spec_payload(payload)
-        self.assertTrue(any("solver" in issue.path and issue.severity == "error" for issue in issues))
-        self.assertTrue(any("use_newton_physics" in issue.path for issue in issues))

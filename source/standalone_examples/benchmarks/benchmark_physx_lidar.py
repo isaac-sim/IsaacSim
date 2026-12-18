@@ -20,6 +20,7 @@ import argparse
 parser = argparse.ArgumentParser()
 parser.add_argument("--num-sensors", type=int, default=1, help="Number of sensors")
 parser.add_argument("--num-frames", type=int, default=600, help="Number of frames to run benchmark for")
+parser.add_argument("--non-headless", action="store_false", help="Run with GUI - nonheadless mode")
 parser.add_argument(
     "--backend-type",
     default="OmniPerfKPIFile",
@@ -31,13 +32,15 @@ args, unknown = parser.parse_known_args()
 
 n_sensor = args.num_sensors
 n_frames = args.num_frames
+headless = args.non_headless
 
 if n_sensor < 1:
     raise SystemExit("--num-sensors must be >= 1")
 
 from isaacsim import SimulationApp
 
-simulation_app = SimulationApp({"headless": True})
+# The raycasts do not render: the viewport is the only rendering, and it is off when headless.
+simulation_app = SimulationApp({"headless": headless, "disable_viewport_updates": True})
 
 import math
 
@@ -51,6 +54,9 @@ from isaacsim.core.utils.rotations import euler_angles_to_quat
 enable_extension("isaacsim.benchmark.services")
 enable_extension("isaacsim.sensors.experimental.physics")
 from isaacsim.benchmark.services import BaseIsaacBenchmark
+from isaacsim.benchmark.services.validation_capture import capture_raycasts
+from isaacsim.benchmark.services.validation_report import ValidationReport, finish_validation
+from isaacsim.benchmark.services.workload_setup import viewport_products
 from isaacsim.sensors.experimental.physics import Raycast
 
 # Lidar geometry parameters (equivalent to legacy PhysX lidar params:
@@ -120,18 +126,32 @@ for i in range(n_sensor):
 
     omni.kit.app.get_app().update()
 
-benchmark.store_measurements()
-benchmark.set_phase("benchmark", warmup_frames=15)
-
 timeline = omni.timeline.get_timeline_interface()
-timeline.play()
+sensor_paths = [f"/World/PhysxLidar_{i}" for i in range(n_sensor)]
 
-for _ in range(n_frames):
-    omni.kit.app.get_app().update()
 
-benchmark.store_measurements()
-benchmark.stop()
+def collect_validation(report: ValidationReport) -> None:
+    """Read the last raycast readings after measurement.
 
-timeline.stop()
+    Args:
+        report: Validation report.
+    """
+    capture_raycasts(report, sensor_paths, min_range=0.4, max_range=100.0)
 
-simulation_app.close()
+
+exit_code = 1
+try:
+    # Raycasts run only on physics steps: none during paused readiness, a fixed count during the warmup.
+    benchmark.finish_loading(viewport_products(not headless))
+    for _ in range(n_frames):
+        omni.kit.app.get_app().update()
+
+    finish_validation(
+        benchmark,
+        {"scene": scene_path, "num_sensors": n_sensor, "num_frames": n_frames, "rays_per_sensor": len(ray_directions)},
+        collect_validation,
+    )
+    exit_code = 0
+finally:
+    timeline.stop()
+    simulation_app.close(exit_code=exit_code)

@@ -15,6 +15,7 @@
 
 """URDF importer UI extension and delegate integration."""
 
+import asyncio
 import copy
 import gc
 import os
@@ -49,6 +50,23 @@ def is_urdf_file(path: str) -> bool:
     """
     _, ext = os.path.splitext(path.lower())
     return ext in [".urdf", ".URDF"]
+
+
+def _schedule_import_thumbnail(output_path: str) -> asyncio.Future | None:
+    """Start a background thumbnail of the imported USD when `isaacsim.asset.thumbnail` is loaded.
+
+    Args:
+        output_path: Top-level USD file written by the importer.
+
+    Returns:
+        Future for the thumbnail result, or None when thumbnail generation is unavailable.
+    """
+    try:
+        from isaacsim.asset.thumbnail import schedule_thumbnail_after_import
+    except ImportError:
+        carb.log_warn("Thumbnail generation is unavailable: isaacsim.asset.thumbnail is not loaded")
+        return None
+    return schedule_thumbnail_after_import(output_path)
 
 
 def _normalize_path_key(path: str) -> str:
@@ -107,6 +125,7 @@ class Extension(omni.ext.IExt):
         self._extension_path = omni.kit.app.get_app().get_extension_manager().get_extension_path(ext_id)
 
         self._per_file_state: dict[str, _FileImportState] = {}
+        self._thumbnail_future: asyncio.Future | None = None
         self._last_config: URDFImporterConfig | None = None
 
         self._delegate = UrdfImporterDelegate(
@@ -161,6 +180,8 @@ class Extension(omni.ext.IExt):
         """
         config.usd_path = None
         config.merge_mesh = False
+        config.decimate_meshes = False
+        config.mesh_decimation_max_mean_error_mm = 1.0
         config.debug_mode = False
         config.collision_from_visuals = False
         config.collision_type = "Convex Hull"
@@ -225,6 +246,9 @@ class Extension(omni.ext.IExt):
         if not output_path:
             carb.log_error(f"Failed to import URDF at path: {path}")
             return None
+
+        if models.get("generate_thumbnail") and models["generate_thumbnail"].get_value_as_bool():
+            self._thumbnail_future = _schedule_import_thumbnail(output_path)
 
         if add_reference_to_stage:
             try:

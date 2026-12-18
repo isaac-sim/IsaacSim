@@ -24,6 +24,8 @@ Test is implemented using the doctest C++ testing framework:
 
 #include <doctest/doctest.h>
 
+#include <cstdint>
+#include <cstring>
 #include <memory>
 #include <string>
 
@@ -161,6 +163,91 @@ TEST_SUITE("isaacsim.ros2.core.image_message_tests")
 
             size_t expectedSize = height * width * 1; // 1 byte per pixel
             CHECK(imageMsg->getTotalBytes() == expectedSize);
+        }
+
+        SUBCASE("NV12 encoding")
+        {
+            uint32_t height = 480;
+            uint32_t width = 640;
+            std::string encoding = "nv12";
+            imageMsg->generateBuffer(height, width, encoding);
+
+            // Full-resolution Y plane followed by interleaved 4:2:0 UV plane (1.5 bytes per pixel)
+            size_t expectedSize = height * width * 3 / 2;
+            CHECK(imageMsg->getTotalBytes() == expectedSize);
+        }
+
+        SUBCASE("NV21 encoding")
+        {
+            uint32_t height = 480;
+            uint32_t width = 640;
+            std::string encoding = "nv21";
+            imageMsg->generateBuffer(height, width, encoding);
+
+            size_t expectedSize = height * width * 3 / 2;
+            CHECK(imageMsg->getTotalBytes() == expectedSize);
+        }
+
+        SUBCASE("NV24 encoding")
+        {
+            uint32_t height = 480;
+            uint32_t width = 640;
+            std::string encoding = "nv24";
+            imageMsg->generateBuffer(height, width, encoding);
+
+            // Full-resolution Y plane followed by full-resolution interleaved UV plane (3 bytes per pixel)
+            size_t expectedSize = height * width * 3;
+            CHECK(imageMsg->getTotalBytes() == expectedSize);
+        }
+
+        SUBCASE("NV12 encoding with odd width is rejected")
+        {
+            // Start from a valid frame so a rejected request must actively clear the previous size
+            imageMsg->generateBuffer(480, 640, "rgb8");
+            REQUIRE(imageMsg->getTotalBytes() == 480 * 640 * 3);
+
+            imageMsg->generateBuffer(480, 641, "nv12");
+            CHECK(imageMsg->getTotalBytes() == 0);
+            CHECK(imageMsg->getNativeBuffer() == nullptr);
+        }
+
+        SUBCASE("NV12 encoding with odd height is rejected")
+        {
+            imageMsg->generateBuffer(480, 640, "rgb8");
+            REQUIRE(imageMsg->getTotalBytes() == 480 * 640 * 3);
+
+            imageMsg->generateBuffer(481, 640, "nv12");
+            CHECK(imageMsg->getTotalBytes() == 0);
+            CHECK(imageMsg->getNativeBuffer() == nullptr);
+        }
+
+        SUBCASE("Unknown encoding after a valid frame resets the buffer size")
+        {
+            imageMsg->generateBuffer(480, 640, "rgb8");
+            REQUIRE(imageMsg->getTotalBytes() == 480 * 640 * 3);
+
+            imageMsg->generateBuffer(480, 640, "not_an_encoding");
+            CHECK(imageMsg->getTotalBytes() == 0);
+            CHECK(imageMsg->getNativeBuffer() == nullptr);
+        }
+
+        SUBCASE("Rejected frame between pinned frames reallocates the pinned buffer")
+        {
+            imageMsg->generateBuffer(480, 640, "rgb8", true);
+            REQUIRE(imageMsg->getTotalBytes() == 480 * 640 * 3);
+            REQUIRE(imageMsg->getBufferPtr() != nullptr);
+
+            imageMsg->generateBuffer(480, 641, "nv12", true);
+            CHECK(imageMsg->getTotalBytes() == 0);
+            CHECK(imageMsg->getNativeBuffer() == nullptr);
+
+            // A following valid frame must get storage sized for its own layout, not the rejected or previous one
+            imageMsg->generateBuffer(480, 640, "nv12", true);
+            CHECK(imageMsg->getTotalBytes() == 480 * 640 * 3 / 2);
+            void* bufferPtr = imageMsg->getBufferPtr();
+            REQUIRE(bufferPtr != nullptr);
+            std::memset(bufferPtr, 0x5a, imageMsg->getTotalBytes());
+            CHECK(static_cast<uint8_t*>(bufferPtr)[imageMsg->getTotalBytes() - 1] == 0x5a);
         }
     }
 

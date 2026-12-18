@@ -1,5 +1,5 @@
 [package]
-version = "0.3.4"
+version = "0.3.6"
 category = "GUI"
 title = "Isaac Sim Example Browser"
 description = "A browser for Isaac Sim assets"

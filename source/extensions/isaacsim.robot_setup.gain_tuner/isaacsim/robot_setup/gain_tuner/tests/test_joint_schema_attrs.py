@@ -198,10 +198,12 @@ class TestTheNewtonDefaultIsStillNewtons(omni.kit.test.AsyncTestCase):
 class TestResolverChain(omni.kit.test.AsyncTestCase):
     """The schema-resolver order, which depends on the backend and the solver."""
 
-    async def test_physx_backend_reads_only_its_own_schema(self) -> None:
-        """PhysX has no chain: it reads physxJoint:* and nothing else."""
-        self.assertEqual(gain_tuner.resolver_chain(PHYSX), (gain_tuner.SCHEMA_PHYSX,))
-        self.assertEqual(gain_tuner.resolver_chain(PHYSX, MUJOCO), (gain_tuner.SCHEMA_PHYSX,))
+    async def test_physx_backend_preserves_legacy_priority(self) -> None:
+        """The shipped runtime reads legacy values before shared fallbacks."""
+        for solver in ("", MUJOCO):
+            self.assertEqual(
+                gain_tuner.resolver_chain(PHYSX, solver), (gain_tuner.SCHEMA_PHYSX, gain_tuner.SCHEMA_NEWTON)
+            )
 
     async def test_mujoco_solver_puts_mjc_between_newton_and_physx(self) -> None:
         """Mirrors the [Newton, Mjc, Physx] resolver list in newton_stage."""
@@ -254,9 +256,9 @@ class TestResolverChain(omni.kit.test.AsyncTestCase):
         )
 
     async def test_friction_is_still_read_under_physx(self) -> None:
-        """The no-fallback rule is Newton's, not a claim that PhysX ignores it."""
+        """PhysX reads shared friction effort, never the legacy coefficient."""
         spec = gain_tuner.joint_param_spec("joint_friction")
-        self.assertEqual(gain_tuner.param_resolver_chain(spec, PHYSX), (gain_tuner.SCHEMA_PHYSX,))
+        self.assertEqual(gain_tuner.param_resolver_chain(spec, PHYSX), (gain_tuner.SCHEMA_NEWTON,))
 
     async def test_velocity_limit_drops_mjc_even_under_the_mujoco_solver(self) -> None:
         """SchemaResolverMjc has no velocity_limit key, so mjc:* never takes part."""
@@ -272,9 +274,9 @@ class TestResolverChain(omni.kit.test.AsyncTestCase):
             self.assertIsNone(gain_tuner.param_resolver_chain(spec, NEWTON, ""), msg=spec.key)
 
     async def test_backend_write_schema_and_other_backend(self) -> None:
-        """An edit lands on the active backend; the copy action targets the other."""
+        """Both supported engines author the shared schema."""
         self.assertEqual(gain_tuner.backend_write_schema(NEWTON), gain_tuner.SCHEMA_NEWTON)
-        self.assertEqual(gain_tuner.backend_write_schema(PHYSX), gain_tuner.SCHEMA_PHYSX)
+        self.assertEqual(gain_tuner.backend_write_schema(PHYSX), gain_tuner.SCHEMA_NEWTON)
         self.assertEqual(gain_tuner.other_backend(NEWTON), PHYSX)
         self.assertEqual(gain_tuner.other_backend(PHYSX), NEWTON)
 
@@ -337,13 +339,12 @@ class TestResolverChain(omni.kit.test.AsyncTestCase):
         friction = gain_tuner.joint_param_spec("joint_friction")
         velocity = gain_tuner.joint_param_spec("max_joint_velocity")
 
-        self.assertAlmostEqual(armature.engine_default(NEWTON), gain_tuner.NEWTON_DEFAULT_ARMATURE, places=6)
+        self.assertEqual(armature.engine_default(NEWTON), gain_tuner.NEWTON_DEFAULT_ARMATURE)
         self.assertEqual(armature.engine_default(PHYSX), 0.0)
         self.assertEqual(friction.engine_default(NEWTON), 0.0)
         self.assertEqual(friction.engine_default(PHYSX), 0.0)
         self.assertEqual(velocity.engine_default(NEWTON), math.inf)
         self.assertEqual(velocity.engine_default(PHYSX), math.inf)
-        self.assertNotEqual(gain_tuner.NEWTON_DEFAULT_ARMATURE, 0.0)
 
     async def test_mjc_is_never_a_write_target(self) -> None:
         """MuJoCo gains are authored by hand; the tuner only reports them."""
@@ -378,16 +379,39 @@ class TestResolverChain(omni.kit.test.AsyncTestCase):
 class TestResolveJointParam(_JointCase):
     """Per-backend, per-solver resolution: first authored value in chain order wins."""
 
-    async def test_physx_reads_its_own_schema_and_ignores_newton(self) -> None:
-        """Under PhysX the newton:* half is not part of the chain."""
-        joint = self._both_schemas()
-        spec = gain_tuner.joint_param_spec("armature")
-        joint.GetAttribute(spec.newton_attr).Set(0.25)
-        joint.GetAttribute(spec.physx_attr).Set(0.75)
-
-        resolution = gain_tuner.resolve_joint_param(joint, spec, PHYSX)
-        self.assertAlmostEqual(resolution.effective_value, 0.75, places=5)
-        self.assertEqual(resolution.effective_schema, gain_tuner.SCHEMA_PHYSX)
+    async def test_physx_reads_legacy_limits_with_explicit_axis_overrides(self) -> None:
+        """Match runtime precedence without converting legacy friction coefficients."""
+        for joint_type, axis in ((UsdPhysics.RevoluteJoint, "angular"), (UsdPhysics.PrismaticJoint, "linear")):
+            for key in ("armature", "max_joint_velocity"):
+                self._stage = Usd.Stage.CreateInMemory()
+                joint = joint_type.Define(self._stage, "/Joint").GetPrim()
+                joint.ApplyAPI(PHYSX_JOINT_API)
+                spec = gain_tuner.joint_param_spec(key)
+                legacy = joint.GetAttribute(spec.physx_attr)
+                legacy.Set(0.75)
+                self.assertEqual(gain_tuner.resolve_joint_param(joint, spec, PHYSX).effective_value, 0.75)
+                joint.ApplyAPI(NEWTON_JOINT_API)
+                joint.GetAttribute(spec.newton_attr).Set(0.25)
+                for value in (0.75, 0.0):
+                    legacy.Set(value)
+                    result = gain_tuner.resolve_joint_param(joint, spec, PHYSX)
+                    self.assertAlmostEqual(result.effective_value, value)
+                    self.assertEqual(result.effective_schema, gain_tuner.SCHEMA_PHYSX)
+                if key == "max_joint_velocity":
+                    legacy.Set(math.inf)
+                    self.assertTrue(gain_tuner.resolve_joint_param(joint, spec, PHYSX).unlimited)
+                legacy.Set(0.75)
+                joint.ApplyAPI(gain_tuner.PHYSX_JOINT_AXIS_API, axis)
+                attr = joint.GetAttribute(spec.axis_attrs(axis)[0])
+                for value in (0.5, 0.25):
+                    attr.Set(value)
+                    self.assertEqual(gain_tuner.resolve_joint_param(joint, spec, PHYSX).effective_value, value)
+                legacy.Clear()
+                for value in (0.5, 0.25):
+                    attr.Set(value)
+                    before = self._stage.GetRootLayer().ExportToString()
+                    self.assertEqual(gain_tuner.resolve_joint_param(joint, spec, PHYSX).effective_value, value)
+                    self.assertEqual(self._stage.GetRootLayer().ExportToString(), before)
 
     async def test_newton_prefers_its_own_schema_over_physx(self) -> None:
         """newton:* is first in every Newton chain."""
@@ -434,8 +458,8 @@ class TestResolveJointParam(_JointCase):
         self.assertIsNone(resolution.effective_value)
         self.assertIsNone(resolution.effective_schema)
         self.assertEqual(resolution.unread_schemas, (gain_tuner.SCHEMA_PHYSX,))
-        # The same value is what PhysX actually simulates.
-        self.assertAlmostEqual(gain_tuner.resolve_joint_param(joint, spec, PHYSX).effective_value, 0.6, places=5)
+        # The new PhysX contract also ignores the legacy coefficient.
+        self.assertIsNone(gain_tuner.resolve_joint_param(joint, spec, PHYSX).effective_value)
 
     async def test_mjc_armature_sits_between_newton_and_physx(self) -> None:
         """Under the MuJoCo solver an mjc:* value outranks the PhysX half."""
@@ -492,8 +516,8 @@ class TestResolveJointParam(_JointCase):
         self.assertEqual(resolution.effective_schema, gain_tuner.SCHEMA_NEWTON)
         self.assertTrue(resolution.unlimited)
         self.assertIsNone(resolution.effective_value)
-        # PhysX still enforces its own, different limit.
-        self.assertAlmostEqual(gain_tuner.resolve_joint_param(joint, spec, PHYSX).effective_value, 107.0, places=5)
+        # PhysX keeps its authored legacy limit ahead of the shared infinity.
+        self.assertEqual(gain_tuner.resolve_joint_param(joint, spec, PHYSX).effective_value, 107.0)
 
     async def test_applied_but_unauthored_schema_pins_nothing(self) -> None:
         """Newton reads through HasAuthoredValue, so a fallback is not an opinion."""
@@ -566,7 +590,7 @@ class TestResolveJointParam(_JointCase):
         self.assertAlmostEqual(resolution.mjc_value, 0.4, places=5)
         self.assertAlmostEqual(resolution.physx_value, 0.75, places=5)
         self.assertAlmostEqual(resolution.other_value, 0.25, places=5)
-        self.assertEqual(resolution.write_attr, spec.physx_attr)
+        self.assertEqual(resolution.write_attr, spec.newton_attr)
 
     async def test_shadowed_schemas_are_the_outranked_authored_ones(self) -> None:
         """A lower-priority authored value is shadowed, not unread."""
@@ -589,54 +613,10 @@ class TestResolveJointParam(_JointCase):
 
 
 class TestDivergingJointParams(_JointCase):
-    """Detection of the two backends holding different values, for reporting only."""
+    """Shared parameters have no independent backend divergence."""
 
-    async def test_differing_authored_values_diverge(self) -> None:
-        """Two authored halves with different values is the reportable case."""
-        joint = self._both_schemas()
-        spec = gain_tuner.joint_param_spec("joint_friction")
-        joint.GetAttribute(spec.newton_attr).Set(0.25)
-        joint.GetAttribute(spec.physx_attr).Set(0.75)
-
-        self.assertTrue(gain_tuner.resolve_joint_param(joint, spec, PHYSX).backends_diverge)
-
-    async def test_equal_values_do_not_diverge(self) -> None:
-        """Two halves holding the same number have nothing to report."""
-        joint = self._both_schemas()
-        spec = gain_tuner.joint_param_spec("joint_friction")
-        joint.GetAttribute(spec.newton_attr).Set(0.4)
-        joint.GetAttribute(spec.physx_attr).Set(0.4)
-
-        self.assertFalse(gain_tuner.resolve_joint_param(joint, spec, PHYSX).backends_diverge)
-
-    async def test_one_side_unauthored_does_not_diverge(self) -> None:
-        """A single opinion is not a difference of opinion."""
-        joint = self._both_schemas()
-        spec = gain_tuner.joint_param_spec("armature")
-        joint.GetAttribute(spec.newton_attr).Set(0.25)
-
-        self.assertFalse(gain_tuner.resolve_joint_param(joint, spec, PHYSX).backends_diverge)
-
-    async def test_nan_is_not_reported_as_a_divergence(self) -> None:
-        """NaN compares unequal to itself, so it would never settle."""
-        joint = self._both_schemas()
-        spec = gain_tuner.joint_param_spec("armature")
-        joint.GetAttribute(spec.newton_attr).Set(math.nan)
-        joint.GetAttribute(spec.physx_attr).Set(0.5)
-
-        self.assertFalse(gain_tuner.resolve_joint_param(joint, spec, PHYSX).backends_diverge)
-
-    async def test_mjc_value_alone_is_not_a_backend_divergence(self) -> None:
-        """mjc:* is neither backend's write target, so it is not one half of a pair."""
-        joint = self._both_schemas()
-        spec = gain_tuner.joint_param_spec("armature")
-        self._set_mjc(joint, spec, 0.4)
-        joint.GetAttribute(spec.physx_attr).Set(0.9)
-
-        self.assertFalse(gain_tuner.resolve_joint_param(joint, spec, NEWTON, MUJOCO).backends_diverge)
-
-    async def test_scan_lists_every_diverging_param_in_registry_order(self) -> None:
-        """The per-joint scan reports each difference once, in registry order."""
+    async def test_shared_parameters_have_no_independent_backend_divergence(self) -> None:
+        """The compatibility divergence scan does not mislabel legacy opinions."""
         joint = self._both_schemas()
         for key, newton_value, physx_value in (
             ("armature", 0.1, 0.2),
@@ -646,21 +626,12 @@ class TestDivergingJointParams(_JointCase):
             spec = gain_tuner.joint_param_spec(key)
             joint.GetAttribute(spec.newton_attr).Set(newton_value)
             joint.GetAttribute(spec.physx_attr).Set(physx_value)
+            self.assertFalse(gain_tuner.resolve_joint_param(joint, spec, PHYSX).backends_diverge)
 
         self.assertEqual(
             [resolution.spec.key for resolution in gain_tuner.diverging_joint_params(joint, PHYSX)],
-            ["armature", "max_joint_velocity"],
+            [],
         )
-
-    async def test_a_single_backend_edit_leaves_the_other_diverging(self) -> None:
-        """This is the intended outcome now, not a state to be repaired."""
-        joint = self._both_schemas()
-        spec = gain_tuner.joint_param_spec("armature")
-        joint.GetAttribute(spec.physx_attr).Set(0.75)
-        gain_tuner.author_joint_param(joint, spec, 0.25, NEWTON)
-
-        self.assertTrue(gain_tuner.resolve_joint_param(joint, spec, NEWTON, XPBD).backends_diverge)
-        self.assertAlmostEqual(joint.GetAttribute(spec.physx_attr).Get(), 0.75, places=5)
 
 
 class TestResolvedFromFallbackSchema(_JointCase):
@@ -693,26 +664,25 @@ class TestResolvedFromFallbackSchema(_JointCase):
         self.assertTrue(resolution.resolved_from_fallback_schema)
         self.assertEqual(resolution.effective_schema, gain_tuner.SCHEMA_MJC)
 
-    async def test_a_backends_own_authored_value_is_not_a_fallback(self) -> None:
-        """The common case: the chain's first entry answers, under either backend."""
+    async def test_legacy_read_can_differ_from_the_shared_write_target(self) -> None:
+        """Newton reads its write target; PhysX can read a higher-priority legacy value."""
         joint = self._both_schemas()
         spec = gain_tuner.joint_param_spec("armature")
         joint.GetAttribute(spec.newton_attr).Set(0.25)
         joint.GetAttribute(spec.physx_attr).Set(0.75)
 
-        for backend, solver in ((NEWTON, XPBD), (PHYSX, "")):
-            resolution = gain_tuner.resolve_joint_param(joint, spec, backend, solver)
-            self.assertFalse(resolution.resolved_from_fallback_schema, msg=backend)
+        self.assertFalse(gain_tuner.resolve_joint_param(joint, spec, NEWTON, XPBD).resolved_from_fallback_schema)
+        self.assertTrue(gain_tuner.resolve_joint_param(joint, spec, PHYSX).resolved_from_fallback_schema)
 
-    async def test_physx_has_no_fallback_to_fall_into(self) -> None:
-        """PhysX reads ``physxJoint:*`` alone, so a Newton value is unread, not read."""
+    async def test_physx_shared_value_is_used_without_a_legacy_opinion(self) -> None:
+        """Without an authored legacy value, PhysX uses the shared setting."""
         joint = self._both_schemas()
         spec = gain_tuner.joint_param_spec("armature")
         joint.GetAttribute(spec.newton_attr).Set(0.55)
 
         resolution = gain_tuner.resolve_joint_param(joint, spec, PHYSX)
         self.assertFalse(resolution.resolved_from_fallback_schema)
-        self.assertIsNone(resolution.effective_schema)
+        self.assertEqual(resolution.effective_schema, gain_tuner.SCHEMA_NEWTON)
 
     async def test_nothing_authored_is_not_a_fallback(self) -> None:
         """With no value in effect there is no source to attribute it to."""
@@ -744,23 +714,10 @@ class TestResolvedFromFallbackSchema(_JointCase):
 
 
 class TestAuthorJointParam(_JointCase):
-    """A write lands on the active backend's schema and nowhere else."""
+    """Shared edits preserve legacy opinions and author only requested parameters."""
 
-    async def test_physx_edit_writes_only_the_physx_half(self) -> None:
-        """The Newton half is left exactly as it was."""
-        joint = self._joint()
-        spec = gain_tuner.joint_param_spec("armature")
-        joint.ApplyAPI(NEWTON_JOINT_API)
-        joint.GetAttribute(spec.newton_attr).Set(0.25)
-
-        written = gain_tuner.author_joint_param(joint, spec, 0.125, PHYSX)
-
-        self.assertEqual(written.GetName(), spec.physx_attr)
-        self.assertAlmostEqual(joint.GetAttribute(spec.physx_attr).Get(), 0.125, places=5)
-        self.assertAlmostEqual(joint.GetAttribute(spec.newton_attr).Get(), 0.25, places=5)
-
-    async def test_newton_edit_writes_only_the_newton_half(self) -> None:
-        """The PhysX half keeps its own, independently tuned value."""
+    async def test_newton_edit_preserves_legacy_value(self) -> None:
+        """The ignored legacy friction coefficient remains unchanged."""
         joint = self._joint()
         spec = gain_tuner.joint_param_spec("joint_friction")
         joint.ApplyAPI(PHYSX_JOINT_API)
@@ -771,16 +728,6 @@ class TestAuthorJointParam(_JointCase):
         self.assertEqual(written.GetName(), spec.newton_attr)
         self.assertAlmostEqual(joint.GetAttribute(spec.newton_attr).Get(), 0.2, places=5)
         self.assertAlmostEqual(joint.GetAttribute(spec.physx_attr).Get(), 0.75, places=5)
-
-    async def test_writing_applies_only_the_active_backend_api(self) -> None:
-        """The inactive backend's schema is not applied as a side effect."""
-        joint = self._joint()
-        spec = gain_tuner.joint_param_spec("armature")
-
-        gain_tuner.author_joint_param(joint, spec, 0.05, PHYSX)
-
-        self.assertTrue(joint.HasAPI(PHYSX_JOINT_API))
-        self.assertFalse(joint.HasAPI(NEWTON_JOINT_API))
 
     async def test_an_edit_never_authors_mjc(self) -> None:
         """MuJoCo gains are authored by hand; the tuner must not start writing them."""
@@ -822,8 +769,8 @@ class TestAuthorJointParam(_JointCase):
         self.assertIsNone(gain_tuner.author_joint_param(joint, spec, "not-a-number", PHYSX))
         self.assertFalse(joint.HasAPI(PHYSX_JOINT_API))
 
-    async def test_copy_writes_the_inactive_backend_only(self) -> None:
-        """The opt-in copy action is the mirror image of an edit."""
+    async def test_copy_compatibility_entry_point_preserves_shared_value(self) -> None:
+        """The retired copy entry point does not manufacture a legacy opinion."""
         joint = self._joint()
         spec = gain_tuner.joint_param_spec("armature")
         joint.ApplyAPI(NEWTON_JOINT_API)
@@ -831,8 +778,8 @@ class TestAuthorJointParam(_JointCase):
 
         written = gain_tuner.copy_joint_param_to_backend(joint, spec, 0.25, NEWTON)
 
-        self.assertEqual(written.GetName(), spec.physx_attr)
-        self.assertAlmostEqual(joint.GetAttribute(spec.physx_attr).Get(), 0.25, places=5)
+        self.assertIsNone(written)
+        self.assertFalse(joint.GetAttribute(spec.physx_attr).HasAuthoredValue())
         self.assertAlmostEqual(joint.GetAttribute(spec.newton_attr).Get(), 0.25, places=5)
 
 
@@ -900,3 +847,178 @@ class TestAuthoredJointParamValues(_JointCase):
         values = gain_tuner.authored_joint_param_values(joint, spec)
         self.assertAlmostEqual(values[gain_tuner.SCHEMA_NEWTON], 0.25, places=5)
         self.assertIsNone(values[gain_tuner.SCHEMA_PHYSX])
+
+
+class TestSharedAndAxisJointSchemas(_JointCase):
+    """The current PhysX contract uses shared single-axis and per-axis D6 data."""
+
+    async def test_physx_reads_shared_single_axis_parameters(self) -> None:
+        for joint_type in (UsdPhysics.RevoluteJoint, UsdPhysics.PrismaticJoint):
+            self._stage = Usd.Stage.CreateInMemory()
+            joint = joint_type.Define(self._stage, "/Joint").GetPrim()
+            joint.ApplyAPI(NEWTON_JOINT_API)
+            for spec, value in zip(gain_tuner.JOINT_PARAM_SPECS, (0.75, 1.25, 12.0)):
+                joint.GetAttribute(spec.newton_attr).Set(value)
+                result = gain_tuner.resolve_joint_param(joint, spec, PHYSX)
+                self.assertEqual(result.effective_value, value)
+                self.assertEqual(result.write_attr, spec.newton_attr)
+
+    async def test_physx_edit_authors_shared_data_without_legacy_api(self) -> None:
+        joint = self._joint()
+        for spec in gain_tuner.JOINT_PARAM_SPECS:
+            written = gain_tuner.author_joint_param(joint, spec, 2.0, PHYSX)
+            self.assertEqual(written.GetName(), spec.newton_attr)
+            self.assertEqual(gain_tuner.resolve_joint_param(joint, spec, NEWTON).effective_value, 2.0)
+            self.assertFalse(joint.GetAttribute(spec.physx_attr).HasAuthoredValue())
+        self.assertNotIn(PHYSX_JOINT_API, joint.GetAppliedSchemas())
+
+    async def test_legacy_coefficient_is_preserved_and_not_converted(self) -> None:
+        joint = self._joint()
+        spec = gain_tuner.joint_param_spec("joint_friction")
+        joint.CreateAttribute(spec.physx_attr, Sdf.ValueTypeNames.Float).Set(0.5)
+        result = gain_tuner.resolve_joint_param(joint, spec, PHYSX)
+        self.assertIsNone(result.effective_value)
+        self.assertEqual(result.physx_value, 0.5)
+        gain_tuner.author_joint_param(joint, spec, 2.0, PHYSX)
+        self.assertEqual(joint.GetAttribute(spec.newton_attr).Get(), 2.0)
+        self.assertEqual(joint.GetAttribute(spec.physx_attr).Get(), 0.5)
+
+    async def test_shared_edit_wins_over_preserved_legacy_opinion(self) -> None:
+        joint = self._both_schemas()
+        spec = gain_tuner.joint_param_spec("armature")
+        joint.GetAttribute(spec.physx_attr).Set(5.0)
+        gain_tuner.author_joint_param(joint, spec, 1.0, PHYSX)
+        self.assertEqual(gain_tuner.resolve_joint_param(joint, spec, PHYSX).effective_value, 1.0)
+        self.assertEqual(joint.GetAttribute(spec.physx_attr).Get(), 5.0)
+
+    async def test_d6_axis_edits_do_not_touch_other_axes(self) -> None:
+        self._stage = Usd.Stage.CreateInMemory()
+        joint = UsdPhysics.Joint.Define(self._stage, "/Joint").GetPrim()
+        for axis, value in (("rotX", 2.0), ("rotY", 4.0)):
+            for spec in gain_tuner.JOINT_PARAM_SPECS:
+                attr = gain_tuner.author_joint_param(joint, spec, value, PHYSX, drive_axis=axis)
+                self.assertIsNotNone(attr)
+                self.assertTrue(attr.GetName().startswith(f"physxJointAxis:{axis}:"))
+        for axis, value in (("rotX", 2.0), ("rotY", 4.0)):
+            for spec in gain_tuner.JOINT_PARAM_SPECS:
+                result = gain_tuner.resolve_joint_param(joint, spec, PHYSX, drive_axis=axis)
+                self.assertEqual(result.effective_value, value)
+        self.assertNotIn(NEWTON_JOINT_API, joint.GetAppliedSchemas())
+        self.assertNotIn(PHYSX_JOINT_API, joint.GetAppliedSchemas())
+
+    async def test_unsupported_d6_axis_writes_nothing(self) -> None:
+        self._stage = Usd.Stage.CreateInMemory()
+        joint = UsdPhysics.Joint.Define(self._stage, "/Joint").GetPrim()
+        spec = gain_tuner.joint_param_spec("armature")
+        before = self._stage.GetRootLayer().ExportToString()
+        for backend, axis in ((PHYSX, None), (PHYSX, "transX"), (NEWTON, "rotX")):
+            self.assertIsNone(gain_tuner.author_joint_param(joint, spec, 2.0, backend, drive_axis=axis))
+            self.assertTrue(gain_tuner.resolve_joint_param(joint, spec, backend, drive_axis=axis).unsupported_reason)
+        self.assertEqual(self._stage.GetRootLayer().ExportToString(), before)
+
+    async def test_axis_friction_authors_both_efforts_and_preserves_passive_damping(self) -> None:
+        self._stage = Usd.Stage.CreateInMemory()
+        joint = UsdPhysics.Joint.Define(self._stage, "/Joint").GetPrim()
+        joint.ApplyAPI("PhysxJointAxisAPI", "rotX")
+        damping = joint.GetAttribute("physxJointAxis:rotX:viscousFrictionCoefficient")
+        damping.Set(7.0)
+        spec = gain_tuner.joint_param_spec("joint_friction")
+        gain_tuner.author_joint_param(joint, spec, 3.0, PHYSX, drive_axis="rotX")
+        for suffix in ("staticFrictionEffort", "dynamicFrictionEffort"):
+            self.assertEqual(joint.GetAttribute("physxJointAxis:rotX:" + suffix).Get(), 3.0)
+        self.assertEqual(damping.Get(), 7.0)
+        joint.GetAttribute("physxJointAxis:rotX:dynamicFrictionEffort").Set(1.0)
+        resolution = gain_tuner.resolve_joint_param(joint, spec, PHYSX, drive_axis="rotX")
+        self.assertTrue(resolution.unsupported_reason)
+        self.assertIsNone(resolution.effective_value)
+
+
+class TestSingleAxisPhysxCompatibility(omni.kit.test.AsyncTestCase):
+    async def test_shared_edits_keep_axis_compatibility_values_in_sync(self) -> None:
+        for joint_type, axis in ((UsdPhysics.RevoluteJoint, "angular"), (UsdPhysics.PrismaticJoint, "linear")):
+            stage = Usd.Stage.CreateInMemory()
+            joint = joint_type.Define(stage, "/joint").GetPrim()
+            joint.ApplyAPI(gain_tuner.NEWTON_JOINT_API)
+            joint.GetAttribute("newton:velocityLimit").Set(90.0)
+            for backend, value in (("PhysX", 0.5), ("NewtonAPI", 0.75)):
+                attr = gain_tuner.author_joint_param(joint, gain_tuner.joint_param_spec("armature"), value, backend)
+                self.assertIsNotNone(attr)
+                self.assertAlmostEqual(joint.GetAttribute("newton:armature").Get(), value)
+                self.assertAlmostEqual(joint.GetAttribute(f"physxJointAxis:{axis}:armature").Get(), value)
+                self.assertAlmostEqual(joint.GetAttribute(f"physxJointAxis:{axis}:maxJointVelocity").Get(), 90.0)
+            self.assertFalse(joint.HasAPI(gain_tuner.PHYSX_JOINT_API))
+
+    async def test_explicit_axis_override_is_reported_and_unequal_efforts_are_preserved(
+        self,
+    ) -> None:
+        stage = Usd.Stage.CreateInMemory()
+        joint = UsdPhysics.RevoluteJoint.Define(stage, "/joint").GetPrim()
+        joint.ApplyAPI(gain_tuner.NEWTON_JOINT_API)
+        joint.GetAttribute("newton:armature").Set(0.5)
+        joint.ApplyAPI(gain_tuner.PHYSX_JOINT_AXIS_API, "angular")
+        joint.GetAttribute("physxJointAxis:angular:armature").Set(0.75)
+        spec = gain_tuner.joint_param_spec("armature")
+        resolution = gain_tuner.resolve_joint_param(joint, spec, "PhysX")
+        self.assertEqual(resolution.effective_value, 0.75)
+        self.assertEqual(
+            resolution.attr_name(resolution.effective_schema),
+            "physxJointAxis:angular:armature",
+        )
+        joint.GetAttribute("physxJointAxis:angular:staticFrictionEffort").Set(3.0)
+        joint.GetAttribute("physxJointAxis:angular:dynamicFrictionEffort").Set(1.0)
+        friction = gain_tuner.joint_param_spec("joint_friction")
+        before = stage.GetRootLayer().ExportToString()
+        self.assertIsNone(gain_tuner.author_joint_param(joint, friction, 2.0, "PhysX"))
+        self.assertEqual(stage.GetRootLayer().ExportToString(), before)
+
+    async def test_first_edit_preserves_legacy_velocity_over_shared_value(self) -> None:
+        for joint_type, axis in (
+            (UsdPhysics.RevoluteJoint, "angular"),
+            (UsdPhysics.PrismaticJoint, "linear"),
+        ):
+            stage = Usd.Stage.CreateInMemory()
+            joint = joint_type.Define(stage, "/joint").GetPrim()
+            joint.ApplyAPI(gain_tuner.NEWTON_JOINT_API)
+            joint.ApplyAPI(gain_tuner.PHYSX_JOINT_API)
+            joint.GetAttribute("newton:velocityLimit").Set(180.0)
+            joint.GetAttribute("physxJoint:maxJointVelocity").Set(90.0)
+            gain_tuner.author_joint_param(joint, gain_tuner.joint_param_spec("armature"), 0.2, PHYSX)
+            self.assertEqual(
+                joint.GetAttribute(f"physxJointAxis:{axis}:maxJointVelocity").Get(),
+                90.0,
+            )
+            self.assertEqual(joint.GetAttribute("newton:velocityLimit").Get(), 180.0)
+
+    async def test_unauthored_axis_does_not_override_shared_velocity(self) -> None:
+        stage = Usd.Stage.CreateInMemory()
+        joint = UsdPhysics.RevoluteJoint.Define(stage, "/joint").GetPrim()
+        joint.ApplyAPI(gain_tuner.NEWTON_JOINT_API)
+        joint.GetAttribute("newton:velocityLimit").Set(180.0)
+        joint.ApplyAPI(gain_tuner.PHYSX_JOINT_AXIS_API, "angular")
+        before = stage.GetRootLayer().ExportToString()
+        velocity = gain_tuner.resolve_joint_param(joint, gain_tuner.joint_param_spec("max_joint_velocity"), PHYSX)
+        self.assertEqual(velocity.effective_value, 180.0)
+        self.assertFalse(velocity.unlimited)
+        self.assertIsNone(velocity.authored.get(gain_tuner.SCHEMA_PHYSX_AXIS))
+        self.assertEqual(stage.GetRootLayer().ExportToString(), before)
+
+    async def test_newton_friction_edit_preserves_unequal_physx_efforts(self) -> None:
+        stage = Usd.Stage.CreateInMemory()
+        joint = UsdPhysics.RevoluteJoint.Define(stage, "/joint").GetPrim()
+        joint.ApplyAPI(gain_tuner.NEWTON_JOINT_API)
+        joint.GetAttribute("newton:friction").Set(0.3)
+        joint.ApplyAPI(gain_tuner.PHYSX_JOINT_AXIS_API, "angular")
+        joint.GetAttribute("physxJointAxis:angular:staticFrictionEffort").Set(2.0)
+        joint.GetAttribute("physxJointAxis:angular:dynamicFrictionEffort").Set(1.0)
+        spec = gain_tuner.joint_param_spec("joint_friction")
+        resolution = gain_tuner.resolve_joint_param(joint, spec, NEWTON, "mujoco")
+        self.assertIsNotNone(resolution.effective_value)
+        self.assertAlmostEqual(resolution.effective_value, 0.3)
+        self.assertEqual(resolution.unsupported_reason, "")
+        self.assertIsNotNone(gain_tuner.author_joint_param(joint, spec, 0.4, NEWTON))
+        self.assertAlmostEqual(joint.GetAttribute("newton:friction").Get(), 0.4)
+        self.assertEqual(joint.GetAttribute("physxJointAxis:angular:staticFrictionEffort").Get(), 2.0)
+        self.assertEqual(
+            joint.GetAttribute("physxJointAxis:angular:dynamicFrictionEffort").Get(),
+            1.0,
+        )

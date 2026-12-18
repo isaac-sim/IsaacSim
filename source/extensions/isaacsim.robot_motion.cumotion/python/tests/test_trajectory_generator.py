@@ -20,6 +20,7 @@ from unittest.mock import patch
 import cumotion
 import isaacsim.core.experimental.utils.stage as stage_utils
 import isaacsim.robot_motion.cumotion as cu_mg
+import isaacsim.robot_motion.experimental.motion_generation as mg
 import numpy as np
 import omni.kit.test
 import warp as wp
@@ -45,7 +46,7 @@ class TestTrajectoryGeneratorFranka(omni.kit.test.AsyncTestCase):
             cumotion_robot=self.cumotion_robot,
             # NOTE: would normally use Articulation.dof_names to enforce
             # that the controlled joints will be valid for the Articulation.
-            robot_joint_space=self.cumotion_robot.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=self.cumotion_robot.controlled_joint_names),
         )
 
     async def tearDown(self) -> None:

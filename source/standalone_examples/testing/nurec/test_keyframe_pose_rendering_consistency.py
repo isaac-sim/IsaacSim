@@ -228,10 +228,7 @@ def check_camera(
                 stem = f"{cam}_{ts_ns}"
                 save_image(os.path.join(dataset_out_dir, "keyframe", f"{stem}.png"), kf_rgb)
                 save_image(os.path.join(dataset_out_dir, "pose", f"{stem}.png"), posed)
-                save_image(
-                    os.path.join(dataset_out_dir, "diff", f"{stem}.png"),
-                    image_diff(kf_rgb, posed),
-                )
+                save_image(os.path.join(dataset_out_dir, "diff", f"{stem}.png"), image_diff(kf_rgb, posed))
 
         # A camera with GT timestamps that scored nothing (no keyframe matched, or no frame
         # produced) is a failure, not a silent pass.
@@ -247,20 +244,21 @@ def check_camera(
 stage = open_stage(stage_path)
 if stage is None:
     carb.log_error(f"Failed to open stage: {stage_path}")
-    simulation_app.close()
+    simulation_app.close(exit_code=2)
     sys.exit(2)
-simulation_app.update()
+# NuRec reads some settings at the first Hydra sync; configure the newly opened stage first.
 success, _, has_spg, _ = setup_for_rendering(stage)
 if not success:
-    simulation_app.close()
+    simulation_app.close(exit_code=2)
     sys.exit(2)
+simulation_app.update()
 factory = r.RenderTargetFactory(has_spg)
 
 rps = r.discover_render_products(stage)
 rps = {c: rp for c, rp in rps.items() if c in args.cameras}
 if not rps:
     carb.log_error(f"No RenderProducts under /Render for {args.cameras}.")
-    simulation_app.close()
+    simulation_app.close(exit_code=2)
     sys.exit(2)
 gt_root = resolve_gt_root(gt_root)
 per_camera_ts = read_gt_timestamps(gt_root, set(args.cameras))
@@ -270,5 +268,6 @@ for cam, rp_path in rps.items():
 carb.log_warn(
     f"=== pose consistency vs GT: {'ALL OK' if not failures else f'{len(failures)} FAILURE(S): {failures}'} ==="
 )
-simulation_app.close()
-sys.exit(1 if failures else 0)
+exit_code = 1 if failures else 0
+simulation_app.close(exit_code=exit_code)
+sys.exit(exit_code)

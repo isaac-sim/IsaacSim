@@ -84,7 +84,7 @@ def get_url_root(url: str) -> str:
     Extracts the server root (protocol and netloc) from a full URL.
 
     Args:
-        url: Full http or omniverse path.
+        url: Full HTTP, Omniverse, or Storage URL.
 
     Raises:
         RuntimeError: If the root path is not found or protocol is unsupported.
@@ -102,8 +102,10 @@ def get_url_root(url: str) -> str:
         'omniverse://localhost'
         >>> get_url_root("https://example.com/path/to/asset")
         'https://example.com'
+        >>> get_url_root("ovstorage://assets/Isaac/Robots")
+        'ovstorage://assets'
     """
-    supported_list = ["omniverse", "http", "https"]
+    supported_list = ["omniverse", "ovstorage", "http", "https"]
     protocol = urlparse(url).scheme
     if protocol not in supported_list:
         raise RuntimeError(f"Unable to find root for {url}")

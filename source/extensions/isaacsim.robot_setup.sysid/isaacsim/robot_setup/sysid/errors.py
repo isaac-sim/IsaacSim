@@ -17,7 +17,7 @@
 
 
 class SysIdRuntimeUnavailableError(RuntimeError):
-    """Raised when an API requires a runtime that has not been bootstrapped."""
+    """Raised when required simulation runtime dependencies are unavailable."""
 
 
 class SysIdSchemaError(ValueError):

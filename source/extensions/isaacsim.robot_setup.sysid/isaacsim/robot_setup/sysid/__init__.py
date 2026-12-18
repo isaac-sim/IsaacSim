@@ -13,4 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Kit-independent package boundary for the System Identification backend."""
+"""System Identification backend for Isaac Sim."""
+
+# Route optimizer yielding and diagnostic logging to Kit when running inside it.
+from .runtimes import kit_services as _kit_services  # noqa: F401

@@ -62,25 +62,11 @@ class FixmeMenuExtension:
         omni.kit.menu.utils.add_menu_items(self._menu_placeholder, "FixMe", delegate=FixmeMenuExtension.MenuDelegate())
 
         self.__menu_layout = [
+            # Tools has already taken the useful entries; playback now lives in Play Controls.
+            MenuLayout.Menu("Replicator", remove=True),
             MenuLayout.Menu(
                 "FixMe",
                 [
-                    MenuLayout.Item("Replicators", source="Replicator"),
-                    MenuLayout.SubMenu(
-                        "Replicators",
-                        [
-                            # have to remove hidden menu items too...
-                            MenuLayout.Item("Capture On Play", source="Replicator/Capture On Play"),
-                            MenuLayout.Item(name="Stop", source="Replicator/Stop"),
-                            MenuLayout.Item(name="Resume", source="Replicator/Resume"),
-                            MenuLayout.Item(name="Pause", source="Replicator/Pause"),
-                            MenuLayout.Item(name="Starting...", source="Replicator/Starting..."),
-                            MenuLayout.Item(name="Starting...", source="Replicator/Starting..."),
-                            MenuLayout.Item(name="Stopping...", source="Replicator/Stopping..."),
-                            MenuLayout.Item(name="Stopping...", source="Replicator/Stopping..."),
-                            MenuLayout.Item(name="Capture On Play", source="Replicator/Capture On Play"),
-                        ],
-                    ),
                     MenuLayout.SubMenu(
                         "Profiler",
                         [

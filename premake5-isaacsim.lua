@@ -146,6 +146,7 @@ function make_nvcc_command(nvccPath, nvccHostCompilerVS, nvccHostCompilerFlags, 
             .. nvccFlags
             .. " -Xcompiler="
             .. commaficate(nvccXcompilerFlags)
+            .. ' -I "' .. root .. '/tools/isaac_build/cuda_compat"'
             .. " -c -I "
             .. carbSDKInclude
             .. " -DBUILDING_FOR_ISAAC_SIM %{get_include_string(cfg.includedirs)} %{file.abspath} -o %{cfg.objdir}/%{file.basename}"
@@ -153,6 +154,7 @@ function make_nvcc_command(nvccPath, nvccHostCompilerVS, nvccHostCompilerFlags, 
         buildcommands { "{MKDIR} %{cfg.objdir} ", buildString }
         buildoutputs { "%{cfg.objdir}/%{file.basename}" .. ext }
         buildinputs { dependencies }
+        buildinputs { root .. "/tools/isaac_build/cuda_compat/bits/mathcalls.h" }
     end
 end
 
@@ -276,13 +278,13 @@ function get_ros2_extra(os_target, rel_path)
         local win_rel_path = rel_path:gsub("/", "\\")
         -- Spread nearby CI jobs across ROS 2's cross-platform safe domain range.
         return string.format([[
-set ROS_DISTRO=jazzy
+if not defined ROS_DISTRO set ROS_DISTRO=jazzy
 set RMW_IMPLEMENTATION=rmw_fastrtps_cpp
 if not defined ROS_DOMAIN_ID if defined CI_JOB_ID set /a ROS_DOMAIN_ID=1 + %%CI_JOB_ID%% %%%% 101
 if not defined ROS_DOMAIN_ID set /a ROS_DOMAIN_ID=1 + %%RANDOM%% * 101 / 32768
 if defined CI_JOB_ID if not defined ROS_AUTOMATIC_DISCOVERY_RANGE set ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 pushd %%~dp0%sexts
-set basedir=%%cd%%\isaacsim.ros2.core\jazzy\lib
+set basedir=%%cd%%\isaacsim.ros2.core\%%ROS_DISTRO%%\lib
 popd
 set PATH=%%PATH%%;%%basedir%%
 ]], win_rel_path)
@@ -467,15 +469,12 @@ set -o pipefail
 SCRIPT_DIR=$(dirname ${BASH_SOURCE})
 SAMPLE_DIR=$SCRIPT_DIR/%s
 %s%s%s
-"$SCRIPT_DIR/%spython.sh" -m pip install -r "$SCRIPT_DIR/%srequirements.txt"
 %s
         ]],
             rel_path,
             extra,
             env_export,
             pythonpath_export,
-            rel_path,
-            rel_path,
             python_invocation
         ))
         f:close()
@@ -551,15 +550,12 @@ SAMPLE_DIR=$SCRIPT_DIR/%s
 setlocal
 set "SAMPLE_DIR=%%~dp0%s"
 %s%s%s
-call "%%~dp0%spython.bat" -m pip install -r "%%~dp0%srequirements.txt"
 %s
         ]],
             rel_path,
             extra,
             env_set,
             pythonpath_set,
-            rel_path,
-            rel_path,
             python_invocation_bat
         ))
         f:close()
@@ -601,7 +597,20 @@ KIT_RUNNER_SHELL_TEMPLATE = {
     ["windows"] = [[
 @echo off
 setlocal
-set SCRIPT_DIR=%%~dp0
+set "SCRIPT_DIR=%%~dp0"
+REM Deep installations can exhaust the Windows DLL loader search path.
+REM Re-enter through a stable, short junction before Kit discovers extensions.
+if defined ISAACSIM_SHORT_PATH_ACTIVE goto :short_path_ready
+if "%%SCRIPT_DIR:~100,1%%"=="" goto :short_path_ready
+set "ISAACSIM_INSTALL_ROOT=%%SCRIPT_DIR%%"
+set "ISAACSIM_SHORT_PATH="
+for /f "usebackq delims=" %%%%p in (`powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%%SCRIPT_DIR%%setup_short_path.ps1"`) do set "ISAACSIM_SHORT_PATH=%%%%p"
+if not defined ISAACSIM_SHORT_PATH goto :short_path_ready
+set "ISAACSIM_SHORT_PATH_ACTIVE=1"
+call "%%ISAACSIM_SHORT_PATH%%\%%~nx0" %%*
+exit /b %%ERRORLEVEL%%
+
+:short_path_ready
 set NO_ROS_ENV=false
 
 REM don't set up ros env for the following apps
@@ -680,16 +689,21 @@ exec "$SCRIPT_DIR/%s/%s" %s %s "$@"
 ]],
 }
 
-function python_script_test(name, script)
+-- unset_env_vars: optional list of environment variable names the runner clears before starting Python.
+function python_script_test(name, script, unset_env_vars)
     for _, config in ipairs(ALL_CONFIGS) do
-        create_python_script_runner(name, script, config)
+        create_python_script_runner(name, script, config, unset_env_vars or {})
     end
 end
-function create_python_script_runner(name, script, config)
+function create_python_script_runner(name, script, config, unset_env_vars)
     if os.target() == "linux" then
         local platform_target = _OPTIONS["platform-target"] or "linux-x86_64"
         local sh_file_dir = root .. "/_build/" .. platform_target .. "/" .. config .. "/tests"
         local sh_file_path = sh_file_dir .. "/" .. name .. ".sh"
+        local env_unset = ""
+        for _, var in ipairs(unset_env_vars) do
+            env_unset = env_unset .. "unset " .. var .. "\n"
+        end
         local f = io.open(sh_file_path, "w")
         print(sh_file_path)
         f:write(string.format(
@@ -698,8 +712,9 @@ function create_python_script_runner(name, script, config)
 set -e
 SCRIPT_DIR=$(dirname ${BASH_SOURCE})
 SAMPLE_DIR=$SCRIPT_DIR/../
-"$SCRIPT_DIR/../python.sh"  %s
+%s"$SCRIPT_DIR/../python.sh"  %s
         ]],
+            env_unset,
             script
         ))
         f:close()
@@ -707,6 +722,10 @@ SAMPLE_DIR=$SCRIPT_DIR/../
     else
         local bat_file_dir = root .. "/_build/windows-x86_64/" .. config .. "/tests"
         local bat_file_path = bat_file_dir .. "/" .. name .. ".bat"
+        local env_unset = ""
+        for _, var in ipairs(unset_env_vars) do
+            env_unset = env_unset .. 'set "' .. var .. '="\n'
+        end
 
         local f = io.open(bat_file_path, "w")
         print(bat_file_path)
@@ -714,8 +733,9 @@ SAMPLE_DIR=$SCRIPT_DIR/../
             [[
 @echo off
 setlocal
-"%%~dp0..\python.bat" %s
+%s"%%~dp0..\python.bat" %s
         ]],
+            env_unset,
             script
         ))
         f:close()

@@ -16,6 +16,7 @@
 """Test API calls from SimulationView."""
 
 import numpy as np
+from isaacsim.physics.newton import acquire_stage
 
 from .test_helpers import NewtonTensorTestBase, run_on_device_configs
 
@@ -31,3 +32,18 @@ class TestSimulationView(NewtonTensorTestBase):
         sim.set_gravity([0.1, 0.2, 0.3])
         gravity = sim.get_gravity()
         self.assertTrue(np.allclose(np.array([0.1, 0.2, 0.3]), np.array(gravity)))
+
+        # Check solver behavior too: a successful readback must change acceleration,
+        # including after CUDA graph capture and replay.
+        stage = acquire_stage()
+        for _ in range(3):
+            stage.step_sim(0.01)
+        pointer = stage.model.gravity.ptr
+        for expected in ([0.0, 0.0, 0.0], [1.0, -2.0, 3.0]):
+            before = stage.state_0.body_qd.numpy()[:, :3].copy()
+            sim.set_gravity(expected)
+            self.assertEqual(stage.model.gravity.ptr, pointer)
+            for _ in range(2):
+                stage.step_sim(0.01)
+            acceleration = (stage.state_0.body_qd.numpy()[:, :3] - before) / 0.02
+            np.testing.assert_allclose(acceleration, np.tile(expected, (len(before), 1)), atol=1e-3)

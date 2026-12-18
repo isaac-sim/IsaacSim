@@ -67,7 +67,12 @@ from isaacsim.core.utils.viewports import set_camera_view
 from omni.kit.viewport.utility import get_active_viewport
 
 enable_extension("isaacsim.benchmark.services")
+from benchmark_workloads.robots import check_robot_inventory, record_joint_limits
 from isaacsim.benchmark.services import DEFAULT_RECORDERS, BaseIsaacBenchmark
+from isaacsim.benchmark.services.fixed_step_start import initialize_simulation
+from isaacsim.benchmark.services.validation_capture import collect_articulation_endpoints
+from isaacsim.benchmark.services.validation_report import ValidationReport, finish_validation
+from isaacsim.benchmark.services.workload_setup import set_articulation_defaults, viewport_products
 
 # Create benchmark
 # Define recorders to use, use default set, other combinations, or custom data recorders
@@ -133,26 +138,55 @@ ELBOW_JOINT_LIMITS = [-71, 149]  # degrees
 target_positions_limit0_rad = np.full((n_robots, 1), np.deg2rad(ELBOW_JOINT_LIMITS[0]), dtype=np.float32)
 target_positions_limit1_rad = np.full((n_robots, 1), np.deg2rad(ELBOW_JOINT_LIMITS[1]), dtype=np.float32)
 
-benchmark.store_measurements()
-
-
 timeline = omni.timeline.get_timeline_interface()
-timeline.play()
-omni.kit.app.get_app().update()
+# Physics views without playback: the floating bases cannot move until the fixed warmup.
+initialize_simulation()
+set_articulation_defaults(robots, robot_positions)
+# Hold the initial joint positions through readiness and the fixed warmup.
+robots.reset_to_default_state(warn_on_non_default_state=True)
+robots.set_dof_position_targets(positions=robots.get_dof_positions())
 
-benchmark.set_phase("benchmark", warmup_frames=15)
-robots.set_dof_position_targets(positions=target_positions_limit0_rad, dof_indices=dof_index)
-# Move elbow joint between limits  - switch every 100 frames
-for i in range(0, n_frames):
-    if (i // 100) % 2 == 0:
-        robots.set_dof_position_targets(positions=target_positions_limit0_rad, dof_indices=dof_index)
-    else:
-        robots.set_dof_position_targets(positions=target_positions_limit1_rad, dof_indices=dof_index)
-    omni.kit.app.get_app().update()
 
-benchmark.store_measurements()
-benchmark.stop()
+def collect_validation(report: ValidationReport) -> None:
+    """Record the robot end states and how far joints ended beyond their limits.
 
-timeline.stop()
+    Args:
+        report: Validation report.
+    """
+    collect_articulation_endpoints(report, robots, n_robots)
+    record_joint_limits(
+        report, robots.get_dof_positions().numpy(), *(value.numpy() for value in robots.get_dof_limits())
+    )
+    check_robot_inventory(
+        report, omni.usd.get_context().get_stage(), "/Robots", [f"/Robots/Robot_{i}" for i in range(n_robots)]
+    )
 
-simulation_app.close()
+
+exit_code = 1
+try:
+    benchmark.finish_loading(viewport_products(not (headless and viewport_updates)))
+    robots.set_dof_position_targets(positions=target_positions_limit0_rad, dof_indices=dof_index)
+    # Move elbow joint between limits  - switch every 100 frames
+    for i in range(0, n_frames):
+        if (i // 100) % 2 == 0:
+            robots.set_dof_position_targets(positions=target_positions_limit0_rad, dof_indices=dof_index)
+        else:
+            robots.set_dof_position_targets(positions=target_positions_limit1_rad, dof_indices=dof_index)
+        omni.kit.app.get_app().update()
+
+    finish_validation(
+        benchmark,
+        {
+            "scene": scene_path.removeprefix(benchmark.assets_root_path),
+            "robot": robot_path.removeprefix(benchmark.assets_root_path),
+            "num_robots": n_robots,
+            "num_frames": n_frames,
+            "max_in_line": max_line,
+            "physics_backend": physics_backend,
+        },
+        collect_validation,
+    )
+    exit_code = 0
+finally:
+    timeline.stop()
+    simulation_app.close(exit_code=exit_code)

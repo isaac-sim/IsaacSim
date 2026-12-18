@@ -5,7 +5,7 @@
   <link name="adapter">
     <visual>
       <geometry><box size="1 1 1"/></geometry>
-      <!-- isaac:source_geometry {"type": "Capsule"} -->
+      <!-- isaac:source_geometry {"type": "Cone"} -->
     </visual>
     <collision>
       <geometry><box size="1 1 1"/></geometry>

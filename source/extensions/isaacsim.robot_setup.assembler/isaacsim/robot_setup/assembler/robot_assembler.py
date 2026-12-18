@@ -17,6 +17,8 @@
 
 import asyncio
 import os
+import shutil
+import tempfile
 from enum import IntEnum
 
 import isaacsim.core.experimental.utils.prim as prim_utils
@@ -379,6 +381,7 @@ class RobotAssembler:
         # cancel-if-assembling guard in ``reset()`` has a defined value to read.
         self._status = AssemblyStatus.IDLE
         self._finish_task = None
+        self._assembly_temp_dir = None
         self.reset()
 
     def reset(self) -> None:
@@ -400,6 +403,7 @@ class RobotAssembler:
             raise RuntimeError("Cannot reset while assembly is being saved")
         if self._status == AssemblyStatus.ASSEMBLING:
             self.cancel_assembly()
+        self._remove_assembly_temp_dir()
         self._assembly_session = None
 
         # Stage where the assembly happens
@@ -646,8 +650,7 @@ class RobotAssembler:
 
         stage_identifier = self._stage.GetRootLayer().identifier
         self._direct_edit = False
-        self._assembly_identifier = f"{self._variant_name}.usd"
-        self._local_assembly_identifier = f"payloads/{self._variant_set}/{self._assembly_identifier}"
+        self._local_assembly_identifier = f"payloads/{self._variant_set}/{self._variant_name}.usd"
         if self._stage.GetDefaultPrim().GetPath().pathString == self._base_robot_prim:
             self._direct_edit = True
             # Editing the robot asset directly. Resolve the payload to an absolute path
@@ -655,6 +658,11 @@ class RobotAssembler:
             stage_path = "/".join(stage_identifier.split("/")[:-1])
             self._assembly_identifier = f"{stage_path}/{self._local_assembly_identifier}"
             os.makedirs(os.path.dirname(self._assembly_identifier), exist_ok=True)
+        else:
+            # Scene assemblies are merged into the root layer, so the working layer is scratch data. Keep it in a
+            # private directory: an existing file at the working path would be copied into the assembly.
+            self._assembly_temp_dir = tempfile.mkdtemp(prefix="robot_assembly_")
+            self._assembly_identifier = os.path.join(self._assembly_temp_dir, f"{self._variant_name}.usd")
 
         self._assembly_layer = start_assembly_session_sublayer(self._stage, sublayer_filename=self._assembly_identifier)
 
@@ -692,6 +700,7 @@ class RobotAssembler:
         except Exception:
             self._restore_session_variant_selection()
             stop_assembly_session_sublayer(self._stage, self._assembly_identifier, save=False)
+            self._remove_assembly_temp_dir()
             self._assembly_layer = None
             self._assembly_identifier = None
             self._status = AssemblyStatus.IDLE
@@ -712,6 +721,13 @@ class RobotAssembler:
                 variant.SetVariantSelection(previous)
         self._session_variant_selection = None
 
+    def _remove_assembly_temp_dir(self) -> None:
+        """Remove the private directory holding the scene assembly working layer, if any."""
+        if self._assembly_temp_dir is None:
+            return
+        shutil.rmtree(self._assembly_temp_dir, ignore_errors=True)
+        self._assembly_temp_dir = None
+
     def cancel_assembly(self) -> None:
         """Cancel the current assembly operation and reset state."""
         if self._finish_task is not None and not self._finish_task.done():
@@ -719,6 +735,7 @@ class RobotAssembler:
         self._restore_session_variant_selection()
         if self._assembly_identifier:
             stop_assembly_session_sublayer(self._stage, self._assembly_identifier, save=False)
+        self._remove_assembly_temp_dir()
         self._status = AssemblyStatus.IDLE
 
         async def _end_assembly() -> None:
@@ -842,6 +859,7 @@ class RobotAssembler:
                     dst_stronger_than_src=False,
                 )
                 stop_assembly_session_sublayer(self._stage, self._assembly_identifier, save=False)
+                self._remove_assembly_temp_dir()
 
             stop_sublayer()
         self._status = AssemblyStatus.IDLE

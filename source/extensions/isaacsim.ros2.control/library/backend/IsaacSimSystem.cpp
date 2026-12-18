@@ -154,20 +154,14 @@ IsaacSimSystem::~IsaacSimSystem()
 {
     if (m_physicsSimulation && m_preStepSub != omni::physics::kInvalidSubscriptionId)
         m_physicsSimulation->unsubscribePhysicsOnStepEvents(m_preStepSub);
+    _clearAppliedEfforts();
 }
 
-#if defined(ROS2_BACKEND_JAZZY)
 CallbackReturn IsaacSimSystem::on_init(const hardware_interface::HardwareComponentInterfaceParams& params)
 {
     if (SystemInterface::on_init(params) != CallbackReturn::SUCCESS)
         return CallbackReturn::ERROR;
     const hardware_interface::HardwareInfo& info = params.hardware_info;
-#else
-CallbackReturn IsaacSimSystem::on_init(const hardware_interface::HardwareInfo& info)
-{
-    if (SystemInterface::on_init(info) != CallbackReturn::SUCCESS)
-        return CallbackReturn::ERROR;
-#endif
     auto it = info.hardware_parameters.find("prim_path");
     if (it == info.hardware_parameters.end())
     {
@@ -207,9 +201,8 @@ CallbackReturn IsaacSimSystem::on_init(const hardware_interface::HardwareInfo& i
         }
     }
 
-    // Mimic joints: urdf_synth forwards the relationship as joint <param>s because
-    // ros2_control parses <mimic> natively on jazzy but not humble. We read it here and
-    // enforce it in write() on any physics backend. The follower exports no command
+    // Mimic joints: urdf_synth forwards the relationship as joint parameters.
+    // Enforce it in write() on any physics backend. The follower exports no command
     // interface (m_cmdMask stays 0), so only this mapping drives it.
     const size_t numJoints = m_jointNames.size();
     m_mimicLeader.assign(numJoints, -1);
@@ -313,6 +306,7 @@ CallbackReturn IsaacSimSystem::on_configure(const rclcpp_lifecycle::State&)
     m_numDofs = static_cast<size_t>(m_articulationView->getMaxDofs());
     m_readBuf.assign(m_numDofs, 0.0f);
     m_writeBuf.assign(m_numDofs, 0.0f);
+    m_appliedEffort.assign(m_jointNames.size(), 0);
     m_maxLinks = m_articulationView->getMaxLinks();
     m_linkForceBuf.assign(static_cast<size_t>(m_maxLinks) * 6, 0.0f);
     m_hasFtSensors = false;
@@ -575,6 +569,32 @@ CallbackReturn IsaacSimSystem::on_configure(const rclcpp_lifecycle::State&)
     return CallbackReturn::SUCCESS;
 }
 
+void IsaacSimSystem::_clearAppliedEfforts()
+{
+    if (!m_articulationView || !m_simView ||
+        std::none_of(m_appliedEffort.begin(), m_appliedEffort.end(), [](uint8_t applied) { return applied != 0; }) ||
+        !m_simView->getValid())
+        return;
+
+    // Joint efforts can persist when a manager is removed from a live stage.
+    // Read back the full buffer to preserve efforts on joints we did not drive.
+    omni::physics::tensors::TensorDesc desc{};
+    fillCpuFloat1D(desc, m_writeBuf.data(), static_cast<int>(m_numDofs));
+    if (m_articulationView->getDofActuationForces(&desc))
+    {
+        for (size_t i = 0; i < m_appliedEffort.size(); ++i)
+            if (m_appliedEffort[i])
+                m_writeBuf[m_dofIndex[i]] = 0.0f;
+        if (m_articulationView->setDofActuationForces(&desc, nullptr))
+        {
+            std::fill(m_appliedEffort.begin(), m_appliedEffort.end(), 0);
+            return;
+        }
+    }
+    RCLCPP_WARN(getIsaacSimSystemLogger(), "IsaacSimSystem: failed to clear joint efforts for %s during teardown",
+                m_articulationPath.c_str());
+}
+
 void IsaacSimSystem::releaseResources()
 {
     for (auto& s : m_sensors)
@@ -599,8 +619,20 @@ void IsaacSimSystem::releaseResources()
         std::fill(m_positionCmd.begin(), m_positionCmd.end(), nan);
         std::fill(m_velocityCmd.begin(), m_velocityCmd.end(), nan);
         std::fill(m_effortCmd.begin(), m_effortCmd.end(), nan);
+#if defined(ROS2_BACKEND_LYRICAL)
+        for (const auto& commandInterface : m_positionCommandInterfaces)
+            if (commandInterface)
+                set_command(commandInterface, nan, true);
+        for (const auto& commandInterface : m_velocityCommandInterfaces)
+            if (commandInterface)
+                set_command(commandInterface, nan, true);
+        for (const auto& commandInterface : m_effortCommandInterfaces)
+            if (commandInterface)
+                set_command(commandInterface, nan, true);
+#endif
         m_gainsDirty = false;
     }
+    _clearAppliedEfforts();
     // TensorApi owns the views; drop our handles so on_configure can re-acquire
     // them after a stage close/reload.
     m_articulationView = nullptr;
@@ -633,6 +665,48 @@ CallbackReturn IsaacSimSystem::on_error(const rclcpp_lifecycle::State&)
     return CallbackReturn::SUCCESS;
 }
 
+#if defined(ROS2_BACKEND_LYRICAL)
+std::vector<hardware_interface::StateInterface::ConstSharedPtr> IsaacSimSystem::on_export_state_interfaces()
+{
+    auto interfaces = SystemInterface::on_export_state_interfaces();
+    m_positionStateInterfaces.clear();
+    m_velocityStateInterfaces.clear();
+    m_effortStateInterfaces.clear();
+    for (const auto& jointName : m_jointNames)
+    {
+        m_positionStateInterfaces.push_back(get_state_interface_handle(jointName + "/position"));
+        m_velocityStateInterfaces.push_back(get_state_interface_handle(jointName + "/velocity"));
+        m_effortStateInterfaces.push_back(get_state_interface_handle(jointName + "/effort"));
+    }
+    m_sensorStateInterfaces.clear();
+    for (const auto& sensor : m_sensors)
+    {
+        auto& sensorInterfaces = m_sensorStateInterfaces.emplace_back();
+        for (const auto& interfaceName : sensor.interfaceNames)
+            sensorInterfaces.push_back(get_state_interface_handle(sensor.sensorName + "/" + interfaceName));
+    }
+    return interfaces;
+}
+
+std::vector<hardware_interface::CommandInterface::SharedPtr> IsaacSimSystem::on_export_command_interfaces()
+{
+    auto interfaces = SystemInterface::on_export_command_interfaces();
+    const size_t numJoints = m_jointNames.size();
+    m_positionCommandInterfaces.assign(numJoints, nullptr);
+    m_velocityCommandInterfaces.assign(numJoints, nullptr);
+    m_effortCommandInterfaces.assign(numJoints, nullptr);
+    for (size_t i = 0; i < numJoints; ++i)
+    {
+        if (m_cmdMask[i] & kBitPosition)
+            m_positionCommandInterfaces[i] = get_command_interface_handle(m_jointNames[i] + "/position");
+        if (m_cmdMask[i] & kBitVelocity)
+            m_velocityCommandInterfaces[i] = get_command_interface_handle(m_jointNames[i] + "/velocity");
+        if (m_cmdMask[i] & kBitEffort)
+            m_effortCommandInterfaces[i] = get_command_interface_handle(m_jointNames[i] + "/effort");
+    }
+    return interfaces;
+}
+#else
 std::vector<hardware_interface::StateInterface> IsaacSimSystem::export_state_interfaces()
 {
     std::vector<hardware_interface::StateInterface> out;
@@ -662,6 +736,7 @@ std::vector<hardware_interface::CommandInterface> IsaacSimSystem::export_command
     }
     return out;
 }
+#endif
 
 return_type IsaacSimSystem::read(const rclcpp::Time&, const rclcpp::Duration&)
 {
@@ -758,6 +833,20 @@ return_type IsaacSimSystem::read(const rclcpp::Time&, const rclcpp::Duration&)
                 s.values[i] = v;
         }
     }
+#if defined(ROS2_BACKEND_LYRICAL)
+    for (size_t i = 0; i < n; ++i)
+    {
+        set_state(m_positionStateInterfaces[i], m_position[i], true);
+        set_state(m_velocityStateInterfaces[i], m_velocity[i], true);
+        set_state(m_effortStateInterfaces[i], m_effort[i], true);
+    }
+    for (size_t sensorIndex = 0; sensorIndex < m_sensors.size(); ++sensorIndex)
+    {
+        for (size_t interfaceIndex = 0; interfaceIndex < m_sensors[sensorIndex].values.size(); ++interfaceIndex)
+            set_state(m_sensorStateInterfaces[sensorIndex][interfaceIndex],
+                      m_sensors[sensorIndex].values[interfaceIndex], true);
+    }
+#endif
     return return_type::OK;
 }
 
@@ -778,6 +867,17 @@ return_type IsaacSimSystem::write(const rclcpp::Time&, const rclcpp::Duration&)
     std::vector<double> positionCmd, velocityCmd, effortCmd;
     {
         std::lock_guard<std::mutex> lk(m_modeMutex);
+#if defined(ROS2_BACKEND_LYRICAL)
+        for (size_t i = 0; i < n; ++i)
+        {
+            if (m_positionCommandInterfaces[i])
+                get_command(m_positionCommandInterfaces[i], m_positionCmd[i], true);
+            if (m_velocityCommandInterfaces[i])
+                get_command(m_velocityCommandInterfaces[i], m_velocityCmd[i], true);
+            if (m_effortCommandInterfaces[i])
+                get_command(m_effortCommandInterfaces[i], m_effortCmd[i], true);
+        }
+#endif
         // Delay new commands until pre-step commits their drive gains.
         activeMode = m_appliedMode;
         positionCmd = m_positionCmd;
@@ -800,7 +900,7 @@ return_type IsaacSimSystem::write(const rclcpp::Time&, const rclcpp::Duration&)
                             m_articulationPath.c_str());
                 m_warnedWriteFailure = true;
             }
-            return;
+            return false;
         }
         bool wrote = false;
         for (size_t i = 0; i < n; ++i)
@@ -812,12 +912,17 @@ return_type IsaacSimSystem::write(const rclcpp::Time&, const rclcpp::Duration&)
                 wrote = true;
             }
         }
-        if (wrote && !(m_articulationView->*set)(&desc, /*indexTensor=*/nullptr) && !m_warnedWriteFailure)
+        if (!wrote)
+            return false;
+        if ((m_articulationView->*set)(&desc, /*indexTensor=*/nullptr))
+            return true;
+        if (!m_warnedWriteFailure)
         {
             RCLCPP_WARN(getIsaacSimSystemLogger(), "IsaacSimSystem: writing command targets failed for '%s'.",
                         m_articulationPath.c_str());
             m_warnedWriteFailure = true;
         }
+        return false;
     };
 
     {
@@ -863,17 +968,26 @@ return_type IsaacSimSystem::write(const rclcpp::Time&, const rclcpp::Duration&)
     }
     {
         CARB_PROFILE_ZONE(0, "[ros2.control] IsaacSimSystem::write_effort");
-        writeBuf(&View::getDofActuationForces, &View::setDofActuationForces,
-                 [&](size_t i, float& v) -> bool
-                 {
-                     if (m_cmdMask[i] == 0)
-                         return false; // not a joint we manage
-                     if (activeMode[i] == kEffort)
-                         v = std::isfinite(effortCmd[i]) ? static_cast<float>(effortCmd[i]) : 0.0f;
-                     else
+        const bool wroteEffort =
+            writeBuf(&View::getDofActuationForces, &View::setDofActuationForces,
+                     [&](size_t i, float& v) -> bool
+                     {
+                         if (activeMode[i] == kEffort)
+                         {
+                             v = std::isfinite(effortCmd[i]) ? static_cast<float>(effortCmd[i]) : 0.0f;
+                             return true;
+                         }
+                         // Clear our last effort once. Repeated zero writes wake PhysX articulations.
+                         if (!m_appliedEffort[i])
+                             return false;
                          v = 0.0f;
-                     return true;
-                 });
+                         return true;
+                     });
+        if (wroteEffort)
+        {
+            for (size_t i = 0; i < n; ++i)
+                m_appliedEffort[i] = activeMode[i] == kEffort && m_writeBuf[m_dofIndex[i]] != 0.0f;
+        }
     }
     return return_type::OK;
 }
@@ -939,6 +1053,14 @@ return_type IsaacSimSystem::perform_command_mode_switch(const std::vector<std::s
             m_activeMode[i] = kNone;
             const double nan = std::numeric_limits<double>::quiet_NaN();
             m_positionCmd[i] = m_velocityCmd[i] = m_effortCmd[i] = nan;
+#if defined(ROS2_BACKEND_LYRICAL)
+            if (m_positionCommandInterfaces[i])
+                set_command(m_positionCommandInterfaces[i], nan, true);
+            if (m_velocityCommandInterfaces[i])
+                set_command(m_velocityCommandInterfaces[i], nan, true);
+            if (m_effortCommandInterfaces[i])
+                set_command(m_effortCommandInterfaces[i], nan, true);
+#endif
         }
     for (auto& s : start)
         if (parse(s, i, kind))

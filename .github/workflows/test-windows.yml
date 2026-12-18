@@ -152,16 +152,26 @@ jobs:
         working-directory: C:\b
         env:
           OMNI_REPO_ROOT: "C:\\b"
+          TEST_SUITE: ${{ inputs.suite }}
+          TEST_BUCKET: ${{ inputs.bucket }}
         run: |
           $ErrorActionPreference = 'Stop'
 
-          $BucketCmd = @()
-          if ("${{ inputs.bucket }}" -ne "") {
-            $BucketCmd = @("-b", "${{ inputs.bucket }}")
+          # Batch commands are parsed by cmd.exe, so allow only identifier characters.
+          if ($env:TEST_SUITE -cnotmatch '\A[A-Za-z0-9_][A-Za-z0-9_-]*\z') {
+            throw 'Invalid test suite'
+          }
+          if ($env:TEST_BUCKET -and $env:TEST_BUCKET -cnotmatch '\A[A-Za-z0-9_][A-Za-z0-9_-]*\z') {
+            throw 'Invalid test bucket'
           }
 
-          Write-Host "::group::Test ${{ inputs.suite }} ${{ inputs.bucket }}"
-          cmd /c "cd /d C:\b && set OMNI_REPO_ROOT=C:\b && C:\b\repo.bat ci test -- -s ${{ inputs.suite }} $($BucketCmd -join ' ') -e=--no-window"
+          $BucketCmd = @()
+          if ($env:TEST_BUCKET) {
+            $BucketCmd = @("-b", $env:TEST_BUCKET)
+          }
+
+          Write-Host "::group::Test $env:TEST_SUITE $env:TEST_BUCKET"
+          cmd /c "cd /d C:\b && set OMNI_REPO_ROOT=C:\b && C:\b\repo.bat ci test -- -s $env:TEST_SUITE $($BucketCmd -join ' ') -e=--no-window"
           if ($LASTEXITCODE -ne 0) { throw "Tests failed with exit code $LASTEXITCODE" }
           Write-Host "::endgroup::"
 

@@ -1,0 +1,72 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: gen3
+# The instanceable asset, not `Props/gen3n7_robot.usd`, which is a visual mesh
+# with no rigid body, no joint, and no articulation root, and is authored in
+# centimetres where this one is in metres.
+asset_path: /Isaac/Robots/Kinova/Gen3/gen3n7_instanceable.usd
+root_xform_name: gen3_root_xform
+arm_prim_name: gen3
+# No `articulation_root_name`: this asset carries its articulation root on the
+# prim the reference lands on rather than on a joint, so there is nothing under
+# the arm prim to name and the root is discovered instead. The base is fixed all
+# the same, which only the simulated Jacobian layout can confirm.
+end_effector:
+  # A frame at the tool plate, past the last joint. The Franka also separates
+  # these two links, but by a roll about the tool axis; this is the only shipped
+  # arm whose two frames differ about an axis *across* it - a half turn about the
+  # flange's X - so `joint_7` reads as +Z in `bracelet_link` and -Z here, for one
+  # physical axis.
+  link_name: end_effector_link
+  # Align local +Z with target-local -Z (OpenXR forward). This frame sits
+  # 0.0615 m beyond `bracelet_link`, establishing the outward tool direction.
+  # The bare flange has no lateral geometry, so use the canonical zero roll.
+  rotation_offset_degrees: [180.0, 0.0, 180.0]
+  # Asserted against the root-to-EE chain resolved from the loaded articulation.
+  # An assertion by name, never by count: PhysX orders DOFs by kinematic depth,
+  # so a count says nothing about which joints those are.
+  chain_joints:
+    - joint_1
+    - joint_2
+    - joint_3
+    - joint_4
+    - joint_5
+    - joint_6
+    - joint_7
+ik:
+  solver: position-based
+mount:
+  # Where a tool bolts on, which is the last link reached through movable joints
+  # alone. It sits behind `end_effector_link`, a fixed frame this arm ships past
+  # its own flange. Frame inspection uses this link to derive the tool axis.
+  link_name: bracelet_link
+# Radians. The asset's authored pose is exactly singular - its end-effector
+# Jacobian's smallest singular value is 7.3e-17 there - so a differential solver
+# has no conditioned direction to move in from it and this posture is not a
+# convenience. Searched on the authored chain, which clears the same measurement
+# at 0.22.
+#
+# Joints 1, 3, 5 and 7 are continuous: the asset authors their limits as
+# infinities and PhysX enforces its own float ceiling. Both state that those
+# joints do not stop, so no posture here is near a limit on them.
+home_joint_positions:
+  joint_1: -2.5376
+  joint_2: -0.6507
+  joint_3: -2.5447
+  joint_4: 1.9152
+  joint_5: 0.0
+  joint_6: -2.0070
+  joint_7: 2.1217

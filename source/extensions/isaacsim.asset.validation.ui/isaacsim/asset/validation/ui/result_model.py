@@ -18,9 +18,9 @@
 from __future__ import annotations
 
 import omni.ui as ui
+from isaacsim.asset.validation.ui.controller import ReportIssue, RequirementResult, RequirementStatus
 from omni.asset_validator.core import Issue
 
-from .controller import RequirementResult, RequirementStatus
 from .report import location_text, rule_text
 
 
@@ -95,7 +95,7 @@ class FindingItem(ResultItem):
         parent: Parent item in the hierarchy.
     """
 
-    def __init__(self, issue: Issue, parent: ResultItem | None = None) -> None:
+    def __init__(self, issue: Issue | ReportIssue, parent: ResultItem | None = None) -> None:
         super().__init__(parent)
         self.issue = issue
 

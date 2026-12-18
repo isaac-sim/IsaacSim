@@ -62,9 +62,6 @@ class HydroelasticConfig:
     anchor_contact: bool = False
     """Add an extra contact at the center of pressure per normal bin."""
 
-    margin_contact_area: float = 1.0e-2
-    """Area used for non-penetrating margin contacts [m²]."""
-
     output_contact_surface: bool = False
     """Export contact patch triangles for visualization."""
 

@@ -17,6 +17,7 @@
 
 import os
 import shutil
+import tempfile
 
 import isaacsim.core.experimental.utils.app as app_utils
 import isaacsim.core.experimental.utils.stage as stage_utils
@@ -58,13 +59,14 @@ class TestRecorderUI(omni.kit.test.AsyncTestCase):
     """Test the Synthetic Data Recorder through UI interactions."""
 
     async def setUp(self) -> None:
-        """Create a clean stage before each test."""
+        """Create a clean stage and a temporary output working directory before each test."""
+        self._tmp_dir = tempfile.TemporaryDirectory(prefix="sdrec_ui_")
         await app_utils.update_app_async()
         await stage_utils.create_new_stage_async()
         await app_utils.update_app_async()
 
     async def tearDown(self) -> None:
-        """Stop timeline if needed, close the stage, and wait for assets."""
+        """Stop timeline if needed, close the stage, wait for assets, and remove the output directory."""
         if app_utils.is_playing():
             app_utils.stop()
             await app_utils.update_app_async()
@@ -73,10 +75,11 @@ class TestRecorderUI(omni.kit.test.AsyncTestCase):
         await app_utils.update_app_async()
         while stage_utils.is_stage_loading():
             await app_utils.update_app_async()
+        self._tmp_dir.cleanup()
 
     async def test_ui_record_rgb_no_control_timeline(self) -> None:
         """Test recording RGB output through UI without timeline control."""
-        out_dir = os.path.join(os.getcwd(), OUT_DIR_RGB_NO_CONTROL_TIMELINE)
+        out_dir = os.path.join(self._tmp_dir.name, OUT_DIR_RGB_NO_CONTROL_TIMELINE)
         if os.path.exists(out_dir):
             shutil.rmtree(out_dir)
 
@@ -116,9 +119,9 @@ class TestRecorderUI(omni.kit.test.AsyncTestCase):
         self.assertIsNotNone(
             out_working_dir_field, f"Output working directory field not found at: {OUT_WORKING_DIR_FIELD}"
         )
-        out_working_dir_field.model.set_value(os.getcwd())
+        out_working_dir_field.model.set_value(self._tmp_dir.name)
         await app_utils.update_app_async()
-        self.assertEqual(window._out_working_dir, os.getcwd(), "Output working directory was not updated by UI")
+        self.assertEqual(window._out_working_dir, self._tmp_dir.name, "Output working directory was not updated by UI")
 
         out_dir_field = ui_test.find(OUT_DIR_FIELD)
         self.assertIsNotNone(out_dir_field, f"Output directory field not found at: {OUT_DIR_FIELD}")
@@ -196,7 +199,7 @@ class TestRecorderUI(omni.kit.test.AsyncTestCase):
         # - control timeline enabled
         # - depth annotator enabled (no RGB)
         out_dir_name = OUT_DIR_DEPTH_CONTROL_TIMELINE
-        out_dir = os.path.join(os.getcwd(), out_dir_name)
+        out_dir = os.path.join(self._tmp_dir.name, out_dir_name)
         if os.path.exists(out_dir):
             shutil.rmtree(out_dir)
 
@@ -239,9 +242,9 @@ class TestRecorderUI(omni.kit.test.AsyncTestCase):
         self.assertIsNotNone(
             out_working_dir_field, f"Output working directory field not found at: {OUT_WORKING_DIR_FIELD}"
         )
-        out_working_dir_field.model.set_value(os.getcwd())
+        out_working_dir_field.model.set_value(self._tmp_dir.name)
         await app_utils.update_app_async()
-        self.assertEqual(window._out_working_dir, os.getcwd(), "Output working directory was not updated by UI")
+        self.assertEqual(window._out_working_dir, self._tmp_dir.name, "Output working directory was not updated by UI")
 
         out_dir_field = ui_test.find(OUT_DIR_FIELD)
         self.assertIsNotNone(out_dir_field, f"Output directory field not found at: {OUT_DIR_FIELD}")

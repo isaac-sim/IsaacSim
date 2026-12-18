@@ -63,18 +63,23 @@ jobs:
         working-directory: C:\b
         env:
           OMNI_REPO_ROOT: "C:\\b"
+          BUILD_CONFIG: ${{ inputs.config }}
         run: |
           $ErrorActionPreference = 'Stop'
 
+          if (@('release', 'debug') -cnotcontains $env:BUILD_CONFIG) {
+            throw 'Unsupported build configuration'
+          }
+
           New-Item -Path 'C:\b\.eula_accepted' -ItemType File -Force | Out-Null
 
-          Write-Host "::group::Build (${{ inputs.config }})"
+          Write-Host "::group::Build ($env:BUILD_CONFIG)"
           cmd /c "cd /d C:\b && C:\b\build.bat -r"
           if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
           Write-Host "::endgroup::"
 
           Write-Host "::group::Package"
-          cmd /c "cd /d C:\b && C:\b\repo.bat package -c ${{ inputs.config }} -m isaac-sim-standalone"
+          cmd /c "cd /d C:\b && C:\b\repo.bat package -c $env:BUILD_CONFIG -m isaac-sim-standalone"
           if ($LASTEXITCODE -ne 0) { throw "Package failed with exit code $LASTEXITCODE" }
           Write-Host "::endgroup::"
 

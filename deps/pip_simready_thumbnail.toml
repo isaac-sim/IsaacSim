@@ -1,0 +1,24 @@
+# Pip prebundle for isaacsim.asset.thumbnail
+#
+# Delivers the SimReady `simready-thumbnail` package (public PyPI, Apache-2.0). Isaac Sim uses only its review-stage
+# builder; rendering is done by Isaac Sim's own RTX renderer, so the package's OVRTX dependencies (`ovrtx`, `ovstage`)
+# and `usd-core` are intentionally not installed: install_dependencies = false. `numpy` and `pillow` come from Kit,
+# and `pxr` from Kit's USD.
+#
+# The version is pinned exactly: isaacsim.asset.thumbnail uses this release's private review-stage builder and checks
+# the installed version at runtime (SUPPORTED_SIMREADY_THUMBNAIL_VERSION).
+#
+# Installed into its own target directory: `simready` is a PEP 420 namespace shared with the validation tiers in
+# deps/pip_simready.toml, and separate target directories avoid pip's --target namespace clobbering.
+
+[[dependency]]
+python = "../_build/target-deps/python"
+packages = [
+    "simready-thumbnail==2026.8.0", # SimReady thumbnail review stage (camera, lighting rig, ground plate)
+]
+target = "../_build/target-deps/isaac_simready_thumbnail_prebundle"
+platforms = ["*-x86_64", "linux-aarch64"]
+download_only = false
+install_dependencies = false
+append_to_install_folder = true
+gather_licenses_path = "../_build/PACKAGE-LICENSES/PIP-prebundled-LICENSES.txt"

@@ -2,12 +2,17 @@
 
 This directory contains scripts for building Docker images of Isaac Sim. The build process involves two main steps: preparing the build environment and building the Docker image.
 
+Starting with Isaac Sim 6.3, the container images built by these tools use Ubuntu 26.04
+as their base operating system. For supported host operating systems, hardware, and
+GPU drivers, see the [Isaac Sim system requirements](https://docs.isaacsim.omniverse.nvidia.com/latest/installation/requirements.html).
+
 ## Contents
 
 - [Prerequisites](#prerequisites)
   - [Installing Prerequisites](#installing-prerequisites)
   - [Clone the Repository](#clone-the-repository)
   - [Verify Compiler Version](#verify-compiler-version)
+- [License acceptance](#license-acceptance)
 - [Build Process](#build-process)
 - [Example Usage](#example-usage)
 - [Environment Variables for `docker run`](#environment-variables-for-docker-run)
@@ -62,8 +67,8 @@ sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-11 200
 sudo update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-11 200
 ```
 
-> **Ubuntu 24.04 ⚠️**
-> Ubuntu 24.04 ships with GCC/G++ 12+ by default. You must install and select GCC/G++ 11 using the commands above.
+> **Ubuntu 24.04 and 26.04 ⚠️**
+> Ubuntu 24.04 and 26.04 ship with GCC/G++ 12 or later by default. Install and select GCC/G++ 11 with the commands above.
 
 **Additional packages for aarch64 hosts** (e.g. DGX Spark): Some Python packages such as `imgui-bundle` do not publish pre-built wheels for `linux_aarch64`, so pip builds them from source. This requires X11 development headers:
 
@@ -113,6 +118,15 @@ gcc --version
 g++ --version
 ```
 
+## License acceptance
+
+Before building or running Isaac Sim, review the [NVIDIA Software License Agreement](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-software-license-agreement/),
+[Product-Specific Terms for NVIDIA AI Products](https://www.nvidia.com/en-us/agreements/enterprise-software/product-specific-terms-for-ai-products/),
+and [NVIDIA Isaac Sim Asset License](https://docs.isaacsim.omniverse.nvidia.com/6.3.0/common/license-isaac-sim-asset.html).
+
+Run the examples with `ACCEPT_EULA=Y` only if you accept these terms.
+The supplied [Docker Compose file](docker-compose.yml) sets `ACCEPT_EULA=Y` automatically for the Isaac Sim service.
+
 ## Build Process
 
 ### Step 1: Prepare the Build Environment
@@ -136,7 +150,7 @@ Use `prep_docker_build.sh` to prepare the Docker build context:
 
 1. **Build Verification**: Checks that `_build/$CONTAINER_PLATFORM/release` exists (required for Docker build)
 2. **Dependency Installation**: Installs Python requirements from `tools/docker/requirements.txt`
-3. **File Preparation**: Generates and runs an rsync script to copy necessary files to `_container_temp`
+3. **File Preparation**: Recreates `_container_temp`, then generates and runs an rsync script to copy necessary files there
 4. **Data Copying**: Copies additional data from `tools/docker/data` and `tools/docker/oss`
 5. **Deduplication**: Finds duplicate files and replaces them with symlinks to reduce image size
 6. **Symlink Cleanup**: Fixes any chained symlinks that may have been created
@@ -196,8 +210,9 @@ You can pass these environment variables when running the container (e.g. `docke
 
 | Variable                 | Required? | Description                                                                                                                 |
 | ------------------------ | --------- | --------------------------------------------------------------------------------------------------------------------------- |
-| **ACCEPT_EULA**          | **Yes**   | Accept the license agreement (required to run; set e.g. to `Y`).                                                            |
-| **ISAACSIM_PHYSICS_ENGINE** | No     | Streaming physics backend: `physx` (default) or `newton`. Newton requires an image containing `isaac-sim.newton.streaming.sh` and this entrypoint option. |
+| **ACCEPT_EULA**          | **Yes**   | Set to `Y` to accept the [license terms](#license-acceptance).                                                            |
+| **ISAACSIM_PHYSICS_ENGINE** | No     | Streaming physics backend: `physx` (default) or `newton`. Both backends use `isaac-sim.streaming.sh`; Newton requires an image with the unified app and this entrypoint option. |
+| **LOCAL_UID**, **LOCAL_GID** | No     | Run as this numeric non-root UID/GID pair. Set both and use `--user 0:0` for runtime setup, which drops privileges before launching the command. Requires an image with runtime UID setup. |
 | **OMNI_SERVER**          | No        | Override the default asset root (passed as `--/persistent/isaac/asset_root/default`).                                       |
 | **ISAACSIM_HOST**        | No        | Public or private IP of the host for livestream (passed as livestream `publicIp`). Default: `127.0.0.1`. See [Cloud Deployment](#cloud-deployment-aws-gcp-azure) for cloud VMs. |
 | **ISAACSIM_SIGNAL_PORT** | No        | Signal port for WebRTC streaming. Default: `49100`.                                                                         |
@@ -260,6 +275,65 @@ docker run --name isaac-sim --rm -it --gpus all --network=host \
 >
 > Add `-v ~/my-stages:/workspace:rw` to the `docker run` command and save stages under `/workspace`.
 
+### Run as your host user
+
+With an image built from this revision, use your host UID and GID to keep new
+bind-mounted files owned by your host account. The image still defaults to the
+non-root `isaac-sim` user. This optional mode starts the entrypoint as root to
+prepare runtime directories, then drops to the requested non-root identity
+before launching Isaac Sim.
+
+Create the host directories as your normal user; no host `chown` is needed:
+
+```bash
+mkdir -p ~/docker/isaac-sim/{cache/main,cache/computecache,cache/kit,config,data,logs,pkg}
+mkdir -p ~/.cache/ov/hub
+
+docker run --name isaac-sim --rm -it --gpus all --network=host \
+  --user 0:0 \
+  -e LOCAL_UID="$(id -u)" -e LOCAL_GID="$(id -g)" \
+  -e ACCEPT_EULA=Y -e ISAACSIM_HOST="<host-ip>" \
+  -v ~/docker/isaac-sim/cache/main:/isaac-sim/.cache:rw \
+  -v ~/docker/isaac-sim/cache/computecache:/isaac-sim/.nv/ComputeCache:rw \
+  -v ~/docker/isaac-sim/cache/kit:/isaac-sim/kit/cache:rw \
+  -v ~/docker/isaac-sim/logs:/isaac-sim/.nvidia-omniverse/logs:rw \
+  -v ~/docker/isaac-sim/config:/isaac-sim/.nvidia-omniverse/config:rw \
+  -v ~/docker/isaac-sim/data:/isaac-sim/.local/share/ov/data:rw \
+  -v ~/docker/isaac-sim/pkg:/isaac-sim/.local/share/ov/pkg:rw \
+  -v ~/.cache/ov/hub:/var/cache/hub:rw \
+  isaac-sim-docker:latest
+```
+
+The default command starts headless streaming. To launch the GUI, append
+`/isaac-sim/runapp.sh` after the image name and supply your usual display
+configuration. For a shell using your host identity, run
+`./tools/docker/run_docker.sh --host-user`.
+Pass commands after the image name: overriding `--entrypoint` bypasses UID setup.
+
+For Docker Compose, use the same host directories and select the setup identity:
+
+```bash
+LOCAL_UID="$(id -u)" LOCAL_GID="$(id -g)" ISAAC_SIM_CONTAINER_USER=0:0 \
+  docker compose -p isim -f tools/docker/docker-compose.yml up --build -d
+```
+
+Use dedicated writable runtime directories and stop other containers using them
+before changing their ownership. Setup updates supported runtime state and Hub
+cache/lock ownership. Configuration in `.config`, ROS logs in `.ros`, and
+Omniverse state in `.nvidia-omniverse` remain writable by the runtime account.
+The installation root and application files remain root-owned. Symlinked ancestors, unsupported nested
+mounts, and hard-linked files needing ownership changes are rejected. Setup logs
+its elapsed time; its cost depends on the runtime cache contents.
+
+If `/var/cache/hub` is shared with a Hub container, stop Hub during ownership
+setup. The default Hub example uses `1234:1234`; remapping the cache can remove
+that identity's write access. Ensure both containers have compatible cache
+ownership and write permissions before restarting Hub.
+
+Docker health checks and `docker exec` still use the configured container user,
+which is root in setup mode. For an interactive command under the mapped identity,
+specify `docker exec --user "$(id -u):$(id -g)" <container> <command>`.
+
 **`--network=host` is required for WebRTC livestreaming.** The NVIDIA streaming SDK binds its UDP media socket to the `ISAACSIM_HOST` address, which must be a real network interface inside the container. Docker bridge networking (`-p` port publishing) does not satisfy this requirement because the host IP is not available inside the container's network namespace.
 
 Replace `<host-ip>` with the host's LAN/public IP (e.g. `192.168.1.100`), `<signal-port>` with the desired signaling port (default `49100`), and `<stream-port>` with the desired streaming port (default `47998`). With `--network=host`, no `-p` flags are needed -- the container shares the host's network directly.
@@ -295,11 +369,13 @@ If you override ports via `ISAACSIM_SIGNAL_PORT`, `ISAACSIM_STREAM_PORT` or `WEB
 
 ## Docker Compose (Isaac Sim + Web Viewer)
 
+Review the [license terms](#license-acceptance) before starting Docker Compose. The supplied configuration sets `ACCEPT_EULA=Y` automatically.
+
 A `docker-compose.yml` is provided that launches both Isaac Sim (headless streaming) and a WebRTC web-viewer container side by side. The web viewer is built from `@nvidia/create-ov-web-rtc-app` in local streaming mode and connects the browser directly to the Isaac Sim WebRTC endpoints.
 
 > **Support note:** Docker Compose web viewer deployment is supported only on Ubuntu hosts and DGX Spark systems. Windows hosts, including WSL, are not supported.
 
-> **Security notice:** Isaac Sim and the web viewer are designed for use on private/trusted networks. They do not include authentication or encryption. Do **not** expose them on the public Internet without additional safeguards. If you need remote access, restrict the ports with firewall rules or add a reverse proxy with HTTPS/TLS and authentication (e.g. nginx with SSL certificates and basic auth). See [Cloud Deployment](#cloud-deployment-aws-gcp-azure) for cloud-specific guidance. Users are responsible for securing any public-facing deployments.
+> **Security notice:** The web-viewer HTTP backend binds to loopback. For remote browser access, use an operator-managed HTTPS proxy for the page and WSS proxy for signaling, with a certificate valid for the public hostname. Keep direct viewer and Kit signaling TCP ports blocked from remote clients. WebRTC media uses encrypted DTLS/SRTP over UDP. The stream has no built-in authentication; add access controls at the proxy and restrict UDP to intended clients. See [Cloud Deployment](#cloud-deployment-aws-gcp-azure).
 
 ### Quick start
 
@@ -333,7 +409,7 @@ On first run, Docker Compose will build the `web-viewer` image automatically. Th
 By default the compose file uses the locally built `isaac-sim-docker:latest` image. To use a prebuilt NGC image instead, set `ISAAC_SIM_IMAGE`:
 
 ```bash
-ISAAC_SIM_IMAGE=nvcr.io/nvidia/isaac-sim:6.2.0 docker compose -p isim -f tools/docker/docker-compose.yml up --build -d
+ISAAC_SIM_IMAGE=nvcr.io/nvidia/isaac-sim:6.3.0 docker compose -p isim -f tools/docker/docker-compose.yml up --build -d
 ```
 
 This skips the local Isaac Sim build steps (`prep_docker_build.sh` and `build_docker.sh`).
@@ -358,20 +434,25 @@ Override any variable via the shell or a `.env` file next to `docker-compose.yml
 
 | Variable                 | Default                      | Description                                                              |
 | ------------------------ | ---------------------------- | ------------------------------------------------------------------------ |
-| **ISAAC_SIM_IMAGE**      | `isaac-sim-docker:latest`    | Docker image to run. Set to a prebuilt NGC image (e.g. `nvcr.io/nvidia/isaac-sim:6.2.0`) to skip local build steps. |
+| **ISAAC_SIM_IMAGE**      | `isaac-sim-docker:latest`    | Docker image to run. Set to a prebuilt NGC image (e.g. `nvcr.io/nvidia/isaac-sim:6.3.0`) to skip local build steps. |
 | **ISAACSIM_PHYSICS_ENGINE** | `physx`                  | Streaming physics backend: `physx` or `newton`. Requires an image supporting this entrypoint option. |
 | **ISAACSIM_HOST**        | `127.0.0.1`                  | Host IP for WebRTC streaming (used by both services). See [Cloud Deployment](#cloud-deployment-aws-gcp-azure) for cloud VMs. |
 | **ISAACSIM_SIGNAL_PORT** | `49100`                      | WebRTC signaling port (TCP)                                              |
 | **ISAACSIM_STREAM_PORT** | `47998`                      | WebRTC media port (UDP)                                                  |
-| **WEB_VIEWER_PORT**      | `8210`                       | Host port for the web viewer                                             |
+| **ISAACSIM_SIGNALING_HOST** | `ISAACSIM_HOST`            | Hostname used by the browser for signaling; set to the TLS proxy hostname for remote access. |
+| **ISAACSIM_WSS_PORT**    | `ISAACSIM_SIGNAL_PORT`       | TLS proxy port used for WebSocket signaling.                             |
+| **ISAACSIM_FORCE_WSS**   | `false`                      | Set `true` when signaling passes through a WSS proxy.                     |
+| **WEB_VIEWER_PORT**      | `8210`                       | Loopback-only HTTP backend port for the web viewer.                      |
 | **GPU_DEVICE**           | `all`                        | GPU index to pin the Isaac Sim container to (e.g. `0`, `1`)             |
 | **ISAAC_SIM_DATA**       | `~/docker/isaac-sim`         | Host path for persistent cache, config, logs, and data. Use a full absolute path in `.env` files (`~` is not expanded by Docker Compose). |
 
 
 ### Newton streaming
 
-Build the Isaac Sim image from a package containing `isaac-sim.newton.streaming.sh`
-and the entrypoint that supports `ISAACSIM_PHYSICS_ENGINE`. Then select Newton when
+Build the Isaac Sim image from a package whose standard `isaac-sim.streaming.sh`
+application includes Newton and whose entrypoint supports `ISAACSIM_PHYSICS_ENGINE`.
+The entrypoint selects Newton with `--/exts/isaacsim.physics.newton/auto_switch_on_startup=true`.
+Select Newton when
 starting the stack from the repository root:
 
 ```bash
@@ -388,7 +469,7 @@ Before connecting the browser viewer or native streaming client, wait for this
 message in the Isaac Sim container logs:
 
 ```text
-Isaac Sim Streaming (Newton Physics) App is loaded.
+Isaac Sim Full Streaming App is loaded.
 ```
 
 The earlier `Started primary stream server` message confirms that the server is
@@ -399,7 +480,7 @@ compilation to finish. Compiled kernels are cached for reuse.
 
 ### Rebuilding the web viewer
 
-The web viewer bakes `ISAACSIM_HOST`, `ISAACSIM_SIGNAL_PORT`, and `ISAACSIM_STREAM_PORT` into the JavaScript bundle at build time. If you change any of these values (e.g. in a `.env` file), add `--build` when bringing the stack up so the web viewer image is rebuilt and the browser receives the updated values:
+The web viewer bakes its media host, signaling host/port, and WSS mode into the JavaScript bundle at build time. If you change any of these values, add `--build` when bringing the stack up so the web viewer image is rebuilt and the browser receives the updated values:
 
 ```bash
 docker compose -p isim -f tools/docker/docker-compose.yml up --build -d
@@ -468,13 +549,13 @@ docker compose -p isim2 -f tools/docker/docker-compose.yml down
 
 The Hub Workstation Cache image is public and can be pulled without logging in to `nvcr.io`. If your Docker client is already logged in to `nvcr.io`, NGC checks whether the governing terms have been accepted for your NGC organization before allowing the pull.
 
-Before pulling the Hub image with Docker credentials, open the [Hub Workstation Cache container page](https://catalog.ngc.nvidia.com/orgs/nvidia/teams/omniverse/containers/hub_workstation_cache?version=2.2.0) in a browser, sign in to NGC, select version `2.2.0`, and accept the governing terms. NGC requires terms acceptance once per NGC organization. For the official NGC procedure, see [Accepting Terms Before Downloading](https://docs.nvidia.com/ngc/latest/ngc-catalog-user-guide.html#accepting-terms-before-downloading).
+Before pulling the Hub image with Docker credentials, open the [Hub Workstation Cache container page](https://catalog.ngc.nvidia.com/orgs/nvidia/teams/omniverse/containers/hub_workstation_cache?version=2.4.0) in a browser, sign in to NGC, select version `2.4.0`, and accept the governing terms. NGC requires terms acceptance once per NGC organization. For the official NGC procedure, see [Accepting Terms Before Downloading](https://docs.nvidia.com/ngc/latest/ngc-catalog-user-guide.html#accepting-terms-before-downloading).
 
 If Docker reports `DENIED` with `Please accept license on the browser to be able to download`, either accept the terms in the browser for the same NGC organization used by `docker login nvcr.io`, or log out of `nvcr.io` before pulling this public image anonymously:
 
 ```bash
 docker logout nvcr.io
-docker pull nvcr.io/nvidia/omniverse/hub_workstation_cache:2.2.0
+docker pull nvcr.io/nvidia/omniverse/hub_workstation_cache:2.4.0
 ```
 
 ![Hub Workstation Cache NGC Governing Terms panel with an Accept Terms button](../../docs/isaacsim/images/isim_6.0_full_ref_gui_hub_workstation_cache_accept_terms.png)
@@ -487,7 +568,7 @@ sudo chown -R 1234:1234 ~/.cache/ov/hub
 docker run --name hub-cache --rm -d --network=host \
   -v ~/.cache/ov/hub:/var/cache/hub:rw \
   -u 1234:1234 \
-  nvcr.io/nvidia/omniverse/hub_workstation_cache:2.2.0
+  nvcr.io/nvidia/omniverse/hub_workstation_cache:2.4.0
 ```
 
 Once the container is running, the Hub settings UI is available at `http://localhost:14090/index.html`.
@@ -515,7 +596,7 @@ For more details, see the [Hub as a Docker Container](https://docs.omniverse.nvi
 
 ## Cloud Deployment (AWS, GCP, Azure)
 
-When running Isaac Sim on a cloud VM (e.g. AWS EC2, GCP Compute Engine, Azure VM), you must set `ISAACSIM_HOST` to the VM's public IP so the WebRTC stream is reachable from your browser, and restrict the ports with firewall rules so the unauthenticated stream is not exposed to the open Internet.
+When running Isaac Sim on a cloud VM (e.g. AWS EC2, GCP Compute Engine, Azure VM), set `ISAACSIM_HOST` to the VM address the browser can reach for WebRTC media. Remote browser access also requires an operator-managed HTTPS/WSS proxy with a valid certificate. The proxy sends ordinary page requests to `127.0.0.1:8210` and WebSocket upgrades to the Kit signaling port. Set `ISAACSIM_SIGNALING_HOST` to the certificate-covered hostname, `ISAACSIM_WSS_PORT` to the proxy's TLS port, and `ISAACSIM_FORCE_WSS=true` before building the viewer. The proxy is external to this Compose stack.
 
 ### Retrieving the VM's public IP
 
@@ -543,10 +624,14 @@ PUBLIC_IP=$(curl -s -H Metadata:true \
 ### Launching with the public IP
 
 ```bash
-ISAACSIM_HOST=$PUBLIC_IP docker compose -p isim -f tools/docker/docker-compose.yml up --build -d
+ISAACSIM_HOST=$PUBLIC_IP \
+ISAACSIM_SIGNALING_HOST=tls-proxy-hostname \
+ISAACSIM_WSS_PORT=443 \
+ISAACSIM_FORCE_WSS=true \
+docker compose -p isim -f tools/docker/docker-compose.yml up --build -d
 ```
 
-Then open `http://<PUBLIC_IP>:8210` in your browser (the same IP you set in `ISAACSIM_HOST`).
+Open the HTTPS origin served by the proxy in Chromium. The browser page and signaling use the proxy hostname; WebRTC media uses `ISAACSIM_HOST` and the configured UDP port.
 
 ### Restricting access with firewall rules
 
@@ -557,8 +642,7 @@ Before launching, lock down the Isaac Sim ports so only your client IP can reach
 
 | Port      | Protocol | Source         |
 | --------- | -------- | -------------- |
-| **8210**  | TCP      | `<your-ip>/32` |
-| **49100** | TCP      | `<your-ip>/32` |
+| **443**   | TCP      | `<your-ip>/32` |
 | **47998** | UDP      | `<your-ip>/32` |
 
 
@@ -566,14 +650,14 @@ Before launching, lock down the Isaac Sim ports so only your client IP can reach
 
 ```bash
 gcloud compute firewall-rules create allow-isaacsim \
-  --allow tcp:8210,tcp:49100,udp:47998 \
+  --allow tcp:443,udp:47998 \
   --source-ranges <your-ip>/32 \
   --target-tags isaacsim
 ```
 
 **Azure NSG:** Create inbound rules for the same ports restricted to your client IP.
 
-> **Never** use `0.0.0.0/0` (all traffic) for these ports in production. Doing so exposes an unauthenticated stream to anyone on the Internet.
+Keep TCP 8210 and 49100 closed to remote clients; only the local TLS proxy should reach those backend ports. **Never** use `0.0.0.0/0` (all traffic) for the proxy or media ports in production. The stream has no built-in authentication.
 
 ## Important Notes
 
@@ -620,7 +704,7 @@ gcloud compute firewall-rules create allow-isaacsim \
   ./tools/docker/build_docker.sh --x86_64
   ```
 - **Second browser or tab cannot connect**: Only one browser connection to Isaac Sim is supported at a time. Close the existing browser tab or window that is connected to the web viewer, then open the URL again in a single tab.
-- **Clipboard (Ctrl+C/V) not working in the web viewer**: The browser Clipboard API requires a secure context. When accessing the web viewer over HTTP from a non-localhost address, clipboard forwarding to Isaac Sim is blocked. To enable it, open `chrome://flags/#unsafely-treat-insecure-origin-as-secure` in Chrome, add your web viewer URL (e.g. `http://192.168.1.100:8210`), and relaunch the browser.
+- **Clipboard (Ctrl+C/V) not working in the web viewer**: Use localhost on the Isaac Sim host, or remote HTTPS through the configured TLS proxy. Do not enable Chrome insecure-origin flags.
 - **Error: "_build/$CONTAINER_PLATFORM/release does not exist"**: Run the script with `--build` option to build Isaac Sim first.
 - **rsync not found**: Install rsync using your system's package manager.
 - **Python requirements installation fails**: Ensure python3 and pip are properly installed.

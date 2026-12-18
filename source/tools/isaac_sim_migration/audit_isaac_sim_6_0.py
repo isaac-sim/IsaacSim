@@ -267,7 +267,7 @@ RULES = [
         "Extension templates",
         r"\bisaacsim\.examples\.extension\b|Extension Template Generator",
         "Generate new extensions with ./repo.sh template new instead of the deprecated extension template UI.",
-        "isaac_sim_6_0/extension_template_generator_to_cli_templates",
+        "isaac_sim_6_0/removed_tools_and_replacements",
         "required",
     ),
 ]

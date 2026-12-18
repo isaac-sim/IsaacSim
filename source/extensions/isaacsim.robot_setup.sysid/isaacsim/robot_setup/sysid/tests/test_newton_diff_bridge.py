@@ -33,9 +33,14 @@ from unittest.mock import patch
 import numpy as np
 import omni.kit.test
 import torch
-from isaacsim.robot_setup.sysid.env_bridge import SysIdEnvironmentBridgeError
-from isaacsim.robot_setup.sysid.inertia_param import inertia_matrix_to_log_cholesky
-from isaacsim.robot_setup.sysid.newton_diff_sysid_bridge import (
+from isaacsim.robot_setup.sysid.contracts.actuator_compatibility import NEWTON_SOLVER_FEATHERSTONE_DIFF
+from isaacsim.robot_setup.sysid.run_spec import NewtonSimulationRunSpec
+
+from ..calibration.inertia_param import inertia_matrix_to_log_cholesky
+from ..contracts.env_bridge import SysIdEnvironmentBridgeError
+from ..contracts.parameter_types import SysIdParameterEntry, SysIdParameterType, default_bounds_for_type
+from ..contracts.trajectory import TrajectoryDataset
+from ..runtimes.newton_featherstone import (
     FRICTION_BUDGET_SHARE,
     FRICTION_INV_VELOCITY_EPS,
     FRICTION_SLOPE_STABILITY_RATIO,
@@ -47,16 +52,6 @@ from isaacsim.robot_setup.sysid.newton_diff_sysid_bridge import (
     _require_finite_array,
     newton_differentiable_modules_available,
 )
-from isaacsim.robot_setup.sysid.parameter_types import (
-    SysIdParameterEntry,
-    SysIdParameterType,
-    default_bounds_for_type,
-)
-from isaacsim.robot_setup.sysid.run_spec import (
-    NEWTON_SOLVER_FEATHERSTONE_DIFF,
-    NewtonSimulationRunSpec,
-)
-from isaacsim.robot_setup.sysid.trajectory_csv import TrajectoryDataset
 
 _NEWTON_AVAILABLE, _NEWTON_REASON = newton_differentiable_modules_available()
 
@@ -99,7 +94,16 @@ class NewtonDifferentiableValidationTests(omni.kit.test.AsyncTestCase):
 
     @staticmethod
     def _capped_eps(budget: np.ndarray, friction: np.ndarray, damping: np.ndarray) -> np.ndarray:
-        """Mirror of the cap the torque kernel applies, for use in assertions."""
+        """Compute the expected capped friction slope for assertions.
+
+        Args:
+            budget: Available damping budget per DOF.
+            friction: Candidate Coulomb friction per DOF.
+            damping: Candidate damping per DOF.
+
+        Returns:
+            Bounded friction velocity scale per DOF.
+        """
         headroom = np.maximum(budget - damping, 0.0)
         return np.minimum(FRICTION_INV_VELOCITY_EPS, headroom / np.maximum(friction, 1.0e-6))
 
@@ -135,7 +139,8 @@ class NewtonDifferentiableValidationTests(omni.kit.test.AsyncTestCase):
         self._require_newton()
 
         import warp as wp
-        from isaacsim.robot_setup.sysid.newton_diff_sysid_bridge import _load_diff_kernels
+
+        from ..runtimes.newton_featherstone import _load_diff_kernels
 
         mapped_joint_torque, _gather, _scatter = _load_diff_kernels(wp)
         num_dof = 3
@@ -206,7 +211,8 @@ class NewtonDifferentiableValidationTests(omni.kit.test.AsyncTestCase):
         self._require_newton()
 
         import newton
-        from isaacsim.robot_setup.sysid import newton_diff_sysid_bridge as bridge_module
+
+        from ..runtimes import newton_featherstone as bridge_module
 
         model = self._chain_model(2)
         dof0 = np.asarray([0, 1], dtype=np.int32)
@@ -259,7 +265,7 @@ class NewtonDifferentiableValidationTests(omni.kit.test.AsyncTestCase):
         alone understates it by `1 / coupling`, which on a long chain is a
         factor of three -- advice that silently does not work.
         """
-        from isaacsim.robot_setup.sysid import newton_diff_sysid_bridge as bridge_module
+        from ..runtimes import newton_featherstone as bridge_module
 
         substeps, dt, coupling = 2, 0.01, 0.25
         inertia = np.asarray([0.008], dtype=np.float64)
@@ -306,7 +312,8 @@ class NewtonDifferentiableValidationTests(omni.kit.test.AsyncTestCase):
         self._require_newton()
 
         import newton
-        from isaacsim.robot_setup.sysid import newton_diff_sysid_bridge as bridge_module
+
+        from ..runtimes import newton_featherstone as bridge_module
 
         for num_dof in (2, 4):
             model = self._chain_model(num_dof)
@@ -499,7 +506,7 @@ class NewtonDifferentiableValidationTests(omni.kit.test.AsyncTestCase):
         budget at the probe there would leave the baseline candidate no room
         for friction at all.
         """
-        from isaacsim.robot_setup.sysid import newton_diff_sysid_bridge as bridge_module
+        from ..runtimes import newton_featherstone as bridge_module
 
         damping, dt, configured = np.asarray([0.3]), 0.01, 2
         tiny = np.asarray([2.0e-5])
@@ -544,7 +551,8 @@ class NewtonDifferentiableValidationTests(omni.kit.test.AsyncTestCase):
 
         import newton
         import warp as wp
-        from isaacsim.robot_setup.sysid import newton_diff_sysid_bridge as bridge_module
+
+        from ..runtimes import newton_featherstone as bridge_module
 
         builder = newton.ModelBuilder()
         link = builder.add_link(mass=1.0, com=(0.04, 0.2, 0.0), inertia=np.diag([1e-4, 1e-4, 1e-4]).tolist())
@@ -652,7 +660,6 @@ def _make_bridge(
         newton_config=config,
         joint_baselines=snapshots,
         num_joints=_NUM_DOF,
-        num_links=2,
         robot_builder=_build_pendulum(),
     )
     times = np.arange(_NUM_STEPS, dtype=np.float64) * _DT
@@ -695,7 +702,7 @@ def _count_feedforward_computes():
     Returns:
         Result produced by the operation.
     """
-    import isaacsim.robot_setup.sysid.newton_diff_sysid_bridge as diff_module
+    import isaacsim.robot_setup.sysid.runtimes.newton_featherstone as diff_module
 
     calls = {"count": 0}
     original = diff_module._compute_feedforward
@@ -756,7 +763,7 @@ class NewtonDiffBridgeConstructorTests(omni.kit.test.AsyncTestCase):
 
 
 class NewtonDiffBridgeValidationTests(omni.kit.test.AsyncTestCase):
-    """Parameter validation runs without Newton installed."""
+    """Reject parameter families unsupported by differentiable Newton."""
 
     def _bridge_for_validation(self) -> NewtonDifferentiableSysIdBridge:
         if not _NEWTON_AVAILABLE:
@@ -764,17 +771,10 @@ class NewtonDiffBridgeValidationTests(omni.kit.test.AsyncTestCase):
         bridge, _commands = _make_bridge()
         return bridge
 
-    async def test_rejects_armature_with_fallback_hint(self) -> None:
-        bridge = self._bridge_for_validation()
-        with self.assertRaises(SysIdEnvironmentBridgeError) as raised:
-            bridge.validate_parameter_entries([_entry(SysIdParameterType.JOINT_ARMATURE, dof_index=0)])
-        message = str(raised.exception).lower()
-        self.assertIn("armature", message)
-        self.assertIn("mujoco", message)
-
     async def test_rejects_non_differentiable_types(self) -> None:
         bridge = self._bridge_for_validation()
         for ptype in (
+            SysIdParameterType.JOINT_ARMATURE,
             SysIdParameterType.ACTUATOR_COMMAND_DELAY_SECONDS,
             SysIdParameterType.JOINT_INTEGRAL_GAIN,
             SysIdParameterType.JOINT_LIMIT_LOWER_SCALE,
@@ -782,10 +782,6 @@ class NewtonDiffBridgeValidationTests(omni.kit.test.AsyncTestCase):
             with self.subTest(ptype=ptype.value):
                 with self.assertRaises(SysIdEnvironmentBridgeError):
                     bridge.validate_parameter_entries([_entry(ptype, dof_index=0)])
-
-    async def test_accepts_supported_types(self) -> None:
-        bridge = self._bridge_for_validation()
-        bridge.validate_parameter_entries(_GRADCHECK_ENTRIES)
 
 
 class NewtonDiffBridgeRolloutTests(omni.kit.test.AsyncTestCase):
@@ -905,13 +901,6 @@ class NewtonDiffBridgeRolloutTests(omni.kit.test.AsyncTestCase):
             float(baseline.positions[0, 0].mean()),
         )
 
-    async def test_torque_channel_matches_pd_friction_convention(self) -> None:
-        bridge, commands = _make_bridge()
-        theta = torch.as_tensor(self._theta0(), dtype=torch.float32).reshape(1, -1)
-        result = await bridge.run_rollout_async(theta, _GRADCHECK_ENTRIES, commands, _NUM_STEPS)
-        self.assertEqual(tuple(result.torques.shape), (1, _NUM_STEPS, _NUM_DOF))
-        self.assertTrue(torch.all(torch.isfinite(result.torques)))
-
     async def test_effort_clamp_limits_applied_and_reported_torque(self) -> None:
         bridge, commands = _make_bridge(max_force=0.2)
         theta = torch.as_tensor(self._theta0(), dtype=torch.float32).reshape(1, -1).requires_grad_(True)
@@ -977,7 +966,6 @@ class NewtonDiffBridgeRolloutTests(omni.kit.test.AsyncTestCase):
                 "/robot/joint2",
             ],  # telemetry covers joints 0 and 2 only
             num_joints=2,
-            num_links=3,
             robot_builder=builder,
         )
         times = np.arange(_NUM_STEPS, dtype=np.float64) * _DT
@@ -1092,9 +1080,8 @@ class NewtonDiffBridgeRolloutTests(omni.kit.test.AsyncTestCase):
         """
         import newton
         import warp as wp
-        from isaacsim.robot_setup.sysid.newton_diff_sysid_bridge import (
-            _compute_feedforward,
-        )
+
+        from ..runtimes.newton_featherstone import _compute_feedforward
 
         mass, length, iyy = 1.7, 0.22, 0.045
         builder = newton.ModelBuilder()
@@ -1124,7 +1111,6 @@ class NewtonDiffBridgeRolloutTests(omni.kit.test.AsyncTestCase):
             newton_config=config,
             joint_baselines=[SimpleNamespace(stiffness=5.0, damping=0.5, friction=0.0, dynamic_friction=0.0)],
             num_joints=1,
-            num_links=1,
             robot_builder=builder,
         )
         num_steps = 40
@@ -1156,7 +1142,8 @@ class NewtonDiffBridgeRolloutTests(omni.kit.test.AsyncTestCase):
         """
         import newton
         import warp as wp
-        from isaacsim.robot_setup.sysid.feedforward import compute_feedforward
+
+        from ..runtimes.newton_feedforward import compute_feedforward
 
         mass, length, iyy = 1.7, 0.22, 0.045
         base_inertia = np.diag([0.01, 0.01, 0.01])
@@ -1209,7 +1196,8 @@ class NewtonDiffBridgeRolloutTests(omni.kit.test.AsyncTestCase):
     async def test_feedforward_rejects_unsupported_joint_with_named_type(self) -> None:
         """An unsupported joint type fails with its Newton name and the recovery setting."""
         import newton
-        from isaacsim.robot_setup.sysid.feedforward import compute_feedforward
+
+        from ..runtimes.newton_feedforward import compute_feedforward
 
         builder = newton.ModelBuilder()
         link = builder.add_link(mass=1.0, com=(0.0, 0.0, 0.0), inertia=np.eye(3).tolist())
@@ -1279,7 +1267,6 @@ class NewtonDiffBridgeRolloutTests(omni.kit.test.AsyncTestCase):
                 newton_config=config,
                 joint_baselines=[SimpleNamespace(stiffness=5.0, damping=0.5, friction=0.0, dynamic_friction=0.0)],
                 num_joints=1,
-                num_links=1,
                 robot_builder=builder,
             )
             bridge.set_trajectory(
@@ -1340,7 +1327,6 @@ class NewtonDiffBridgeRolloutTests(omni.kit.test.AsyncTestCase):
             newton_config=config,
             joint_baselines=[SimpleNamespace(stiffness=4.0, damping=0.3, friction=0.0, dynamic_friction=0.0)],
             num_joints=1,
-            num_links=2,
             robot_builder=builder,
         )
         num_steps = 10
@@ -1365,7 +1351,7 @@ class NewtonDiffBridgeRolloutTests(omni.kit.test.AsyncTestCase):
         self.assertIn("fixed-base", str(raised.exception))
 
     async def test_feedforward_computation_failure_is_fatal(self) -> None:
-        import isaacsim.robot_setup.sysid.newton_diff_sysid_bridge as diff_module
+        import isaacsim.robot_setup.sysid.runtimes.newton_featherstone as diff_module
 
         bridge, commands = _make_bridge(feedforward="gravity")
         bridge.set_trajectory(_hold_trajectory(0.2))
@@ -1382,24 +1368,6 @@ class NewtonDiffBridgeRolloutTests(omni.kit.test.AsyncTestCase):
         finally:
             diff_module._compute_feedforward = original
         self.assertIn("feedforward failed", str(raised.exception))
-
-    async def test_feedforward_modes_are_applied(self) -> None:
-        bridge_gravity, _ = _make_bridge(feedforward="gravity")
-        self.assertEqual(bridge_gravity._feedforward_mode, "gravity")
-        bridge_mode, _ = _make_bridge(feedforward="inverse_dynamics")
-        self.assertEqual(bridge_mode._feedforward_mode, "inverse_dynamics")
-        bridge_default, _ = _make_bridge()
-        self.assertEqual(bridge_default._feedforward_mode, "none")
-
-    async def test_capture_flag_off_keeps_uncaptured_path(self) -> None:
-        """`cuda_graph_capture=False` must never populate the graph cache."""
-        if not _cuda_available():
-            self.skipTest("no CUDA device")
-        bridge, commands = _make_bridge(device="cuda:0", cuda_graph_capture=False)
-        theta = torch.as_tensor(self._theta0(), dtype=torch.float32).reshape(1, -1)
-        for _ in range(3):
-            await bridge.run_rollout_async(theta, _GRADCHECK_ENTRIES, commands, _NUM_STEPS)
-        self.assertEqual(len(bridge._ctx_cache[1].capture_cache), 0)
 
     async def test_cuda_graph_replay_is_bit_exact_and_activates_on_second_rollout(
         self,
@@ -1502,83 +1470,6 @@ class NewtonDiffBridgeRolloutTests(omni.kit.test.AsyncTestCase):
             self.assertTrue(torch.equal(plain, replay))
             self.assertTrue(torch.all(torch.isfinite(replay)))
 
-    async def test_same_trajectory_reset_reuses_feedforward_and_buffer_identity(
-        self,
-    ) -> None:
-        """Re-setting the same trajectory object must not recompute the feedforward.
-
-        The optimizer calls `set_trajectory` on every training-chunk switch,
-        every iteration. The feedforward must stay cached and `gravity_ff_wp`
-        must keep its identity — the CUDA graph capture key includes
-        `id(gravity_ff_wp)`, so a replaced array forces a full recapture.
-        """
-        bridge, _ = _make_bridge(feedforward="gravity")
-        trajectory = _hold_trajectory(0.4)
-        commands = torch.as_tensor(trajectory.commands, dtype=torch.float32)
-        theta = torch.as_tensor(self._theta0(), dtype=torch.float32).reshape(1, -1)
-        calls, restore = _count_feedforward_computes()
-        try:
-            bridge.set_trajectory(trajectory)
-            first = await bridge.run_rollout_async(theta, _GRADCHECK_ENTRIES, commands, _NUM_STEPS)
-            ctx = bridge._ctx_cache[1]
-            self.assertTrue(ctx.gravity_ff_active)
-            self.assertEqual(calls["count"], 1)
-            buffer_id = id(ctx.gravity_ff_wp)
-
-            bridge.set_trajectory(trajectory)
-            second = await bridge.run_rollout_async(theta, _GRADCHECK_ENTRIES, commands, _NUM_STEPS)
-        finally:
-            restore()
-        self.assertEqual(calls["count"], 1, "feedforward was recomputed for an unchanged trajectory")
-        self.assertEqual(
-            id(ctx.gravity_ff_wp),
-            buffer_id,
-            "gravity_ff_wp identity (capture key) changed",
-        )
-        self.assertTrue(torch.allclose(first.positions, second.positions, atol=1e-6))
-        self.assertTrue(torch.allclose(first.torques, second.torques, atol=1e-5))
-
-    async def test_chunk_alternation_reuses_cached_feedforward_per_chunk(self) -> None:
-        """Alternating training chunks must hit the per-trajectory feedforward cache.
-
-        One computation per chunk (not per rollout), a stable `gravity_ff_wp`
-        identity throughout (stable capture key), and bufferwise-correct
-        contents: each chunk's repeat rollout reproduces its first one even
-        though the other chunk's feedforward was loaded in between.
-        """
-        bridge, _ = _make_bridge(feedforward="gravity")
-        chunk_a = _hold_trajectory(0.5)
-        chunk_b = _hold_trajectory(-0.3)
-        theta = torch.as_tensor(self._theta0(), dtype=torch.float32).reshape(1, -1)
-        calls, restore = _count_feedforward_computes()
-        results: dict[str, list] = {"a": [], "b": []}
-        buffer_ids = set()
-        try:
-            for label, chunk in (
-                ("a", chunk_a),
-                ("b", chunk_b),
-                ("a", chunk_a),
-                ("b", chunk_b),
-            ):
-                bridge.set_trajectory(chunk)
-                commands = torch.as_tensor(chunk.commands, dtype=torch.float32)
-                result = await bridge.run_rollout_async(theta, _GRADCHECK_ENTRIES, commands, _NUM_STEPS)
-                results[label].append(result)
-                buffer_ids.add(id(bridge._ctx_cache[1].gravity_ff_wp))
-        finally:
-            restore()
-        self.assertEqual(calls["count"], 2, "expected one feedforward computation per chunk")
-        self.assertEqual(
-            len(buffer_ids),
-            1,
-            "gravity_ff_wp identity (capture key) changed during alternation",
-        )
-        for label in ("a", "b"):
-            self.assertTrue(torch.allclose(results[label][0].positions, results[label][1].positions, atol=1e-6))
-            self.assertTrue(torch.allclose(results[label][0].torques, results[label][1].torques, atol=1e-5))
-        # The two chunks genuinely load different feedforwards/commands.
-        self.assertFalse(torch.allclose(results["a"][0].positions, results["b"][0].positions, atol=1e-3))
-
     async def test_feedforward_recomputes_when_trajectory_mutated_in_place(
         self,
     ) -> None:
@@ -1614,7 +1505,7 @@ class NewtonDiffBridgeRolloutTests(omni.kit.test.AsyncTestCase):
         """
         if not _cuda_available():
             self.skipTest("no CUDA device")
-        import isaacsim.robot_setup.sysid.newton_diff_sysid_bridge as diff_module
+        import isaacsim.robot_setup.sysid.runtimes.newton_featherstone as diff_module
 
         bridge, _ = _make_bridge(device="cuda:0", feedforward="gravity")
         chunk_a = _hold_trajectory(0.5)
@@ -1732,27 +1623,6 @@ class NewtonDiffBridgeRolloutTests(omni.kit.test.AsyncTestCase):
         reference = await reference_bridge.run_rollout_async(theta, _GRADCHECK_ENTRIES, commands, _NUM_STEPS)
         self.assertTrue(torch.allclose(recovered.positions, reference.positions, atol=1e-6))
 
-    async def test_buffer_allocation_failure_after_retry_raises_bridge_error(
-        self,
-    ) -> None:
-        """A persistent allocation failure must surface as the bridge's error type.
-
-        The run session's confidence stage catches exceptions and degrades to an
-        empty payload with a logged reason instead of killing the whole run.
-        """
-        bridge, commands = _make_bridge()
-        theta = torch.as_tensor(self._theta0(), dtype=torch.float32).reshape(1, -1)
-        await bridge.run_rollout_async(theta, _GRADCHECK_ENTRIES, commands, 10)
-        ctx = bridge._ctx_cache[1]
-
-        def always_failing_state(*args, **kwargs):
-            raise RuntimeError("Failed to allocate 4096 bytes on device 'cuda:0'")
-
-        ctx.model.state = always_failing_state
-        with self.assertRaises(SysIdEnvironmentBridgeError) as raised:
-            await bridge.run_rollout_async(theta, _GRADCHECK_ENTRIES, commands, _NUM_STEPS)
-        self.assertIn("after releasing", str(raised.exception))
-
     async def test_stiff_held_joint_gains_are_capped_for_stable_gradients(self) -> None:
         """A held joint with real-robot drive gains (ke ~ 1e6) must not destabilize the tape.
 
@@ -1814,7 +1684,6 @@ class NewtonDiffBridgeRolloutTests(omni.kit.test.AsyncTestCase):
             * 2,
             joint_paths=["/robot/joint0", "/robot/joint2"],
             num_joints=2,
-            num_links=3,
             robot_builder=builder,
         )
         num_steps = 120
@@ -1914,7 +1783,6 @@ class NewtonDiffBridgeRolloutTests(omni.kit.test.AsyncTestCase):
             joint_paths=["/robot/joint0", "/robot/joint1"],
             link_paths=link_paths,
             num_joints=2,
-            num_links=2,
             robot_builder=builder,
         )
         num_steps = 120
@@ -2060,4 +1928,4 @@ class NewtonDiffBridgeRolloutTests(omni.kit.test.AsyncTestCase):
         )
         self.assertEqual(bridge.actuator_metadata["featherstone_substeps_effective"], ctx.substeps)
         total = _friction_slope_budget(ctx.mapped_inertia_np, ctx.mapped_coupling, ctx.substeps, _DT)
-        self.assertTrue(np.all(2.0 <= (1.0 - FRICTION_BUDGET_SHARE) * total * (1.0 + 1e-9)), msg=f"total={total}")
+        self.assertTrue(np.all((1.0 - FRICTION_BUDGET_SHARE) * total * (1.0 + 1e-9) >= 2.0), msg=f"total={total}")

@@ -3,10 +3,11 @@
         "version": 1,
         "icon": "icons/isaac-sim.svg",
         "description": [
+            "NOTE: DEPRECATED and will be removed in a future release. Use ROS2 Publish Transform Tree with mode set to Manual and its manualParentFrameId, manualChildFrameId, manualTranslation and manualRotation inputs instead. Unlike this node, the manual frame IDs have no defaults, so set both explicitly.",
             "This node publishes a user-defined transformation between any two coordinate frames as a ROS2 Transform Tree"
         ],
         "metadata": {
-            "uiName": "ROS2 Publish Raw Transform Tree"
+            "uiName": "ROS2 Publish Raw Transform Tree (Deprecated)"
         },
         "categoryDefinitions": "config/CategoryDefinition.json",
         "categories": "isaacRos2:publisher",

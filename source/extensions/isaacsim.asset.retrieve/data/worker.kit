@@ -1,0 +1,49 @@
+[package]
+title = "Isaac Sim Asset Retrieval Worker"
+version = "1.0.0"
+
+[dependencies]
+"omni.kit.loop" = {}
+"isaacsim.asset.retrieve" = {}
+"isaacsim.robot.schema" = {}
+"omni.asset_validator.core" = { version = "1.24.1" }
+"omni.cip.pip" = { version = "2.1.3" }
+"omni.materialx.libs" = {}
+"omni.pip.compute" = {}
+"omni.scene.optimizer.core" = { version = "110.4.0" }
+"omni.usd.schema.omni_lens_distortion" = {}
+"omni.usd.schema.omni_sensors" = {}
+"omni.usd.schema.physx" = {}
+"omni.usdex.libs" = { version = "3.0.1" }
+
+[settings]
+app.name = "Isaac Sim Asset Retrieval Worker"
+app.window.enabled = false
+app.settings.persistent = false
+app.file.ignoreUnsavedOnExit = true
+app.fastShutdown = true
+
+exts."isaacsim.asset.retrieve".workerMode = true
+
+
+########################################################################################################################
+# BEGIN GENERATED PART (Remove from 'BEGIN' to 'END' to regenerate)
+########################################################################################################################
+
+# Kit SDK Version: 110.4.2+production
+
+# Version lock for all dependencies:
+[settings.app.exts]
+enabled = [
+	"isaacsim.robot.schema-7.1.0",
+	"omni.asset_validator.core-1.24.1",
+	"omni.cip.pip-2.2.3",
+	"omni.kit.loop-isaac-1.7.1",
+	"omni.pip.compute-1.9.9",
+	"omni.scene.optimizer.core-110.5.0",
+	"omni.usdex.libs-3.0.1",
+]
+
+########################################################################################################################
+# END GENERATED PART
+########################################################################################################################

@@ -72,6 +72,7 @@ bool CpuArticulationView::setDofPositions(const TensorDesc* srcTensor, const Ten
     if (!m_scratchSourceOffset.empty())
         indirectScatterFloat(static_cast<const float*>(srcTensor->data), m_cachedJointQ, m_scratchSourceOffset.data(),
                              m_scratchDestinationIndex.data(), m_scratchSourceOffset.size());
+    _syncJointState(indexTensor);
     return true;
 }
 
@@ -89,6 +90,7 @@ bool CpuArticulationView::setDofVelocities(const TensorDesc* srcTensor, const Te
     if (!m_scratchSourceOffset.empty())
         indirectScatterFloat(static_cast<const float*>(srcTensor->data), m_cachedJointQd, m_scratchSourceOffset.data(),
                              m_scratchDestinationIndex.data(), m_scratchSourceOffset.size());
+    _syncJointState(indexTensor);
     return true;
 }
 
@@ -242,7 +244,8 @@ bool CpuArticulationView::setDofLimits(const TensorDesc* srcTensor, const Tensor
     }
     {
         py::gil_scoped_acquire gil;
-        _notifyJointDofPropertiesChanged();
+        if (!_notifyJointDofPropertiesChanged())
+            return false;
     }
     return true;
 }
@@ -264,7 +267,8 @@ bool CpuArticulationView::setDofStiffnesses(const TensorDesc* srcTensor, const T
                              m_scratchSourceOffset.size());
     {
         py::gil_scoped_acquire gil;
-        _notifyJointDofPropertiesChanged();
+        if (!_notifyJointDofPropertiesChanged(true, indexTensor))
+            return false;
         _syncCtrlDirectActuatorGains();
     }
     return true;
@@ -287,7 +291,8 @@ bool CpuArticulationView::setDofDampings(const TensorDesc* srcTensor, const Tens
                              m_scratchSourceOffset.size());
     {
         py::gil_scoped_acquire gil;
-        _notifyJointDofPropertiesChanged();
+        if (!_notifyJointDofPropertiesChanged(true, indexTensor))
+            return false;
         _syncCtrlDirectActuatorGains();
     }
     return true;
@@ -310,7 +315,8 @@ bool CpuArticulationView::setDofMaxForces(const TensorDesc* srcTensor, const Ten
                              m_scratchSourceOffset.size());
     {
         py::gil_scoped_acquire gil;
-        _notifyJointDofPropertiesChanged();
+        if (!_notifyJointDofPropertiesChanged())
+            return false;
     }
     return true;
 }
@@ -332,7 +338,8 @@ bool CpuArticulationView::setDofMaxVelocities(const TensorDesc* srcTensor, const
                              m_scratchSourceOffset.size());
     {
         py::gil_scoped_acquire gil;
-        _notifyJointDofPropertiesChanged();
+        if (!_notifyJointDofPropertiesChanged())
+            return false;
     }
     return true;
 }
@@ -354,7 +361,8 @@ bool CpuArticulationView::setDofArmatures(const TensorDesc* srcTensor, const Ten
                              m_scratchSourceOffset.size());
     {
         py::gil_scoped_acquire gil;
-        _notifyJointDofPropertiesChanged();
+        if (!_notifyJointDofPropertiesChanged())
+            return false;
     }
     return true;
 }
@@ -486,7 +494,7 @@ bool CpuArticulationView::setRootTransforms(const TensorDesc* srcTensor, const T
     if (!jointXpSrcOffsets.empty())
         indirectScatterFloat(
             srcData, m_cachedJointXp, jointXpSrcOffsets.data(), jointXpDstIndices.data(), jointXpSrcOffsets.size());
-    _evalForwardKinematics();
+    _evalForwardKinematics(indexTensor);
     return true;
 }
 
@@ -606,6 +614,7 @@ bool CpuArticulationView::setMasses(const TensorDesc* srcTensor, const TensorDes
         indirectScatterFloat(static_cast<const float*>(srcTensor->data), m_cachedBodyMass, m_scratchSourceOffset.data(),
                              m_scratchDestinationIndex.data(), m_scratchSourceOffset.size());
     _updateInverseMasses();
+    _notifyBodyInertialPropertiesChanged();
     return true;
 }
 
@@ -653,6 +662,7 @@ bool CpuArticulationView::setCOMs(const TensorDesc* srcTensor, const TensorDesc*
     if (!m_scratchSourceOffset.empty())
         indirectScatterFloat(srcData, m_cachedBodyCenterOfMass, m_scratchSourceOffset.data(),
                              m_scratchDestinationIndex.data(), m_scratchSourceOffset.size());
+    _notifyBodyInertialPropertiesChanged();
     return true;
 }
 
@@ -694,6 +704,7 @@ bool CpuArticulationView::setInertias(const TensorDesc* srcTensor, const TensorD
                              m_scratchSourceOffset.data(), m_scratchDestinationIndex.data(),
                              m_scratchSourceOffset.size());
     _updateInverseInertias();
+    _notifyBodyInertialPropertiesChanged();
     return true;
 }
 
@@ -778,7 +789,8 @@ bool CpuArticulationView::setDofFrictionProperties(const TensorDesc* srcTensor, 
                              m_scratchSourceOffset.size(), 3u);
     {
         py::gil_scoped_acquire gil;
-        _notifyJointDofPropertiesChanged();
+        if (!_notifyJointDofPropertiesChanged())
+            return false;
     }
     return true;
 }

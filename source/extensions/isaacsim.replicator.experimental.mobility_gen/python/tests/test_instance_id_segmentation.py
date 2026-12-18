@@ -153,6 +153,24 @@ class TestInstanceIdSegmentationRoundTrip(omni.kit.test.AsyncTestCase):
             "instance ID frames must not be written into state/segmentation",
         )
 
+    async def test_writer_saves_uint32_semantic_ids(self) -> None:
+        """Check that uint32 semantic ID frames are written as PNG and read back losslessly."""
+        writer = MobilityGenWriter(self._recording_path, async_write=False)
+        _write_steps(self._recording_path, steps=1)
+        semantic_ids = np.arange(16, dtype=np.uint32).reshape(4, 4) * 4000
+
+        writer.write_state_dict_segmentation({SEMANTIC_FOLDER: semantic_ids}, step=0)
+
+        semantic = MobilityGenReader(self._recording_path).read_state_dict_segmentation(0)
+        self.assertTrue(np.array_equal(semantic[SEMANTIC_FOLDER], semantic_ids))
+
+    async def test_writer_rejects_semantic_ids_beyond_16_bits(self) -> None:
+        """Check that semantic IDs that do not fit a 16-bit PNG raise instead of being truncated."""
+        writer = MobilityGenWriter(self._recording_path, async_write=False)
+
+        with self.assertRaises(ValueError):
+            writer.write_state_dict_segmentation({SEMANTIC_FOLDER: _instance_id_frame(70_000)}, step=0)
+
     async def test_reader_separates_the_two_modalities(self) -> None:
         """Check that direct and aggregate reads preserve both modalities."""
         writer = MobilityGenWriter(self._recording_path, async_write=False)

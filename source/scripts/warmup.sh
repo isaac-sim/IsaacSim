@@ -40,7 +40,7 @@ set +e # Workaround post-install script failure
     --/crashreporter/skipOldDumpUpload=1 \
     --/app/content/emptyStageOnStart=1 \
     --/rtx/materialDb/syncLoads=1 \
-    --/omni/kit/plugin/syncUsdLoads=1 \
+    --/omni.kit.plugin/syncUsdLoads=1 \
     --/rtx/hydra/materialSyncLoads=1 \
     --/app/asyncRendering=0 \
     --/renderer/asyncInit=0 \

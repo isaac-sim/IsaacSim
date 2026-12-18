@@ -29,10 +29,14 @@ from isaacsim.core.simulation_manager import SimulationManager
 from isaacsim.physics.newton import (
     CollisionConfig,
     HydroelasticConfig,
+    KaminoSolverConfig,
+    MuJoCoSolverConfig,
     NewtonConfig,
     configure_newton,
     get_newton_config,
+    switch_newton_solver,
 )
+from isaacsim.physics.newton.impl.solver_config import NewtonSolverConfig
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
 
 
@@ -144,8 +148,17 @@ class TestNewtonHydroelasticConfig(omni.kit.test.AsyncTestCase):
 class TestNewtonHydroelasticIntegration(omni.kit.test.AsyncTestCase):
     """Tests for hydroelastic pipeline wiring and contact forces through SimulationManager."""
 
+    def _create_solver_config(self) -> NewtonSolverConfig:
+        """Create a fresh MuJoCo Warp configuration for this test instance.
+
+        Returns:
+            Fresh solver configuration used by this test fixture.
+        """
+        return MuJoCoSolverConfig()
+
     async def setUp(self) -> None:
         """Method called to prepare the test fixture."""
+        self.solver_config: NewtonSolverConfig = self._create_solver_config()
         super().setUp()
         if not wp.get_device().is_cuda:
             self.skipTest("Hydroelastic SDF tests require a CUDA device")
@@ -173,6 +186,7 @@ class TestNewtonHydroelasticIntegration(omni.kit.test.AsyncTestCase):
         scene = UsdPhysics.Scene(scene_prim)
         scene.CreateGravityDirectionAttr(Gf.Vec3f(0.0, 0.0, -1.0))
         scene.CreateGravityMagnitudeAttr(9.81)
+        switch_newton_solver(self.solver_config.solver_type, scene_prim)
         SimulationManager.set_default_physics_scene("/World/PhysicsScene")
         await omni.kit.app.get_app().next_update_async()
 
@@ -239,6 +253,7 @@ class TestNewtonHydroelasticIntegration(omni.kit.test.AsyncTestCase):
         Args:
             cfg: Newton configuration to apply before playback.
         """
+        cfg.solver_cfg = self.solver_config
         configure_newton(cfg)
         self.timeline.play()
         self.newton_stage = newton_ext.acquire_stage()
@@ -250,6 +265,7 @@ class TestNewtonHydroelasticIntegration(omni.kit.test.AsyncTestCase):
                 break
 
         self.assertTrue(self.newton_stage.initialized, "Newton stage failed to initialize")
+        self.assertEqual(self.newton_stage.cfg.solver_cfg.solver_type, self.solver_config.solver_type)
 
     # --------------------------------------------------------------------
     async def test_collision_pipeline_enables_hydroelastic_for_hydro_shapes(self) -> None:
@@ -396,3 +412,15 @@ class TestNewtonHydroelasticIntegration(omni.kit.test.AsyncTestCase):
         transforms = body_view.get_transforms().numpy()
         cube1_z = transforms[0, 2]
         self.assertGreater(cube1_z, 0.55, f"Upper cube fell through stack, z={cube1_z:.3f}")
+
+
+class TestNewtonHydroelasticIntegrationKamino(TestNewtonHydroelasticIntegration):
+    """Run the existing hydroelastic pipeline and contact-output tests with Kamino."""
+
+    def _create_solver_config(self) -> NewtonSolverConfig:
+        """Create a fresh Kamino configuration for this test instance.
+
+        Returns:
+            Fresh solver configuration used by this test fixture.
+        """
+        return KaminoSolverConfig()

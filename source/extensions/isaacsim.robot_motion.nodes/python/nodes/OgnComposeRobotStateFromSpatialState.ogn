@@ -1,0 +1,72 @@
+{
+    "ComposeRobotStateFromSpatialState": {
+        "version": 1,
+        "language": "Python",
+        "description": "Compose a RobotState from site quantities using RobotSpec.spatial_state(as_robot_state=True). Supply at least one nonempty quantity; empty arrays omit that quantity.",
+        "categories": {
+            "isaacSim": "Robot motion controller graph adapters"
+        },
+        "metadata": {
+            "uiName": "Compose Robot State from Spatial State"
+        },
+        "inputs": {
+            "execIn": {
+                "type": "execution",
+                "description": "Execute after the shared RobotSpec producer."
+            },
+            "robotSpec": {
+                "type": "uint64",
+                "description": "Shared RobotSpec. Process-local managed handle; never persist a nonzero value.",
+                "default": 0
+            },
+            "time": {
+                "type": "double",
+                "description": "Current simulation time in seconds; connect the same clock throughout the graph.",
+                "default": 0
+            },
+            "names": {
+                "type": "token[]",
+                "description": "Shared site names for all supplied arrays; empty means the complete site space in spec order."
+            },
+            "positions": {
+                "type": "double[3][]",
+                "description": "Site positions in the coordinate frame expected by the controller."
+            },
+            "orientations": {
+                "type": "double[4][]",
+                "description": "Site orientations as wxyz quaternions in the coordinate frame expected by the controller."
+            },
+            "linearVelocities": {
+                "type": "double[3][]",
+                "description": "Site linear velocities in the coordinate frame expected by the controller."
+            },
+            "angularVelocities": {
+                "type": "double[3][]",
+                "description": "Site angular velocities in the coordinate frame expected by the controller."
+            },
+            "forces": {
+                "type": "double[3][]",
+                "description": "Site forces in the coordinate frame expected by the controller."
+            },
+            "moments": {
+                "type": "double[3][]",
+                "description": "Site moments in the coordinate frame expected by the controller."
+            },
+            "forcePositions": {
+                "type": "double[3][]",
+                "description": "Force application positions in the coordinate frame expected by the controller."
+            }
+        },
+        "outputs": {
+            "execOut": {
+                "type": "execution",
+                "description": "Enabled only when the current invocation succeeds."
+            },
+            "robotState": {
+                "type": "uint64",
+                "description": "RobotState containing the supplied site quantities. Process-local managed handle; never persist a nonzero value.",
+                "default": 0
+            }
+        }
+    }
+}

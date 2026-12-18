@@ -1,5 +1,58 @@
 # Changelog
 
+## [1.11.3] - 2026-12-10
+### Fixed
+- Support Newton schemas 0.9 actuator authoring and exclude abstract schema bases from widgets and capabilities.
+
+## [1.11.2] - 2026-12-10
+### Fixed
+- Complete UI command documentation, publish manipulator settings, and align tests with standard application arguments.
+
+## [1.11.1] - 2026-12-08
+### Fixed
+- Validate actuator targets and drive, delay, and clamping settings before creation to prevent missing-drive initialization errors.
+
+## [1.11.0] - 2026-12-04
+### Added
+- Expose SCC scene properties through a dedicated Kamino SCC authoring entry with undoable dynamics selection.
+### Fixed
+- Remove derived schema providers with their base API through both Newton property-panel removal paths.
+- Reject invalid dynamics selections without changing scene opinions.
+- Label rows distinctly when a schema section has properties with the same name, such as the Newton and MuJoCo armature and damping in the MuJoCo Joint section.
+- Show Newton and MuJoCo schema sections without writing display names to the stage.
+- Keep later edits to the physics scene and its children when a solver switch is undone.
+
+## [1.10.1] - 2026-11-11
+### Added
+- Add MPM solver
+
+## [1.10.0] - 2026-11-10
+### Added
+- Add VBD solver
+
+### Fixed
+- Remove `mjc:option:times` from UI newton, so mjc always uses `newton:timeStepsPerSecond`
+
+## [1.9.0] - 2026-10-26
+### Added
+- Translate and rotate Newton bodies during playback with viewport gizmos; selected articulation links move the whole robot.
+- Resolve articulation targets by their registered labels, including container and fixed-joint roots.
+
+## [1.8.1] - 2026-10-22
+### Changed
+- Route viewport interaction through the shared Newton interaction provider instead of the simulation stage.
+
+### Fixed
+- End active drags when interaction is disabled, the backend changes, or the simulation cancels the input session.
+- Move rigid bodies with viewport Shift + drag while Newton is the active physics backend, with the same grab line and markers as PhysX.
+
+## [1.8.0] - 2026-10-05
+### Added
+- Add Kamino to solver selection and synchronize scene schema application with solver selection.
+
+### Fixed
+- Undo solver dropdown token and schema changes together, including after closing the widget.
+
 ## [1.7.0] - 2026-09-24
 ### Added
 - Added UI widgets for Newton MPM and deformable schemas.

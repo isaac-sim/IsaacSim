@@ -37,3 +37,15 @@ class MujocoSchemaTests(omni.kit.test.AsyncTestCaseFailOnLogError):
 
         typeName = "MjcSceneAPI"
         self.assertTrue(reg.IsAppliedAPISchema(typeName))
+
+    async def test_mujoco_41_schema_properties(self) -> None:
+        """Expose sleeping controls and remove the retired contact mixing weight."""
+        stage = Usd.Stage.CreateInMemory()
+        scene = stage.DefinePrim("/Scene", "PhysicsScene")
+        self.assertTrue(scene.ApplyAPI("MjcSceneAPI"))
+        self.assertEqual(scene.GetAttribute("mjc:flag:sleep").Get(), False)
+        self.assertEqual(scene.GetAttribute("mjc:option:sleep_tolerance").Get(), 0.001)
+
+        collider = stage.DefinePrim("/Collider", "Sphere")
+        self.assertTrue(collider.ApplyAPI("MjcCollisionAPI"))
+        self.assertFalse(collider.GetAttribute("mjc:solmix"))

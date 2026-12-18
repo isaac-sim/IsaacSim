@@ -39,7 +39,7 @@ class LayoutMenuExtension:
                     MenuLayout.Item("Fullscreen Mode", source="Window/Fullscreen Mode"),
                     MenuLayout.Seperator("Templates"),
                     MenuLayout.Item("Default"),
-                    MenuLayout.Item("Visual Scripting"),
+                    MenuLayout.Item("Visual Scripting", source_search=LayoutSourceSearch.LOCAL_ONLY),
                     MenuLayout.Item(
                         "Replicator", source="Layouts/Replicator", source_search=LayoutSourceSearch.LOCAL_ONLY
                     ),

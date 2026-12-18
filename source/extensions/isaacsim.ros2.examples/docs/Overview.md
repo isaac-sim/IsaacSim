@@ -1,6 +1,6 @@
 # Overview
 
-isaacsim.ros2.examples provides pre-built demonstration scenes showcasing ROS 2 integration capabilities within Isaac Sim. The extension includes three main example categories: MoveIt manipulation workflows, navigation scenarios with the Nova Carter robot, and waypoint-following demonstrations. Each example comes with its own UI panel for configuration and scene management.
+isaacsim.ros2.examples provides pre-built demonstration scenes showcasing ROS 2 integration capabilities within Isaac Sim. The extension includes three main example categories: MoveIt manipulation workflows, navigation scenarios with the Clearpath DD100 robot, and waypoint-following demonstrations. Each example comes with its own UI panel for configuration and scene management.
 
 ## UI Components
 
@@ -8,7 +8,7 @@ isaacsim.ros2.examples provides pre-built demonstration scenes showcasing ROS 2 
 
 The extension registers multiple example demonstrations that can be accessed through the Isaac Sim example browser. These examples are organized into three categories:
 
-**ROS2 Navigation Examples** - Demonstrates autonomous navigation using the Nova Carter robot in various environments including a sample scene, hospital, and office settings. These examples showcase ROS 2 navigation stack integration with Isaac Sim.
+**ROS2 Navigation Examples** - Demonstrates autonomous navigation using the Clearpath DD100 robot in various environments including a sample scene, hospital, and office settings. These examples showcase ROS 2 navigation stack integration with Isaac Sim.
 
 **ROS2 Isaac ROS Examples** - Features perception-focused demonstrations using Isaac ROS components with the Nova Carter platform and IW Hub configurations.
 
@@ -44,7 +44,7 @@ For the MoveIt example, the extension programmatically creates ROS action graphs
 ### Scene Templates
 
 The extension provides access to multiple pre-configured scene templates:
-- Nova Carter in various environments (sample, hospital, office)
+- Clearpath DD100 in various environments (sample, hospital, office)
 - Perceptor-based perception demonstrations
 - IW Hub configurations for Isaac ROS workflows
 - Franka arm setup for manipulation examples

@@ -39,6 +39,37 @@ MENU_PATH = f"{TeleopUIExtension.MENU_GROUP}/{TeleopUIExtension.WINDOW_NAME}"
 class TestTeleopUIProfile(MenuUITestCase):
     """Round-trip a unified teleop profile through the live Profiles panel."""
 
+    async def test_rejected_profile_and_autosave_remain_unchanged(self) -> None:
+        """A legacy load cannot change controllers or be replaced by automatic checkpointing."""
+        window = None
+        app_utils.stop()
+        with tempfile.TemporaryDirectory(prefix="teleop_schema2_ui_") as directory:
+            path = os.path.join(directory, "last_profile.yaml")
+            original = "schema_version: 1\nik: {left: {settings: {max_joint_step: 0.1}}}\n"
+            with open(path, "w") as file_obj:
+                file_obj.write(original)
+            try:
+                await self.menu_click_with_retry(MENU_PATH, window_name=WINDOW_TITLE)
+                window = ui.Workspace.get_window(WINDOW_TITLE)
+                self.assertIsNotNone(window)
+                window._last_profile_path = path
+                profiles = window._teleop_profile_panel
+                before = window.collect_teleop_profile()
+                profiles._profiles = [("old", path)]
+                profiles._profile_combo.model.get_item_value_model().set_value(0)
+                profiles._on_load_clicked()
+                self.assertEqual(window.collect_teleop_profile(), before)
+                self.assertIn("max_joint_speed", profiles._status_label.text)
+                self.assertIn("schema", profiles._status_label.text)
+                window._save_last_profile(refresh_profile_list=False)
+                with open(path) as file_obj:
+                    self.assertEqual(file_obj.read(), original)
+            finally:
+                if window is not None:
+                    window.destroy()
+            with open(path) as file_obj:
+                self.assertEqual(file_obj.read(), original)
+
     async def test_new_stage_resets_debug_mode_and_validation_status(self) -> None:
         """A stage replacement clears debug runtime input without discarding the selected profile."""
         app_utils.stop()
@@ -56,12 +87,11 @@ class TestTeleopUIProfile(MenuUITestCase):
 
                 session = window._session_panel
                 profiles = window._teleop_profile_panel
-                debug_checkbox = session._debug_tracking_cb
                 grasp_slider = next(
-                    widget for widget in session._debug_input_widgets if isinstance(widget, ui.FloatSlider)
+                    widget for widget in session._manual_input_widgets if isinstance(widget, ui.FloatSlider)
                 )
                 profiles._status_label.text = "Ready"
-                debug_checkbox.model.set_value(True)
+                session._on_manual_control_toggled(True)
                 grasp_slider.model.set_value(0.75)
                 await self.wait_n_frames(2)
                 self.assertTrue(window._teleop_manager.debug_tracking_enabled)
@@ -70,12 +100,19 @@ class TestTeleopUIProfile(MenuUITestCase):
                 await stage_utils.create_new_stage_async()
                 await self.wait_n_frames(2)
                 self.assertFalse(window._teleop_manager.debug_tracking_enabled)
-                self.assertFalse(debug_checkbox.model.get_value_as_bool())
+                self.assertFalse(session._manual_inputs_frame.visible)
                 self.assertAlmostEqual(grasp_slider.model.get_value_as_float(), 0.0)
                 self.assertAlmostEqual(window._teleop_manager._debug_left_snapshot.inputs.trigger_value, 0.0)
-                self.assertEqual(profiles._status_label.text, "Stage changed - revalidate profile")
+                self.assertEqual(
+                    profiles._status_label.text,
+                    "Stage changed — configuration retained but inactive. Load to apply; Validate to check.",
+                )
+                self.assertTrue(profiles._status_row.visible)
+                self.assertTrue(profiles._validate_button.enabled)
+                self.assertIn("no input session is required", profiles._validate_button.tooltip)
+                self.assertTrue(os.path.isfile(window._last_profile_path))
 
-                debug_checkbox.model.set_value(True)
+                session._on_manual_control_toggled(True)
                 await self.wait_n_frames(2)
                 self.assertTrue(window._teleop_manager.debug_tracking_enabled)
             finally:
@@ -102,7 +139,7 @@ class TestTeleopUIProfile(MenuUITestCase):
                 ok, message = save_teleop_profile(os.path.join(tmp_dir, "while_playing.yaml"), profile)
                 self.assertTrue(ok, message)
                 panel = window._teleop_profile_panel
-                debug_checkbox = window._session_panel._debug_tracking_cb
+                input_button = window._session_panel._manual_enable_btn
                 marker_scale_field = window._session_panel._marker_scale_field
                 marker_scale_field.model.set_value(0.211)
                 panel._dir_field.model.set_value(tmp_dir)
@@ -111,12 +148,12 @@ class TestTeleopUIProfile(MenuUITestCase):
                 names = [name for name, _ in panel._profiles]
                 panel._profile_combo.model.get_item_value_model().set_value(names.index("while_playing"))
                 self.assertTrue(panel._load_button.enabled)
-                self.assertTrue(debug_checkbox.enabled)
+                self.assertTrue(input_button.enabled)
 
                 app_utils.play()
                 await self.wait_n_frames(3)
                 self.assertFalse(panel._load_button.enabled)
-                self.assertFalse(debug_checkbox.enabled)
+                self.assertFalse(input_button.enabled)
                 panel._on_load_clicked()
                 self.assertAlmostEqual(marker_scale_field.model.get_value_as_float(), 0.211, places=4)
                 applied, reason = window.apply_teleop_profile(profile)
@@ -125,14 +162,14 @@ class TestTeleopUIProfile(MenuUITestCase):
                 app_utils.pause()
                 await self.wait_n_frames(3)
                 self.assertFalse(panel._load_button.enabled)
-                self.assertFalse(debug_checkbox.enabled)
+                self.assertFalse(input_button.enabled)
                 panel._on_load_clicked()
                 self.assertAlmostEqual(marker_scale_field.model.get_value_as_float(), 0.211, places=4)
 
                 app_utils.stop()
                 await self.wait_n_frames(3)
                 self.assertTrue(panel._load_button.enabled)
-                self.assertTrue(debug_checkbox.enabled)
+                self.assertTrue(input_button.enabled)
                 panel._on_load_clicked()
                 self.assertAlmostEqual(marker_scale_field.model.get_value_as_float(), 0.137, places=4)
             finally:
@@ -160,6 +197,7 @@ class TestTeleopUIProfile(MenuUITestCase):
                     session=TeleopSettingsProfile(
                         coordinate_system="raw",
                         marker_scale=0.137,
+                        controller_meshes_visible=True,
                         anchor_x=1.5,
                         anchor_y=-2.5,
                         anchor_z=0.75,
@@ -188,6 +226,7 @@ class TestTeleopUIProfile(MenuUITestCase):
                 index = profile_names.index(profile_name)
                 profile_panel._profile_combo.model.get_item_value_model().set_value(index)
 
+                mesh_preference = session_panel._mm.controller_meshes_visible
                 profile_panel._on_load_clicked()
                 await self.wait_n_frames(5)
 
@@ -205,6 +244,8 @@ class TestTeleopUIProfile(MenuUITestCase):
 
                 applied = window.collect_teleop_profile()
                 self.assertEqual(applied.session.coordinate_system, "raw")
+                self.assertEqual(applied.session.controller_meshes_visible, mesh_preference)
+                self.assertEqual(session_panel._controller_meshes_cb.model.get_value_as_bool(), mesh_preference)
             finally:
                 if window is not None:
                     window._last_profile_path = os.path.join(tmp_dir, "last_profile.yaml")
@@ -302,11 +343,6 @@ class TestTeleopUIProfile(MenuUITestCase):
                     profile_panel._confirm_dialog,
                     "Saving over an existing file must open the overwrite confirm dialog",
                 )
-                self.assertEqual(
-                    profile_panel._pending_overwrite_path,
-                    saved_path,
-                    "Pending overwrite path must point at the file being replaced",
-                )
 
                 with open(saved_path, encoding="utf-8") as fh:
                     before_confirm = fh.read()
@@ -317,11 +353,6 @@ class TestTeleopUIProfile(MenuUITestCase):
                 with open(saved_path, encoding="utf-8") as fh:
                     after_cancel = fh.read()
                 self.assertIn("0.111", after_cancel, "Cancelling the dialog must not modify the existing YAML")
-                self.assertEqual(
-                    profile_panel._pending_overwrite_path,
-                    "",
-                    "Cancel must clear the pending overwrite path",
-                )
 
                 profile_panel._on_save_confirm()
                 await self.wait_n_frames(2)
@@ -332,11 +363,6 @@ class TestTeleopUIProfile(MenuUITestCase):
                 with open(saved_path, encoding="utf-8") as fh:
                     after_overwrite = fh.read()
                 self.assertIn("0.222", after_overwrite, "Confirming the dialog must overwrite the YAML")
-                self.assertEqual(
-                    profile_panel._pending_overwrite_path,
-                    "",
-                    "Overwrite must clear the pending overwrite path",
-                )
             finally:
                 if window is not None:
                     window._last_profile_path = os.path.join(tmp_dir, "last_profile.yaml")

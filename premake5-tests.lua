@@ -48,11 +48,13 @@ local function register_python_sample_tests(tests)
 end
 
 local function get_startup_tests()
+    -- On Windows the update loop can reach 1000 frames before the first viewport render.
+    local main_exit = os.target() == "windows" and '--exec "%~dp0../startup_ready.py"' or "--/app/quitAfter=1000"
     return {
         {
             name = "tests-startup.main",
             kit_file = "isaacsim.exp.full",
-            extra_args = "--/app/quitAfter=1000 --/app/file/ignoreUnsavedStage=1",
+            extra_args = main_exit .. " --/app/file/ignoreUnsavedStage=1",
         },
         {
             name = "tests-startup.streaming",
@@ -96,6 +98,10 @@ local function get_simulation_app_tests()
         {
             "tests-nativepython-testing-isaacsim.simulation_app.test_multiprocess",
             "standalone_examples/testing/isaacsim.simulation_app/test_multiprocess.py",
+        },
+        {
+            "tests-nativepython-testing-isaacsim.simulation_app.test_exit_status",
+            "standalone_examples/testing/isaacsim.simulation_app/test_exit_status.py",
         },
         {
             "tests-nativepython-testing-isaacsim.simulation_app.test_viewport_ready",
@@ -258,6 +264,16 @@ local function get_core_tests()
             "standalone_examples/api/isaacsim.core.experimental.api/control_robot_jax.py",
         },
         -- Newton Physics
+        {
+            "tests-nativepython-isaacsim.physics.newton.dr_legs",
+            "standalone_examples/api/isaacsim.physics.newton/dr_legs.py",
+            "--test",
+        },
+        {
+            "tests-nativepython-isaacsim.physics.newton.dr_legs_scc",
+            "standalone_examples/api/isaacsim.physics.newton/dr_legs.py",
+            "--test --dynamics-solver scc",
+        },
         {
             "tests-nativepython-isaacsim.physics.newton.nut_bolt_hydroelastic",
             "standalone_examples/api/isaacsim.physics.newton/nut_bolt_hydroelastic.py",
@@ -628,6 +644,11 @@ local function get_robot_tests()
         },
         -- Robot Policy Examples
         {
+            "tests-nativepython-isaacsim.robot.policy.examples.policy_omnigraph_standalone",
+            "standalone_examples/api/isaacsim.robot.policy.examples/policy_omnigraph_standalone.py",
+            "--test --headless",
+        },
+        {
             "tests-nativepython-isaacsim.robot.policy.examples.anymal_standalone",
             "standalone_examples/api/isaacsim.robot.policy.examples/anymal_standalone.py",
             "--test",
@@ -655,6 +676,11 @@ local function get_robot_tests()
         {
             "tests-nativepython-isaacsim.robot.policy.examples.h2_standalone",
             "standalone_examples/api/isaacsim.robot.policy.examples/h2_standalone.py",
+            "--test --headless",
+        },
+        {
+            "tests-nativepython-isaacsim.robot.policy.examples.microduck_navigation_standalone",
+            "standalone_examples/api/isaacsim.robot.policy.examples/microduck_navigation_standalone.py",
             "--test --headless",
         },
         {
@@ -820,9 +846,39 @@ local function get_robot_tests()
         },
         -- Robot Motion Controllers
         {
+            "tests-nativepython-isaacsim.robot_motion.controllers.differential_ik",
+            "standalone_examples/api/isaacsim.robot_motion.controllers/differential_ik.py",
+            "--test",
+        },
+        {
+            "tests-nativepython-isaacsim.robot_motion.controllers.differential_ik.live",
+            "standalone_examples/api/isaacsim.robot_motion.controllers/differential_ik.py",
+            "--test --live-bandwidth",
+        },
+        {
             "tests-nativepython-isaacsim.robot_motion.controllers.differential_drive",
             "standalone_examples/api/isaacsim.robot_motion.controllers/differential_drive.py",
             "--test",
+        },
+        {
+            "tests-nativepython-isaacsim.robot_motion.controllers.operational_space",
+            "standalone_examples/api/isaacsim.robot_motion.controllers/operational_space.py",
+            "--test",
+        },
+        {
+            "tests-nativepython-isaacsim.robot_motion.controllers.operational_space.live",
+            "standalone_examples/api/isaacsim.robot_motion.controllers/operational_space.py",
+            "--test --live-stiffness",
+        },
+        {
+            "tests-nativepython-isaacsim.robot_motion.controllers.joint_impedance",
+            "standalone_examples/api/isaacsim.robot_motion.controllers/joint_impedance.py",
+            "--test",
+        },
+        {
+            "tests-nativepython-isaacsim.robot_motion.controllers.joint_impedance.live",
+            "standalone_examples/api/isaacsim.robot_motion.controllers/joint_impedance.py",
+            "--test --live-stiffness",
         },
         {
             "tests-nativepython-isaacsim.robot_motion.controllers.ackermann",
@@ -1013,6 +1069,11 @@ local function get_replicator_tests()
         },
         -- From Misc Replicator
         {
+            "tests-nativepython-isaacsim.replicator.examples.sdg_monochrome_sensor_spg",
+            "standalone_examples/api/isaacsim.replicator.examples/sdg_monochrome_sensor_spg.py",
+            "--test",
+        },
+        {
             "tests-nativepython-isaacsim.replicator.behavior.behaviors",
             "/standalone_examples/api/isaacsim.replicator.behavior/behaviors.py",
         },
@@ -1103,6 +1164,11 @@ local function get_replicator_tests()
             "tests-nativepython-isaacsim.replicator.examples.sdg_workflow_02",
             "standalone_examples/api/isaacsim.replicator.examples/sdg_workflow_02.py",
             "--test --num-captures 2",
+        },
+        {
+            "tests-nativepython-isaacsim.replicator.examples.sdg_workflow_cosmos_simready",
+            "standalone_examples/api/isaacsim.replicator.examples/sdg_workflow_cosmos_simready.py",
+            "--test --num-frames 3",
         },
         {
             "tests-nativepython-isaacsim.replicator.examples.simready_assets_sdg",
@@ -1199,6 +1265,10 @@ local function get_replicator_tests()
             "standalone_examples/testing/nurec/test_copy_rp_render.py",
             "--num-samples 5",
         })
+        table.insert(tests, {
+            "tests-nativepython-isaacsim.replicator.nurec_utils.test_nurec_render_motion_bvh_cli",
+            "standalone_examples/testing/nurec/test_nurec_render_motion_bvh_cli.py",
+        })
     end
 
     return tests
@@ -1217,8 +1287,8 @@ local function get_ros_tests()
             "standalone_examples/testing/isaacsim.ros2.bridge/enable_extension.py",
         },
         {
-            "tests-nativepython-testing-isaacsim.ros2.bridge.test_carter_camera_multi_robot_nav",
-            "standalone_examples/testing/isaacsim.ros2.bridge/test_carter_camera_multi_robot_nav.py",
+            "tests-nativepython-testing-isaacsim.ros2.bridge.test_dd100_camera_multi_robot_nav",
+            "standalone_examples/testing/isaacsim.ros2.bridge/test_dd100_camera_multi_robot_nav.py",
         },
         {
             "tests-nativepython-testing-isaacsim.ros2.bridge.test_camera_tf_delay",
@@ -1231,6 +1301,11 @@ local function get_ros_tests()
             "--test-steps=5",
         },
         -- ROS2 Bridge Standalone Scripts
+        {
+            "tests-nativepython-isaacsim.ros2.bridge.dd100_nav2_human_avoidance",
+            "standalone_examples/api/isaacsim.ros2.bridge/dd100_nav2_human_avoidance.py",
+            "--headless --test --setup-path ./_test_output/reactive_actors --/exts/omni.anim.navigation.core/navMesh/cache/enabled=false",
+        },
         {
             "tests-nativepython-isaacsim.ros2.bridge.camera_manual",
             "standalone_examples/api/isaacsim.ros2.bridge/camera_manual.py",
@@ -1252,13 +1327,23 @@ local function get_ros_tests()
             "--test",
         },
         {
-            "tests-nativepython-isaacsim.ros2.bridge.carter_multiple_robot_navigation",
-            "standalone_examples/api/isaacsim.ros2.bridge/carter_multiple_robot_navigation.py",
+            "tests-nativepython-isaacsim.ros2.bridge.dd100_navigation",
+            "standalone_examples/api/isaacsim.ros2.bridge/dd100_navigation.py",
             "--test",
         },
         {
-            "tests-nativepython-isaacsim.ros2.bridge.carter_stereo",
-            "standalone_examples/api/isaacsim.ros2.bridge/carter_stereo.py",
+            "tests-nativepython-isaacsim.ros2.bridge.dd100_navigation_hospital",
+            "standalone_examples/api/isaacsim.ros2.bridge/dd100_navigation.py",
+            "--test --environment hospital",
+        },
+        {
+            "tests-nativepython-isaacsim.ros2.bridge.dd100_navigation_office",
+            "standalone_examples/api/isaacsim.ros2.bridge/dd100_navigation.py",
+            "--test --environment office",
+        },
+        {
+            "tests-nativepython-isaacsim.ros2.bridge.dd100_stereo",
+            "standalone_examples/api/isaacsim.ros2.bridge/dd100_stereo.py",
             "--test",
         },
         {
@@ -1294,12 +1379,36 @@ local function get_ros_tests()
 end
 
 local function get_doc_snippets_tests()
-    return {
+    local tests = {
+        {
+            "doc_snippets/tests-nativepython-testing-doc_snippets.cumotion.rmpflow_example",
+            "../../../docs/isaacsim/snippets/cumotion/rmpflow_example.py",
+        },
+        {
+            "doc_snippets/tests-nativepython-testing-doc_snippets.cumotion.graph_planner_example",
+            "../../../docs/isaacsim/snippets/cumotion/graph_planner_example.py",
+        },
+        -- physics
+        {
+            "doc_snippets/tests-nativepython-testing-doc_snippets.physics.kamino_closed_loop.simulate_dr_legs",
+            "standalone_examples/api/isaacsim.physics.newton/dr_legs.py",
+            "--test",
+        },
         -- assets
         {
-            "doc_snippets/tests-nativepython-testing-doc_snippets.assets.usd_assets_nurec.nurec_carter",
-            "../../../docs/isaacsim/snippets/assets/usd_assets_nurec/nurec_carter.py",
+            "doc_snippets/tests-nativepython-testing-doc_snippets.assets.usd_assets_nurec.nurec_dd100",
+            "../../../docs/isaacsim/snippets/assets/usd_assets_nurec/nurec_dd100.py",
             "--test",
+        },
+        {
+            "doc_snippets/tests-nativepython-testing-doc_snippets.assets.nurec_utils.render_keyframe_with_motion_bvh_off",
+            "../../../docs/isaacsim/snippets/assets/nurec_utils/render_keyframe_with_motion_bvh.py",
+            "--test --motion-bvh off",
+        },
+        {
+            "doc_snippets/tests-nativepython-testing-doc_snippets.assets.nurec_utils.render_keyframe_with_motion_bvh_on",
+            "../../../docs/isaacsim/snippets/assets/nurec_utils/render_keyframe_with_motion_bvh.py",
+            "--test --motion-bvh on",
         },
         -- core_api_tutorials
         {
@@ -1445,6 +1554,11 @@ local function get_doc_snippets_tests()
         },
         -- ros2_tutorials
         {
+            "doc_snippets/tests-nativepython-testing-doc_snippets.ros2_tutorials.tutorial_series.tutorial_ros2_camera.publish_custom_pixels",
+            "../../../docs/isaacsim/snippets/ros2_tutorials/tutorial_series/tutorial_ros2_camera/publish_custom_pixels.py",
+            "--test",
+        },
+        {
             "doc_snippets/tests-nativepython-testing-doc_snippets.ros2_tutorials.tutorial_ros2_camera_publishing.camera_publishing",
             "../../../docs/isaacsim/snippets/ros2_tutorials/tutorial_ros2_camera_publishing/camera_publishing.py",
             "--test",
@@ -1482,6 +1596,12 @@ local function get_doc_snippets_tests()
         {
             "doc_snippets/tests-nativepython-testing-doc_snippets.sensors.isaacsim_sensors_rtx_annotators.collect_data_with_lidar_sensor",
             "../../../docs/isaacsim/snippets/sensors/isaacsim_sensors_rtx_annotators/collect_data_with_lidar_sensor.py",
+            "--test",
+        },
+        -- sensors/isaacsim_sensors_rtx_lidar_livox_mid360
+        {
+            "doc_snippets/tests-nativepython-testing-doc_snippets.sensors.isaacsim_sensors_rtx_lidar_livox_mid360.create_mid360_lidar",
+            "../../../docs/isaacsim/snippets/sensors/isaacsim_sensors_rtx_lidar_livox_mid360/create_mid360_lidar.py",
             "--test",
         },
         -- cumotion/trajectory_optimizer
@@ -1541,6 +1661,19 @@ local function get_doc_snippets_tests()
             { PYTHONUTF8 = "1" },
         },
     }
+
+    local platform_target = _OPTIONS["platform-target"] or "linux-x86_64"
+    if os.target() == "linux" and platform_target == "linux-x86_64" then
+        table.insert(tests, {
+            "doc_snippets/tests-nativepython-testing-doc_snippets.pink.tutorial_ik_controller.follow_target",
+            "../../../docs/isaacsim/snippets/pink/tutorial_ik_controller/follow_target.py",
+        })
+        table.insert(tests, {
+            "doc_snippets/tests-nativepython-testing-doc_snippets.pink.tutorial_multi_task.configure_tasks",
+            "../../../docs/isaacsim/snippets/pink/tutorial_multi_task/configure_tasks.py",
+        })
+    end
+    return tests
 end
 
 local function get_testing_misc_tests()
@@ -1652,11 +1785,6 @@ local function get_benchmark_tests()
             "--num-frames 10 --num-robots 2 --enable-3d-lidar 1 --enable-2d-lidar 2 --enable-hawks 1 --non-headless",
         },
         {
-            "tests-standalone_benchmarks-benchmark_robots_nova_carter_ros2_async",
-            "standalone_examples/benchmarks/benchmark_robots_nova_carter_ros2.py",
-            "--num-frames 10 --num-robots 2 --enable-3d-lidar 1 --enable-2d-lidar 2 --enable-hawks 1 --non-headless --async-render-handshake --/rtx/hydra/supportMultiTickRate=false --/rtx/rendering/perSensorTickTlas=false",
-        },
-        {
             "tests-standalone_benchmarks-benchmark_robots_nova_carter",
             "standalone_examples/benchmarks/benchmark_robots_nova_carter.py",
             "--num-frames 10 --num-robots 2",
@@ -1722,19 +1850,14 @@ local function get_benchmark_tests()
             "--num-frames 10 --num-robots 2",
         },
         {
-            "tests-standalone_benchmarks-benchmark_async_handshake_validation",
-            "standalone_examples/benchmarks/validation/benchmark_async_handshake_validation.py",
-            "--num-frames 50",
-        },
-        {
             "tests-standalone_benchmarks-benchmark_rtx_radar",
             "standalone_examples/benchmarks/benchmark_rtx_radar.py",
             "--num-frames 10 --num-sensors 2",
         },
         {
-            "tests-standalone_benchmarks-benchmark_robots_nova_carter_ros2_validation",
-            "standalone_examples/benchmarks/validation/benchmark_robots_nova_carter_ros2_validation.py",
-	},
+            "tests-standalone_benchmarks-benchmark_workloads",
+            "standalone_examples/benchmarks/benchmark_workloads/tests/test_workloads.py",
+        },
         {
             "tests-standalone_benchmarks-benchmark_mobility_gen_recording",
             "standalone_examples/benchmarks/benchmark_mobility_gen_recording.py",
@@ -1745,6 +1868,26 @@ local function get_benchmark_tests()
             "standalone_examples/benchmarks/benchmark_mobility_gen_recording.py",
             "--robot h1 --num-steps 10 --warmup-steps 5",
         },
+        {
+            "tests-standalone_benchmarks-benchmark_sim_stability_nova_carter",
+            "standalone_examples/benchmarks/benchmark_sim_stability_nova_carter.py",
+            "--num-frames 60 --num-robots 2",
+        },
+        {
+            "tests-standalone_benchmarks-benchmark_workflow_manipulation_vision_cumotion",
+            "standalone_examples/benchmarks/workflows/benchmark_workflow_manipulation_vision_cumotion.py",
+            "--num-frames 60",
+        },
+        {
+            "tests-standalone_benchmarks-benchmark_workflow_sdg_cosmos_writer",
+            "standalone_examples/benchmarks/workflows/benchmark_workflow_sdg_cosmos_writer.py",
+            "--num-frames 30 --delete-data-when-done",
+        },
+        {
+            "tests-standalone_benchmarks-benchmark_workflow_sdg_physics_randomization",
+            "standalone_examples/benchmarks/workflows/benchmark_workflow_sdg_physics_randomization.py",
+            "--num-frames 10 --num-cameras 2 --resolution 1280 720 --asset-count 10 --annotators rgb distance_to_image_plane --delete-data-when-done --print-results",
+        },
     }
 end
 
@@ -1753,9 +1896,10 @@ function create_tests()
     define_test_group("startup_tests", get_startup_tests())
 
     -- Use the app's own search paths so missing dependency folders fail this test.
-    define_test_experience("tests-startup.newton.streaming", {
-        config_path = "../apps/isaacsim.exp.full.newton.streaming.kit",
-        extra_args = "--no-window --/app/quitAfter=1000 --/app/file/ignoreUnsavedStage=1",
+    define_test_experience("tests-startup.streaming.newton", {
+        config_path = "../apps/isaacsim.exp.full.streaming.kit",
+        extra_args = "--no-window --/app/quitAfter=1000 --/app/file/ignoreUnsavedStage=1 " ..
+                     "--/exts/isaacsim.physics.newton/auto_switch_on_startup=true",
     })
 
     -- Python samples
@@ -1763,10 +1907,13 @@ function create_tests()
 
     -- smoke tests for python.sh itself
     python_script_test("tests-nativepython-pip_list", "-m pip list --")
+    -- This test makes sure that pip packages that need Python.h can be installed. It clears CI's
+    -- PIP_BREAK_SYSTEM_PACKAGES, so it also fails if Kit's PEP 668 marker (EXTERNALLY-MANAGED) reaches the package.
     python_script_test(
         "tests-nativepython-pycocotools",
-        "-m pip install --force pycocotools --no-cache-dir --no-dependencies --"
-    ) -- this test makes sure that pip packages that need Python.h can be installed.
+        "-m pip install --force pycocotools --no-cache-dir --no-dependencies --",
+        {"PIP_BREAK_SYSTEM_PACKAGES"}
+    )
 
     -- Omni Kit App
     python_sample_test(

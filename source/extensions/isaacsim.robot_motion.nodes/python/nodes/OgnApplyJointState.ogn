@@ -1,0 +1,39 @@
+{
+    "ApplyJointState": {
+        "version": 1,
+        "language": "Python",
+        "description": "Command an articulation from a current RobotState. Joint positions and velocities are drive targets; efforts are applied joint forces/torques. The robot moves toward the targets through physics and configured drives. This node does not teleport the robot or directly overwrite measured joint positions, velocities, or root poses. Omitted joints and quantities keep their existing commands; a state without joint commands produces no execOut.",
+        "categories": {
+            "isaacSim": "Robot motion controller graph adapters"
+        },
+        "metadata": {
+            "uiName": "Apply Joint State"
+        },
+        "inputs": {
+            "execIn": {
+                "type": "execution",
+                "description": "Execute after the desired RobotState producer."
+            },
+            "robotState": {
+                "type": "uint64",
+                "description": "Current desired RobotState. Only its supplied joint quantities are commanded; site and signal data are ignored. Process-local managed handle; never persist a nonzero value.",
+                "default": 0
+            },
+            "robotPath": {
+                "type": "string",
+                "description": "USD prim path of the articulation root to command."
+            },
+            "time": {
+                "type": "double",
+                "description": "Current simulation time in seconds; must match the RobotState timestamp.",
+                "default": 0.0
+            }
+        },
+        "outputs": {
+            "execOut": {
+                "type": "execution",
+                "description": "Enabled after joint commands are successfully submitted, not after the robot reaches the targets."
+            }
+        }
+    }
+}

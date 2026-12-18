@@ -1,5 +1,46 @@
 # Changelog
 
+## [0.6.1] - 2026-12-03
+
+### Changed
+- Document the `isaaccapture` package and CloudXR service command that replace `isaacteleop`.
+
+## [0.6.0] - 2026-11-04
+
+### Added
+- Add independent, read-only Teleop Setup checks for controllers, articulation structure, and arm/gripper attachment.
+- Document each stage check with sample paths, expected findings, and native UI screenshots.
+
+### Changed
+- Use native Teleop controls, clear target labels and tooltips, sentence-case actions, and reset-to-default indicators in stage checks.
+- Explain checked connections, equivalent root annotations, and actionable failures in the window and terminal; retain loaded paths and invalidate stale findings.
+- Use schema 2 profiles with physical-unit controller settings and tutorial TCP cues in Teleop.
+- Share manual controller offset controls and preserve original input-mesh materials.
+
+### Fixed
+- Keep stage replacement, profile loading, manual input, and workspace locomotion consistent across the shared session.
+- Show side-specific grasp failures and keep stage checks independent of Teleop input-session resources.
+
+## [0.5.0] - 2026-10-16
+
+### Added
+- Show live IK tracking diagnostics with measured evidence.
+
+### Changed
+- Reorganize Session and Controllers into persistent workflow navigation with compact settings and per-side controller configuration.
+- Simplify connection, Manual Control, profile management, tracking-space, and visual-cue controls; add controller-mesh visibility and default-value indicators.
+- Preserve inactive profile configuration across stage replacement and require validation before reuse.
+- Suspend hidden IK diagnostics and skip unchanged status updates.
+
+### Removed
+- Remove obsolete reachability callbacks and marker-button handlers; TeleopWindow reads per-arm diagnostics directly.
+
+### Fixed
+- Restore default hand-marker drop lines from older profiles with enabled cues and empty source paths.
+- Declare the property-window dependency used by panel layout constants.
+- Release manual movement inputs when controls become inactive; prevent visual cues from recreating geometry after stage replacement.
+- Restore the built-in tracking origin when clearing a custom anchor.
+
 ## [0.4.5] - 2026-10-01
 ### Changed
 - Require a stopped timeline to load profiles or enable Debug Mode; disabling Debug Mode remains available during playback.

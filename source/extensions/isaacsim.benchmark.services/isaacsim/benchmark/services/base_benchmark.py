@@ -15,15 +15,22 @@
 
 """Benchmark base classes and helpers for performance measurement."""
 
+import json
 import os
 import tempfile
 import time
+import uuid
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from pathlib import Path
 
 import carb
+import carb.logging
 import isaacsim.core.experimental.utils.stage as stage_utils
+import omni.kit.app
 import omni.kit.test
 import omni.usd
 from isaacsim.benchmark.services import utils
+from isaacsim.benchmark.services.benchmark_profiles import read_profiles
 
 # Import all recorders to trigger decorator registration (intentionally unused imports)
 from isaacsim.benchmark.services.datarecorders import app_frametime  # noqa: F401
@@ -41,10 +48,17 @@ from isaacsim.benchmark.services.datarecorders import (
     MeasurementDataRecorderRegistry,
 )
 from isaacsim.benchmark.services.datarecorders.interface import MeasurementDataRecorder
+from isaacsim.benchmark.services.fixed_step_start import (
+    START_CONTRACT,
+    FixedStepWarmup,
+    classify_render_products,
+    export_physics_transforms,
+    initialize_simulation,
+    read_start_policy,
+)
+from isaacsim.benchmark.services.loading import LoadingReadiness, app_snapshot, physics_state, stage_loading_steps
 from isaacsim.benchmark.services.metrics import backend, measurements, report
 from isaacsim.storage.native import get_assets_root_path, get_assets_root_path_async
-
-from .utils import wait_until_stage_is_fully_loaded, wait_until_stage_is_fully_loaded_async
 
 logger = utils.set_up_logging(__name__)
 
@@ -58,6 +72,27 @@ DEFAULT_RECORDERS = [
     "cpu_continuous",
     "hardware",
 ]
+
+
+def _defer_paused_streaming(classes: Mapping[str, dict]) -> bool:
+    """Return whether to defer the renderer streaming drain from paused readiness to the warmup boundary.
+
+    Streaming progresses only as products render. A tick-rate camera, or a declared set with no product that
+    renders while paused (only RTX lidar and radar), renders nothing until simulation time advances, so its
+    streaming cannot drain in paused readiness. It progresses during the playing fixed warmup instead. The
+    boundary drain after the warmup is paused too, so for a set with no paused-rendering product it only lets
+    asynchronous loaders finish and records an unsettled boundary (``UNSETTLED_WITHOUT_PAUSED_RENDER``); a set
+    with a paused-rendering product keeps the paused drain and the fatal boundary timeout.
+
+    Args:
+        classes: Product classifications from ``classify_render_products``.
+
+    Returns:
+        Whether paused readiness skips the streaming drain, which the boundary drain then performs.
+    """
+    timed = [entry for entry in classes.values() if entry["kind"] == "time_driven"]
+    paused = [entry for entry in classes.values() if entry["kind"] == "camera"]
+    return any(entry["camera_source"] for entry in timed) or bool(timed and not paused)
 
 
 def set_sync_mode() -> None:
@@ -75,7 +110,7 @@ def set_sync_mode() -> None:
     carb_settings = carb.settings.get_settings()
     if carb_settings.get("/app/asyncRendering"):
         logger.warning("Async rendering is enabled, setting sync mode might not work")
-    carb_settings.set("/omni/kit/plugin/syncUsdLoads", True)
+    carb_settings.set("/omni.kit.plugin/syncUsdLoads", True)
     carb_settings.set("/rtx-defaults/materialDb/syncLoads", True)
     carb_settings.set("/rtx-defaults/hydra/materialSyncLoads", True)
 
@@ -100,6 +135,10 @@ class _BaseIsaacBenchmarkCore:
             workflow_metadata: Metadata describing the benchmark workflow.
             recorders: List of recorder names to use, or None for defaults.
         """
+        self._loading_log_handle = None
+        self._loading_errors: list[str] = []
+        self._loading_failed = False
+        self.loading_audit: dict | None = None
         self.benchmark_name = benchmark_name
         self.report = report_generation
         self._test_phases: list[measurements.TestPhase] = []
@@ -162,6 +201,213 @@ class _BaseIsaacBenchmarkCore:
         self.benchmark_start_time = time.time()
         self.test_mode = os.getenv("ISAAC_TEST_MODE") == "1"
         logger.info("Test mode = %s", self.test_mode)
+
+    def _close_loading_log(self) -> None:
+        if getattr(self, "_loading_log_handle", None) is not None:
+            # Drain native queued errors on this thread. A Python ILogging callback
+            # on worker threads can deadlock a native wait that holds the GIL.
+            omni.kit.app.get_app().get_log_event_stream().pump()
+            self._loading_log_handle = None
+
+    def _observe_loading_error(self, event: object) -> None:
+        if event.payload.get("level", 0) >= carb.logging.LEVEL_ERROR and len(self._loading_errors) < 20:
+            self._loading_errors.append(f"{event.payload.get('source', '')}: {event.payload.get('message', '')}")
+
+    def _abort_loading(self) -> None:
+        self._close_loading_log()
+        self._loading_failed = True
+        for recorder in self._active_recorders:
+            if hasattr(recorder, "stop_collecting"):
+                recorder.stop_collecting()
+        self._active_recorders.clear()
+
+    def _check_loading_phase(self) -> None:
+        if getattr(self, "_loading_failed", False):
+            raise RuntimeError("Benchmark loading previously failed; start a new benchmark")
+        if self.context is None or not self.context.phase.startswith("loading") or not self._active_recorders:
+            raise RuntimeError("finish_loading requires an active loading phase")
+
+    def _begin_fixed_step_start(
+        self,
+        render_products: Sequence[str],
+        required_aovs: Mapping[str, Sequence[str]] | None,
+        timeout_seconds: float = 300.0,
+    ) -> tuple[dict, FixedStepWarmup]:
+        """Split the product manifest, initialize physics without playing, and arm the fixed warmup.
+
+        Args:
+            render_products: Every declared render product of the workload.
+            required_aovs: Required AOV names keyed by render-product path.
+            timeout_seconds: Wall-clock budget of the boundary streaming drain when a declared product renders
+                while paused.
+
+        Returns:
+            Readiness plan and the armed fixed warmup.
+
+        Raises:
+            ValueError: If the product manifest is invalid.
+            RuntimeError: If the timeline is playing or the run loop cannot give a fixed start.
+        """
+        products = list(render_products)
+        if any(not isinstance(path, str) or not path.startswith("/") for path in products):
+            raise ValueError("Every expected render product must have an absolute USD path")
+        if len(set(products)) != len(products):
+            raise ValueError("Expected render-product paths must be unique")
+        aovs = {path: sorted(names) for path, names in (required_aovs or {}).items()}
+        if set(aovs) - set(products):
+            raise ValueError("Required AOVs must refer to an expected render product")
+        classes = classify_render_products(omni.usd.get_context().get_stage(), products)
+        paused = [path for path in products if classes[path]["kind"] == "camera"]
+        timed = [path for path in products if classes[path]["kind"] == "time_driven"]
+        policy = read_start_policy(self.benchmark_name, read_profiles())
+        # Initialization performs PhysX warm-start steps once; nothing steps again until playback.
+        initialize_simulation()
+        export_physics_transforms()
+        warmup = FixedStepWarmup(
+            policy,
+            timed,
+            aovs,
+            {path: classes[path]["rate_hz"] for path in timed},
+            streaming_required=bool(products),
+            drain_timeout_seconds=timeout_seconds,
+            # Without a paused-rendering product nothing renders during the boundary drain.
+            has_paused_renderers=bool(paused),
+        )
+        plan = {
+            "products": products,
+            "classes": classes,
+            "paused": paused,
+            "timed": timed,
+            "required_aovs": aovs,
+            "paused_aovs": {path: names for path, names in aovs.items() if path in paused},
+            # Tick-rate cameras, and sets with no paused-rendering product, render (and stream) only as simulation
+            # time advances; their streaming drains at the boundary after the warmup.
+            "defer_streaming": _defer_paused_streaming(classes),
+        }
+        return plan, warmup
+
+    def _record_fixed_step_start(self, audit: dict, plan: dict, warmup: FixedStepWarmup) -> None:
+        """Merge paused readiness and fixed warmup evidence into one boundary audit.
+
+        Args:
+            audit: Completed paused-readiness audit, updated in place.
+            plan: Readiness plan returned by ``_begin_fixed_step_start``.
+            warmup: Completed fixed warmup.
+        """
+        audit.update(
+            schema_version=3,
+            start_contract=START_CONTRACT,
+            expected_render_products=plan["products"],
+            render_sources=plan["classes"],
+            paused_render_products=plan["paused"],
+            time_driven_products=plan["timed"],
+            required_aovs=plan["required_aovs"],
+            paused_readiness_completed=audit["readiness_completed"],
+            physics_at_paused_completion=audit["physics_at_completion"],
+            readiness_completed=app_snapshot(),
+            physics_at_completion=physics_state(),
+            start_state=warmup.evidence,
+        )
+        audit["products"].update(warmup.product_evidence())
+
+    def _finish_loading_steps(
+        self,
+        render_products: Sequence[str],
+        warmup_frames: int,
+        timeout_seconds: float,
+        required_aovs: Mapping[str, Sequence[str]] | None,
+        before_benchmark: Callable[[], None] | None,
+    ) -> Iterator[str]:
+        """Run paused readiness and the fixed warmup, then stop loading and write the audit.
+
+        Shared by the sync and async ``finish_loading``; the caller performs each requested update.
+
+        Args:
+            render_products: Expected product paths; empty explicitly means no rendering.
+            warmup_frames: Minimum paused app updates before readiness can complete.
+            timeout_seconds: Wall-clock budget of paused readiness, and separately of the boundary streaming drain
+                when a declared product renders while paused.
+            required_aovs: Required AOV names per product, if applicable.
+            before_benchmark: Queue external commands without updating or changing the rendered scene.
+
+        Yields:
+            None: Request for exactly one more application update.
+
+        Raises:
+            RuntimeError: If loading fails, physics steps while paused, or the fixed warmup misses its state.
+            TimeoutError: If paused readiness exceeds its deadline.
+        """
+        self._check_loading_phase()
+        readiness = None
+        warmup = None
+        try:
+            plan, warmup = self._begin_fixed_step_start(render_products, required_aovs, timeout_seconds)
+            readiness = LoadingReadiness(
+                plan["paused"],
+                plan["paused_aovs"],
+                timeout_seconds,
+                streaming_required=bool(plan["products"]),
+                defer_streaming=plan["defer_streaming"],
+            )
+            yield from readiness.steps(warmup_frames)
+            readiness.close()
+            audit = readiness.audit
+            yield from warmup.steps()
+            self._record_fixed_step_start(audit, plan, warmup)
+            if before_benchmark is not None:
+                before_benchmark()
+                if (
+                    physics_state() != audit["physics_at_completion"]
+                    or omni.kit.app.get_app().get_update_number() != audit["readiness_completed"]["app_update"]
+                ):
+                    raise RuntimeError("Pre-benchmark command hook advanced the application or simulation")
+        except BaseException as error:
+            # Scripts may close the app before a propagating traceback prints; keep the reason in the log.
+            logger.error("finish_loading failed: %s: %s", type(error).__name__, error)
+            self._abort_loading()
+            raise
+        finally:
+            if readiness is not None:
+                readiness.close()
+            if warmup is not None:
+                warmup.close()
+        self._complete_loading(audit)
+
+    def _complete_loading(self, audit: dict) -> None:
+        """Stop loading timers, then persist boundary evidence before measurement starts.
+
+        Args:
+            audit: Completed loading-readiness audit to retain at the phase boundary.
+        """
+        self._close_loading_log()
+        if self._loading_errors:
+            self._abort_loading()
+            raise RuntimeError("Errors during benchmark loading: " + "; ".join(self._loading_errors))
+        audit["loading_errors"] = []
+        self._store_measurements_impl()
+        # Loading recorders are stopped; nothing below is timed.
+        audit["loading_stopped"] = app_snapshot()
+        audit["loading_runtime_ms"] = {item.name: item.value for item in self._test_phases[-1].measurements}.get(
+            "Runtime"
+        )
+        audit.update(audit_id=uuid.uuid4().hex, benchmark_id=self.benchmark_name, phase=self.context.phase)
+        audit["execution_mode"] = {
+            "/app/runLoops/main/manualModeEnabled": self.settings.get_as_bool("/app/runLoops/main/manualModeEnabled"),
+            "/app/asyncRendering": self.settings.get_as_bool("/app/asyncRendering"),
+            "/app/asyncRenderingLowLatency": self.settings.get_as_bool("/app/asyncRenderingLowLatency"),
+            "/renderer/multiGpu/currentGpuCount": self.settings.get("/renderer/multiGpu/currentGpuCount"),
+        }
+        audit["loading_settings"] = {
+            name: self.settings.get(name)
+            for name in ("/omni.kit.plugin/syncUsdLoads", "/rtx/materialDb/syncLoads", "/rtx/hydra/materialSyncLoads")
+        }
+        self.loading_audit = audit
+        directory = Path(self._metrics_output_folder)
+        directory.mkdir(parents=True, exist_ok=True)
+        serialized = json.dumps(audit, allow_nan=False)
+        (directory / f"loading_{audit['audit_id']}.json").write_text(serialized + "\n")
+        # Deliberate result output: visible even when Carb INFO messages are filtered.
+        print(f"BENCHMARK_LOADING_AUDIT {serialized}", flush=True)
 
     def _run_warmup_sync(self, n_frames: int) -> None:
         """Run warmup frames synchronously without recording.
@@ -268,6 +514,16 @@ class _BaseIsaacBenchmarkCore:
             )
             self._active_recorders.clear()
 
+        # Errors logged while loading fail finish_loading.
+        self._close_loading_log()
+        if phase.startswith("loading"):
+            self._loading_errors = []
+            log_events = omni.kit.app.get_app().get_log_event_stream()
+            log_events.pump()
+            self._loading_log_handle = log_events.create_subscription_to_pop(
+                self._observe_loading_error, name="benchmark_loading_errors"
+            )
+
         # Start appropriate recorders
         for recorder in recorders:
             recorder_name = recorder.__class__.__name__
@@ -337,7 +593,14 @@ class _BaseIsaacBenchmarkCore:
         self._active_recorders.clear()
 
     def _finalize_impl(self) -> None:
-        """Finalize metrics collection and write output files."""
+        """Finalize metrics collection and write output files.
+
+        Raises:
+            RuntimeError: If ``finish_loading`` failed; its partial measurements are not published.
+        """
+        self._close_loading_log()
+        if getattr(self, "_loading_failed", False):
+            raise RuntimeError("Cannot publish benchmark metrics after loading readiness failed")
         if not os.path.exists(self._metrics_output_folder):
             os.mkdir(path=self._metrics_output_folder)
 
@@ -370,6 +633,29 @@ class _BaseIsaacBenchmarkCore:
         self.test_run = None
         self.recorders = None
         self.context = None
+
+    def begin_validation(self) -> None:
+        """Stop the measured phase's recorders before validation probes attach.
+
+        Performs no app update. A phase already stored with ``store_measurements`` is not stored
+        again. Validation statuses are published to the ``validation`` phase.
+
+        Raises:
+            RuntimeError: If loading failed or no measured (``benchmark``) phase is active.
+
+        Example:
+
+        .. code-block:: python
+
+            benchmark.begin_validation()
+        """
+        context = self.context
+        if getattr(self, "_loading_failed", False) or context is None or not context.phase.startswith("benchmark"):
+            raise RuntimeError("Validation requires a measured benchmark phase after successful loading")
+        if self._active_recorders:
+            self._store_measurements_impl()
+        context.phase = "validation"
+        logger.info("Starting validation with benchmark recorders stopped")
 
     def _store_custom_measurement_impl(self, phase_name: str, custom_measurement: measurements.Measurement) -> None:
         """Store a custom measurement for a specific phase.
@@ -497,6 +783,57 @@ class BaseIsaacBenchmark(_BaseIsaacBenchmarkCore):
         """
         self._store_measurements_impl()
 
+    def finish_loading(
+        self,
+        render_products: Sequence[str],
+        *,
+        warmup_frames: int = 15,
+        timeout_seconds: float = 300.0,
+        required_aovs: Mapping[str, Sequence[str]] | None = None,
+        benchmark_phase: str = "benchmark",
+        before_benchmark: Callable[[], None] | None = None,
+    ) -> None:
+        """Drain loading while paused, run the fixed warmup, and start measurement.
+
+        Call after final sensor, graph, camera, and controller setup, with the timeline not
+        playing. Physics is initialized without playback and must not step while loading
+        drains. Declared camera products must render while paused. The profile's fixed number
+        of playing updates follows; its step count, simulation time, and time-driven sensor
+        outputs are verified, never waited for. USD loading during the warmup fails the start;
+        renderer streaming is recorded and, if still busy at the boundary, finishes with the
+        timeline paused and physics held. When no declared product renders while paused, that
+        drain waits at most ``fixed_step_start.UNRENDERED_DRAIN_S`` and may leave streaming busy, which is recorded.
+        Frame-time stabilization belongs to measurement.
+
+        Args:
+            render_products: Expected product paths; empty explicitly means no rendering.
+            warmup_frames: Minimum paused app updates before readiness can complete.
+            timeout_seconds: Wall-clock budget of paused readiness, and separately of the boundary streaming drain
+                when a declared product renders while paused.
+            required_aovs: Required AOV names per product, if applicable.
+            benchmark_phase: Name of the measurement phase to start on success.
+            before_benchmark: Queue external commands without updating or changing the rendered scene.
+
+        Raises:
+            RuntimeError: If loading fails, physics steps while paused, or the fixed warmup misses its state.
+            TimeoutError: If paused readiness exceeds its deadline.
+
+        Example:
+
+        .. code-block:: python
+
+            benchmark.finish_loading([viewport.render_product_path])
+        """
+        steps = self._finish_loading_steps(
+            render_products, warmup_frames, timeout_seconds, required_aovs, before_benchmark
+        )
+        try:
+            for _ in steps:
+                omni.kit.app.get_app().update()
+        finally:
+            steps.close()
+        self.set_phase(benchmark_phase)
+
     def fully_load_stage(self, usd_path: str) -> None:
         """Load a USD stage and block until it is fully loaded.
 
@@ -515,7 +852,8 @@ class BaseIsaacBenchmark(_BaseIsaacBenchmarkCore):
         result, _ = stage_utils.open_stage(usd_path)
         if not result:
             raise RuntimeError(f"Failed to open USD stage: {usd_path}")
-        wait_until_stage_is_fully_loaded()
+        for _ in stage_loading_steps():
+            omni.kit.app.get_app().update()
 
     def store_custom_measurement(self, phase_name: str, custom_measurement: measurements.Measurement) -> None:
         """Store a custom measurement for the current benchmark.
@@ -671,6 +1009,50 @@ class BaseIsaacBenchmarkAsync(_BaseIsaacBenchmarkCore, omni.kit.test.AsyncTestCa
         """
         self._store_measurements_impl()
 
+    async def finish_loading(
+        self,
+        render_products: Sequence[str],
+        *,
+        warmup_frames: int = 15,
+        timeout_seconds: float = 300.0,
+        required_aovs: Mapping[str, Sequence[str]] | None = None,
+        benchmark_phase: str = "benchmark",
+        before_benchmark: Callable[[], None] | None = None,
+    ) -> None:
+        """Async equivalent of ``BaseIsaacBenchmark.finish_loading``.
+
+        Cancellation releases readiness and warmup observers and prevents publication of
+        incomplete loading measurements.
+
+        Args:
+            render_products: Expected product paths; empty explicitly means no rendering.
+            warmup_frames: Minimum paused app updates before readiness can complete.
+            timeout_seconds: Wall-clock budget of paused readiness, and separately of the boundary streaming drain
+                when a declared product renders while paused.
+            required_aovs: Required AOV names per product, if applicable.
+            benchmark_phase: Name of the measurement phase to start on success.
+            before_benchmark: Queue external commands without updating or changing the rendered scene.
+
+        Raises:
+            RuntimeError: If loading fails, physics steps while paused, or the fixed warmup misses its state.
+            TimeoutError: If paused readiness exceeds its deadline.
+
+        Example:
+
+        .. code-block:: python
+
+            await benchmark.finish_loading([viewport.render_product_path])
+        """
+        steps = self._finish_loading_steps(
+            render_products, warmup_frames, timeout_seconds, required_aovs, before_benchmark
+        )
+        try:
+            for _ in steps:
+                await omni.kit.app.get_app().next_update_async()
+        finally:
+            steps.close()
+        await self.set_phase(benchmark_phase)
+
     async def fully_load_stage(self, usd_path: str) -> None:
         """Open a stage and wait for it to fully load.
 
@@ -689,7 +1071,8 @@ class BaseIsaacBenchmarkAsync(_BaseIsaacBenchmarkCore, omni.kit.test.AsyncTestCa
         result, _ = stage_utils.open_stage(usd_path)
         if not result:
             raise RuntimeError(f"Failed to open USD stage: {usd_path}")
-        await wait_until_stage_is_fully_loaded_async()
+        for _ in stage_loading_steps():
+            await omni.kit.app.get_app().next_update_async()
 
     async def store_custom_measurement(self, phase_name: str, custom_measurement: measurements.Measurement) -> None:
         """Store a custom measurement for the current benchmark.

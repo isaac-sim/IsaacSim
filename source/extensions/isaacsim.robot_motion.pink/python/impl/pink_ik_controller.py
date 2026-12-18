@@ -56,8 +56,7 @@ class PinkIKController(mg.BaseController):
 
     Args:
         pink_robot: Robot loaded via :func:`load_pink_robot` or :func:`load_pink_supported_robot`.
-        robot_joint_space: Full ordered joint-space of the controlled robot in Isaac Sim.
-        robot_site_space: Full ordered site-space (frame names) of the controlled robot.
+        robot_spec: Shared joint and site interface for states and controllers.
         tool_frame: Pinocchio frame name for the end-effector. If ``None``, the last frame
             in the model is used.
         position_cost: Cost weight(s) for the end-effector position task, in [cost]/[m].
@@ -100,8 +99,7 @@ class PinkIKController(mg.BaseController):
 
             controller = PinkIKController(
                 pink_robot=robot,
-                robot_joint_space=articulation.dof_names,
-                robot_site_space=["panda_hand"],
+                robot_spec=spec,
                 tool_frame="panda_hand",
                 extra_tasks=[relative_task],
                 pre_step_callback=update_relative_target,
@@ -112,8 +110,7 @@ class PinkIKController(mg.BaseController):
     def __init__(
         self,
         pink_robot: PinkRobot,
-        robot_joint_space: list[str],
-        robot_site_space: list[str],
+        robot_spec: mg.RobotSpec,
         *,
         tool_frame: str | None = None,
         position_cost: float | list[float] = 1.0,
@@ -129,6 +126,11 @@ class PinkIKController(mg.BaseController):
         pre_step_callback: Callable | None = None,
         dt: float,
     ) -> None:
+        self._robot_spec: mg.RobotSpec = robot_spec
+        if not isinstance(self._robot_spec, mg.RobotSpec):
+            raise ValueError("robot_spec must be a RobotSpec.")
+        robot_joint_space = robot_spec.joint_space
+        robot_site_space = robot_spec.site_space
         if not set(pink_robot.controlled_joint_names).issubset(set(robot_joint_space)):
             raise ValueError(
                 f"PINK controlled joints {pink_robot.controlled_joint_names} "
@@ -183,6 +185,22 @@ class PinkIKController(mg.BaseController):
         self._configuration: pink.Configuration | None = None
         self._q: np.ndarray | None = None
 
+    @property
+    def robot_spec(self) -> mg.RobotSpec:
+        """Return the shared robot interface.
+
+        Returns:
+            The spec supplied when constructing this controller.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> controller.robot_spec is spec
+                True
+        """
+        return self._robot_spec
+
     def get_frame_task(self) -> pink.tasks.FrameTask:
         """Get the end-effector FrameTask for external configuration.
 
@@ -201,8 +219,9 @@ class PinkIKController(mg.BaseController):
 
     def forward(
         self,
-        estimated_state: mg.RobotState,
-        setpoint_state: mg.RobotState | None,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
         t: float,
         **kwargs: Any,
     ) -> mg.RobotState | None:
@@ -223,6 +242,8 @@ class PinkIKController(mg.BaseController):
             RobotState containing desired joint positions and velocities for the
             controlled joints, or None if the controller is not yet initialized.
         """
+        if not mg.check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return None
         if self._configuration is None:
             carb.log_warn("PinkIKController: forward failed because reset() has not been called.")
             return None
@@ -275,6 +296,7 @@ class PinkIKController(mg.BaseController):
         self._q = self._configuration.q.copy()
 
         return mg.RobotState(
+            robot_spec=self.robot_spec,
             joints=map_pinocchio_velocity_to_joint_state(
                 velocity=velocity,
                 model=self._pink_robot.model,
@@ -283,13 +305,14 @@ class PinkIKController(mg.BaseController):
                 dt=self._dt,
                 q_current=q_current,
                 current_joint_positions=current_joint_positions,
-            )
+            ),
         )
 
     def reset(
         self,
-        estimated_state: mg.RobotState,
-        setpoint_state: mg.RobotState | None,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
         t: float,
         **kwargs: Any,
     ) -> bool:
@@ -308,6 +331,8 @@ class PinkIKController(mg.BaseController):
         Returns:
             True if reset succeeded, False if joint positions could not be extracted.
         """
+        if not mg.check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return False
         joint_positions = self._extract_joint_positions(estimated_state)
         if joint_positions is None:
             carb.log_warn(
@@ -343,7 +368,7 @@ class PinkIKController(mg.BaseController):
 
         return True
 
-    def _extract_joint_positions(self, state: mg.RobotState) -> dict[str, float] | None:
+    def _extract_joint_positions(self, state: mg.RobotState | None) -> dict[str, float] | None:
         """Extract controlled joint positions from a RobotState.
 
         Args:
@@ -353,7 +378,7 @@ class PinkIKController(mg.BaseController):
             Mapping from controlled joint names to positions, or None if joint
             data is missing or incomplete.
         """
-        if state.joints is None:
+        if state is None or state.joints is None:
             return None
 
         controlled = set(self._pink_robot.controlled_joint_names)
@@ -368,7 +393,7 @@ class PinkIKController(mg.BaseController):
             result[name] = float(positions[idx])
         return result
 
-    def _update_configuration_from_state(self, state: mg.RobotState) -> tuple[np.ndarray, np.ndarray] | None:
+    def _update_configuration_from_state(self, state: mg.RobotState | None) -> tuple[np.ndarray, np.ndarray] | None:
         """Update the PINK configuration from estimated joint positions.
 
         Args:

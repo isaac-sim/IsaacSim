@@ -101,7 +101,12 @@ class Extension(omni.ext.IExt):
 
         self._ext_id = ext_id
         menu_items = [
-            make_menu_item_description(ext_id, EXTENSION_NAME, lambda a=weakref.proxy(self): a._menu_callback())
+            make_menu_item_description(
+                ext_id,
+                EXTENSION_NAME,
+                lambda a=weakref.proxy(self): a._menu_callback(),
+                ticked_fn=lambda a=weakref.proxy(self): a._window.visible,
+            )
         ]
         self._menu_items = [MenuItemDescription(name="Sensors", sub_menu=menu_items)]
         add_menu_items(self._menu_items, "Tools")

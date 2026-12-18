@@ -145,6 +145,16 @@ struct IRigidBodyDataView : public IXformDataView
     virtual const float* getLinearVelocitiesHost(int* outCount) = 0;
     /// Get angular velocities (float[3] per body, host memory).
     virtual const float* getAngularVelocitiesHost(int* outCount) = 0;
+
+    /**
+     * @brief Get centre-of-mass positions (float[3] per body, host memory).
+     * @details Expressed in each body's local frame. This is the point the linear velocities are reported at,
+     * and it reflects the centre of mass the physics engine uses, including one computed from collision
+     * geometry when `physics:centerOfMass` is unauthored.
+     * @param outCount Receives the number of floats, or 0 when unavailable.
+     * @return Pointer to the buffer, or nullptr if the backend does not provide centre-of-mass data.
+     */
+    virtual const float* getCenterOfMassPositionsHost(int* outCount) = 0;
 };
 
 /**
@@ -283,9 +293,28 @@ struct ContactReportData
  *
  * **View lifetime:** Pointers returned by create*View() are owned by
  * the plugin. They remain valid until removeView() is called for the
- * same viewId, or until a generation change (detectable via
- * getGeneration()). Consumers should snapshot the generation when
- * creating a view and recheck before dereferencing cached pointers.
+ * same viewId, a view is created again under the same viewId,
+ * shutdown() is called, or until a generation change (detectable via
+ * getGeneration()). A view belongs to the generation that
+ * getGeneration() returns after the create*View() call that made it,
+ * because that call can itself start a new generation (see below).
+ * Consumers should take that snapshot for each view and recheck it
+ * before dereferencing cached pointers.
+ *
+ * **Structural stage edits during play:** The physics engine can
+ * invalidate its simulation view on its own, for example when a prim
+ * that a view reads is removed or a sublayer is added while the
+ * simulation is running. Views that read physics data then keep their
+ * last values and no longer update, and the reader logs a warning. The
+ * reader does not create views again on its own: stop and restart the
+ * simulation, or create the views again.
+ *
+ * The first create*View() call after an invalidation rebuilds the
+ * simulation view and starts a new generation for all views of the
+ * reader, not only for the new one. Rigid body and articulation views
+ * of the ended generation then return no data, and transform views
+ * keep their last poses, until each of them is created again. The
+ * reader logs a warning if the call leaves such views behind.
  */
 struct IPrimDataReader
 {
@@ -312,11 +341,12 @@ struct IPrimDataReader
 
     /**
      * @brief Create a typed XformPrim data view.
-     * @param viewId Unique string identifier for this view.
+     * @param viewId Unique string identifier for this view. A view that already exists under this identifier
+     * is removed first.
      * @param paths Array of prim path strings (may include regex patterns).
      * @param numPaths Number of paths in the array.
      * @param engineType Physics engine backend: "physx" or "newton".
-     * @return Pointer to view, owned by the plugin. Valid until removeView() or shutdown().
+     * @return Pointer to view, owned by the plugin. See "View lifetime" in the interface description.
      */
     virtual IXformDataView* createXformView(const char* viewId,
                                             const char** paths,
@@ -325,11 +355,12 @@ struct IPrimDataReader
 
     /**
      * @brief Create a typed RigidPrim data view (includes XformPrim getters).
-     * @param viewId Unique string identifier for this view.
+     * @param viewId Unique string identifier for this view. A view that already exists under this identifier
+     * is removed first.
      * @param paths Array of prim path strings.
      * @param numPaths Number of paths in the array.
      * @param engineType Physics engine backend: "physx" or "newton".
-     * @return Pointer to view, owned by the plugin. Valid until removeView() or shutdown().
+     * @return Pointer to view, owned by the plugin. See "View lifetime" in the interface description.
      */
     virtual IRigidBodyDataView* createRigidBodyView(const char* viewId,
                                                     const char** paths,
@@ -338,11 +369,12 @@ struct IPrimDataReader
 
     /**
      * @brief Create a typed Articulation data view (includes XformPrim getters).
-     * @param viewId Unique string identifier for this view.
+     * @param viewId Unique string identifier for this view. A view that already exists under this identifier
+     * is removed first.
      * @param paths Array of prim path strings.
      * @param numPaths Number of paths in the array.
      * @param engineType Physics engine backend: "physx" or "newton".
-     * @return Pointer to view, owned by the plugin. Valid until removeView() or shutdown().
+     * @return Pointer to view, owned by the plugin. See "View lifetime" in the interface description.
      */
     virtual IArticulationDataView* createArticulationView(const char* viewId,
                                                           const char** paths,
@@ -367,10 +399,13 @@ struct IPrimDataReader
         const char* viewId, const char** names, size_t numNames, const uint8_t* types, size_t numTypes) = 0;
 
     /**
-     * @brief Monotonically increasing counter incremented on each initialize() call.
-     * @details Consumers can snapshot this value when creating views and compare
-     * later to detect whether the underlying simulation view has been recreated,
-     * which invalidates all previously returned data view pointers.
+     * @brief Monotonically increasing counter that identifies the current generation of views.
+     * @details Incremented by each initialize() call, when the stage closes, and by a create*View() call
+     * that finds the simulation view invalidated by the physics engine and rebuilds it. A view belongs to
+     * the generation that this function returns after the create*View() call that made it. When the value
+     * no longer matches, the view must not be used and has to be created again: its pointer may be
+     * dangling, and rigid body and articulation views return no data.
+     * @return Current generation.
      */
     virtual uint64_t getGeneration() const = 0;
 

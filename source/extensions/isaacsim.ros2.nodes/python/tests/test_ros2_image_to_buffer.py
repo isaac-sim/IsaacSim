@@ -26,6 +26,7 @@ from typing import Any
 
 import isaacsim.core.experimental.utils.stage as stage_utils
 import numpy as np
+import omni.graph.core as og
 import rclpy
 from isaacsim.ros2.core.impl.ros2_image_test_utils import create_image, ros2_image_to_buffer
 from isaacsim.ros2.core.impl.ros2_test_case import ROS2TestCase
@@ -402,6 +403,76 @@ class TestRos2ImageToBuffer(ROS2TestCase):
         # unknown encoding
         with self.assertRaises(ValueError):
             ros2_image_to_buffer(create_image(h, w, "foo", 3, b"\x00\x00\x00"))
+
+    def test_nv12_raises_multi_plane_error(self) -> None:
+        """Test nv12 is rejected as multi-plane YUV rather than as an unknown encoding."""
+        h, w = 2, 2
+        with self.assertRaisesRegex(ValueError, "multi-plane YUV"):
+            ros2_image_to_buffer(create_image(h, w, "nv12", w, bytes(w * h * 3 // 2)))
+
+    async def _check_packed_yuv_round_trip(self, encoding: str, payload_size: int) -> None:
+        """Publish a tightly packed multi-plane YUV buffer with ROS2PublishImage and compare it byte for byte.
+
+        Args:
+            encoding: Image encoding to publish (nv12, nv21 or nv24).
+            payload_size: Expected number of bytes for a 4x2 image in this encoding.
+        """
+        h, w = 2, 4
+        payload = list(range(1, payload_size + 1))
+        topic_name = f"{encoding}_round_trip_image"
+
+        node = self.create_node(f"{encoding}_round_trip_node")
+        self.create_subscription(node, Image, topic_name, self._image_callback, get_qos_profile())
+
+        def spin() -> None:
+            rclpy.spin_once(node, timeout_sec=0.01)
+
+        keys = og.Controller.Keys
+        og.Controller.edit(
+            {"graph_path": f"/{encoding.upper()}RoundTrip", "evaluator_name": "execution"},
+            {
+                keys.CREATE_NODES: [
+                    ("OnTick", "omni.graph.action.OnTick"),
+                    ("Image", "isaacsim.ros2.bridge.ROS2PublishImage"),
+                ],
+                keys.CONNECT: [("OnTick.outputs:tick", "Image.inputs:execIn")],
+                keys.SET_VALUES: [
+                    ("Image.inputs:topicName", topic_name),
+                    ("Image.inputs:width", w),
+                    ("Image.inputs:height", h),
+                    ("Image.inputs:encoding", encoding),
+                    ("Image.inputs:data", payload),
+                ],
+            },
+        )
+        self._timeline.play()
+        await self.wait_for_publishers_on_topic(node, f"/{topic_name}", per_frame_callback=spin)
+        await self.simulate_until_condition(
+            lambda: self._received_image is not None,
+            max_frames=120,
+            per_frame_callback=spin,
+            failure_message=f"No {encoding} image received",
+        )
+
+        msg = self._received_image
+        self.assertEqual(msg.encoding, encoding)
+        self.assertEqual((msg.height, msg.width, msg.step), (h, w, w))
+        self.assertEqual(list(bytes(msg.data)), payload)
+
+    async def test_nv12_publish_round_trip(self) -> None:
+        """Test ROS2PublishImage publishes a tightly packed nv12 buffer byte for byte."""
+        # Y plane (w * h bytes) followed by interleaved UV plane (w * h / 2 bytes)
+        await self._check_packed_yuv_round_trip("nv12", 4 * 2 * 3 // 2)
+
+    async def test_nv21_publish_round_trip(self) -> None:
+        """Test ROS2PublishImage publishes a tightly packed nv21 buffer byte for byte."""
+        # Y plane (w * h bytes) followed by interleaved VU plane (w * h / 2 bytes)
+        await self._check_packed_yuv_round_trip("nv21", 4 * 2 * 3 // 2)
+
+    async def test_nv24_publish_round_trip(self) -> None:
+        """Test ROS2PublishImage publishes a tightly packed nv24 buffer byte for byte."""
+        # Y plane (w * h bytes) followed by interleaved UV plane at full resolution (2 * w * h bytes)
+        await self._check_packed_yuv_round_trip("nv24", 4 * 2 * 3)
 
     def test_invalid_step_too_small_raises(self) -> None:
         """Test invalid step too small raises."""

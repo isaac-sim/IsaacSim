@@ -634,11 +634,11 @@ class NewtonSimView:
                 carb.log_error(f"Pattern '{p}' did not match any articulations")
 
         arti_starts = self.model.articulation_start.numpy().tolist()
+        arti_ends = self.model.articulation_end.numpy().tolist()
         joint_q_start = self.model.joint_q_start.numpy().tolist()
         joint_qd_start = self.model.joint_qd_start.numpy().tolist()
         joint_axis_start = joint_qd_start
         joint_dof_dim = self.model.joint_dof_dim.numpy()
-        joint_axis = self.model.joint_axis.numpy().tolist()
         joint_label = self.model.joint_label
         joint_types = self.model.joint_type.numpy().tolist()
         view_indices = []
@@ -660,7 +660,7 @@ class NewtonSimView:
                 view_indices.append(arti_idx)
                 root_indices.append(root_body_idx)
                 body_names.append(self.model.body_label[root_body_idx])
-                joint_count = arti_starts[arti_idx + 1] - arti_starts[arti_idx]
+                joint_count = arti_ends[arti_idx] - arti_starts[arti_idx]
                 start_joint_index = arti_starts[arti_idx]
                 joint_index = 0
                 joint_dof_start = 0
@@ -710,22 +710,13 @@ class NewtonSimView:
                         joint_path = joint_label[global_joint_index]
                         for c in range(joint_axis_count):
                             dof_axis_indices.append(joint_axis_s + c)
-                            if joint_type == newton.JointType.BALL or joint_type == newton.JointType.D6:
-                                if joint_axis[joint_axis_s + c] == [1.0, 0.0, 0.0]:
-                                    articulation_dof_paths.append(joint_path + ":0")
-                                    articulation_dof_types.append(omni.physics.tensors.DofType.Rotation)
-                                if joint_axis[joint_axis_s + c] == [0.0, 1.0, 0.0]:
-                                    articulation_dof_paths.append(joint_path + ":1")
-                                    articulation_dof_types.append(omni.physics.tensors.DofType.Rotation)
-                                if joint_axis[joint_axis_s + c] == [0.0, 0.0, 1.0]:
-                                    articulation_dof_paths.append(joint_path + ":2")
-                                    articulation_dof_types.append(omni.physics.tensors.DofType.Rotation)
-                            else:
-                                articulation_dof_paths.append(joint_path)
-                                if joint_type == newton.JointType.PRISMATIC:
-                                    articulation_dof_types.append(omni.physics.tensors.DofType.Translation)
-                                else:
-                                    articulation_dof_types.append(omni.physics.tensors.DofType.Rotation)
+                            multi_axis = joint_type in (newton.JointType.BALL, newton.JointType.D6)
+                            articulation_dof_paths.append(f"{joint_path}:{c}" if multi_axis else joint_path)
+                            articulation_dof_types.append(
+                                omni.physics.tensors.DofType.Translation
+                                if c < joint_dof_dim[global_joint_index][0]
+                                else omni.physics.tensors.DofType.Rotation
+                            )
 
                         joint_indices.append(global_joint_index)
 
@@ -756,8 +747,6 @@ class NewtonSimView:
                 j_indices = dict(zip(j_names, articulation_joint_indices))
 
                 j_types = [JointTypeDic[jt] for jt in articulation_joint_types]
-
-                d_names = [path.rsplit("/", 1)[-1] for path in articulation_dof_paths]
 
                 d_names = [path.rsplit("/", 1)[-1] for path in articulation_dof_paths]
                 d_indices = dict(zip(d_names, range(total_dof_count)))

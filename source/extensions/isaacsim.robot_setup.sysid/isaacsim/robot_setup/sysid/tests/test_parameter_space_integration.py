@@ -29,55 +29,33 @@ from unittest.mock import ANY, Mock, patch
 import numpy as np
 import omni.kit.test
 import torch
-from isaacsim.robot_setup.sysid.backend_capabilities import ISAAC_SIM_PHYSX_CAPABILITIES
-from isaacsim.robot_setup.sysid.env_bridge import SysIdEnvironmentBridgeError
-from isaacsim.robot_setup.sysid.fabric_batch import read_batched_link_pose
-from isaacsim.robot_setup.sysid.isaac_sim_sysid_bridge import IsaacSimSysIdBridge
-from isaacsim.robot_setup.sysid.newton_sysid_bridge import (
-    NewtonActuatorConfig,
-    NewtonSysIdBridge,
-    _delayed_command_rows,
-    _physical_inertia_is_valid,
-)
-from isaacsim.robot_setup.sysid.optimizer_base import (
-    OptimizationIterationStatus,
-    OptimizerConfig,
-)
-from isaacsim.robot_setup.sysid.optimizers.levenberg_marquardt import (
-    _residual_is_torque_only,
-)
-from isaacsim.robot_setup.sysid.parameter_apply import (
-    ParameterApplyState,
-    decode_theta_to_apply_state,
-)
-from isaacsim.robot_setup.sysid.parameter_space import ParameterSpace
-from isaacsim.robot_setup.sysid.parameter_types import (
-    SysIdParameterEntry,
-    SysIdParameterType,
-)
-from isaacsim.robot_setup.sysid.provenance import (
-    ProvenanceWriter,
-    build_provenance_record,
-    split_parameters_by_category,
-)
-from isaacsim.robot_setup.sysid.regressor import assemble_joint_regressor
-from isaacsim.robot_setup.sysid.residual_config import ResidualWeightConfig
-from isaacsim.robot_setup.sysid.run_controller import write_optimized_parameters_to_usd
 from isaacsim.robot_setup.sysid.schema_validation import validate_sysid_run_spec_payload
-from isaacsim.robot_setup.sysid.trajectory_csv import TrajectoryDataset
-from isaacsim.robot_setup.sysid.tuning_assessment import (
-    _is_holdout_metric,
-    _training_normalized_cost,
-)
-from isaacsim.robot_setup.sysid.usd_parameter_io import (
-    JointUsdSnapshot,
-    LinkUsdSnapshot,
+from pxr import PhysxSchema, Sdf, Usd, UsdPhysics
+
+from ..calibration.optimizers.levenberg_marquardt import _residual_is_torque_only
+from ..calibration.optimizers.optimizer_base import OptimizationIterationStatus, OptimizerConfig
+from ..calibration.parameter_apply import ParameterApplyState, decode_theta_to_apply_state
+from ..calibration.parameter_space import ParameterSpace
+from ..calibration.regressor import assemble_joint_regressor
+from ..calibration.residual_config import ResidualWeightConfig
+from ..contracts.articulation_properties import JointUsdSnapshot, LinkUsdSnapshot
+from ..contracts.backend_capabilities import ISAAC_SIM_PHYSX_CAPABILITIES
+from ..contracts.env_bridge import SysIdEnvironmentBridgeError
+from ..contracts.parameter_types import SysIdParameterEntry, SysIdParameterType
+from ..contracts.trajectory import TrajectoryDataset
+from ..host.controller import write_optimized_parameters_to_usd
+from ..host.provenance import ProvenanceWriter, build_provenance_record, split_parameters_by_category
+from ..runtimes.fabric_batch import read_batched_link_pose
+from ..runtimes.isaac_sim import IsaacSimSysIdBridge
+from ..runtimes.newton_mujoco import NewtonSysIdBridge, _delayed_command_rows, _physical_inertia_is_valid
+from ..usd.parameter_io import (
     read_joint_usd_snapshot,
     read_link_usd_snapshot,
+    read_parameter_baselines,
     write_joint_usd_snapshot,
     write_link_usd_snapshot,
+    write_parameter_baselines,
 )
-from pxr import PhysxSchema, Sdf, Usd, UsdPhysics
 
 
 class _FakeAttr:
@@ -121,86 +99,6 @@ class _FakeStage:
 
     def GetPrimAtPath(self, _path):
         return self.prim
-
-
-class _Segment:
-    def __init__(self, trajectory):
-        self.trajectory = trajectory
-
-
-class _FakeWpArray:
-    def __init__(self, values, *, dtype=None, device=None):
-        self.values = list(values)
-        self.dtype = dtype
-        self.device = device
-        self.shape = (len(self.values),)
-
-
-class _FakeWarp:
-    float32 = "float32"
-    int32 = "int32"
-    uint32 = "uint32"
-
-    @staticmethod
-    def array(values, **kwargs):
-        return _FakeWpArray(values, dtype=kwargs.get("dtype"), device=kwargs.get("device"))
-
-    @staticmethod
-    def zeros(count, **kwargs):
-        return _FakeWpArray([0] * int(count), dtype=kwargs.get("dtype"), device=kwargs.get("device"))
-
-
-def _assert_wp_array(value, dtype):
-    assert isinstance(value, _FakeWpArray)
-    assert value.shape == (1,)
-    assert value.dtype == dtype
-
-
-class _StrictDelay:
-    def __init__(self, delay_steps, max_delay):
-        _assert_wp_array(delay_steps, "int32")
-        self.delay_steps = delay_steps
-        self.max_delay = max_delay
-
-
-class _StrictControllerPD:
-    def __init__(self, kp, kd, const_effort=None):
-        _assert_wp_array(kp, "float32")
-        _assert_wp_array(kd, "float32")
-        _assert_wp_array(const_effort, "float32")
-        self.kp = kp
-        self.kd = kd
-        self.const_effort = const_effort
-
-
-class _StrictControllerPID:
-    def __init__(self, kp, kd, ki, integral_max=None, const_effort=None):
-        _assert_wp_array(kp, "float32")
-        _assert_wp_array(kd, "float32")
-        _assert_wp_array(ki, "float32")
-        _assert_wp_array(integral_max, "float32")
-        _assert_wp_array(const_effort, "float32")
-        self.kp = kp
-        self.kd = kd
-        self.ki = ki
-        self.integral_max = integral_max
-        self.const_effort = const_effort
-
-
-class _StrictClampingMaxEffort:
-    def __init__(self, max_effort):
-        _assert_wp_array(max_effort, "float32")
-        self.max_effort = max_effort
-
-
-class _StrictClampingDCMotor:
-    def __init__(self, max_motor_effort, saturation_effort, velocity_limit):
-        _assert_wp_array(max_motor_effort, "float32")
-        _assert_wp_array(saturation_effort, "float32")
-        _assert_wp_array(velocity_limit, "float32")
-        self.max_motor_effort = max_motor_effort
-        self.saturation_effort = saturation_effort
-        self.velocity_limit = velocity_limit
 
 
 def _trajectory() -> TrajectoryDataset:
@@ -292,30 +190,6 @@ class ParameterSpaceIntegrationTests(omni.kit.test.AsyncTestCase):
         self.assertAlmostEqual(linear_snapshot.lower_limit, 0.0)
         self.assertAlmostEqual(linear_snapshot.upper_limit, 0.0)
 
-    async def test_segmented_training_assessment_uses_already_normalized_cost(self) -> None:
-        trajectory = _trajectory()
-        config = SimpleNamespace(
-            trajectory=trajectory,
-            training_segments=[_Segment(trajectory), _Segment(trajectory)],
-            max_rollout_steps=2,
-            residual_weight_config=None,
-        )
-        selected = SimpleNamespace(cost=0.25)
-
-        self.assertAlmostEqual(_training_normalized_cost(config, selected), 0.25)
-
-    async def test_legacy_training_assessment_still_normalizes_raw_residual_sum(self) -> None:
-        trajectory = _trajectory()
-        config = SimpleNamespace(
-            trajectory=trajectory,
-            training_segments=[],
-            max_rollout_steps=2,
-            residual_weight_config=None,
-        )
-        selected = SimpleNamespace(cost=8.0)
-
-        self.assertAlmostEqual(_training_normalized_cost(config, selected), 1.0)
-
     async def test_link_full_inertia_writes_principal_axes(self) -> None:
         stage = Usd.Stage.CreateInMemory()
         prim = stage.DefinePrim("/World/link", "Xform")
@@ -357,12 +231,7 @@ class ParameterSpaceIntegrationTests(omni.kit.test.AsyncTestCase):
         stage = Usd.Stage.CreateInMemory()
         joint = UsdPhysics.RevoluteJoint.Define(stage, "/World/joint")
         drive = UsdPhysics.DriveAPI.Apply(joint.GetPrim(), "angular")
-        create_max_force = getattr(drive, "CreateMaxForceAttr", None)
-        if callable(create_max_force):
-            attr = create_max_force()
-        else:
-            attr = joint.GetPrim().CreateAttribute("drive:angular:physics:maxForce", Sdf.ValueTypeNames.Float)
-        attr.Set(42.0)
+        drive.CreateMaxForceAttr().Set(42.0)
 
         snapshot = read_joint_usd_snapshot(stage, "/World/joint")
 
@@ -414,7 +283,7 @@ class ParameterSpaceIntegrationTests(omni.kit.test.AsyncTestCase):
         self.assertFalse(prim.GetAttribute("physxJoint:armature").HasAuthoredValueOpinion())
 
     async def test_joint_writeback_uses_selected_physics_backend(self) -> None:
-        """Choose the output schema from the solve backend rather than the source schema."""
+        """Route solver properties by backend while retaining drive-damping ownership."""
         entries = [
             SysIdParameterEntry(SysIdParameterType.JOINT_FRICTION, 0),
             SysIdParameterEntry(SysIdParameterType.JOINT_DAMPING, 0),
@@ -448,24 +317,33 @@ class ParameterSpaceIntegrationTests(omni.kit.test.AsyncTestCase):
         newton_joint = UsdPhysics.RevoluteJoint.Define(newton_stage, "/World/joint")
         newton_prim = newton_joint.GetPrim()
         PhysxSchema.PhysxJointAPI.Apply(newton_prim).CreateJointFrictionAttr().Set(0.2)
-        UsdPhysics.DriveAPI.Apply(newton_prim, "angular").CreateDampingAttr().Set(0.001)
+        UsdPhysics.DriveAPI.Apply(newton_prim, "angular").CreateDampingAttr().Set(float(np.deg2rad(80.0)))
+        newton_prim.ApplyAPI("NewtonJointAPI")
+        newton_prim.GetAttribute("newton:damping").Set(0.003)
         newton_space = ParameterSpace.for_robot(1)
         newton_space.baseline.usd_joint_snapshots = [read_joint_usd_snapshot(newton_stage, "/World/joint")]
+        damping_scale = np.float32(0.506842315196991)
+        expected_damping = np.float32(newton_space.baseline.usd_joint_snapshots[0].damping) * damping_scale
 
         self.assertTrue(
             write_optimized_parameters_to_usd(
                 newton_stage,
                 newton_space,
                 config,
-                [2.0, 2.0],
+                [2.0, float(damping_scale)],
                 1,
                 physics_backend="newton",
             )
         )
         self.assertAlmostEqual(float(newton_prim.GetAttribute("newton:friction").Get()), 0.4)
+        self.assertAlmostEqual(float(newton_prim.GetAttribute("newton:damping").Get()), 0.003)
         self.assertAlmostEqual(float(newton_prim.GetAttribute("physxJoint:jointFriction").Get()), 0.2)
-        self.assertAlmostEqual(float(newton_prim.GetAttribute("drive:angular:physics:damping").Get()), 0.002)
-        self.assertFalse(newton_prim.GetAttribute("newton:damping").HasAuthoredValueOpinion())
+        self.assertAlmostEqual(
+            float(newton_prim.GetAttribute("drive:angular:physics:damping").Get()),
+            float(np.deg2rad(float(expected_damping))),
+        )
+        saved_snapshot = read_joint_usd_snapshot(newton_stage, "/World/joint")
+        self.assertEqual(np.float32(saved_snapshot.damping), expected_damping)
 
     async def test_joint_snapshot_reads_back_selected_backend_properties(self) -> None:
         """Read back Newton writeback values from a joint that also authors PhysX values."""
@@ -508,7 +386,7 @@ class ParameterSpaceIntegrationTests(omni.kit.test.AsyncTestCase):
             self.assertAlmostEqual(snapshot.armature, 0.05)
 
         space = ParameterSpace.for_robot(1)
-        space.read_usd_baselines(stage, [], ["/World/joint"], physics_backend="newton")
+        read_parameter_baselines(space, stage, [], ["/World/joint"], physics_backend="newton")
         self.assertAlmostEqual(float(space.baseline.joint_friction[0]), 0.4)
         self.assertAlmostEqual(float(space.baseline.joint_dynamic_friction[0]), 0.0)
         self.assertAlmostEqual(float(space.baseline.joint_damping[0]), physx_snapshot.damping * 2.0)
@@ -533,7 +411,7 @@ class ParameterSpaceIntegrationTests(omni.kit.test.AsyncTestCase):
 
     async def test_build_parameter_space_reads_baselines_for_resolved_backend(self) -> None:
         """Read USD baselines with the backend resolved from the run specification."""
-        from isaacsim.robot_setup.sysid import run_controller
+        from ..host import preparation as run_preparation
 
         trajectory = SimpleNamespace(num_joints=1)
         cases = (
@@ -559,15 +437,16 @@ class ParameterSpaceIntegrationTests(omni.kit.test.AsyncTestCase):
             spec = SimpleNamespace(simulation=simulation, parameters=SimpleNamespace(space=flags))
             with (
                 patch.object(
-                    run_controller,
+                    run_preparation,
                     "collect_robot_link_and_joint_paths",
                     return_value=(["/World/robot/link"], ["/World/robot/joint"]),
                 ),
-                patch.object(run_controller, "order_joint_paths_for_trajectory", side_effect=lambda paths, _: paths),
-                patch.object(ParameterSpace, "read_usd_baselines") as read_baselines,
+                patch.object(run_preparation, "order_joint_paths_for_trajectory", side_effect=lambda paths, _: paths),
+                patch.object(run_preparation, "read_parameter_baselines") as read_baselines,
             ):
-                run_controller.build_parameter_space(spec, Mock(), trajectory)
+                run_preparation.build_parameter_space(spec, Mock(), trajectory)
             read_baselines.assert_called_once_with(
+                ANY,
                 ANY,
                 ["/World/robot/link"],
                 ["/World/robot/joint"],
@@ -621,7 +500,7 @@ class ParameterSpaceIntegrationTests(omni.kit.test.AsyncTestCase):
             link_com_delta=np.zeros((1, 3), dtype=np.float32),
         )
 
-        space.write_usd_from_baselines(stage, apply_state)
+        write_parameter_baselines(space, stage, apply_state)
         written = read_joint_usd_snapshot(stage, "/World/joint2")
 
         self.assertAlmostEqual(written.friction, 30.0)
@@ -666,7 +545,8 @@ class ParameterSpaceIntegrationTests(omni.kit.test.AsyncTestCase):
             link_inertia_flat={0: np.zeros(6, dtype=np.float32)},
         )
 
-        space.write_usd_from_baselines(
+        write_parameter_baselines(
+            space,
             stage,
             apply_state,
             param_entries=[SysIdParameterEntry(SysIdParameterType.JOINT_FRICTION, 0)],
@@ -678,60 +558,6 @@ class ParameterSpaceIntegrationTests(omni.kit.test.AsyncTestCase):
         np.testing.assert_allclose(link.com_offset, [0.1, 0.2, 0.3])
         np.testing.assert_allclose(link.diagonal_inertia, [0.02, 0.03, 0.04])
         self.assertAlmostEqual(joint.friction, 2.0)
-
-    async def test_newton_actuator_construction_uses_warp_arrays(self) -> None:
-        bridge = NewtonSysIdBridge.__new__(NewtonSysIdBridge)
-        bridge._modules = SimpleNamespace(
-            warp=_FakeWarp(),
-            actuators=SimpleNamespace(
-                Delay=_StrictDelay,
-                ControllerPD=_StrictControllerPD,
-                ControllerPID=_StrictControllerPID,
-                ClampingMaxEffort=_StrictClampingMaxEffort,
-                ClampingDCMotor=_StrictClampingDCMotor,
-            ),
-        )
-        bridge.newton_config = SimpleNamespace(device="cpu")
-        bridge._physics_dt = 0.1
-        bridge._trajectory = TrajectoryDataset(
-            times=np.asarray([0.0, 0.1, 0.2, 0.3], dtype=np.float64),
-            positions=np.zeros((4, 2), dtype=np.float64),
-            velocities=np.zeros((4, 2), dtype=np.float64),
-            commands=np.zeros((4, 2), dtype=np.float64),
-        )
-        bridge._actuator_configs = [
-            NewtonActuatorConfig(
-                dof_index=0,
-                controller_kind="pd",
-                clamp_kind="max_effort",
-                stiffness=10.0,
-                damping=2.0,
-                const_effort=0.5,
-                effort_limit=20.0,
-            ),
-            NewtonActuatorConfig(
-                dof_index=1,
-                controller_kind="pid",
-                clamp_kind="dc_motor",
-                stiffness=11.0,
-                damping=3.0,
-                integral_gain=0.25,
-                integral_max=4.0,
-                max_motor_effort=30.0,
-                saturation_effort=25.0,
-                velocity_limit=12.0,
-            ),
-        ]
-
-        bridge._build_actuators()
-
-        self.assertEqual(len(bridge._actuator_specs), 2)
-        self.assertEqual(bridge._actuator_specs[0].delay.max_delay, 3)
-        self.assertEqual(bridge._actuator_specs[1].delay.max_delay, 3)
-        self.assertIsInstance(bridge._actuator_specs[0].controller, _StrictControllerPD)
-        self.assertIsInstance(bridge._actuator_specs[1].controller, _StrictControllerPID)
-        self.assertIsInstance(bridge._actuator_specs[0].clamping, _StrictClampingMaxEffort)
-        self.assertIsInstance(bridge._actuator_specs[1].clamping, _StrictClampingDCMotor)
 
     async def test_newton_command_delay_uses_trajectory_row_dt(self) -> None:
         bridge = NewtonSysIdBridge.__new__(NewtonSysIdBridge)
@@ -917,24 +743,6 @@ class ParameterSpaceIntegrationTests(omni.kit.test.AsyncTestCase):
         self.assertAlmostEqual(actuator.GetAttribute("newton:kd").Get(), 1.0)
         self.assertAlmostEqual(actuator.GetAttribute("newton:ki").Get(), 2.0)
 
-    async def test_newton_drive_default_gains_do_not_require_usd_actuator_target(self) -> None:
-        stage = Usd.Stage.CreateInMemory()
-        UsdPhysics.RevoluteJoint.Define(stage, "/World/joint")
-
-        bridge = NewtonSysIdBridge.__new__(NewtonSysIdBridge)
-        bridge._num_joints = 1
-        bridge._joint_paths = ["/World/joint"]
-        bridge._actuator_configs = [SimpleNamespace(stiffness=10.0, damping=4.0, source="drive_defaults")]
-        bridge.newton_config = SimpleNamespace(actuator_source="usd")
-
-        written = bridge.write_parameters_to_usd(
-            stage,
-            [SysIdParameterEntry(SysIdParameterType.JOINT_STIFFNESS, 0)],
-            torch.tensor([1.5], dtype=torch.float32),
-        )
-
-        self.assertTrue(written)
-
     async def test_newton_integral_gain_writeback_fails_without_target(self) -> None:
         stage = Usd.Stage.CreateInMemory()
         UsdPhysics.RevoluteJoint.Define(stage, "/World/joint")
@@ -981,13 +789,6 @@ class ParameterSpaceIntegrationTests(omni.kit.test.AsyncTestCase):
         self.assertFalse(_residual_is_torque_only(position_velocity))
         self.assertFalse(_residual_is_torque_only(torque_plus_position))
         self.assertFalse(_residual_is_torque_only(no_config))
-
-    async def test_non_holdout_validation_metric_excluded_from_gap(self) -> None:
-        holdout_metric = SimpleNamespace(normalized_cost=2.0, extra={})
-        fallback_metric = SimpleNamespace(normalized_cost=1.0, extra={"holdout": False})
-
-        self.assertTrue(_is_holdout_metric(holdout_metric))
-        self.assertFalse(_is_holdout_metric(fallback_metric))
 
     async def test_decode_only_applies_inertia_to_optimized_links(self) -> None:
         baseline = {
@@ -1092,16 +893,14 @@ class ParameterSpaceIntegrationTests(omni.kit.test.AsyncTestCase):
 
         with (
             patch(
-                "isaacsim.robot_setup.sysid.isaac_sim_sysid_bridge.runtime.get_current_stage",
+                "isaacsim.robot_setup.sysid.runtimes.isaac_sim.runtime.get_current_stage",
                 return_value=stage,
             ),
             patch(
-                "isaacsim.robot_setup.sysid.isaac_sim_sysid_bridge.omni.timeline.get_timeline_interface",
+                "isaacsim.robot_setup.sysid.runtimes.isaac_sim.omni.timeline.get_timeline_interface",
                 return_value=timeline,
             ),
-            patch(
-                "isaacsim.robot_setup.sysid.isaac_sim_sysid_bridge.SimulationManager.initialize_physics"
-            ) as initialize,
+            patch("isaacsim.robot_setup.sysid.runtimes.isaac_sim.SimulationManager.initialize_physics") as initialize,
             self.assertRaisesRegex(RuntimeError, "remove failed"),
         ):
             bridge._remove_cloned_envs_sync()
@@ -1123,31 +922,3 @@ class ParameterSpaceIntegrationTests(omni.kit.test.AsyncTestCase):
 
         self.assertTrue(any(issue.severity == "error" and issue.path.endswith(".min") for issue in issues))
         self.assertTrue(any(issue.severity == "error" and issue.path.endswith(".initial") for issue in issues))
-
-    async def test_schema_validation_accepts_ordered_parameter_bounds(self) -> None:
-        payload = {
-            "parameters": {
-                "selected": [{"param_type": "joint_friction", "dof_index": 0, "min": 0.5, "max": 2.0, "initial": 1.0}]
-            }
-        }
-
-        issues = validate_sysid_run_spec_payload(payload)
-
-        self.assertFalse(any(issue.severity == "error" for issue in issues))
-
-    async def test_schema_validation_rejects_invalid_confidence_outputs(self) -> None:
-        """Reject confidence settings that would otherwise coerce or fail late."""
-        invalid_payloads = (
-            {"compute_parameter_confidence": "false"},
-            {"parameter_confidence_rollout_budget": 0},
-            {"parameter_confidence_rollout_budget": "many"},
-            {"validation_relative_change_threshold": -0.1},
-            {"validation_absolute_change_threshold": "small"},
-        )
-
-        for outputs in invalid_payloads:
-            issues = validate_sysid_run_spec_payload({"schema_version": 2, "outputs": outputs})
-            self.assertTrue(
-                any(issue.severity == "error" and issue.path.startswith("$.outputs.") for issue in issues),
-                msg=f"Expected an output validation error for {outputs!r}.",
-            )

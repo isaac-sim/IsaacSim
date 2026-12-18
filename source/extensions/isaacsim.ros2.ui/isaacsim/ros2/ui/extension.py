@@ -100,9 +100,9 @@ class Extension(omni.ext.IExt, MenuHelperExtensionFull):
         action_registry = omni.kit.actions.core.get_action_registry()
         action_registry.register_action(
             self._ext_id,
-            "create_nova_carter_ros",
-            lambda: self.create_asset("/Isaac/Samples/ROS2/Robots/Nova_Carter_ROS.usd", "/nova_carter_ROS"),
-            description="Create Nova Carter ROS robot in scene",
+            "create_dd100_ros",
+            lambda: self.create_asset("/Isaac/Samples/ROS2/Robots/dd100_ROS.usda", "/dd100_ROS"),
+            description="Create Clearpath Dingo-D (DD100) ROS robot in scene",
         )
         action_registry.register_action(
             self._ext_id,
@@ -128,8 +128,8 @@ class Extension(omni.ext.IExt, MenuHelperExtensionFull):
         ros_assets_sub_menu = [
             MenuItemDescription(name="Asset Browser", onclick_action=(self._ext_id, "open_content_browser_ros2")),
             MenuItemDescription(
-                name="Nova Carter",
-                onclick_action=(self._ext_id, "create_nova_carter_ros"),
+                name="Clearpath Dingo-D",
+                onclick_action=(self._ext_id, "create_dd100_ros"),
             ),
             MenuItemDescription(
                 name="Leatherback",
@@ -203,7 +203,7 @@ class Extension(omni.ext.IExt, MenuHelperExtensionFull):
 
         # Deregister actions
         action_registry = omni.kit.actions.core.get_action_registry()
-        action_registry.deregister_action(self._ext_id, "create_nova_carter_ros")
+        action_registry.deregister_action(self._ext_id, "create_dd100_ros")
         action_registry.deregister_action(self._ext_id, "create_leatherback_ros")
         action_registry.deregister_action(self._ext_id, "create_iw_hub_ros")
         action_registry.deregister_action(self._ext_id, "open_content_browser_ros2")

@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.4.0] - 2026-10-30
+### Added
+- Match standard URDF options, including stage references and mesh decimation, when importing from ROS 2 nodes.
+
+### Fixed
+- Preserve the current stage when a ROS 2 URDF conversion fails.
+
+## [2.3.12] - 2026-09-16
+### Fixed
+- Isolate robot-description requests and their executor from the process-wide ROS 2 context.
+
 ## [2.3.11] - 2026-09-08
 ### Fixed
 - Fix intermittent Windows UI test failures during ROS 2 robot description imports.

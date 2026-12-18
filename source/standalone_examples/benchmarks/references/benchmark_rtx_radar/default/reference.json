@@ -1,0 +1,91 @@
+{
+  "benchmark_id": "benchmark_rtx_radar",
+  "expectations": {
+    "product_0_range_mean_m": {
+      "expected": 8.35991802,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_0_range_q05_m": {
+      "expected": 6.51449022,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_0_range_q25_m": {
+      "expected": 7.43447828,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_0_range_q50_m": {
+      "expected": 8.37750149,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_0_range_q75_m": {
+      "expected": 9.27942824,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_0_valid_return_count": {
+      "expected": 10.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.002
+      }
+    },
+    "product_1_range_mean_m": {
+      "expected": 8.20953655,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_1_range_q05_m": {
+      "expected": 6.40955067,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_1_range_q25_m": {
+      "expected": 7.09521317,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_1_range_q50_m": {
+      "expected": 8.22391701,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_1_range_q75_m": {
+      "expected": 9.21015882,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "product_1_valid_return_count": {
+      "expected": 11.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.002
+      }
+    }
+  },
+  "schema_version": 2,
+  "variant": "default"
+}

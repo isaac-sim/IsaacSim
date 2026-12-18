@@ -22,8 +22,12 @@ object-detection geometry used by camera, sensor, transform, and publisher tests
 import math
 from typing import Any
 
+import isaacsim.core.experimental.utils.app as app_utils
 import numpy as np
 import omni
+import omni.graph.core as og
+import omni.kit.app
+import omni.usd
 from isaacsim.core.experimental.materials import NonVisualMaterial
 from isaacsim.core.experimental.objects import Cube
 from isaacsim.core.experimental.utils import stage as stage_utils
@@ -243,18 +247,16 @@ async def add_carter_ros(assets_root_path: Any, prim_path: Any = "/Carter") -> A
     return prim_path
 
 
-async def add_nova_carter_ros(assets_root_path: Any, enable_sensors: bool = True) -> None:
-    """Add a Nova Carter robot with ROS 2 graphs to the stage.
+async def _open_ros_robot_sample(usd_path: str, enable_sensors: bool) -> None:
+    """Open a ROS 2 robot sample stage and optionally disable its sensor graph nodes.
 
     Args:
-        assets_root_path: Isaac assets root path.
-        enable_sensors: Whether to enable camera and RTX sensor graph nodes.
+        usd_path: Full path of the sample USD.
+        enable_sensors: Whether to keep camera and RTX sensor graph nodes enabled.
     """
-    result, error = await stage_utils.open_stage_async(
-        assets_root_path + "/Isaac/Samples/ROS2/Robots/Nova_Carter_ROS.usd"
-    )
+    result, error = await stage_utils.open_stage_async(usd_path)
     if not result:
-        raise RuntimeError(f"Failed to open Nova Carter ROS stage: {error}")
+        raise RuntimeError(f"Failed to open {usd_path}: {error}")
     if not enable_sensors:
         sensor_node_types = {
             "isaacsim.core.nodes.IsaacCreateRenderProduct",
@@ -270,6 +272,32 @@ async def add_nova_carter_ros(assets_root_path: Any, enable_sensors: bool = True
                 if enabled.IsValid():
                     enabled.Set(False)
     await omni.kit.app.get_app().next_update_async()
+
+
+async def add_nova_carter_ros(assets_root_path: Any, enable_sensors: bool = True) -> None:
+    """Add a Nova Carter robot with ROS 2 graphs to the stage.
+
+    Args:
+        assets_root_path: Isaac assets root path.
+        enable_sensors: Whether to enable camera and RTX sensor graph nodes.
+    """
+    await _open_ros_robot_sample(assets_root_path + "/Isaac/Samples/ROS2/Robots/Nova_Carter_ROS.usd", enable_sensors)
+
+
+async def add_dd100_ros(assets_root_path: Any, enable_sensors: bool = True) -> None:
+    """Open the DD100 ROS 2 sample and add a test ground plane.
+
+    Args:
+        assets_root_path: Isaac assets root path.
+        enable_sensors: Whether to enable camera and RTX sensor graph nodes.
+    """
+    from pxr import Gf, PhysicsSchemaTools, Usd
+
+    await _open_ros_robot_sample(assets_root_path + "/Isaac/Samples/ROS2/Robots/dd100_ROS.usda", enable_sensors)
+    stage = omni.usd.get_context().get_stage()
+    # The sample provides the robot and its ROS graphs, not the floor for the drive tests.
+    with Usd.EditContext(stage, stage.GetSessionLayer()):
+        PhysicsSchemaTools.addGroundPlane(stage, "/DD100TestGroundPlane", "Z", 100, Gf.Vec3f(0), Gf.Vec3f(0.5))
 
 
 async def add_franka(assets_root_path: Any) -> None:
@@ -299,6 +327,55 @@ def get_qos_profile(depth: int = 1, history: str = "keep_last") -> Any:
 
     history_policy = QoSHistoryPolicy.SYSTEM_DEFAULT if history == "system_default" else QoSHistoryPolicy.KEEP_LAST
     return QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT, history=history_policy, depth=depth)
+
+
+def get_sdg_writer_node_paths() -> list[str]:
+    """Return the prim paths of writer nodes in the Replicator SDG pipeline graphs.
+
+    Returns:
+        Sorted prim paths of the SDG pipeline nodes whose path contains ``Writer``.
+    """
+    return sorted(
+        node.get_prim_path()
+        for graph in og.get_all_graphs()
+        if "SDGPipeline" in graph.get_path_to_graph()
+        for node in graph.get_nodes()
+        if "Writer" in node.get_prim_path()
+    )
+
+
+async def assert_writers_detached_on_graph_removal(
+    test_case: Any, graph_path: str = "/ActionGraph", num_frames: int = 30
+) -> None:
+    """Assert that removing a helper's graph while playing detaches its Replicator writers.
+
+    Plays the timeline so the helper attaches its writers, removes the graph prim while still
+    playing, then stops the timeline. No writer node may remain in the SDG pipeline after the
+    removal or after the stop.
+
+    Args:
+        test_case: Test case used for assertions.
+        graph_path: Path of the graph containing the helper node.
+        num_frames: Number of app updates to run after each step.
+    """
+    app = omni.kit.app.get_app()
+
+    app_utils.play()
+    for _ in range(num_frames):
+        await app.next_update_async()
+    test_case.assertTrue(get_sdg_writer_node_paths(), "Expected the helper to attach a writer to the SDG pipeline")
+
+    omni.usd.get_context().get_stage().RemovePrim(graph_path)
+    for _ in range(num_frames):
+        await app.next_update_async()
+    test_case.assertEqual(
+        get_sdg_writer_node_paths(), [], "Writers still attached after removing the helper graph while playing"
+    )
+
+    app_utils.stop()
+    for _ in range(num_frames):
+        await app.next_update_async()
+    test_case.assertEqual(get_sdg_writer_node_paths(), [], "Writers still attached after stopping the timeline")
 
 
 def swap_joint_bodies(joint_path: Any) -> None:

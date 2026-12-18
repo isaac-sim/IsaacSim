@@ -172,8 +172,8 @@ def collect_latest_pair(
 
 # Create ROS2 node + subscribers
 node = rclpy.create_node("sync_test_node", context=ros_context)
-tf_sub = node.create_subscription(TFMessage, "/tf_test", tf_callback, 10)
-img_sub = node.create_subscription(Image, "rgb", img_callback, 10)
+tf_sub = node.create_subscription(TFMessage, "/tf_test", tf_callback, 1)
+img_sub = node.create_subscription(Image, "rgb", img_callback, 1)
 
 # Setup physics and rendering rates
 SimulationManager.set_physics_dt(1.0 / 60.0)

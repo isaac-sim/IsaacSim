@@ -27,7 +27,7 @@
 #include <new>
 #include <string>
 
-// LibraryLoader bypasses Carbonite plugin setup, so acquire the process-wide Framework.
+// LibraryLoader bypasses Carbonite plugin setup, so the owning plugin injects the process-wide Framework.
 CARB_GLOBALS("isaacsim.ros2.control.backend")
 
 namespace isaacsim
@@ -87,18 +87,17 @@ omni::physics::tensors::TensorApi* getInjectedTensorApi()
 class ControlBackend final : public details::IControlBackend
 {
 public:
-    bool initialize(omni::physics::tensors::TensorApi* tensorApi) noexcept override
+    bool initialize(omni::physics::tensors::TensorApi* tensorApi, carb::Framework* framework) noexcept override
     {
-        if (!tensorApi)
+        if (!tensorApi || !framework)
             return false;
         const bool initialized = invoke(
             "initialization",
-            [tensorApi]()
+            [tensorApi, framework]()
             {
                 setTensorApi(tensorApi);
-                if (!::g_carbFramework)
-                    ::g_carbFramework = carb::acquireFramework("isaacsim.ros2.control.backend");
-                return ::g_carbFramework && ControllerManagerHost::instance().init();
+                ::g_carbFramework = framework;
+                return ControllerManagerHost::instance().init();
             },
             false);
         if (!initialized)
@@ -179,11 +178,7 @@ private:
     {
         invoke("shutdown", []() { ControllerManagerHost::instance().shutdown(); });
         setTensorApi(nullptr);
-        if (::g_carbFramework)
-        {
-            carb::releaseFramework();
-            ::g_carbFramework = nullptr;
-        }
+        ::g_carbFramework = nullptr;
     }
 };
 

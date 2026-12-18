@@ -37,7 +37,7 @@ _parser.add_argument(
 _parser.add_argument(
     "--direct",
     action="store_true",
-    help="Use direct-command mode: pass linear_speed and turning_angle as kwargs "
+    help="Use direct-command mode: pass linear_speed and turning_angle as setpoint signals "
     "instead of encoding them as a velocity-vector site setpoint.",
 )
 _parser.add_argument(
@@ -66,72 +66,54 @@ if not args.test:
     from isaacsim.gui.components.element_wrappers import ScrollingWindow
     from isaacsim.gui.components.ui_utils import combo_floatfield_slider_builder
 
-# ---------------------------------------------------------------------------
-# Robot configurations
-# Geometry derived from base.usda (both USDs authored in centimetres,
-# root xformOp:scale = 0.01, so all offsets below are already in metres).
-# ---------------------------------------------------------------------------
 
-# <start-leatherback-config-snippet>
-_LEATHERBACK = dict(
-    # Asset
-    asset_subpath="/Isaac/Robots_Multiphysics/NVIDIA/Leatherback/leatherback.usda",
-    prim_path="/World/Leatherback",
-    # Geometry — wheel CoM offsets from base.usda
-    # Wheelbase: front axle X=0.150 m, rear axle X=-0.170 m → 0.320 m
-    # Track:     wheel CoM Y = ±0.121 m (same front and rear) → 0.242 m
-    # Radius:    wheel CoM Z = 0.052 m  (confirm from physx collision cylinder)
-    wheel_base=0.320,
-    track_width=0.242,
-    wheel_radius=0.052,
-    # Motion defaults
-    v_linear=0.5,
-    turning_angle=0.3,
-    # Camera framing — the Leatherback turns with a radius of wheel_base/tan(theta) ≈ 1.0 m,
-    # small enough that the default viewport leaves it a speck.  The forklift's
-    # radius is ~5 m, which the default camera already frames, so it sets none.
-    camera_eye=[2.4, -0.8, 1.6],
-    camera_target=[0.0, 0.6, 0.1],
-    # Joint names — front-wheel steering
-    left_steerable_wheel_joint="Wheel__Knuckle__Front_Left",
-    right_steerable_wheel_joint="Wheel__Knuckle__Front_Right",
-    left_steering_joint="Knuckle__Upright__Front_Left",
-    right_steering_joint="Knuckle__Upright__Front_Right",
-    left_non_steerable_wheel_joint="Wheel__Upright__Rear_Left",
-    right_non_steerable_wheel_joint="Wheel__Upright__Rear_Right",
-    steerable_wheels_at_rear=False,
-)
-# <end-leatherback-config-snippet>
+# <start-leatherback-setup-snippet>
+def setup_leatherback_controller(robot_spec: mg.RobotSpec, *, direct_command: bool = False) -> ctrl.AckermannController:
+    """Create a front-wheel-steering controller for the Leatherback."""
+    return ctrl.AckermannController(
+        robot_spec=robot_spec,
+        left_steerable_wheel_joint="Wheel__Knuckle__Front_Left",
+        right_steerable_wheel_joint="Wheel__Knuckle__Front_Right",
+        left_steering_joint="Knuckle__Upright__Front_Left",
+        right_steering_joint="Knuckle__Upright__Front_Right",
+        left_non_steerable_wheel_joint="Wheel__Upright__Rear_Left",
+        right_non_steerable_wheel_joint="Wheel__Upright__Rear_Right",
+        steerable_wheel_radius=0.052,  # metres
+        wheel_base=0.320,  # metres
+        track_width=0.242,  # metres
+        max_linear_speed=1.5,  # m/s
+        max_turning_angle=math.pi / 2.0 - 0.05,  # radians
+        direct_command=direct_command,
+    )
 
-# <start-forklift-config-snippet>
-_FORKLIFT = dict(
-    # Asset
-    asset_subpath="/Isaac/Robots_Multiphysics/IsaacSim/ForkliftC/forklift_c/forklift_c.usda",
-    prim_path="/World/Forklift",
-    # Geometry — collision cylinders from base.usda
-    # Wheelbase:              front X=0.269 m, rear X=-1.383 m → 1.652 m
-    # Rear (steerable) track: cylinder centre Y = ±0.570 m    → 1.140 m
-    # Front (NS) track:       cylinder centre Y = ±0.522 m    → 1.044 m
-    # Rear wheel radius:      0.5 × 51 cm × 0.01              = 0.255 m
-    # Front wheel radius:     0.5 × 65 cm × 0.01              = 0.325 m
-    wheel_base=1.652,
-    track_width=1.140,
-    non_steerable_track_width=1.044,
-    wheel_radius=0.255,
-    non_steerable_wheel_radius=0.325,
-    # Motion defaults
-    v_linear=1.5,
-    turning_angle=0.3,
-    # Joint names — rear-wheel steering (forklift)
-    left_steerable_wheel_joint="left_back_wheel_joint",
-    right_steerable_wheel_joint="right_back_wheel_joint",
-    left_steering_joint="left_rotator_joint",
-    right_steering_joint="right_rotator_joint",
-    left_non_steerable_wheel_joint="left_front_wheel_joint",
-    right_non_steerable_wheel_joint="right_front_wheel_joint",
-    steerable_wheels_at_rear=True,
-)
-# <end-forklift-config-snippet>
+
+# <end-leatherback-setup-snippet>
+
+
+# <start-forklift-setup-snippet>
+def setup_forklift_controller(robot_spec: mg.RobotSpec, *, direct_command: bool = False) -> ctrl.AckermannController:
+    """Create a rear-wheel-steering controller for the ForkliftC."""
+    return ctrl.AckermannController(
+        robot_spec=robot_spec,
+        left_steerable_wheel_joint="left_back_wheel_joint",
+        right_steerable_wheel_joint="right_back_wheel_joint",
+        left_steering_joint="left_rotator_joint",
+        right_steering_joint="right_rotator_joint",
+        left_non_steerable_wheel_joint="left_front_wheel_joint",
+        right_non_steerable_wheel_joint="right_front_wheel_joint",
+        steerable_wheel_radius=0.255,  # metres (rear axle)
+        non_steerable_wheel_radius=0.325,  # metres (front axle)
+        wheel_base=1.652,  # metres
+        track_width=1.140,  # metres (rear axle)
+        non_steerable_track_width=1.044,  # metres (front axle)
+        steerable_wheels_at_rear=True,
+        max_linear_speed=4.5,  # m/s
+        max_turning_angle=math.pi / 2.0 - 0.05,  # radians
+        direct_command=direct_command,
+    )
+
+
+# <end-forklift-setup-snippet>
 
 
 # ---------------------------------------------------------------------------
@@ -155,47 +137,46 @@ async def _load_stage(usd_path: str, prim_path: str) -> Articulation:
 # ---------------------------------------------------------------------------
 
 
-def main():
-    cfg = _FORKLIFT if args.forklift else _LEATHERBACK
+def main() -> None:
     print(f"Robot: {'ForkliftC' if args.forklift else 'Leatherback'}")
     print(f"Mode:  {'direct' if args.direct else 'site setpoint'}")
 
     # --- 1. Scene setup ---------------------------------------------------------
 
     assets_root_path = get_assets_root_path()
-    robot = simulation_app.run_coroutine(_load_stage(assets_root_path + cfg["asset_subpath"], cfg["prim_path"]))
+    if args.forklift:
+        asset_path = "/Isaac/Robots_Multiphysics/IsaacSim/ForkliftC/forklift_c/forklift_c.usda"
+        prim_path = "/World/Forklift"
+        default_speed = 1.5
+        v_max = 4.5
+    else:
+        asset_path = "/Isaac/Robots_Multiphysics/NVIDIA/Leatherback/leatherback.usda"
+        prim_path = "/World/Leatherback"
+        default_speed = 0.5
+        v_max = 1.5
+    robot = simulation_app.run_coroutine(_load_stage(assets_root_path + asset_path, prim_path))
 
     print(f"Joint space:   {robot.dof_names}")
 
     # --- 2. Controller ----------------------------------------------------------
 
-    # Speed and angle limits are shared between the controller (enforced in the
-    # Ackermann kernel) and the sliders (clamped in the UI).  Defining them here
-    # makes the connection explicit: dragging a slider past v_max or angle_max
-    # has no effect because the controller clamps first.
-    v_max = cfg["v_linear"] * 3.0
-    angle_max = math.pi / 2.0 - 0.05  # just under the Ackermann singularity
+    # Match the slider limits to the selected controller's limits.
+    angle_max = math.pi / 2.0 - 0.05
 
-    # <start-controller-snippet>
-    controller = ctrl.AckermannController(
-        robot_joint_space=robot.dof_names,
-        left_steerable_wheel_joint=cfg["left_steerable_wheel_joint"],
-        right_steerable_wheel_joint=cfg["right_steerable_wheel_joint"],
-        left_steering_joint=cfg["left_steering_joint"],
-        right_steering_joint=cfg["right_steering_joint"],
-        left_non_steerable_wheel_joint=cfg.get("left_non_steerable_wheel_joint"),
-        right_non_steerable_wheel_joint=cfg.get("right_non_steerable_wheel_joint"),
-        non_steerable_wheel_radius=cfg.get("non_steerable_wheel_radius"),
-        non_steerable_track_width=cfg.get("non_steerable_track_width"),
-        steerable_wheel_radius=cfg["wheel_radius"],
-        wheel_base=cfg["wheel_base"],
-        track_width=cfg["track_width"],
-        steerable_wheels_at_rear=cfg["steerable_wheels_at_rear"],
-        max_linear_speed=v_max,
-        max_turning_angle=angle_max,
-        direct_command=args.direct,
+    # <start-robot-spec-snippet>
+    speed_signal = mg.SignalKey("linear_speed", wp.float32)
+    angle_signal = mg.SignalKey("turning_angle", wp.float32)
+    robot_spec = mg.RobotSpec(
+        joint_space=robot.dof_names,
+        site_space=["control_point"],
+        signals=[speed_signal, angle_signal],
     )
-    # <end-controller-snippet>
+    # <end-robot-spec-snippet>
+
+    if args.forklift:
+        controller = setup_forklift_controller(robot_spec, direct_command=args.direct)
+    else:
+        controller = setup_leatherback_controller(robot_spec, direct_command=args.direct)
 
     # --- 3. Control sliders (interactive mode only) -----------------------------
 
@@ -218,7 +199,7 @@ def main():
         with speed_window.frame:
             speed_model, _ = combo_floatfield_slider_builder(
                 label="Speed (m/s)",
-                default_val=cfg["v_linear"],
+                default_val=default_speed,
                 min=-v_max,
                 max=v_max,
                 step=0.01,
@@ -234,7 +215,7 @@ def main():
         with angle_window.frame:
             angle_model, _ = combo_floatfield_slider_builder(
                 label="Turning angle (rad)",
-                default_val=cfg["turning_angle"],
+                default_val=0.3,
                 min=-angle_max,
                 max=angle_max,
                 step=0.01,
@@ -248,14 +229,14 @@ def main():
     robot.set_world_poses(positions=wp.array([[0.0, 0.0, 0.0]], dtype=wp.float32))
     simulation_app.update()
 
-    if cfg.get("camera_eye") is not None:
+    if not args.forklift:
         ViewportManager.set_camera_view(
             ViewportManager.get_camera(),
-            eye=cfg["camera_eye"],
-            target=cfg["camera_target"],
+            eye=[2.4, -0.8, 1.6],
+            target=[0.0, 0.6, 0.1],
         )
 
-    controller.reset(mg.RobotState(), mg.RobotState(), 0.0)
+    controller.reset(t=0.0)
 
     # --- 5. Main loop -----------------------------------------------------------
 
@@ -264,41 +245,34 @@ def main():
         simulation_app.update()
 
         if args.test:
-            v = cfg["v_linear"]
-            theta = cfg["turning_angle"]
+            v = default_speed
+            theta = 0.3
         else:
             v = speed_model.get_value_as_float()
             theta = angle_model.get_value_as_float()
 
         if args.direct:
-            # Direct mode — pass scalar speed and angle straight to the controller.
+            # Direct mode — pass scalar speed and angle signals straight to the controller.
             # No velocity-vector encoding/decoding; also avoids the theta snap
             # at v ≈ 0 that the site-setpoint path can exhibit.
             # <start-direct-snippet>
-            desired_state = controller.forward(
-                mg.RobotState(),
-                None,
-                0.0,
-                linear_speed=v,
-                turning_angle=theta,
+            setpoint = robot_spec.state(
+                linear_speed=wp.array([v], dtype=wp.float32),
+                turning_angle=wp.array([theta], dtype=wp.float32),
             )
+            desired_state = controller.forward(setpoint_state=setpoint, t=0.0)
             # <end-direct-snippet>
         else:
             # Site-setpoint mode — encode (v, θ) as a velocity vector.
             # The controller projects onto the forward/lateral axes internally
             # to recover linear_speed and turning_angle.
             # <start-setpoint-snippet>
-            setpoint = mg.RobotState(
-                sites=mg.SpatialState.from_name(
-                    spatial_space=["control_point"],
-                    linear_velocities=(
-                        ["control_point"],
-                        wp.array([[v * math.cos(theta), v * math.sin(theta), 0.0]], dtype=wp.float32),
-                    ),
-                )
+            setpoint = robot_spec.spatial_state(
+                linear_velocities=wp.array([[v * math.cos(theta), v * math.sin(theta), 0.0]], dtype=wp.float32),
+                as_robot_state=True,
             )
             # <end-setpoint-snippet>
-            desired_state = controller.forward(mg.RobotState(), setpoint, 0.0)
+            desired_state = controller.forward(setpoint_state=setpoint, t=0.0)
 
         # <start-apply-snippet>
         if desired_state is not None and desired_state.joints is not None:

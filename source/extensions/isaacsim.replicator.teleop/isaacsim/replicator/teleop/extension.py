@@ -32,4 +32,7 @@ class Extension(omni.ext.IExt):
 
     def on_shutdown(self) -> None:
         """Clean up resources when the extension is unloaded."""
+        from .interactive_runtime import shutdown_interactive_runtime
+
+        shutdown_interactive_runtime()
         reset_teleop_backend()

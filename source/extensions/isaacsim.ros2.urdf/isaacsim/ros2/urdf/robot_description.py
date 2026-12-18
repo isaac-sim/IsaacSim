@@ -18,14 +18,15 @@
 import os
 import re
 import tempfile
-import typing
 from functools import partial
+from pathlib import Path
 
 import carb
 import omni
 import omni.ui as ui
 import omni.usd
 from isaacsim.asset.importer.urdf import URDFImporter, URDFImporterConfig
+from isaacsim.core.experimental.utils import stage as stage_utils
 
 from .robot_definition_reader import RobotDefinitionReader
 from .ros2_option_widget import Ros2UrdfOptionWidget
@@ -44,7 +45,7 @@ class RobotDescription:
     """
 
     def __init__(self) -> None:
-        self._models: dict[str, typing.Any] = {}
+        self._models: dict[str, ui.AbstractValueModel] = {}
         self._config = URDFImporterConfig()
         self._reset_config()
         self.urdf_importer = URDFImporter(self._config)
@@ -135,6 +136,8 @@ class RobotDescription:
         carb.log_info(f"ROS2 URDF Importer: Importing {normalized_urdf_path}")
         self._sync_config_from_models()
         no_output_dir = self._config.usd_path is None
+        add_reference_model = self._models.get("add_reference_to_stage")
+        add_reference_to_stage = add_reference_model.get_value_as_bool() if add_reference_model else False
         if no_output_dir:
             carb.log_warn(
                 f"ROS2 URDF Importer: No USD output directory specified, using output path '{os.path.dirname(normalized_urdf_path)}'. "
@@ -142,17 +145,29 @@ class RobotDescription:
             )
         self._config.urdf_path = normalized_urdf_path
         self.urdf_importer.config = self._config
-        output_path = os.path.normpath(self.urdf_importer.import_urdf())
-        if not output_path:
+        imported_output_path = self.urdf_importer.import_urdf()
+        if not imported_output_path:
             carb.log_error(f"ROS2 URDF Importer: Failed to import {normalized_urdf_path}")
             return
+        output_path = os.path.normpath(imported_output_path)
         if no_output_dir:
             carb.log_warn(f"ROS2 URDF Importer: USD written to {output_path}")
-        carb.log_info(f"ROS2 URDF Importer: Opening stage {output_path}")
-        result = omni.usd.get_context().open_stage(output_path)
-        if not result:
-            carb.log_error(f"ROS2 URDF Importer: Failed to open stage at {output_path}")
-            return
+        if add_reference_to_stage:
+            try:
+                prim_path = stage_utils.generate_next_free_path(
+                    f"/{Path(output_path).stem}",
+                    prepend_default_prim=False,
+                )
+                stage_utils.add_reference_to_stage(usd_path=output_path, path=prim_path)
+            except Exception as exc:
+                carb.log_error(f"ROS2 URDF Importer: Failed to add imported URDF to the current stage: {exc}")
+                return
+        else:
+            carb.log_info(f"ROS2 URDF Importer: Opening stage {output_path}")
+            result, _ = stage_utils.open_stage(output_path)
+            if not result:
+                carb.log_error(f"ROS2 URDF Importer: Failed to open stage at {output_path}")
+                return
 
         try:
             os.remove(normalized_urdf_path)
@@ -214,6 +229,8 @@ class RobotDescription:
         """Reset the importer configuration to defaults."""
         self._config.usd_path = None
         self._config.merge_mesh = False
+        self._config.decimate_meshes = False
+        self._config.mesh_decimation_max_mean_error_mm = 1.0
         self._config.debug_mode = False
         self._config.collision_from_visuals = False
         self._config.collision_type = "Convex Hull"

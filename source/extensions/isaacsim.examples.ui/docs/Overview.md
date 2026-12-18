@@ -58,7 +58,7 @@ Custom D-pad controllers designed for robot control applications:
 
 ## Functionality
 
-The extension creates a dockable window accessible through "Window > Examples > GUI Templates" menu, demonstrating best practices for UI layout, styling, and event handling. Each component group showcases specific UI patterns commonly needed in robotics applications, from basic input controls to specialized visualization tools.
+The extension creates a dockable window accessible through "Window > Browsers > GUI Templates" menu, demonstrating best practices for UI layout, styling, and event handling. Each component group showcases specific UI patterns commonly needed in robotics applications, from basic input controls to specialized visualization tools.
 
 The modular design allows developers to reference specific UI implementations and adapt them for their own extensions. The examples cover both simple interactive elements and more complex components like real-time plotting and communication interfaces.
 

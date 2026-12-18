@@ -45,7 +45,6 @@ struct CmInstance
     double lastUpdateTimeSec = 0.0;
     double updatePeriodSec = 0.0;
     bool warnedRateTooHigh = false;
-    bool useSimTime = true;
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr robotDescriptionPub;
 };
 

@@ -30,6 +30,7 @@ import omni.kit.test
 import omni.kit.usd
 from isaacsim.core.experimental.objects import Cube
 from isaacsim.core.experimental.prims import RigidPrim
+from isaacsim.core.experimental.utils import app as app_utils
 from isaacsim.core.experimental.utils import stage as stage_utils
 from isaacsim.core.experimental.utils import xform as xform_utils
 from isaacsim.ros2.core.impl.ros2_test_case import ROS2TestCase
@@ -167,6 +168,14 @@ class TestRos2Subscribers(ROS2TestCase):
         self.sub_data = []
         self.prev_seq = 0
         expected_data = [self.MAX_COUNT - queue_size + i for i in range(queue_size)]
+
+        # A playback loop can emit two ticks before the test samples the subscriber output.
+        self.addCleanup(self._timeline.set_end_time, self._timeline.get_end_time())
+        self.addCleanup(self._timeline.set_play_every_frame, self._timeline.get_play_every_frame())
+        self.addCleanup(self._timeline.set_ticks_per_frame, self._timeline.get_ticks_per_frame())
+        self._timeline.set_end_time(3600.0)
+        self._timeline.set_play_every_frame(True)
+        self._timeline.set_ticks_per_frame(1)
 
         self._timeline.play()
         await self.wait_for_subscribers_on_topic(test_pub)
@@ -377,6 +386,110 @@ class TestRos2Subscribers(ROS2TestCase):
             publish_fn=self._publish_ackermann,
             queue_size=self._choose_queue_size(self.LARGE_QUEUE_RANGE),
         )
+
+    async def _run_ackermann_cleanup_test(self, *, remove_usd: bool) -> None:
+        """Release an initialized subscriber while its context remains present.
+
+        DDS discovery proves the native node has computed. No messages are
+        published and no outputs are read or connected, so unused command
+        storage remains part of the real native cleanup path.
+
+        Args:
+            remove_usd: Delete the USD prim instead of only the native node.
+        """
+        from ackermann_msgs.msg import AckermannDriveStamped
+
+        suffix = "usd" if remove_usd else "native"
+        topic = f"ackermann_cleanup_{suffix}"
+        monitor = self.create_node(f"ackermann_cleanup_monitor_{suffix}")
+        publisher = self.create_publisher(monitor, AckermannDriveStamped, topic)
+        graph_path = "/AckermannCleanup"
+        subscriber_path = f"{graph_path}/Subscriber"
+        context_path = f"{graph_path}/Context"
+        keys = og.Controller.Keys
+        graph, _, _, _ = og.Controller.edit(
+            {"graph_path": graph_path, "evaluator_name": "execution"},
+            {
+                keys.CREATE_NODES: [
+                    ("Tick", "omni.graph.action.OnPlaybackTick"),
+                    ("Context", "isaacsim.ros2.bridge.ROS2Context"),
+                    ("Subscriber", "isaacsim.ros2.bridge.ROS2SubscribeAckermannDrive"),
+                ],
+                keys.SET_VALUES: [
+                    ("Context.inputs:useDomainIDEnvVar", True),
+                    ("Context.inputs:useGlobalContext", False),
+                    ("Subscriber.inputs:topicName", topic),
+                ],
+                keys.CONNECT: [
+                    ("Tick.outputs:tick", "Subscriber.inputs:execIn"),
+                    ("Context.outputs:context", "Subscriber.inputs:context"),
+                ],
+            },
+        )
+        stage = omni.usd.get_context().get_stage()
+        context_node = graph.get_node(context_path)
+        subscriber_node = graph.get_node(subscriber_path)
+
+        app_utils.play()
+        await self.wait_for_subscribers_on_topic(publisher)
+        self.assertGreaterEqual(publisher.get_subscription_count(), 1, "Native subscriber never initialized")
+        context_handle = og.Controller.get(context_node.get_attribute("outputs:context"))
+        self.assertNotEqual(context_handle, 0)
+        self.assertTrue(subscriber_node.is_valid())
+
+        app_utils.stop()
+        await omni.kit.app.get_app().next_update_async()
+        self.assertTrue(app_utils.is_stopped())
+        self.assertTrue(context_node.is_valid(), "Context must survive until subscriber deletion completes")
+        self.assertTrue(stage.GetPrimAtPath(subscriber_path).IsDefined())
+        layers_before = [(layer, layer.ExportToString()) for layer in stage.GetLayerStack()]
+
+        def graph_layer_text(layer: Sdf.Layer) -> str:
+            snapshot = Sdf.Layer.CreateAnonymous("ackermann_cleanup_snapshot.usda")
+            if layer.GetPrimAtPath(graph_path):
+                self.assertTrue(Sdf.CopySpec(layer, graph_path, snapshot, graph_path))
+            return snapshot.ExportToString()
+
+        graph_layers_before = [(layer, graph_layer_text(layer)) for layer, _ in layers_before]
+
+        if remove_usd:
+            success, _ = omni.kit.commands.execute("DeletePrims", paths=[subscriber_path], destructive=True)
+            self.assertTrue(success)
+        else:
+            self.assertTrue(
+                og.Controller.delete_node(node_id=subscriber_path, graph_id=graph, update_usd=False, undoable=False)
+            )
+            for layer, before in layers_before:
+                self.assertEqual(layer.ExportToString(), before, "Native-only deletion changed a USD layer")
+
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            await omni.kit.app.get_app().next_update_async()
+            remaining = graph.get_node(subscriber_path)
+            if (not remaining or not remaining.is_valid()) and publisher.get_subscription_count() == 0:
+                break
+        remaining = graph.get_node(subscriber_path)
+        self.assertFalse(remaining and remaining.is_valid(), "Deleted native subscriber still exists")
+        self.assertEqual(publisher.get_subscription_count(), 0, "Deleted subscriber retained a DDS endpoint")
+        self.assertTrue(context_node.is_valid(), "Subscriber cleanup invalidated its context node")
+        self.assertTrue(stage.GetPrimAtPath(context_path).IsDefined())
+        self.assertEqual(og.Controller.get(context_node.get_attribute("outputs:context")), context_handle)
+        if remove_usd:
+            self.assertFalse(stage.GetPrimAtPath(subscriber_path))
+        else:
+            self.assertTrue(stage.GetPrimAtPath(subscriber_path).IsDefined())
+            # Renderer settings can change elsewhere in the session on later
+            # updates; every authored graph field must remain unchanged.
+            for layer, before in graph_layers_before:
+                self.assertEqual(graph_layer_text(layer), before, "Native cleanup changed an authored graph")
+
+    async def test_ackermann_subscriber_native_cleanup_unused_outputs(self) -> None:
+        """Native-only deletion releases an initialized subscriber without editing USD."""
+        await self._run_ackermann_cleanup_test(remove_usd=False)
+
+    async def test_ackermann_subscriber_usd_cleanup_unused_outputs(self) -> None:
+        """Deleting the USD prim safely releases the initialized native subscriber."""
+        await self._run_ackermann_cleanup_test(remove_usd=True)
 
     # ------------------------------------------------------------------
     # Transform tree

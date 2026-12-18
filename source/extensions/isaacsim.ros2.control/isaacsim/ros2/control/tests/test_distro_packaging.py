@@ -38,7 +38,7 @@ _PACKAGE_NAME = "isaacsim_ros2_control"
 _PLUGIN_CLASS_NAME = "isaacsim_ros2_control/IsaacSimSystem"
 _PLUGIN_CLASS_TYPE = "isaacsim::ros2::control::backend::IsaacSimSystem"
 _PLUGIN_BASE_CLASS_TYPE = "hardware_interface::SystemInterface"
-_SUPPORTED_DISTROS = ("humble", "jazzy")
+_SUPPORTED_DISTROS = ("jazzy", "lyrical")
 _PLUGIN_XML_RELATIVE_PATH = Path("share") / _PACKAGE_NAME / "isaac_sim_system_plugin.xml"
 
 
@@ -139,7 +139,7 @@ class TestRos2ControlDistroLoading(omni.kit.test.AsyncTestCase):
             f"{ros_distro}: missing per-distro backend library entry at {distro_backend}",
         )
 
-    async def test_humble_and_jazzy_pluginlib_payloads_are_isolated(self) -> None:
+    async def test_jazzy_and_lyrical_pluginlib_payloads_are_isolated(self) -> None:
         for ros_distro in _SUPPORTED_DISTROS:
             with self.subTest(ros_distro=ros_distro):
                 self._assert_distro_payload(ros_distro)

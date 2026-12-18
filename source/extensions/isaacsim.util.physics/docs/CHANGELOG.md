@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.2.6] - 2026-10-30
+
+### Fixed
+- Keep the menu check mark in sync with window visibility.
+
 ## [1.2.5] - 2026-07-07
 ### Changed
 - Use supported package-root imports for cross-extension APIs.

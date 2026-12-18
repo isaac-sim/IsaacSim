@@ -10,8 +10,11 @@ import fs from "fs";
 
 const path = process.argv[2];
 const host = process.env.ISAACSIM_HOST || "";
+const signalingHost = process.env.ISAACSIM_SIGNALING_HOST || host;
 const signalPort = process.env.ISAACSIM_SIGNAL_PORT || "";
+const wssPort = process.env.ISAACSIM_WSS_PORT || signalPort;
 const streamPort = process.env.ISAACSIM_STREAM_PORT || "";
+const forceWSS = process.env.ISAACSIM_FORCE_WSS || "false";
 
 const unsafe = /[\s"'\\;`$|&<>(){}\[\]#\n\r]/;
 const hostnameRe =
@@ -50,28 +53,33 @@ if (!path) {
   console.error("FAIL: patch-stream-config.mjs <src/main.tsx>");
   process.exit(2);
 }
-if (!isValidHost(host)) {
+if (!isValidHost(host) || !isValidHost(signalingHost)) {
   console.error("FAIL: ISAACSIM_HOST is not a bindable IPv4 or DNS name");
   process.exit(2);
 }
-if (!isValidPort(signalPort) || !isValidPort(streamPort)) {
-  console.error("FAIL: ISAACSIM_SIGNAL_PORT / ISAACSIM_STREAM_PORT invalid");
+if (!isValidPort(signalPort) || !isValidPort(wssPort) || !isValidPort(streamPort)) {
+  console.error("FAIL: ISAACSIM_SIGNAL_PORT / ISAACSIM_WSS_PORT / ISAACSIM_STREAM_PORT invalid");
+  process.exit(2);
+}
+if (!["true", "false"].includes(forceWSS)) {
+  console.error("FAIL: ISAACSIM_FORCE_WSS must be true or false");
   process.exit(2);
 }
 
 const text = fs.readFileSync(path, "utf8");
-const needle = "signalingServer: '127.0.0.1',";
+const needle = "signalingServer: window.location.hostname,";
 if (!text.includes(needle)) {
   console.error(`FAIL: expected ${needle} in ${path}`);
   process.exit(1);
 }
 
 const hostLit = JSON.stringify(host);
+const signalingHostLit = JSON.stringify(signalingHost);
 const replacement =
-  `signalingServer: ${hostLit},\n` +
-  `    signalingPort: ${Number(signalPort)},\n` +
+  `signalingServer: ${signalingHostLit},\n` +
+  `    signalingPort: ${Number(wssPort)},\n` +
   `    mediaServer: ${hostLit},\n` +
   `    mediaPort: ${Number(streamPort)},\n` +
-  `    forceWSS: false,`;
+  `    forceWSS: ${forceWSS},`;
 
 fs.writeFileSync(path, text.replace(needle, replacement));

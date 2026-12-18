@@ -30,6 +30,7 @@ from isaacsim.replicator.behavior.utils.behavior_utils import (
     apply_behavior_seed,
     check_if_exposed_variables_should_be_removed,
     create_exposed_variables,
+    ensure_prim_spec_in_edit_target,
     get_exposed_variable,
     order_range_vectors,
     remove_exposed_variables,
@@ -166,6 +167,7 @@ class RotationRandomizer(BehaviorScript):
 
         # Save the initial local orientations of the prims.
         for prim in self._valid_prims:
+            ensure_prim_spec_in_edit_target(prim)
             _, orientation = xform_utils.get_local_pose(prim, device="cpu")
             self._initial_rotations[prim] = orientation.numpy().tolist()
 
@@ -175,11 +177,7 @@ class RotationRandomizer(BehaviorScript):
             if prim_utils.is_prim_valid(prim):
                 quaternion = Gf.Quatd(orientation[0], Gf.Vec3d(*orientation[1:]))
                 with stage_utils.use_stage(self.stage):
-                    try:
-                        rep.functional.modify.rotation(prim, quaternion, write_to_usd=True)
-                    except RuntimeError as error:
-                        if "Used null prim" not in str(error):
-                            raise
+                    rep.functional.modify.rotation(prim, quaternion, write_to_usd=True)
         # Clear cached values
         self._valid_prims.clear()
         self._initial_rotations.clear()
@@ -202,28 +200,33 @@ class RotationRandomizer(BehaviorScript):
             self._rng.uniform(self._min_rotation[2], self._max_rotation[2]),
         )
         with stage_utils.use_stage(self.stage):
-            try:
-                rep.functional.modify.rotation(
-                    prim,
-                    rotation,
-                    value_rotation_order="XYZ",
-                    write_to_usd=True,
-                )
-            except RuntimeError as error:
-                if "Used null prim" not in str(error):
-                    raise
+            rep.functional.modify.rotation(prim, rotation, value_rotation_order="XYZ", write_to_usd=True)
 
     def _get_exposed_variable(self, attr_name: str) -> Any:
         full_attr_name = f"{EXPOSED_ATTR_NS}:{self.BEHAVIOR_NS}:{attr_name}"
         return get_exposed_variable(self.prim, full_attr_name)
 
-    def set_rng(self, rng: np.random.Generator | None = None) -> None:
+    def set_rng(self, rng: np.random.Generator | None = None, *, seed: int | None = None) -> None:
         """Set the random number generator, overriding the USD seed attribute.
 
         The injected generator is kept until the USD seed changes or the behavior resets.
 
         Args:
-            rng: Numpy random generator. If None, creates a new default generator.
+            rng: Numpy random generator. If None, creates a generator from ``seed``.
+            seed: Optional seed for a reproducible injected generator. Negative or missing seeds remain
+                non-deterministic.
+
+        Raises:
+            ValueError: If both ``rng`` and ``seed`` are provided.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> behavior.set_rng(seed=42)
         """
-        self._rng = rng if rng is not None else np.random.default_rng()
+        if rng is not None and seed is not None:
+            raise ValueError("Pass either rng or seed, not both.")
+        rng_seed = None if seed is None or seed < 0 else seed
+        self._rng = rng if rng is not None else np.random.default_rng(rng_seed)
         self._rng_injected = True

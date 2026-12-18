@@ -15,8 +15,13 @@
 
 """Solver configuration classes for Newton physics engine."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from newton.solvers import SolverImplicitMPM, SolverKamino
 
 
 @dataclass
@@ -27,23 +32,64 @@ class NewtonSolverConfig:
     """Type of solver to use: 'xpbd', 'mujoco', 'featherstone', 'semiImplicit'."""
 
 
-# Note: num_substeps moved to NewtonConfig (simulation-level parameter)
+@dataclass
+class KaminoSolverConfig(NewtonSolverConfig):
+    """Configure Kamino constrained rigid-body dynamics.
+
+    By default, settings are imported from the USD scene and Kamino's forward
+    kinematics solver is enabled for closed-loop joint-state setters. Trees use
+    Newton FK. External Newton contacts are generated once per physics step and reused across substeps.
+    An explicit ``config`` replaces the USD-derived configuration entirely.
+
+    Example:
+
+        .. code-block:: python
+
+            configure_newton(NewtonConfig(solver_cfg=KaminoSolverConfig(), num_substeps=2))
+    """
+
+    solver_type: Literal["kamino"] = "kamino"
+    """Solver identifier."""
+
+    config: SolverKamino.Config | None = None
+    """Complete Newton Kamino configuration, or None to use USD settings."""
 
 
-# WARNING: VBD interface is still in flux. When enable VBD in the future, double check the VBD solver interface with the existing parameters here
+@dataclass
+class MPMSolverConfig(NewtonSolverConfig):
+    """Implicit MPM integration options.
+
+    By default Newton reads its validated configuration from ``NewtonMPMSceneAPI``.
+    Set ``config`` to a Newton ``SolverImplicitMPM.Config`` to override the entire
+    scene configuration from Python. MPM currently supports CUDA particles and
+    static colliders, without CUDA graph capture or rigid-body tensor outputs.
+    """
+
+    solver_type: Literal["mpm"] = "mpm"
+    """Type of solver to use: 'xpbd', 'mujoco', 'kamino', 'mpm', 'vbd'."""
+
+    config: SolverImplicitMPM.Config | None = None
+
+    project_particles: bool = True
+    """Project particles outside colliders after each substep, as in Newton's MPM examples."""
+
+
 @dataclass
 class VBDSolverConfig(NewtonSolverConfig):
     """Configuration for VBD (Vertex Block Descent) solver."""
 
     solver_type: Literal["vbd"] = "vbd"
-    """Type of solver to use: 'xpbd', 'mujoco', 'featherstone', 'semiImplicit', 'vbd'."""
+    """Type of solver to use: 'xpbd', 'mujoco', 'kamino', 'vbd'."""
 
     # Common parameters
-    iterations: int = 10
+    iterations: int | None = None
     """Number of VBD iterations per step."""
 
     friction_epsilon: float = 1e-2
     """Threshold to smooth small relative velocities in friction computation (used for both particle and rigid body contacts)."""
+
+    dat_conservative_bound_relaxation: float = 0.85
+    """elaxation factor in (0, 1) shared by every Divide-and-Truncate (DAT) truncation: soft self-contact and rigid-soft."""
 
     integrate_with_external_rigid_solver: bool = False
     """Indicator for coupled rigid body-cloth simulation. When set to `True`, the solver assumes rigid bodies are integrated by an external solver (one-way coupling)."""
@@ -52,14 +98,11 @@ class VBDSolverConfig(NewtonSolverConfig):
     particle_enable_self_contact: bool = False
     """Whether to enable self-contact detection for particles."""
 
-    particle_self_contact_radius: float = 0.2
-    """The radius used for self-contact detection."""
-
-    particle_self_contact_margin: float = 0.2
+    particle_self_contact_margin: float | None = None
     """The margin used for self-contact detection."""
 
-    particle_conservative_bound_relaxation: float = 0.85
-    """Relaxation factor for conservative penetration-free projection"""
+    particle_self_contact_gap: float | None = None
+    """The gap used for self-contact detection."""
 
     particle_vertex_contact_buffer_size: int = 32
     """Preallocation size for each vertex's vertex-triangle collision buffer."""
@@ -67,7 +110,7 @@ class VBDSolverConfig(NewtonSolverConfig):
     particle_edge_contact_buffer_size: int = 64
     """Preallocation size for edge's edge-edge collision buffer."""
 
-    particle_collision_detection_interval: int = 0
+    particle_collision_detection_interval: int | None = None
     """Controls how frequently particle self-contact detection is applied during the simulation."""
 
     particle_edge_parallel_epsilon: float = 1e-5
@@ -89,7 +132,7 @@ class VBDSolverConfig(NewtonSolverConfig):
     """Optional dictionary used to exclude additional edge-edge pairs during contact generation."""
 
     # Rigid body parameters — AVBD hyperparameters
-    rigid_avbd_alpha: float = 0.95
+    rigid_avbd_alpha: float | None = None
     """Used as the default alpha for joints and body-body contacts."""
 
     rigid_avbd_joint_alpha: float | None = None
@@ -98,61 +141,35 @@ class VBDSolverConfig(NewtonSolverConfig):
     rigid_avbd_contact_alpha: float | None = None
     """Body-body contact alpha override."""
 
-    rigid_avbd_beta: float = 0.0
-    """Penalty ramp rate per AVBD iteration."""
-
-    rigid_avbd_linear_beta: float | None = None
-    """Linear beta override for linear constraints (meters)."""
-
-    rigid_avbd_angular_beta: float | None = None
-    """Angular beta override for angular constraints (radians)."""
-
     rigid_avbd_gamma: float = 0.999
-    """Per-step decay factor for penalty k and persisted hard-mode lambda."""
+    """Per-step decay factor for persisted constraint multipliers."""
 
     # Rigid body - contacts
-    rigid_contact_hard: bool = True
-    """Whether body-body rigid contacts use hard mode or soft mode."""
-
-    rigid_contact_history: bool = False
-    """Whether to persist body-body contact state across steps from the collision pipeline."""
-
-    rigid_contact_stick_motion_eps: float = 1.0e-4
-    """Tangential contact residual threshold for marking hard body-body contacts as sticking."""
-
-    rigid_contact_stick_freeze_translation_eps: float = 1.0e-4
-    """World-space translation threshold for the body-level deadzone snap on dynamic-dynamic sticking contacts."""
-
-    rigid_contact_stick_freeze_angular_eps: float = 1.0e-4
-    """Angular threshold [rad] for the body-level deadzone snap on dynamic-dynamic sticking contacts."""
-
-    rigid_contact_k_start: float = 1.0e2
-    """Body-body and body-particle contact penalty seed for AVBD ramping."""
-
     rigid_body_contact_buffer_size: int = 64
     """Max body-body contacts per rigid body for per-body contact lists."""
 
     rigid_body_particle_contact_buffer_size: int = 256
     """Max body-particle contacts tracked per rigid body."""
 
+    rigid_soft_contact_use_log_barrier: bool = False
+    """Whether body-particle normal contacts use the same C2 log-barrier law as particle self-contact."""
+
     # Rigid body - joints
-    rigid_joint_linear_ke: float = 1.0e5
-    """Penalty stiffness ceiling for non-cable structural linear joint slots."""
+    # All joint parameters are in the USD / deprecated
 
-    rigid_joint_angular_ke: float = 1.0e5
-    """Penalty stiffness ceiling for non-cable structural angular joint slots."""
+    # Tendons
+    tendon_max_sweeps: int = 256
+    """Maximum capstan material-relaxation sweeps per VBD iteration."""
 
-    rigid_joint_linear_k_start: float = 1.0e2
-    """Linear penalty seed for AVBD ramping."""
+    tendon_settle_tol: float = 1.0e-3
+    """Relative tension-change tolerance for stopping capstan material relaxation."""
 
-    rigid_joint_angular_k_start: float = 1.0e1
-    """Angular penalty seed for AVBD ramping."""
+    tendon_activation_tol: float = 2.0e-3
+    """Relative radius gap that inactive dynamic rollers must cross before activation."""
 
-    rigid_joint_linear_kd: float = 0.0
-    """Rayleigh damping coefficient for non-cable linear joint constraints."""
-
-    rigid_joint_angular_kd: float = 0.0
-    """Rayleigh damping coefficient for non-cable angular joint constraints."""
+    # Rigid body - penetration-free DAT truncation
+    rigid_soft_enable_dat: bool = False
+    """Whether to apply Divide-and-Truncate (DAT) penetration-free truncation to rigid-soft contacts, symmetric to particle self-contact truncation."""
 
 
 @dataclass
@@ -172,7 +189,7 @@ class XPBDSolverConfig(NewtonSolverConfig):
     """
 
     solver_type: Literal["xpbd"] = "xpbd"
-    """Type of solver to use: 'xpbd', 'mujoco', 'featherstone', 'semiImplicit', 'vbd'."""
+    """Type of solver to use: 'xpbd', 'mujoco', 'kamino', 'vbd'."""
 
     iterations: int = 2
     """Number of solver iterations."""
@@ -189,7 +206,7 @@ class MuJoCoSolverConfig(NewtonSolverConfig):
     """
 
     solver_type: Literal["mujoco"] = "mujoco"
-    """Type of solver to use: 'xpbd', 'mujoco', 'featherstone', 'semiImplicit', 'vbd'."""
+    """Type of solver to use: 'xpbd', 'mujoco', 'kamino', 'vbd'."""
 
     njmax: int = 1200
     """Number of constraints per environment (world)."""

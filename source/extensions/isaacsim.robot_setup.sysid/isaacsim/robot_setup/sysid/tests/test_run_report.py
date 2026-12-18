@@ -15,38 +15,32 @@
 
 # ruff: noqa: ANN001, D101, D102
 
-"""Tests for run-report schemas and artifact helpers."""
+"""Tests for report artifacts and parameter summaries."""
 
 from __future__ import annotations
 
-import json
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
 import omni.kit.test
 import torch
-from isaacsim.robot_setup.sysid.parameter_types import (
-    SysIdParameterEntry,
-    SysIdParameterType,
-)
-from isaacsim.robot_setup.sysid.resource_loader import read_schema_resource
-from isaacsim.robot_setup.sysid.run_report import (
+from isaacsim.robot_setup.sysid.schema_validation import _RUN_REPORT_V4_ADDED_KEYS, validate_sysid_run_report_payload
+
+from ..contracts.parameter_types import SysIdParameterEntry, SysIdParameterType
+from ..contracts.rollout_result import SysIdRolloutPlotData
+from ..host.run_report import (
+    SYSID_RUN_REPORT_SCHEMA_VERSION,
     SysIdRunReport,
-    _command_delay_payload,
-    _contained_artifact_path,
     _parameter_rows,
-    save_validation_series_overlay_png,
+    write_validation_artifacts,
 )
-from isaacsim.robot_setup.sysid.schema_validation import (
-    _RUN_REPORT_V4_ADDED_KEYS,
-    validate_sysid_run_report_payload,
-)
+from ..ingest.trajectory_segments import ChunkValidationMetric
 
 
 def _empty_report() -> SysIdRunReport:
     return SysIdRunReport(
-        report_schema_version=4,
+        report_schema_version=SYSID_RUN_REPORT_SCHEMA_VERSION,
         run_spec={},
         schema_issues=[],
         telemetry_quality={},
@@ -57,10 +51,8 @@ def _empty_report() -> SysIdRunReport:
         train_chunks=[],
         untuned_validation_metrics=[],
         tuned_validation_metrics=[],
-        validation_metrics=[],
         untuned_validation_summary={},
         tuned_validation_summary={},
-        validation_summary={},
         validation_comparison={},
         validation_artifacts={},
         resampling_diagnostics=[],
@@ -77,101 +69,84 @@ def _empty_report() -> SysIdRunReport:
 
 
 class RunReportTests(omni.kit.test.AsyncTestCase):
-    async def test_run_report_payload_matches_version_four_contract(self) -> None:
-        payload = json.loads(json.dumps(_empty_report().to_dict()))
 
-        self.assertEqual(validate_sysid_run_report_payload(payload), [])
-        schema = json.loads(read_schema_resource("sysid_run_report.schema.json"))
-        self.assertEqual(schema["properties"]["report_schema_version"]["const"], 4)
-        self.assertEqual(set(schema["required"]), set(payload))
-
-    async def test_run_report_validator_rejects_unknown_version(self) -> None:
+    async def test_report_schema_reads_legacy_versions_and_requires_their_fields(self) -> None:
+        for version in (3, 4, 5, SYSID_RUN_REPORT_SCHEMA_VERSION):
+            payload = _empty_report().to_dict()
+            payload["report_schema_version"] = version
+            if version != SYSID_RUN_REPORT_SCHEMA_VERSION:
+                # Version 6 added this field, and version 5 still carried the tuned aliases.
+                payload.pop("cancelled")
+            if version == 5:
+                payload["validation_metrics"] = []
+                payload["validation_summary"] = {}
+            if version == 3:
+                for key in _RUN_REPORT_V4_ADDED_KEYS:
+                    payload.pop(key)
+            issues = validate_sysid_run_report_payload(payload)
+            self.assertEqual(
+                [issue.severity for issue in issues], [] if version == SYSID_RUN_REPORT_SCHEMA_VERSION else ["warning"]
+            )
+            payload.pop("parameters")
+            self.assertEqual(
+                [issue.path for issue in validate_sysid_run_report_payload(payload) if issue.severity == "error"],
+                ["$.parameters"],
+            )
         payload = _empty_report().to_dict()
         payload["report_schema_version"] = 99
+        self.assertEqual(
+            [issue.path for issue in validate_sysid_run_report_payload(payload) if issue.severity == "error"],
+            ["$.report_schema_version"],
+        )
 
-        issues = validate_sysid_run_report_payload(payload)
-
-        self.assertEqual([issue.path for issue in issues if issue.severity == "error"], ["$.report_schema_version"])
-
-    async def test_run_report_validator_reads_superseded_version_three(self) -> None:
-        """A report written by an older release stays readable with a warning."""
-        payload = _empty_report().to_dict()
-        payload["report_schema_version"] = 3
-
-        issues = validate_sysid_run_report_payload(payload)
-
-        self.assertEqual([issue.severity for issue in issues], ["warning"])
-        self.assertEqual([issue.path for issue in issues], ["$.report_schema_version"])
-
-    async def test_run_report_validator_reads_version_three_without_version_four_keys(self) -> None:
-        """A real version-3 artifact lacks the version-4 keys and must still read."""
-        payload = _empty_report().to_dict()
-        payload["report_schema_version"] = 3
-        for key in _RUN_REPORT_V4_ADDED_KEYS:
-            payload.pop(key, None)
-
-        issues = validate_sysid_run_report_payload(payload)
-
-        self.assertEqual([issue.severity for issue in issues], ["warning"])
-        self.assertEqual([issue.path for issue in issues], ["$.report_schema_version"])
-
-    async def test_run_report_validator_still_requires_version_three_keys(self) -> None:
-        """Dropping a key version 3 also required stays a hard error."""
-        payload = _empty_report().to_dict()
-        payload["report_schema_version"] = 3
-        for key in _RUN_REPORT_V4_ADDED_KEYS:
-            payload.pop(key, None)
-        payload.pop("parameters")
-
-        issues = validate_sysid_run_report_payload(payload)
-
-        self.assertEqual([issue.path for issue in issues if issue.severity == "error"], ["$.parameters"])
-
-    async def test_validation_overlay_writes_png(self) -> None:
-        rollout = SimpleNamespace(
+    async def test_validation_artifacts_include_all_channels(self) -> None:
+        rollout = SysIdRolloutPlotData(
             times=[0.0, 0.1, 0.2],
             measured_positions=[[0.0, 0.1, 0.2]],
             simulated_positions=[[0.0, 0.11, 0.19]],
+            measured_velocities=[[1.0, 1.0, 1.0]],
+            simulated_velocities=[[0.9, 0.9, 0.9]],
+            measured_efforts=[[2.0, 2.0, 2.0]],
+            simulated_efforts=[[1.5, 1.5, 1.5]],
+        )
+        metric = ChunkValidationMetric(
+            name="holdout",
+            role="validation",
+            excitation="sine",
+            start=0.0,
+            end=0.2,
+            sample_count=3,
+            cost=0.1,
+            normalized_cost=0.1,
+            position_rmse=0.01,
+            velocity_rmse=0.1,
+            torque_rmse=0.5,
+        )
+        result = SimpleNamespace(
+            tuned_validation_rollouts=[rollout],
+            untuned_validation_rollouts=[rollout],
+            tuned_validation_metrics=[metric],
+            untuned_validation_metrics=[metric],
         )
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "overlay.png"
+            artifacts = write_validation_artifacts(result, directory)
+            for key in (
+                "joint_position_overlay_png",
+                "joint_velocity_overlay_png",
+                "joint_angle_delta_png",
+                "joint_effort_overlay_png",
+                "rmse_bar_png",
+            ):
+                with self.subTest(artifact=key):
+                    path = Path(artifacts[key])
+                    # The writer resolves the folder, which expands a Windows short name.
+                    self.assertEqual(path.parent, Path(directory).resolve())
+                    self.assertEqual(path.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+            self.assertFalse(any(value for key, value in artifacts.items() if key.endswith("skipped_reason")))
 
-            written, skipped = save_validation_series_overlay_png(
-                [rollout],
-                path,
-                measured_attr="measured_positions",
-                simulated_attr="simulated_positions",
-                title="Validation",
-                ylabel_prefix="q",
-            )
-
-            self.assertEqual(skipped, "")
-            self.assertEqual(Path(written), path)
-            self.assertTrue(path.is_file())
-
-    async def test_requested_animation_path_is_contained_by_artifact_dir(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory).resolve()
-            outside = root.parent / "outside.mp4"
-
-            resolved = _contained_artifact_path(root, str(outside), default_name="default.mp4")
-            escaped = _contained_artifact_path(root, "../escaped.gif", default_name="default.mp4")
-
-            self.assertEqual(resolved, root / "outside.mp4")
-            self.assertEqual(escaped, root / "escaped.gif")
-
-    async def test_command_delay_payload_quantizes_to_physics_steps(self) -> None:
-        entry = SysIdParameterEntry(SysIdParameterType.ACTUATOR_COMMAND_DELAY_SECONDS, dof_index=0)
-        prepared = SimpleNamespace(
-            config=SimpleNamespace(param_entries=[entry]),
-            bridge=SimpleNamespace(actuator_metadata={"physics_dt": 0.01}),
-        )
-        result = SimpleNamespace(selected_status=SimpleNamespace(theta=[0.026]))
-
-        payload = _command_delay_payload(prepared, result)
-
-        self.assertEqual(payload["rows"][0]["applied_steps"], 3)
-        self.assertAlmostEqual(payload["rows"][0]["effective_seconds"], 0.03)
+            empty = write_validation_artifacts(SimpleNamespace(), directory)
+            self.assertFalse(any(value for key, value in empty.items() if key.endswith("_png")))
+            self.assertIn("no validation", empty["rmse_bar_skipped_reason"])
 
     async def test_parameter_rows_merge_confidence_by_index(self) -> None:
         entry = SysIdParameterEntry(SysIdParameterType.JOINT_FRICTION, dof_index=0)

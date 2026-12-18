@@ -13,21 +13,29 @@ align: center
 
 The extension supports multiple robot configurations and scenario types for mobility data generation. Users can select from available robot models and scenario configurations to create customized data collection sessions. The system handles automatic stage loading, robot spawning, camera setup, and physics simulation management.
 
-Real-time teleoperation is supported through both keyboard and gamepad inputs, allowing users to control robots within the simulated environment. The extension automatically records timestamped datasets during teleoperation sessions, capturing robot states, sensor data, and environmental information for machine learning applications.
+Real-time teleoperation is supported through both keyboard and gamepad inputs, allowing users to control robots within the simulated environment. The extension automatically records timestamped datasets during teleoperation sessions, capturing robot poses, joint states, actions, and occupancy metadata for machine learning applications.
 
 ## UI Components
 
-### MobilityGen Control Panel
+The extension provides a single window, shown when the extension is enabled and docked next to Property. Closing it and reopening it from *Tools > Robotics > MobilityGen* returns to the same window. It holds three tabs.
 
-The main control window provides configuration options for scenario setup and recording management. Users can select robot types through dropdown menus, choose scenario configurations, and specify USD stage files and occupancy maps for the simulation environment.
+### Setup
 
-Recording controls allow users to start and stop data collection sessions, with automatic timestamping and directory management. The interface displays current recording status, step counts, and output directory information to track data generation progress.
+The Setup tab provides configuration options for scenario setup. Users can select robot types through dropdown menus, choose scenario configurations, and specify USD stage files and occupancy maps for the simulation environment. Enabling **Use Current Stage** builds from the stage that is already open in Isaac Sim instead of a path typed into the field.
 
-### MobilityGen Occupancy Map Window
+For the converted tutorial, select `DD100Robot` for ZED X left output or `DD100MultiSensorRobot` for the stereo rig from `data/robots/dd100.yaml`. Both use the actual nested DD100 chassis articulation. Sensor images are generated during replay, not UI recording.
 
-A dedicated visualization window displays the occupancy map with real-time robot position tracking. This provides visual feedback during teleoperation sessions, showing the robot's location within the mapped environment and helping users navigate effectively during data collection.
+The Build button loads the stage, spawns the robot, and starts the simulation, reporting each step as it runs.
 
-The occupancy map visualization updates dynamically as the robot moves through the environment, providing spatial context for the recorded mobility data.
+### Occupancy Map
+
+The Occupancy Map tab displays the occupancy map. Selecting a `map.yaml` file previews it immediately; once a scenario is built, the same view tracks the robot's position in real time. This provides visual feedback during teleoperation sessions, showing the robot's location within the mapped environment and helping users navigate effectively during data collection.
+
+The occupancy map visualization updates dynamically as the robot moves through the environment, providing spatial context for the recorded mobility data. The tab also links out to the Occupancy Map Generation window for creating a map of the current stage.
+
+### Record
+
+The Record tab allows users to start and stop data collection sessions, with automatic timestamping and directory management. It displays the current recording name and duration, and the number of recordings collected so far. Recordings are written to `~/MobilityGenData/recordings` unless the output directory is changed on this tab.
 
 ## Integration
 

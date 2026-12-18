@@ -22,7 +22,7 @@ Example:
         --save-stage
 
 The run spec is the same JSON contract used by the extension API:
-``isaacsim.robot_setup.sysid.SysIdRunSpec``.
+``isaacsim.robot_setup.sysid.run_spec.SysIdRunSpec``.
 """
 
 from __future__ import annotations
@@ -43,6 +43,7 @@ from typing import Any
 
 
 def _parse_args() -> argparse.Namespace:
+    """Parse the command-line arguments of the solve tool."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--run-spec",
@@ -93,7 +94,10 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--result-json",
         default="",
-        help="Optional path for a compact solve summary JSON.",
+        help=(
+            "Optional path for a compact solve summary JSON. When the run spec requests a provenance sidecar "
+            "without naming one, <result_stem>_provenance.json is written next to the result."
+        ),
     )
     parser.add_argument(
         "--checkpoint-json",
@@ -134,18 +138,22 @@ def _parse_args() -> argparse.Namespace:
 
 
 def _extension_root() -> Path:
+    """Return the root directory of the SysID extension."""
     return Path(__file__).resolve().parents[1]
 
 
 def _extension_python_package_root() -> Path:
+    """Return the extension's ``isaacsim`` namespace package directory."""
     return _extension_root() / "isaacsim"
 
 
 def _isaac_sim_root() -> Path:
+    """Return the directory four levels above this script, which is the Isaac Sim root in a source checkout."""
     return Path(__file__).resolve().parents[4]
 
 
 def _bundled_python_launchers() -> list[Path]:
+    """List the candidate paths of the Isaac Sim Python launcher for the current platform, in search order."""
     root = _isaac_sim_root()
     if os.name == "nt":
         platforms = ("windows-x86_64",)
@@ -160,6 +168,11 @@ def _bundled_python_launchers() -> list[Path]:
 
 
 def _rerun_with_bundled_python() -> int | None:
+    """Re-run this script with the first Isaac Sim Python launcher that exists.
+
+    Returns:
+        The exit code of the re-run, or None when no launcher was found.
+    """
     for launcher in _bundled_python_launchers():
         if launcher.is_file():
             print(f"[sysid] Re-running with Isaac Sim Python: {launcher}", flush=True)
@@ -169,6 +182,7 @@ def _rerun_with_bundled_python() -> int | None:
 
 
 def _load_spec_and_payload(path: Path):  # noqa: ANN202
+    """Load a run spec JSON file and return (run spec with local paths resolved against its directory, raw payload)."""
     from isaacsim.robot_setup.sysid.run_spec import SysIdRunSpec
     from isaacsim.robot_setup.sysid.run_spec_paths import resolve_run_spec_local_paths
 
@@ -181,10 +195,12 @@ def _load_spec_and_payload(path: Path):  # noqa: ANN202
 
 
 def _load_spec(path: Path):  # noqa: ANN202
+    """Load a run spec JSON file with its local paths resolved against the file's directory."""
     return _load_spec_and_payload(path)[0]
 
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
+    """Write a JSON file atomically by writing a temporary file in the same directory and renaming it."""
     path = path.expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(
@@ -206,6 +222,11 @@ def _write_json(path: Path, payload: dict[str, Any]) -> None:
 
 
 def _checkpoint_output_path(result_json: str, checkpoint_json: str) -> Path | None:
+    """Return the checkpoint path, which defaults to ``<result stem>_checkpoint.json`` next to the result.
+
+    Returns:
+        The resolved path, or None when neither a checkpoint nor a result path is given.
+    """
     if checkpoint_json:
         return Path(checkpoint_json).expanduser().resolve()
     if not result_json:
@@ -214,20 +235,16 @@ def _checkpoint_output_path(result_json: str, checkpoint_json: str) -> Path | No
     return result_path.with_name(f"{result_path.stem}_checkpoint.json")
 
 
-def _status_to_dict(status, *, source: str = "") -> dict[str, Any]:  # noqa: ANN001
-    payload = {
-        "iteration": int(status.iteration),
-        "cost": float(status.cost),
-        "damping": float(status.damping),
-        "accepted": bool(status.accepted),
-        "theta": [float(value) for value in status.theta],
-    }
-    if source:
-        payload["source"] = source
-    return payload
+def _provenance_output_path(result_json: str) -> Path | None:
+    """Return the default provenance sidecar path next to the result file, if a result file is given."""
+    if not result_json:
+        return None
+    result_path = Path(result_json).expanduser().resolve()
+    return result_path.with_name(f"{result_path.stem}_provenance.json")
 
 
 def _preflight_to_dict(preflight) -> dict[str, Any]:  # noqa: ANN001
+    """Convert a preflight result to a dictionary with "ok" and "issues" keys. None yields an unknown result."""
     if preflight is None:
         return {"ok": None, "issues": []}
     return {
@@ -255,7 +272,25 @@ def _checkpoint_payload(
     checkpoint_status: str,
     error: BaseException | None = None,
 ) -> dict[str, Any]:
-    from isaacsim.robot_setup.sysid.analysis import parameter_rows
+    """Build the checkpoint record that describes the current state of a solve.
+
+    Args:
+        spec: Run spec being solved.
+        prepared: Prepared run, or None when preparation has not completed.
+        schema_issues: Schema issues found for the run spec.
+        telemetry_quality: Telemetry quality report, or None when unavailable.
+        last_status: Most recent iteration status.
+        best_known_status: Most recent accepted iteration status. The initial parameters are reported as best known
+            when it is None.
+        progress_fraction: Solve progress in [0, 1].
+        checkpoint_status: Label for the event that triggered the checkpoint.
+        error: Exception that ended the solve, if any.
+
+    Returns:
+        The checkpoint record. It has an "error" entry and a false "ok" value when ``error`` is given.
+    """
+    from isaacsim.robot_setup.sysid.calibration.analysis import parameter_rows
+    from isaacsim.robot_setup.sysid.host.run_report import status_to_dict
     from isaacsim.robot_setup.sysid.schema_validation import schema_issues_to_dicts
 
     best_theta = None
@@ -275,8 +310,8 @@ def _checkpoint_payload(
         "telemetry_source": spec.telemetry.source_path,
         "parameter_rows": parameter_rows(prepared.config) if prepared is not None else [],
         "best_known_theta": best_theta or [],
-        "last_iteration_status": _status_to_dict(last_status) if last_status is not None else None,
-        "best_known_status": _status_to_dict(best_known_status) if best_known_status is not None else None,
+        "last_iteration_status": status_to_dict(last_status),
+        "best_known_status": status_to_dict(best_known_status),
         "preflight": _preflight_to_dict(getattr(prepared, "preflight", None)),
         "schema_issues": schema_issues_to_dicts(schema_issues or []),
         "telemetry_quality": telemetry_quality.to_dict() if telemetry_quality is not None else {},
@@ -304,6 +339,7 @@ def _checkpoint_payload(
 
 
 def _chunk_summaries(chunks) -> list[dict[str, Any]]:  # noqa: ANN001
+    """Describe each chunk by display name, role, excitation, time range and sample count."""
     return [
         {
             "name": chunk.spec.display_name(index),
@@ -317,85 +353,12 @@ def _chunk_summaries(chunks) -> list[dict[str, Any]]:  # noqa: ANN001
     ]
 
 
-def _result_to_dict(
-    spec: Any,
-    prepared: Any,
-    result: Any,
-    *,
-    validation_artifacts: dict[str, Any] | None = None,
-    schema_issues: list[Any] | None = None,
-    telemetry_quality: Any | None = None,
-    extra: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Build this tool's result payload through the shared run-report contract.
-
-    The payload is validated against the packaged run-report schema before it is
-    returned, so ``--result-json`` can never advertise a schema version it does
-    not satisfy. Tool-specific fields live under ``extra``, which the schema
-    leaves open.
-
-    Args:
-        spec: Run specification that produced the result.
-        prepared: Prepared run state.
-        result: Completed solve result.
-        validation_artifacts: Written validation artifact paths.
-        schema_issues: Run-spec schema issues already computed for this run.
-        telemetry_quality: Telemetry assessment already made for this run. When
-            omitted it falls back to the one the prepared run carries.
-        extra: Tool-specific payload merged into the report's ``extra`` object.
-
-    Returns:
-        A JSON-safe run report conforming to the packaged run-report schema.
-
-    Raises:
-        SysIdSchemaError: If the assembled report violates the run-report schema.
-    """
-    from isaacsim.robot_setup.sysid.run_report import build_sysid_run_report
-    from isaacsim.robot_setup.sysid.schema_validation import (
-        raise_for_schema_errors,
-        validate_sysid_run_report_payload,
-    )
-
-    if telemetry_quality is None:
-        telemetry_quality = getattr(prepared, "telemetry_quality", None)
-    report = build_sysid_run_report(
-        spec=spec,
-        prepared=prepared,
-        result=result,
-        schema_issues=schema_issues,
-        telemetry_quality=telemetry_quality,
-        validation_artifacts=validation_artifacts or _empty_validation_artifacts(result),
-        extra=extra,
-    )
-    payload = report.to_dict()
-    raise_for_schema_errors(validate_sysid_run_report_payload(payload), context="Run report")
-    return payload
-
-
 def _artifact_output_dir(result_json: str) -> Path:
+    """Return ``<result stem>_artifacts`` next to the result file, or the working directory without a result path."""
     if result_json:
-        return Path(result_json).expanduser().resolve().parent
+        result_path = Path(result_json).expanduser().resolve()
+        return result_path.with_name(f"{result_path.stem}_artifacts")
     return Path.cwd().resolve()
-
-
-def _empty_validation_artifacts(result) -> dict[str, Any]:  # noqa: ANN001
-    return {
-        "source": getattr(result, "validation_artifact_source", "configured_chunks"),
-        "joint_angle_delta_png": "",
-        "joint_angle_delta_skipped_reason": "",
-        "render_png": getattr(result, "validation_render_path", ""),
-        "render_skipped_reason": getattr(result, "validation_render_skipped_reason", ""),
-        "trajectory_animation_mp4": "",
-        "trajectory_animation_gif": "",
-        "trajectory_animation_png": "",
-        "trajectory_animation_skipped_reason": "",
-    }
-
-
-def _write_validation_artifacts(result, output_dir: Path) -> dict[str, Any]:  # noqa: ANN001
-    from isaacsim.robot_setup.sysid.run_report import write_validation_artifacts
-
-    return write_validation_artifacts(result, output_dir)
 
 
 class _SolveRateLogger:
@@ -421,6 +384,12 @@ class _SolveRateLogger:
         )
 
     def maybe_log(self, fraction: float, *, force: bool = False) -> None:
+        """Print solve throughput when the log interval has elapsed.
+
+        Args:
+            fraction: Solve progress in [0, 1]. Values below an earlier fraction are raised to it.
+            force: Whether to print regardless of the interval.
+        """
         now = time.perf_counter()
         fraction = max(0.0, min(1.0, float(fraction)))
         if fraction < self._max_fraction:
@@ -449,6 +418,7 @@ class _SolveRateLogger:
 
 
 async def _next_updates(count: int = 1) -> None:
+    """Wait for ``count`` Kit application updates, and at least one."""
     import omni.kit.app
 
     app = omni.kit.app.get_app()
@@ -457,6 +427,7 @@ async def _next_updates(count: int = 1) -> None:
 
 
 async def _enable_extension() -> None:
+    """Enable the SysID extension through Kit's extension manager, printing a warning when that fails."""
     import omni.kit.app
 
     manager = omni.kit.app.get_app().get_extension_manager()
@@ -473,6 +444,7 @@ async def _enable_extension() -> None:
 
 
 def _ensure_extension_package_visible() -> None:
+    """Add the extension root to ``sys.path`` and its package directory to the ``isaacsim`` namespace package."""
     sys.path.insert(0, str(_extension_root()))
     import isaacsim
 
@@ -482,58 +454,6 @@ def _ensure_extension_package_visible() -> None:
         package_path.append(package_root)
     importlib.invalidate_caches()
     print(f"[sysid] extension package path visible: {package_root}", flush=True)
-
-
-async def _open_stage(stage_path: str):  # noqa: ANN202
-    import omni.usd
-
-    ctx = omni.usd.get_context()
-    if stage_path:
-        print(f"[sysid] opening stage: {stage_path}", flush=True)
-        opener = getattr(ctx, "open_stage_async", None)
-        if callable(opener):
-            result = await opener(stage_path)
-            if isinstance(result, tuple):
-                ok = bool(result[0])
-            else:
-                ok = bool(result)
-            if not ok:
-                raise RuntimeError(f"Failed to open USD stage: {stage_path}")
-        else:
-            ok = ctx.open_stage(stage_path)
-            if ok is False:
-                raise RuntimeError(f"Failed to open USD stage: {stage_path}")
-            await _next_updates(10)
-        print("[sysid] stage opened.", flush=True)
-
-    stage = ctx.get_stage()
-    if stage is None:
-        raise RuntimeError("No USD stage is open. Provide --stage or stage.input_path in the run spec.")
-    return stage
-
-
-async def _start_timeline(warmup_updates: int = 3) -> None:
-    import omni.timeline
-
-    timeline = omni.timeline.get_timeline_interface()
-    if not timeline.is_playing():
-        print("[sysid] starting timeline...", flush=True)
-        timeline.play()
-        print("[sysid] timeline play requested.", flush=True)
-        if warmup_updates > 0:
-            print(f"[sysid] waiting {warmup_updates} timeline warmup update(s)...", flush=True)
-            await _next_updates(warmup_updates)
-        print("[sysid] timeline is playing.", flush=True)
-    else:
-        print("[sysid] timeline already playing.", flush=True)
-
-
-async def _save_stage() -> bool:
-    import omni.usd
-
-    ctx = omni.usd.get_context()
-    await _next_updates(1)
-    return bool(ctx.save_stage())
 
 
 async def _synthesize_quickstart_spec(args: argparse.Namespace, artifact_dir: Path):  # noqa: ANN202
@@ -546,23 +466,25 @@ async def _synthesize_quickstart_spec(args: argparse.Namespace, artifact_dir: Pa
     Returns:
         Generated run specification, opened stage, and loaded trajectory.
     """
-    from isaacsim.robot_setup.sysid.articulation_utils import (
-        collect_robot_link_and_joint_paths,
-    )
-    from isaacsim.robot_setup.sysid.preset_loader import load_builtin_parameter_preset
-    from isaacsim.robot_setup.sysid.recipes import (
+    from isaacsim.robot_setup.sysid.headless_job import resolve_stage
+    from isaacsim.robot_setup.sysid.host.controller import SysIdRunController
+    from isaacsim.robot_setup.sysid.host.preset_loader import load_builtin_parameter_preset
+    from isaacsim.robot_setup.sysid.host.recipes import (
         infer_telemetry_source_type,
         synthesize_run_spec_from_quickstart,
     )
-    from isaacsim.robot_setup.sysid.run_controller import SysIdRunController
     from isaacsim.robot_setup.sysid.run_spec import SysIdRunSpec
+    from isaacsim.robot_setup.sysid.usd.articulation_utils import (
+        collect_robot_link_and_joint_paths,
+    )
 
     if not (args.robot and args.telemetry):
         raise ValueError("Quick start requires both --robot and --telemetry (or use --run-spec).")
     if not args.stage:
         raise ValueError("Quick start requires --stage (the robot USD to open).")
 
-    stage = await _open_stage(args.stage)
+    print(f"[sysid] opening stage: {args.stage}", flush=True)
+    stage = await resolve_stage(args.stage)
     recipe = load_builtin_parameter_preset(args.recipe)
     print(f"[recipe] using '{recipe.name}': {recipe.description}", flush=True)
 
@@ -594,6 +516,14 @@ async def _synthesize_quickstart_spec(args: argparse.Namespace, artifact_dir: Pa
 
 
 async def _run(args: argparse.Namespace) -> dict[str, Any]:
+    """Run a headless SysID solve from a run spec or the quick start arguments and build its report.
+
+    Args:
+        args: Parsed command-line arguments.
+
+    Returns:
+        The run report as a dictionary. It is also written to the result JSON path when one is given.
+    """
     artifact_dir = _artifact_output_dir(args.result_json)
     quickstart = bool(args.robot or args.telemetry)
 
@@ -608,6 +538,12 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
         HeadlessSysIdJobRequest,
         run_headless_sysid_job,
     )
+    from isaacsim.robot_setup.sysid.host.run_report import build_sysid_run_report, write_validation_artifacts
+    from isaacsim.robot_setup.sysid.run_spec_paths import resolve_run_spec_local_path
+    from isaacsim.robot_setup.sysid.schema_validation import (
+        raise_for_schema_errors,
+        validate_sysid_run_report_payload,
+    )
 
     if quickstart:
         spec, stage, trajectory = await _synthesize_quickstart_spec(args, artifact_dir)
@@ -618,6 +554,13 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
         spec, raw_spec_payload = _load_spec_and_payload(run_spec_path)
         stage = None
         trajectory = None
+    if args.stage:
+        # --stage replaces the run spec's stage, and the report must name the stage that was used.
+        spec.stage.input_path = resolve_run_spec_local_path(args.stage, Path.cwd())
+    provenance_path = _provenance_output_path(args.result_json)
+    if provenance_path is not None and spec.outputs.export_provenance_sidecar and not spec.outputs.provenance_path:
+        # The run spec asks for a sidecar without naming one; keep it with the result.
+        spec.outputs.provenance_path = str(provenance_path)
     if args.skip_timeline_start:
         print("[sysid] skipping timeline start; solve may fail if physics tensors are unavailable.", flush=True)
 
@@ -632,6 +575,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
     progress_fraction = 0.0
 
     def on_prepared(prepared_run: Any, preflight: Any, quality: Any, issues: list[Any]) -> None:
+        """Keep the prepared run and print its schema, telemetry, preflight, check and sampling summaries."""
         nonlocal check_report, prepared, rate_logger, schema_issues, telemetry_quality
         prepared = prepared_run
         schema_issues = issues
@@ -672,6 +616,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
             )
 
     def write_checkpoint(checkpoint_status: str, *, error: BaseException | None = None) -> None:
+        """Write a checkpoint file for the current solve state, printing a warning when that fails."""
         if checkpoint_path is None:
             return
         payload = _checkpoint_payload(
@@ -691,6 +636,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
             print(f"[sysid] WARN: failed to write checkpoint {checkpoint_path}: {checkpoint_exc}", flush=True)
 
     def on_progress(message: str, fraction: float) -> None:
+        """Track the largest progress fraction, print the progress line and log throughput."""
         nonlocal progress_fraction
         progress_fraction = max(progress_fraction, max(0.0, min(1.0, float(fraction))))
         print(f"[progress] {fraction:.3f} {message}", flush=True)
@@ -698,6 +644,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
             rate_logger.maybe_log(fraction)
 
     def on_iteration(status: Any) -> None:
+        """Record the iteration status, print it, log throughput and write a checkpoint for an accepted step."""
         nonlocal best_known_status, last_iteration_status, progress_fraction
         last_iteration_status = status
         if prepared is None:
@@ -722,7 +669,6 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
         outcome = await run_headless_sysid_job(
             HeadlessSysIdJobRequest(
                 spec=spec,
-                stage_path=args.stage,
                 stage=stage,
                 trajectory=trajectory,
                 raw_spec_payload=raw_spec_payload,
@@ -752,7 +698,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
     if args.save_stage:
         print(f"[sysid] save_stage={saved_stage}", flush=True)
 
-    validation_artifacts = _write_validation_artifacts(result, artifact_dir)
+    validation_artifacts = write_validation_artifacts(result, artifact_dir)
     tool_extra: dict[str, Any] = {
         "tool": "headless_sysid_solve",
         "stage_saved": saved_stage,
@@ -760,15 +706,16 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
     }
     if check_report is not None:
         tool_extra["check_report"] = check_report.to_dict()
-    summary = _result_to_dict(
-        spec,
-        prepared,
-        result,
+    summary = build_sysid_run_report(
+        spec=spec,
+        prepared=prepared,
+        result=result,
         validation_artifacts=validation_artifacts,
         schema_issues=schema_issues,
         telemetry_quality=telemetry_quality,
         extra=tool_extra,
-    )
+    ).to_dict()
+    raise_for_schema_errors(validate_sysid_run_report_payload(summary), context="Run report")
     confidence = getattr(result, "parameter_confidence", {}) or {}
     for entry in confidence.get("entries", []):
         rng = entry.get("ten_percent_range")
@@ -795,6 +742,15 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def main() -> int:  # noqa: D103
+    """Start a headless Isaac Sim app, run the solve and print the run report as JSON.
+
+    When ``isaacsim`` cannot be imported, the script is re-run with the bundled Isaac Sim Python launcher if one is
+    found.
+
+    Returns:
+        Process exit code. 0 on success, 2 for invalid arguments and 1 when Isaac Sim is unavailable, the run fails
+        or is cancelled, or a requested stage save did not happen. Otherwise the exit code of the re-run.
+    """
     args = _parse_args()
     quickstart = bool(args.robot or args.telemetry)
     if quickstart == bool(args.run_spec):
@@ -839,7 +795,15 @@ def main() -> int:  # noqa: D103
         print("[sysid] Kit update pump stopped.", flush=True)
         summary = task.result()
         print(json.dumps(summary, indent=2), flush=True)
-        exit_code = 0
+        if args.save_stage and not summary.get("extra", {}).get("stage_saved"):
+            # The identified parameters exist only in memory, so the run did not do what was asked.
+            print("[sysid] ERROR: the stage could not be saved.", file=sys.stderr, flush=True)
+            exit_code = 1
+        elif summary.get("cancelled"):
+            print("[sysid] ERROR: the run was cancelled before its result was written.", file=sys.stderr, flush=True)
+            exit_code = 1
+        else:
+            exit_code = 0
     except Exception as exc:
         print(f"[sysid] ERROR: {exc}", file=sys.stderr, flush=True)
         traceback.print_exc()

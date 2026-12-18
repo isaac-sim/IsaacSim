@@ -40,6 +40,7 @@ from isaacsim.robot_setup.gain_tuner.ui.gain_table_model import (
     auto_visible_column_keys,
     build_gain_table_rows,
     detail_panel_mode,
+    edit_selection_indices,
     gain_column_spec,
     grouped_columns_for_menu,
     is_angular_dof,
@@ -310,7 +311,7 @@ class TestGainTableModel(omni.kit.test.AsyncTestCase):
         j0, _ = self._define_drive_joint(stage, f"{self._ROOT}/j0")
         j1, _ = self._define_drive_joint(stage, f"{self._ROOT}/j1")
         # Author armature on j1 only.
-        j1.CreateAttribute("physxJoint:armature", Sdf.ValueTypeNames.Float).Set(0.4)
+        j1.CreateAttribute("newton:armature", Sdf.ValueTypeNames.Float).Set(0.4)
         ctx = GainReadContext()
 
         rows = build_gain_table_rows([self._entry(j0, name="j0"), self._entry(j1, name="j1")], ctx)
@@ -341,8 +342,8 @@ class TestGainTableModel(omni.kit.test.AsyncTestCase):
         self.assertAlmostEqual(value, 0.6, places=5)
         self.assertEqual(attr.GetName(), "newton:armature")
 
-    async def test_writing_an_advanced_cell_authors_only_the_active_backend(self) -> None:
-        """A table edit under PhysX leaves the Newton value the importer wrote alone."""
+    async def test_writing_an_advanced_cell_updates_the_shared_value(self) -> None:
+        """A table edit under PhysX updates the shared imported value."""
         stage = Usd.Stage.CreateInMemory()
         stage.DefinePrim(self._ROOT, "Xform")
         joint, _ = self._define_drive_joint(stage, f"{self._ROOT}/j0")
@@ -355,8 +356,8 @@ class TestGainTableModel(omni.kit.test.AsyncTestCase):
         with mock.patch.object(BackendContext, "active_backend_label", return_value="PhysX"):
             builder._write_gain_cell(rows[0], "armature", 0.9)
 
-        self.assertAlmostEqual(joint.GetAttribute("physxJoint:armature").Get(), 0.9, places=5)
-        self.assertAlmostEqual(joint.GetAttribute("newton:armature").Get(), 0.6, places=5)
+        self.assertFalse(joint.GetAttribute("physxJoint:armature").HasAuthoredValue())
+        self.assertAlmostEqual(joint.GetAttribute("newton:armature").Get(), 0.9, places=5)
 
     async def test_writing_an_advanced_cell_under_newton_leaves_physx_alone(self) -> None:
         """The same edit under Newton is the mirror image."""
@@ -401,7 +402,7 @@ class TestGainTableModel(omni.kit.test.AsyncTestCase):
         joint.GetAttribute("physxJoint:armature").Set(0.9)
         self.assertAlmostEqual(read_value(), 0.25, places=5)
 
-    async def test_row_marks_diverging_advanced_cells(self) -> None:
+    async def test_row_explains_legacy_priority_over_shared_values(self) -> None:
         """A row carries the per-backend notes so the table can mark those cells.
 
         The advanced cell shows what the active backend resolves, so without this
@@ -422,7 +423,7 @@ class TestGainTableModel(omni.kit.test.AsyncTestCase):
         self.assertIsNotNone(info)
         self.assertIn("newton:armature is 0.25", info)
         self.assertIn("PhysX uses physxJoint:armature (0.75)", info)
-        # The cell shows the value PhysX resolves, not the Newton one.
+        # The cell shows the legacy value PhysX resolves.
         value, _attr = rows[0].advanced_cell("armature")
         self.assertAlmostEqual(value, 0.75, places=5)
 
@@ -565,6 +566,19 @@ class TestSelectionEditRowIndices(omni.kit.test.AsyncTestCase):
         """A single selected row collapses to a plain single-row edit."""
         rows = self._rows()
         self.assertEqual(selection_edit_row_indices(rows, {1}, GAIN_COLUMN_KP), [1])
+
+    async def test_edit_outside_selection_targets_only_edited_row(self) -> None:
+        """Editing an unselected row's cell does not also write the old selection (NVBug 7109813)."""
+        rows = self._rows()
+        # joint1 (row 0) selected; the user edits joint3's (row 2) cell directly.
+        targets = edit_selection_indices({0}, 2)
+        self.assertEqual(targets, {2})
+        self.assertEqual(selection_edit_row_indices(rows, targets, GAIN_COLUMN_KP), [2])
+
+    async def test_edit_inside_selection_keeps_multi_selection(self) -> None:
+        """Editing a cell inside a multi-selection still applies to the whole selection."""
+        self.assertEqual(edit_selection_indices({0, 2}, 2), {0, 2})
+        self.assertEqual(edit_selection_indices(set(), 1), {1})
 
     async def test_edit_skips_unselected_rows(self) -> None:
         """Rows not in the selection are never written, even if editable."""
@@ -841,3 +855,73 @@ class TestJointSourceAvailability(omni.kit.test.AsyncTestCase):
 
         _has_pd, _has_act, has_mjc = builder._joint_source_availability(entry)
         self.assertFalse(has_mjc)
+
+
+class TestAxisAdvancedParameters(omni.kit.test.AsyncTestCase):
+    """Table and detail operations carry the D6 axis all the way to USD."""
+
+    def _setup_joint(self) -> Usd.Prim:
+        self._stage = Usd.Stage.CreateInMemory()
+        joint = UsdPhysics.Joint.Define(self._stage, "/Robot/joint").GetPrim()
+        for axis, value in (("rotX", 2.0), ("rotY", 4.0)):
+            UsdPhysics.DriveAPI.Apply(joint, axis)
+            gain_tuner.author_joint_param(
+                joint, gain_tuner.joint_param_spec("armature"), value, "PhysX", drive_axis=axis
+            )
+        return joint
+
+    async def test_axis_rows_read_and_edit_their_own_values(self) -> None:
+        joint = self._setup_joint()
+        entries = [SimpleNamespace(joint=joint, drive_axis=axis, display_name=axis) for axis in ("rotX", "rotY")]
+        rows = build_gain_table_rows(entries, GainReadContext())
+        self.assertEqual([row.advanced_cell("armature")[0] for row in rows], [2.0, 4.0])
+        builder = UIBuilder.__new__(UIBuilder)
+        builder._backend_ctx = SimpleNamespace(backend="PhysX", solver_type="")
+        with mock.patch.object(BackendContext, "active_backend_label", return_value="PhysX"):
+            builder._write_gain_cell(rows[1], "armature", 7.0)
+        rows = build_gain_table_rows(entries, GainReadContext())
+        self.assertEqual([row.advanced_cell("armature")[0] for row in rows], [2.0, 7.0])
+
+    async def test_translational_axis_and_unequal_friction_are_not_editable(self) -> None:
+        joint = self._setup_joint()
+        joint.GetAttribute("physxJointAxis:rotX:staticFrictionEffort").Set(3.0)
+        joint.GetAttribute("physxJointAxis:rotX:dynamicFrictionEffort").Set(1.0)
+        entries = [SimpleNamespace(joint=joint, drive_axis=axis, display_name=axis) for axis in ("rotX", "transX")]
+        rows = build_gain_table_rows(entries, GainReadContext())
+        self.assertFalse(rows[0].param_displays["joint_friction"].editable)
+        self.assertIn("differ", rows[0].param_displays["joint_friction"].note)
+        self.assertFalse(rows[1].param_displays["armature"].editable)
+        self.assertIn("rotational", rows[1].param_displays["armature"].note)
+
+    async def test_detail_reader_and_writer_use_the_selected_axis(self) -> None:
+        joint = self._setup_joint()
+        spec = gain_tuner.joint_param_spec("armature")
+        read = UIBuilder._joint_param_reader(joint, spec, "PhysX", "", drive_axis="rotY")
+        self.assertEqual(read(), 4.0)
+        self.assertTrue(UIBuilder._author_joint_param(joint, spec, 8.0, "PhysX", drive_axis="rotY"))
+        self.assertEqual(read(), 8.0)
+        self.assertEqual(joint.GetAttribute("physxJointAxis:rotX:armature").Get(), 2.0)
+
+    async def test_untouched_axis_can_be_selected_and_mass_edited_without_authoring_on_read(self) -> None:
+        self._stage = Usd.Stage.CreateInMemory()
+        joint = UsdPhysics.Joint.Define(self._stage, "/Robot/joint").GetPrim()
+        entries = []
+        for axis in ("rotX", "rotY", "transX"):
+            UsdPhysics.DriveAPI.Apply(joint, axis)
+            entries.append(SimpleNamespace(joint=joint, drive_axis=axis, display_name=axis))
+        before = self._stage.GetRootLayer().ExportToString()
+        rows = build_gain_table_rows(entries, GainReadContext())
+        for key in ("armature", "joint_friction", "max_joint_velocity"):
+            self.assertTrue(rows[0].param_display(key).editable)
+            self.assertFalse(rows[0].param_display(key).blank)
+            self.assertIn(key, [column.key for column in visible_gain_columns(rows).advanced])
+            self.assertEqual(mass_edit_row_indices(rows, key), [0, 1])
+            self.assertEqual(selection_edit_row_indices(rows, [1, 2], key), [1])
+        self.assertEqual(self._stage.GetRootLayer().ExportToString(), before)
+        builder = UIBuilder.__new__(UIBuilder)
+        builder._backend_ctx = SimpleNamespace(backend="PhysX", solver_type="")
+        with mock.patch.object(BackendContext, "active_backend_label", return_value="PhysX"):
+            builder._write_gain_cell(rows[1], "joint_friction", 7.0)
+        self.assertEqual(joint.GetAttribute("physxJointAxis:rotY:staticFrictionEffort").Get(), 7.0)
+        self.assertEqual(joint.GetAttribute("physxJointAxis:rotY:dynamicFrictionEffort").Get(), 7.0)
+        self.assertFalse(joint.HasAPI(gain_tuner.PHYSX_JOINT_AXIS_API, "rotX"))

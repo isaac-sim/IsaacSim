@@ -13,10 +13,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Load-and-play smoke test for the published Carter warehouse ZMQ scene USD.
+"""Load-and-play smoke test for the DD100 warehouse ZMQ sample scene.
 
-Opens the scene from the Isaac assets server
-(``<assets_root>/Isaac/Samples/ZeroMQ/carter_warehouse_zmq.usd``), plays a few frames, and
+Opens the scene from the configured Isaac assets root
+(``<assets_root>/Isaac/Samples/ZeroMQ/dd100_warehouse_zmq.usda``), plays a few frames, and
 asserts the bridge graphs + nodes are present and nothing raises. This catches authoring /
 graph-topology regressions (node types resolve, graph builds, CameraHelper computes, timeline
 advances) without needing the external teleop client.
@@ -31,12 +31,13 @@ import os
 import omni
 import omni.graph.core as og
 import omni.kit.test
+from pxr import UsdPhysics
 
 _SEND_GRAPH = "/World/ZMQSendGraph"
 _RECV_GRAPH = "/World/ZMQRecvGraph"
 
-# Published location on the Isaac assets server (relative to the assets root).
-_SCENE_ASSET_RELPATH = "/Isaac/Samples/ZeroMQ/carter_warehouse_zmq.usd"
+# Sample location relative to the configured assets root.
+_SCENE_ASSET_RELPATH = "/Isaac/Samples/ZeroMQ/dd100_warehouse_zmq.usda"
 
 
 def _resolve_scene_usd() -> str | None:
@@ -54,8 +55,8 @@ def _resolve_scene_usd() -> str | None:
     return assets_root + _SCENE_ASSET_RELPATH
 
 
-class TestCarterZmqScenePlay(omni.kit.test.AsyncTestCase):
-    """Open + play the authored Carter warehouse ZMQ scene and verify it runs."""
+class TestDD100ZmqScenePlay(omni.kit.test.AsyncTestCase):
+    """Open + play the authored DD100 warehouse ZMQ scene and verify it runs."""
 
     async def setUp(self):
         super().setUp()
@@ -91,6 +92,22 @@ class TestCarterZmqScenePlay(omni.kit.test.AsyncTestCase):
             for n in nodes:
                 node = og.Controller.node(f"{graph_path}/{n}")
                 self.assertTrue(node.is_valid(), f"{graph_path}/{n} missing/invalid after load")
+
+        chassis = "/World/dd100/Geometry/base_link/chassis_link"
+        camera = (
+            chassis
+            + "/front_0_mount/post_0_link/post_0_mount/camera_0_camera_link"
+            + "/zed_x_mount/zed_x/base_link/ZED_X/CameraLeft"
+        )
+        self.assertEqual(og.Controller.attribute(_RECV_GRAPH + "/DriveCtrl.inputs:robotPath").get(), chassis)
+        self.assertEqual(
+            [str(path) for path in og.Controller.attribute(_SEND_GRAPH + "/CreateRP.inputs:cameraPrim").get()], [camera]
+        )
+        stage = omni.usd.get_context().get_stage()
+        self.assertTrue(stage.GetPrimAtPath(camera).IsValid())
+        self.assertTrue(stage.GetPrimAtPath(chassis).HasAPI(UsdPhysics.ArticulationRootAPI))
+        for joint in ("front_left_wheel_joint", "front_right_wheel_joint"):
+            self.assertTrue(stage.GetPrimAtPath(f"/World/dd100/Physics/{joint}").IsValid())
 
         # Play several frames; the graphs (incl. CameraHelper bootstrapping its writers)
         # must advance without raising.

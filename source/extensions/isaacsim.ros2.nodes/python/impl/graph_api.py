@@ -30,7 +30,7 @@ import OmniGraphSchema
 from pxr import Sdf, UsdGeom, UsdRender
 
 GenericPublisherKind = Literal["rtf_float32", "bool", "int64", "string"]
-RgbCompression = Literal["rgb", "rgb_h264", "rgb_hevc"]
+RgbCompression = Literal["rgb", "rgb_h264", "rgb_hevc", "nv12", "nv21", "nv24"]
 LidarMetadataOption = Literal[
     "Intensity",
     "Timestamp",
@@ -50,8 +50,11 @@ RGB_COMPRESSION_OPTIONS: list[tuple[str, RgbCompression, str]] = [
     ("Raw", "rgb", "/rgb"),
     ("H.264", "rgb_h264", "/rgb/compressed"),
     ("HEVC", "rgb_hevc", "/rgb/compressed"),
+    ("NV12", "nv12", "/nv12"),
+    ("NV21", "nv21", "/nv21"),
+    ("NV24", "nv24", "/nv24"),
 ]
-"""RGB camera shortcut options as display name, helper type, and default topic."""
+"""Color image options as display name, helper type, and default topic."""
 
 LIDAR_POINT_CLOUD_METADATA_OPTIONS: list[tuple[str, LidarMetadataOption]] = [
     ("Intensity", "Intensity"),
@@ -818,18 +821,23 @@ def create_ros2_odometry_graph(config: Ros2OdometryGraphConfig) -> str:
             odom_pub_name = _next_free_node_name(node_path)
         elif node_type == "isaacsim.core.nodes.IsaacComputeOdometry":
             odom_compute_name = _next_free_node_name(node_path)
-        elif node_type == "isaacsim.ros2.bridge.ROS2PublishRawTransformTree":
+        elif node_type in (
+            "isaacsim.ros2.bridge.ROS2PublishRawTransformTree",
+            "isaacsim.ros2.bridge.ROS2PublishTransformTree",
+        ):
+            # Odometry TF nodes are transform-tree nodes in Manual mode; graphs created by older versions used raw TF
+            # nodes.
             tf_world2odom_name = _next_free_node_name(graph_path + "/" + tf_world2odom_name)
             tf_odom2robot_name = _next_free_node_name(graph_path + "/" + tf_odom2robot_name)
-        elif node_type == "isaacsim.ros2.bridge.ROS2PublishTransformTree":
-            tf_robot_name = _next_free_node_name(node_path)
+            if node_type == "isaacsim.ros2.bridge.ROS2PublishTransformTree":
+                tf_robot_name = _next_free_node_name(graph_path + "/" + tf_robot_name)
 
     og.Controller.edit(
         graph,
         {
             keys.CREATE_NODES: [
-                (tf_world2odom_name, "isaacsim.ros2.bridge.ROS2PublishRawTransformTree"),
-                (tf_odom2robot_name, "isaacsim.ros2.bridge.ROS2PublishRawTransformTree"),
+                (tf_world2odom_name, "isaacsim.ros2.bridge.ROS2PublishTransformTree"),
+                (tf_odom2robot_name, "isaacsim.ros2.bridge.ROS2PublishTransformTree"),
                 (odom_compute_name, "isaacsim.core.nodes.IsaacComputeOdometry"),
                 (odom_pub_name, "isaacsim.ros2.bridge.ROS2PublishOdometry"),
             ],
@@ -838,9 +846,12 @@ def create_ros2_odometry_graph(config: Ros2OdometryGraphConfig) -> str:
                 (odom_pub_name + ".inputs:topicName", config.odometry_topic),
                 (odom_pub_name + ".inputs:chassisFrameId", chassis_link_name),
                 (odom_pub_name + ".inputs:nodeNamespace", config.node_namespace),
-                (tf_odom2robot_name + ".inputs:childFrameId", chassis_link_name),
-                (tf_world2odom_name + ".inputs:childFrameId", "odom"),
-                (tf_world2odom_name + ".inputs:parentFrameId", "world"),
+                (tf_odom2robot_name + ".inputs:mode", "Manual"),
+                (tf_odom2robot_name + ".inputs:manualParentFrameId", "odom"),
+                (tf_odom2robot_name + ".inputs:manualChildFrameId", chassis_link_name),
+                (tf_world2odom_name + ".inputs:mode", "Manual"),
+                (tf_world2odom_name + ".inputs:manualChildFrameId", "odom"),
+                (tf_world2odom_name + ".inputs:manualParentFrameId", "world"),
                 (tf_odom2robot_name + ".inputs:nodeNamespace", config.node_namespace),
                 (tf_world2odom_name + ".inputs:nodeNamespace", config.node_namespace),
             ],
@@ -853,8 +864,8 @@ def create_ros2_odometry_graph(config: Ros2OdometryGraphConfig) -> str:
                 (odom_compute_name + ".outputs:linearVelocity", odom_pub_name + ".inputs:linearVelocity"),
                 (odom_compute_name + ".outputs:orientation", odom_pub_name + ".inputs:orientation"),
                 (odom_compute_name + ".outputs:position", odom_pub_name + ".inputs:position"),
-                (odom_compute_name + ".outputs:orientation", tf_odom2robot_name + ".inputs:rotation"),
-                (odom_compute_name + ".outputs:position", tf_odom2robot_name + ".inputs:translation"),
+                (odom_compute_name + ".outputs:orientation", tf_odom2robot_name + ".inputs:manualRotation"),
+                (odom_compute_name + ".outputs:position", tf_odom2robot_name + ".inputs:manualTranslation"),
             ],
         },
     )
@@ -934,7 +945,7 @@ def create_ros2_camera_graph(config: Ros2CameraGraphConfig) -> str:
     """
     app_utils.stop(commit=False)
     if config.rgb_type not in _RGB_TYPES:
-        raise ValueError(f"Unsupported RGB compression type: {config.rgb_type}")
+        raise ValueError(f"Unsupported color image format: {config.rgb_type}")
     _validate_camera_prim(config.camera_prim)
     graph_path, graph, common, render_source_node = _get_or_create_sensor_graph(
         config.graph_path,

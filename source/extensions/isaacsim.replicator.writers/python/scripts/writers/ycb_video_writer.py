@@ -21,6 +21,7 @@ from typing import Any
 
 import carb
 import numpy as np
+import omni.graph.core as og
 from isaacsim.replicator.writers.scripts.utils import get_mesh_vertices_relative_to
 from omni.replicator.core import AnnotatorRegistry, BackendDispatch, Writer, WriterRegistry
 from omni.syntheticdata import SyntheticData
@@ -29,6 +30,7 @@ from pxr import Usd, UsdGeom
 from scipy.io import savemat
 
 NodeTemplate, NodeConnectionTemplate = SyntheticData.NodeTemplate, SyntheticData.NodeConnectionTemplate
+_ONCE_SYNC_GATE_NODE_TYPE = "omni.replicator.core.OgnRationalTimeSyncGateOnce"
 
 __version__ = "0.0.1"
 
@@ -38,6 +40,11 @@ class YCBVideoWriter(Writer):
 
     .. deprecated::
         This class has been deprecated and will be removed in the next major release.
+
+    .. note::
+        Multiple render products are not fully supported. Data is written to per-render-product subfolders, but
+        ``train.txt`` only lists the single-camera layout, and pose entries without a ``class`` label mapped in
+        ``class_name_to_index_map`` are omitted from the ``meta.mat`` files.
 
     Args:
         output_dir: Output directory string that indicates the directory to save the results.
@@ -135,11 +142,19 @@ class YCBVideoWriter(Writer):
         Args:
             config_data: A dictionary containing the configuration data for the current writer.
         """  # noqa: DOC102,DOC103,DOC106
+        # The once-per-frame gate avoids re-firing at an unchanged sync time, which the action graph executor
+        # reports as illegal cycle connections; older Replicator versions only provide the stock gate
+        sync_gate_node_type = (
+            _ONCE_SYNC_GATE_NODE_TYPE
+            if og.get_node_type(_ONCE_SYNC_GATE_NODE_TYPE).is_valid()
+            else "omni.graph.action.RationalTimeSyncGate"
+        )
         AnnotatorRegistry.register_annotator_from_node(
             name="PoseSync",
             input_rendervars=[
                 NodeConnectionTemplate(
                     "PostProcessDispatcher",
+                    render_product_idxs=(),
                     attributes_mapping={
                         "outputs:referenceTimeNumerator": "inputs:rationalTimeNumerator",
                         "outputs:referenceTimeDenominator": "inputs:rationalTimeDenominator",
@@ -154,7 +169,7 @@ class YCBVideoWriter(Writer):
                 ),
                 NodeConnectionTemplate("CameraParams", attributes_mapping={"outputs:exec": "inputs:execIn"}),
             ],
-            node_type_id="omni.graph.action.RationalTimeSyncGate",
+            node_type_id=sync_gate_node_type,
         )
         # Register annotator for Replicator telemetry tracking
         (
@@ -441,32 +456,32 @@ class YCBVideoWriter(Writer):
                 annotator from the annotator registry.
         """
         pose_data = data[annotator]["data"]
-
-        n = len(pose_data)
-
-        if n > 0:
-            transform_matrices = np.zeros((n, 4, 4))
-        else:
-            transform_matrices = np.array([[[]]])
-
         id_to_labels = data[annotator]["info"]["idToLabels"]
 
         cls_indexes = []
+        poses_list = []
         centers = []
+        skipped_count = 0
 
-        for i, (semantic_id, pose, center) in enumerate(pose_data):
+        for semantic_id, pose, center in pose_data:
+            semantic_labels = id_to_labels.get(str(semantic_id), {}).get("class")
+            semantic_label = semantic_labels.split(",")[0] if semantic_labels else None
+            if semantic_label not in self.class_to_index:
+                skipped_count += 1
+                continue
 
-            # Class indexes
-            semantic_labels = id_to_labels[str(semantic_id)]["class"]
-            semantic_label = semantic_labels.split(",")[0]
-            semantic_index = self.class_to_index[semantic_label]
-            cls_indexes.append(semantic_index)
-
-            # Poses
-            transform_matrices[i, ...] = pose
-
-            # Centers
+            cls_indexes.append(self.class_to_index[semantic_label])
+            poses_list.append(pose)
             centers.append([center[0], center[1]])
+
+        if skipped_count:
+            carb.log_warn(
+                f"YCBVideoWriter: skipped {skipped_count} pose(s) without a mapped 'class' label "
+                f"in frame {self._frame_id}."
+            )
+
+        n = len(poses_list)
+        transform_matrices = np.asarray(poses_list, dtype=np.float64) if n > 0 else np.array([[[]]])
 
         if n > 0:
             # Make poses have a shape of (3, 4, n)
@@ -540,10 +555,12 @@ class YCBVideoWriter(Writer):
         Returns:
             True if frame is valid, False otherwise.
         """
-        try:
-            self._last_frame_is_valid = data["pose"]["data"].size > 0
-        except KeyError:
-            self._last_frame_is_valid = False
+        # Keys are suffixed with the render product name (`pose-<name>`) when multiple render products are attached
+        self._last_frame_is_valid = any(
+            annotator_data["data"].size > 0
+            for annotator, annotator_data in data.items()
+            if annotator.startswith("pose") and isinstance(annotator_data, dict) and "data" in annotator_data
+        )
         return self._last_frame_is_valid
 
     def is_last_frame_valid(self) -> bool:

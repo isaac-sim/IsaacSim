@@ -21,12 +21,17 @@ Kept NumPy-local: teleop runs these on batch-size-1 inputs (often per IK iterati
 from __future__ import annotations
 
 import math
+from functools import lru_cache
+from typing import TYPE_CHECKING
 
+if TYPE_CHECKING:
+    from isaacsim.core.experimental.prims import Articulation
+
+import isaacsim.core.experimental.utils.transform as transform_utils
 import numpy as np
+import warp as wp
 
 DEFAULT_ROTATION_OFFSET_DEG = 0
-ROTATION_OFFSET_DEGREES = (-180, -90, 0, 90, 180)
-ROTATION_OFFSET_LABELS = ("-180", "-90", "0", "+90", "+180")
 
 FLOATING_BASE_MESSAGE = (
     "Jacobian-based IK requires a fixed-base articulation, and {context} reports a floating base. "
@@ -111,7 +116,7 @@ def quat_conjugate_wxyz(q: np.ndarray) -> np.ndarray:
 
 
 def quat_error_wxyz(goal_wxyz: np.ndarray, current_wxyz: np.ndarray) -> np.ndarray:
-    """Orientation error as a 3-vector for batched ``wxyz`` quaternions.
+    """Shortest world-frame rotation vector in radians for batched ``wxyz`` quaternions.
 
     Args:
         goal_wxyz: Value for goal wxyz.
@@ -121,9 +126,19 @@ def quat_error_wxyz(goal_wxyz: np.ndarray, current_wxyz: np.ndarray) -> np.ndarr
         The requested value.
     """
     q_err = quat_mul_wxyz(goal_wxyz, quat_conjugate_wxyz(current_wxyz))
-    sign = np.sign(q_err[:, [0]])
-    sign[sign == 0] = 1.0
-    return q_err[:, 1:] * sign
+    norm = np.linalg.norm(q_err, axis=-1, keepdims=True)
+    if not np.all(np.isfinite(norm)) or np.any(norm < 1e-12):
+        raise ValueError("IK orientations must be finite, nonzero quaternions")
+    q_err = q_err / norm
+    # At exactly pi, choose a deterministic axis so q and -q remain equivalent.
+    axis = np.argmax(np.abs(q_err[:, 1:]), axis=-1)
+    tie_sign = q_err[np.arange(len(q_err)), axis + 1]
+    flip = (q_err[:, 0] < 0) | ((np.abs(q_err[:, 0]) < 1e-15) & (tie_sign < 0))
+    q_err = np.where(flip[:, None], -q_err, q_err)
+    vector_norm = np.linalg.norm(q_err[:, 1:], axis=-1, keepdims=True)
+    angle = 2.0 * np.arctan2(vector_norm, np.abs(q_err[:, :1]))
+    factor = np.divide(angle, vector_norm, out=np.full_like(vector_norm, 2.0), where=vector_norm > 1e-12)
+    return q_err[:, 1:] * factor
 
 
 def xyzw_to_wxyz(q: tuple[float, float, float, float]) -> np.ndarray:
@@ -159,6 +174,7 @@ def quat_mul_xyzw(
     return (x, y, z, w)
 
 
+@lru_cache(maxsize=128)
 def rotation_offset_quat_xyzw(
     x_deg: float = 0.0,
     y_deg: float = 0.0,
@@ -193,6 +209,31 @@ def rotation_offset_quat_xyzw(
     return q
 
 
+def rotation_matrix_to_intrinsic_xyz_degrees(matrix: np.ndarray) -> tuple[float, float, float]:
+    """Decompose a column-vector rotation matrix into intrinsic X, Y, Z degrees.
+
+    Inverse of :func:`rotation_offset_quat_xyzw`: the matrix is ``Rx @ Ry @ Rz``, so
+    ``R[0, 2] = sin(y)``. This stays NumPy-local like the rest of the module and is
+    deliberately tied to that function's composition order rather than to a generic
+    Euler decomposition. At gimbal lock the free terms are folded into X.
+
+    Args:
+        matrix: 3x3 (or larger, upper-left block used) rotation matrix.
+
+    Returns:
+        Intrinsic X, Y, and Z angles in degrees.
+    """
+    values = np.asarray(matrix, dtype=np.float64)
+    beta = math.asin(float(np.clip(values[0, 2], -1.0, 1.0)))
+    if abs(math.cos(beta)) > 1e-8:
+        alpha = math.atan2(-values[1, 2], values[2, 2])
+        gamma = math.atan2(-values[0, 1], values[0, 0])
+    else:
+        alpha = math.atan2(values[2, 1], values[1, 1])
+        gamma = 0.0
+    return (math.degrees(alpha), math.degrees(beta), math.degrees(gamma))
+
+
 def ema_blend(
     previous: np.ndarray | None,
     current: np.ndarray,
@@ -211,16 +252,80 @@ def ema_blend(
     Returns:
         The requested value.
     """
-    alpha = 1.0 - np.clip(filter_strength, 0.0, 0.99)
+    # Nominal settings are capped at 0.99 before time scaling. A short physics
+    # step can legitimately produce a retention factor closer to one.
+    alpha = 1.0 - np.clip(filter_strength, 0.0, 1.0)
     if previous is None:
         blended = np.array(current, dtype=np.float64, copy=True)
     else:
+        if normalize:
+            current = np.where(np.sum(previous * current, axis=-1, keepdims=True) < 0, -current, current)
         blended = previous + alpha * (current - previous)
 
     if not normalize:
         return blended
 
-    norm = np.linalg.norm(blended)
-    if norm > 1e-8:
-        return blended / norm
-    return np.array(current, dtype=np.float64, copy=True)
+    norm = np.linalg.norm(blended, axis=-1, keepdims=True)
+    return np.divide(blended, norm, out=np.array(current, dtype=np.float64, copy=True), where=norm > 1e-8)
+
+
+def read_arm_joint_limits(robot: Articulation, indices: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Read actual controlled-DOF limits; unavailable or invalid limits are errors."""
+    try:
+        lower, upper = (np.asarray(value.numpy(), dtype=np.float64).reshape(-1) for value in robot.get_dof_limits())
+        lower, upper = lower[indices], upper[indices]
+    except (AssertionError, RuntimeError, TypeError, ValueError, IndexError) as exc:
+        raise RuntimeError("Cannot read controlled joint limits from the articulation") from exc
+    if np.any(np.isnan(lower)) or np.any(np.isnan(upper)) or np.any(lower > upper):
+        raise RuntimeError("Articulation reported invalid controlled joint limits")
+    return lower, upper
+
+
+def validate_solver_parameter(value: float, name: str, *, minimum: float = 0.0) -> float:
+    """Validate finite solver tuning before storing or applying it."""
+    value = float(value)
+    if not np.isfinite(value) or value < minimum:
+        raise ValueError(f"{name} must be finite and at least {minimum}")
+    return value
+
+
+def clip_joint_targets(
+    target: np.ndarray, current: np.ndarray, lower: np.ndarray, upper: np.ndarray, max_step: float
+) -> np.ndarray:
+    """Enforce actual joint bounds and the per-call joint-step cap together."""
+    if not np.all(np.isfinite(target)):
+        raise RuntimeError("IK produced non-finite joint targets")
+    if max_step > 0.0:
+        lower = np.maximum(lower, current - max_step)
+        upper = np.minimum(upper, current + max_step)
+    if np.any(lower > upper):
+        raise RuntimeError("Joint limits and maximum step have no feasible intersection")
+    return np.clip(target, lower, upper)
+
+
+def read_link_origin_jacobian(
+    robot: Articulation,
+    ee_link_index: int,
+    arm_dof_indices: np.ndarray,
+    orientation_wxyz: np.ndarray,
+    *,
+    com_offset: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Read a PhysX Jacobian at the link origin instead of its center of mass.
+
+    PhysX linear rows describe COM velocity, while IK targets use the link's
+    prim-frame origin. For the world-space origin-to-COM vector r,
+    v_origin = v_com + r cross omega. Cache only the local COM offset; its
+    world direction changes with the measured link orientation every frame.
+    """
+    jacobian = slice_ee_jacobian(
+        robot.get_jacobian_matrices().numpy(), robot.num_dofs, ee_link_index, arm_dof_indices
+    ).copy()
+    if com_offset is None:
+        com_offset = robot.get_link_coms(link_indices=[ee_link_index])[0].numpy().reshape(-1, 3).copy()
+    rotation = transform_utils.quaternion_to_rotation_matrix(
+        np.asarray(orientation_wxyz, dtype=np.float64).reshape(-1, 4), dtype=wp.float64, device="cpu"
+    ).numpy()
+    offset_world = np.einsum("nij,nj->ni", rotation, com_offset)
+    jacobian[:, :3, :] += np.cross(offset_world[:, :, None], jacobian[:, 3:, :], axisa=1, axisb=1, axisc=1)
+    return jacobian, com_offset

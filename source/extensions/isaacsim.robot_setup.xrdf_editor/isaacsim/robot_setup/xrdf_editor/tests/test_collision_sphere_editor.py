@@ -699,7 +699,7 @@ class TestCollisionSphereEditor(omni.kit.test.AsyncTestCase):
             for sphere_path, sphere in self.editor.path_2_spheres.items():
                 link_path = sphere_path.rsplit("/", 1)[0]
                 center = sphere.get_local_poses()[0].numpy()[0]
-                radius = float(sphere.get_radii().numpy()[0])
+                radius = sphere.get_radii().numpy()[0].item()
                 loaded_by_link.setdefault(link_path, []).append((center, radius))
 
             for link_path, expected_center, expected_radius in authored:
@@ -971,7 +971,7 @@ class TestCollisionSphereEditor(omni.kit.test.AsyncTestCase):
         for p in interp_paths:
             sphere = self.editor.path_2_spheres[p]
             center = sphere.get_local_poses()[0].numpy()[0]
-            radius = float(sphere.get_radii().numpy()[0])
+            radius = sphere.get_radii().numpy()[0].item()
             self.assertGreater(center[0], 0.0)
             self.assertLess(center[0], 1.0)
             self.assertGreater(radius, 0.02)
@@ -1128,9 +1128,9 @@ class TestCollisionSphereEditor(omni.kit.test.AsyncTestCase):
         link10_radii = []
         for p, sphere in self.editor.path_2_spheres.items():
             if p.startswith("/World/robot/link1/"):
-                link1_radii.append(float(sphere.get_radii().numpy()[0]))
+                link1_radii.append(sphere.get_radii().numpy()[0].item())
             elif p.startswith("/World/robot/link10/"):
-                link10_radii.append(float(sphere.get_radii().numpy()[0]))
+                link10_radii.append(sphere.get_radii().numpy()[0].item())
 
         self.assertEqual(len(link1_radii), 1)
         self.assertEqual(len(link10_radii), 1)
@@ -1216,7 +1216,7 @@ class TestCollisionSphereEditor(omni.kit.test.AsyncTestCase):
 
         radii_by_link: dict[str, float] = {}
         for p, sphere in self.editor.path_2_spheres.items():
-            radii_by_link[p.rsplit("/", 1)[0]] = float(sphere.get_radii().numpy()[0])
+            radii_by_link[p.rsplit("/", 1)[0]] = sphere.get_radii().numpy()[0].item()
 
         self.assertEqual(sorted(radii_by_link), sorted([_BASE_LINK_PATH, _ARM_LINK_PATH]))
         self.assertAlmostEqual(radii_by_link[_ARM_LINK_PATH], nested_radius + buffer, places=4)
@@ -1258,13 +1258,13 @@ class TestCollisionSphereEditor(omni.kit.test.AsyncTestCase):
         # so the final radius is 0.3 again.
         self.editor.undo()
         self.assertAlmostEqual(
-            float(self.editor.path_2_spheres[sphere_path].get_radii().numpy()[0]),
+            self.editor.path_2_spheres[sphere_path].get_radii().numpy()[0].item(),
             0.1,
             places=4,
         )
         self.editor.redo()
         self.assertAlmostEqual(
-            float(self.editor.path_2_spheres[sphere_path].get_radii().numpy()[0]),
+            self.editor.path_2_spheres[sphere_path].get_radii().numpy()[0].item(),
             0.3,
             places=4,
         )

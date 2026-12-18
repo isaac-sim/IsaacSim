@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.7.14] - 2026-12-14
+### Fixed
+- `CameraView` tests wait until every annotator has data after the warm-up frames, so they no longer fail when the first render arrives after the warm-up.
+
 ## [1.7.13] - 2026-08-14
 ### Changed
 - Document that a semantic filter (`semanticTypes`/`semanticFilter`) applies to the render product rather than to a single annotator, so all bounding box and segmentation annotators on a camera share one filter. `Camera.attach_annotator` shows how to add a second render product to filter independently.

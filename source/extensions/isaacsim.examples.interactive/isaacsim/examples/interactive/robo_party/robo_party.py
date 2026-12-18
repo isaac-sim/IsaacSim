@@ -129,7 +129,7 @@ class RoboParty(BaseSample):
                 up_axis,
             ) = kaya_setup.get_holonomic_controller_params()
             self._holonomic_controller = motion_controllers.HolonomicController(
-                robot_joint_space=list(self._kaya.dof_names),
+                robot_spec=mg.RobotSpec(joint_space=list(self._kaya.dof_names), site_space=["control_point"]),
                 wheel_joint_names=kaya_setup.get_articulation_controller_params(),
                 wheel_radius=wheel_radius,
                 wheel_positions=wheel_positions,
@@ -142,7 +142,7 @@ class RoboParty(BaseSample):
 
         if self._jetbot is not None:
             self._differential_controller = motion_controllers.DifferentialDriveController(
-                robot_joint_space=list(self._jetbot.dof_names),
+                robot_spec=mg.RobotSpec(joint_space=list(self._jetbot.dof_names), site_space=["control_point"]),
                 left_wheel_joint="left_wheel_joint",
                 right_wheel_joint="right_wheel_joint",
                 wheel_radius=0.03,
@@ -270,20 +270,15 @@ class RoboParty(BaseSample):
         """
         site_name = "control_point"
         device = SimulationManager.get_physics_sim_device()
-        setpoint = mg.RobotState(
-            sites=mg.SpatialState.from_name(
-                spatial_space=[site_name],
-                linear_velocities=(
-                    [site_name],
-                    wp.array([[linear_velocity[0], linear_velocity[1], 0.0]], dtype=wp.float32, device=device),
-                ),
-                angular_velocities=(
-                    [site_name],
-                    wp.array([[0.0, 0.0, angular_velocity]], dtype=wp.float32, device=device),
-                ),
-            )
+        setpoint = controller.robot_spec.spatial_state(
+            names=[site_name],
+            linear_velocities=wp.array(
+                [[linear_velocity[0], linear_velocity[1], 0.0]], dtype=wp.float32, device=device
+            ),
+            angular_velocities=wp.array([[0.0, 0.0, angular_velocity]], dtype=wp.float32, device=device),
+            as_robot_state=True,
         )
-        desired = controller.forward(mg.RobotState(), setpoint, self._party_step * dt)
+        desired = controller.forward(setpoint_state=setpoint, t=self._party_step * dt)
         if desired is not None and desired.joints is not None:
             robot.set_dof_velocity_targets(
                 desired.joints.velocities,

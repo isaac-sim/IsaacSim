@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Verify that Kit imports controllers from the staged wheel."""
+"""Verify that Kit imports controllers from the staged Python sources."""
 
 import isaacsim.robot_motion.controllers as controllers
 import omni.kit.test
@@ -22,10 +22,17 @@ import omni.kit.test
 class TestExtension(omni.kit.test.AsyncTestCase):
     """Validate the staged controller package origin."""
 
-    async def test_package_is_loaded_from_wheel(self) -> None:
-        """Verify the public package resolves from pip_prebundle with its API intact."""
+    async def test_package_is_loaded_from_prebundle(self) -> None:
+        """Verify the public package resolves from ``pip_prebundle`` with its API intact."""
         module_path = getattr(controllers, "__file__", None)
         self.assertIsNotNone(module_path)
         self.assertIn("pip_prebundle", module_path)
-        for symbol in ("AckermannController", "DifferentialDriveController", "HolonomicController"):
+        for symbol in (
+            "AckermannController",
+            "DifferentialDriveController",
+            "DifferentialIKController",
+            "HolonomicController",
+            "JointImpedanceController",
+            "OperationalSpaceController",
+        ):
             self.assertTrue(hasattr(controllers, symbol), f"Missing public controller: {symbol}")

@@ -14,15 +14,11 @@
 -- limitations under the License.
 
 local ext = get_current_extension_info()
-dofile(root .. "/tools/isaac_build/extension_wheel.lua")
 
 project_ext(ext)
-stage_isaacsim_extension_wheel_with_python_overlays(ext, "isaacsim.asset.importer.mjcf", {
-    "isaacsim/asset/importer/mjcf/impl/extension.py",
-})
 
 repo_build.prebuild_link {
     { "docs", ext.target_dir .. "/docs" },
     { "data", ext.target_dir .. "/data" },
-    { "isaacsim/asset/importer/mjcf/tests", ext.target_dir .. "/isaacsim/asset/importer/mjcf/tests" },
+    { "isaacsim", ext.target_dir .. "/isaacsim" },
 }

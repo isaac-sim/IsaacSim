@@ -18,7 +18,12 @@
 import argparse
 import os
 import shutil
+import sys
 import tempfile
+from pathlib import Path
+
+# Sibling package of the benchmark scripts: benchmarks/benchmark_workloads.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--num-frames", type=int, default=60, help="Frames to capture")
@@ -42,7 +47,7 @@ parser.add_argument(
 parser.add_argument(
     "--output-dir",
     default=None,
-    help="CosmosWriter disk backend output directory (default: temp dir under cwd)",
+    help="CosmosWriter disk backend output directory (default: a new temporary directory for each run)",
 )
 parser.add_argument("--delete-data-when-done", action="store_true", help="Remove output directory after benchmark")
 
@@ -69,10 +74,17 @@ import omni.usd
 from isaacsim.core.utils.extensions import enable_extension
 
 enable_extension("isaacsim.benchmark.services")
+from benchmark_workloads.sdg import check_body_motion, check_cosmos_dataset, read_body_positions
 from isaacsim.benchmark.services import DEFAULT_RECORDERS, BaseIsaacBenchmark
+from isaacsim.benchmark.services.fixed_step_start import initialize_simulation
+from isaacsim.benchmark.services.validation_report import ValidationReport, finish_validation
+from isaacsim.benchmark.services.workload_setup import viewport_products
+from isaacsim.core.experimental.prims import RigidPrim
 
 recorders = list(DEFAULT_RECORDERS) + (["gpu_frametime"] if gpu_frametime else [])
-out_dir = args.output_dir or os.path.join(tempfile.gettempdir(), "isaac_workflow_cosmos_writer_out")
+# A new, empty folder per run by default, so files of an earlier run cannot stand in for missed writes or break
+# the exact frame-set check. A folder given with --output-dir is never cleared before writing; pass an empty one.
+out_dir = args.output_dir or tempfile.mkdtemp(prefix="isaac_workflow_cosmos_writer_")
 os.makedirs(out_dir, exist_ok=True)
 
 benchmark = BaseIsaacBenchmark(
@@ -128,26 +140,46 @@ cosmos_writer.initialize(backend=backend, segmentation_mapping=segmentation_mapp
 cosmos_writer.attach(rp)
 
 timeline = omni.timeline.get_timeline_interface()
-timeline.play()
-omni.kit.app.get_app().update()
+# Physics views without playback: the bodies stay at their initial poses until measurement.
+initialize_simulation()
+bodies = RigidPrim([str(sphere.GetPath()), str(cube.GetPath())])
+bodies.set_default_state(
+    positions=[[0, 0, 3], [1, 1, 2]],
+    orientations=[[1, 0, 0, 0], [1, 0, 0, 0]],
+    linear_velocities=[[0, 0, 0], [0, 0, 0]],
+    angular_velocities=[[0, 0, 0], [0, 0, 0]],
+)
+bodies.reset_to_default_state(warn_on_non_default_state=True)
 
-benchmark.store_measurements()
-benchmark.set_phase("benchmark")
 
-for _ in range(num_frames):
-    omni.kit.app.get_app().update()
-    rep.orchestrator.step(delta_time=0.0, pause_timeline=False)
+def collect_validation(report: ValidationReport) -> None:
+    """Check that the bodies fell during measurement, then the written Cosmos dataset.
 
-benchmark.store_measurements()
+    Args:
+        report: Validation report.
+    """
+    positions, rendered = read_body_positions(bodies)
+    check_body_motion(report, positions, [[0, 0, 3], [1, 1, 2]], rendered)
+    timeline.pause()
+    rep.orchestrator.wait_until_complete()
+    cosmos_writer.detach()
+    check_cosmos_dataset(report, out_dir, num_frames, segmentation_mapping)
 
-timeline.pause()
-rep.orchestrator.wait_until_complete()
-cosmos_writer.detach()
-rp.destroy()
 
-benchmark.stop()
+exit_code = 1
+try:
+    # The profile declares no warmup updates: measurement starts with the bodies at rest.
+    benchmark.finish_loading([rp.path] + viewport_products(not (headless and disable_viewport_updates)))
 
-if args.delete_data_when_done and os.path.isdir(out_dir):
-    shutil.rmtree(out_dir, ignore_errors=True)
+    for _ in range(num_frames):
+        omni.kit.app.get_app().update()
+        rep.orchestrator.step(delta_time=0.0, pause_timeline=False)
 
-simulation_app.close()
+    finish_validation(benchmark, {"num_frames": num_frames, "resolution": [width, height]}, collect_validation)
+    exit_code = 0
+finally:
+    rp.destroy()
+    if args.delete_data_when_done and os.path.isdir(out_dir):
+        shutil.rmtree(out_dir, ignore_errors=True)
+
+    simulation_app.close(exit_code=exit_code)

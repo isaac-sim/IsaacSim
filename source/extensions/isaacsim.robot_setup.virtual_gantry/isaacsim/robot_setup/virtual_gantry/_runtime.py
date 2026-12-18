@@ -17,10 +17,11 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any
+
+import carb
 
 from .virtual_gantry import (
     _ATTR_BODY_OFFSET,
@@ -42,17 +43,15 @@ from .virtual_gantry import (
     write_status_to_prim,
 )
 
-_LOGGER = logging.getLogger(__name__)
-
 # The manager owned by the running backend extension, or None when it is not
 # started. Kept here (rather than in extension.py) so it stays importable
 # without Kit, and exposed so the companion
 # ``isaacsim.robot_setup.virtual_gantry.ui`` extension can drive the live
 # ropes from its hotkeys without the backend depending on any UI module.
-_ACTIVE_MANAGER: "VirtualGantryManager | None" = None
+_ACTIVE_MANAGER: VirtualGantryManager | None = None
 
 
-def get_manager() -> "VirtualGantryManager | None":
+def get_manager() -> VirtualGantryManager | None:
     """Return the live gantry manager, or None if the extension isn't running.
 
         Resolve this lazily at call time rather than caching it: the UI
@@ -65,7 +64,7 @@ def get_manager() -> "VirtualGantryManager | None":
     return _ACTIVE_MANAGER
 
 
-def _set_active_manager(manager: "VirtualGantryManager | None") -> None:
+def _set_active_manager(manager: VirtualGantryManager | None) -> None:
     """Publish (or clear) the manager. Called by the backend extension only.
 
     Args:
@@ -75,92 +74,208 @@ def _set_active_manager(manager: "VirtualGantryManager | None") -> None:
     _ACTIVE_MANAGER = manager
 
 
-class VirtualGantryManager:
-    """Owns one :class:`VirtualGantry` per ``IsaacVirtualGantry`` prim on the stage.
+def _is_traversable(prim: Any) -> bool:
+    """Return whether ``Usd.Stage.Traverse`` would visit ``prim`` (default predicate).
 
-    The managed set is re-scanned periodically (see ``_SYNC_EVERY``), so gantries
-    created from the Create menu mid-run are picked up live (and deleted ones
-    dropped) without a Stop/Play, and dropped on :meth:`reset` (timeline Stop /
-    stage change) so the next play rebuilds against fresh articulation views.
+    Args:
+        prim: The prim to check.
+
+    Returns:
+        True if the prim is valid, active, loaded, defined and not abstract.
+    """
+    return prim.IsValid() and prim.IsActive() and prim.IsLoaded() and prim.IsDefined() and not prim.IsAbstract()
+
+
+@dataclass(frozen=True)
+class _Descriptor:
+    """USD-only discovery result; never owns a physics view.
+
+    Args:
+        prim: Discovered gantry prim whose attributes are read when needed.
     """
 
-    _SYNC_EVERY = 15  # re-scan the stage for gantry prims every N physics steps
+    prim: Any
+
+
+class VirtualGantryManager:
+    """Discover while inactive and drive a fixed cohort during physics playback.
+
+    ``prepare`` captures enabled, wired descriptors and disconnects USD notices.
+    ``start`` constructs their physics objects once the simulation is ready.
+    Runtime steps can only remove members of that cohort, never admit or retry
+    candidates. Stop/pause reconcile edits missed while the listener was detached.
+    """
 
     def __init__(self) -> None:
         self._gantries: dict[str, tuple[VirtualGantry, Any]] = {}
-        self._last_rope: dict[str, float] = {}  # last authored ropeLength per prim
-        self._tick = 0
+        self._last_rope: dict[str, float] = {}
+        self._bindings: dict[str, tuple[str | None, Any]] = {}
+        self._stage: Any = None
+        self._listener: Any = None
+        self._candidates: set[str] = set()
+        self._descriptors: dict[str, _Descriptor] = {}
+        self._prepared: dict[str, _Descriptor] = {}
+        self._dirty_paths: set[Any] | None = None
+        self._active = False
 
     def reset(self, clear_overlay: bool = True) -> None:
-        """Disable and drop all managed gantries; forces a rebuild next step.
-
-                ``clear_overlay`` must be False when resetting from a stage close /
-                extension shutdown: clearing the debug_draw overlay while the stage and
-                renderer are tearing down segfaults. Pass True only on timeline Stop,
-                where the stage is still alive.
+        """Release runtime objects and discovery state without starting discovery.
 
         Args:
-            clear_overlay: Whether to erase the debug overlay as well.
+            clear_overlay: False during stage close or extension shutdown.
         """
-        for gantry, _prim in self._gantries.values():
-            try:
-                gantry.disable(clear_drawing=clear_overlay)
-            except Exception:  # noqa: BLE001 — teardown is best-effort.
-                pass
-        if clear_overlay and self._gantries:
-            self._clear_overlay()
-        self._gantries = {}
-        self._last_rope = {}
-        self._tick = 0
+        self._unwatch()
+        for path in list(self._gantries):
+            self._remove(path, clear_overlay)
+        self._stage = None
+        self._candidates.clear()
+        self._descriptors.clear()
+        self._prepared.clear()
+        self._dirty_paths = None
+        self._active = False
 
-    def step(self, dt: float) -> None:
-        """Sync enabled-state from each prim, advance its rope, write back status.
+    def discover(self, stage: Any) -> None:
+        """Enter an inactive boundary and reconcile missed playback edits.
+
+        Args:
+            stage: Current USD stage, or None.
+
+        Raises:
+            RuntimeError: If physics is active.
+        """
+        if self._active:
+            raise RuntimeError("Discovery requires inactive physics")
+        if stage is None:
+            self.reset()
+            return
+        if stage != self._stage:
+            self.reset()
+            self._stage = stage
+        self._watch(stage)
+        # Active playback intentionally had no listener. Reconcile once here.
+        self._dirty_paths = None
+        self._sync(stage)
+
+    def prepare(self, stage: Any) -> bool:
+        """Capture the next cohort before physics starts and suspend discovery.
+
+        Args:
+            stage: Current USD stage, or None.
+
+        Returns:
+            Whether there are enabled, wired candidates.
+        """
+        if self._active:
+            return bool(self._prepared)
+        if stage is None:
+            self.reset(clear_overlay=False)
+            return False
+        if stage != self._stage:
+            # An unexpected stage at Play has no safely discovered cohort.
+            # Stay dormant until an inactive stage boundary reconciles it.
+            self.reset(clear_overlay=False)
+            self._stage = stage
+        self._prepared = {
+            path: descriptor
+            for path, descriptor in self._descriptors.items()
+            if bool(_get_attr(descriptor.prim, _ATTR_ENABLED, True)) and self._is_wired(stage, descriptor.prim)
+        }
+        self._unwatch()
+        self._active = True
+        for path in list(self._gantries):
+            if path not in self._prepared or self._bindings[path] != self._read_binding(
+                stage, self._prepared[path].prim
+            ):
+                self._remove(path)
+        return bool(self._prepared)
+
+    def start(self) -> bool:
+        """Build the captured cohort once, after physics setup.
+
+        Returns:
+            Whether any runtime ropes remain.
+        """
+        prepared, self._prepared = self._prepared, {}
+        for path, descriptor in prepared.items():
+            if path in self._gantries:
+                continue
+            prim = descriptor.prim
+            if not _is_traversable(prim) or not _get_attr(prim, _ATTR_ENABLED, True):
+                continue
+            try:
+                articulation = self._make_articulation(self._stage, prim)
+                if articulation is None:
+                    continue
+                gantry = VirtualGantry(
+                    articulation,
+                    replace(config_from_prim(prim), enabled=False),
+                    anchor_provider=self._make_anchor_provider(prim),
+                )
+                gantry.enable()
+                if not gantry.is_enabled():
+                    continue
+                self._reanchor(gantry, prim)
+                self._gantries[path] = (gantry, prim)
+                self._bindings[path] = self._read_binding(self._stage, prim)
+                carb.log_info(f"[virtual-gantry] Managing {path}")
+            except Exception as exc:  # noqa: BLE001 — isolate malformed gantries.
+                carb.log_warn(f"[virtual-gantry] Failed to build {path}: {exc!r}")
+        return bool(self._gantries)
+
+    def suspend(self, stage: Any, *, stopped: bool = False) -> None:
+        """Resume inactive discovery, preserving surviving ropes across pause.
+
+        Args:
+            stage: Current USD stage.
+            stopped: Whether physics views have been invalidated by Stop.
+        """
+        self._active = False
+        self._prepared.clear()
+        if stopped:
+            for path in list(self._gantries):
+                self._remove(path)
+        self.discover(stage)
+
+    def _remove(self, path: str, clear_drawing: bool = True) -> None:
+        """Disable and release a managed rope and its cached runtime state.
+
+        Args:
+            path: Path of a currently managed gantry prim.
+            clear_drawing: Whether to clear owned drawing and write Disabled status
+                when the prim is valid. Pass False during stage or extension teardown.
+        """
+        gantry, prim = self._gantries.pop(path)
+        self._last_rope.pop(path, None)
+        self._bindings.pop(path, None)
+        try:
+            gantry.disable(clear_drawing=clear_drawing)
+            if clear_drawing and prim.IsValid():
+                write_status_to_prim(prim, "Disabled")
+        except Exception:  # noqa: BLE001 — teardown is best effort.
+            pass
+
+    def step(self, dt: float) -> bool:
+        """Advance only the admitted cohort; return whether any ropes remain.
 
         Args:
             dt: Physics timestep in seconds.
+
+        Returns:
+            Whether the caller should retain its physics callback.
         """
-        import omni.usd
-
-        stage = omni.usd.get_context().get_stage()
-        if stage is None:
-            return
-        # Re-scan on the first step and periodically thereafter so menu-created
-        # gantries activate mid-run (once wired) without a Stop/Play.
-        self._tick += 1
-        if self._tick == 1 or self._tick % self._SYNC_EVERY == 0:
-            self._sync(stage)
-
-        # The rope/anchor overlay is drawn with debug_draw, whose clear is
-        # global, so it must be cleared once here (not per gantry) and then
-        # each enabled gantry re-draws its own line below.
-        if any(g.wants_visualization() for g, _ in self._gantries.values()):
-            self._clear_overlay()
-
         for path, (gantry, prim) in list(self._gantries.items()):
-            if not prim.IsValid():
+            if (
+                not _is_traversable(prim)
+                or prim.GetTypeName() != GANTRY_PRIM_TYPE
+                or not bool(_get_attr(prim, _ATTR_ENABLED, True))
+                or not gantry.is_enabled()
+            ):
+                self._remove(path)
                 continue
-            enabled = bool(_get_attr(prim, _ATTR_ENABLED, True))
-            if enabled and not gantry.is_enabled():
-                gantry.enable()
-                self._reanchor(gantry, prim)
-            elif not enabled and gantry.is_enabled():
-                # clear_drawing=False: the debug_draw clear is global, and this
-                # runs inside the per-gantry loop, after earlier-iterated
-                # gantries have already drawn their rope lines for this frame.
-                # The one clear this step needs already happened above.
-                gantry.disable(clear_drawing=False)
-            # Apply the authored rope length only when it actually changes
-            # (a property-panel edit), not every step: forcing it continuously
-            # would clobber the transient [ ] hotkey adjustments, which mutate
-            # the running rope without writing the prim. A negative value means
-            # "auto" (derived on enable).
-            rope = _get_attr(prim, _ATTR_ROPE_LENGTH, -1.0)
-            rope = float(rope) if rope is not None else -1.0
+            rope = float(_get_attr(prim, _ATTR_ROPE_LENGTH, -1.0))
             if rope != self._last_rope.get(path):
                 self._last_rope[path] = rope
                 gantry.set_configured_rope_length(rope)
-            # Live-sync the tunable gains/params so property-panel edits apply
-            # immediately to the running rope.
             gantry.update_tunables(
                 kp=_get_attr(prim, _ATTR_STIFFNESS, None),
                 kd=_get_attr(prim, _ATTR_DAMPING, None),
@@ -171,42 +286,39 @@ class VirtualGantryManager:
             )
             try:
                 cmd = gantry.step(float(dt))
-            except Exception as exc:  # noqa: BLE001 — never let one rope kill the bus.
-                _LOGGER.warning(f"[virtual-gantry] step failed for {path}: {exc!r}")
-                continue
-            if not gantry.is_enabled():
-                status = "Disabled"
-            elif cmd.applied:
-                status = "Taut"
-            else:
-                status = "Slack"
-            write_status_to_prim(prim, status)
+                if not gantry.is_enabled():
+                    self._remove(path)
+                    continue
+                write_status_to_prim(prim, "Taut" if cmd.applied else "Slack")
+            except Exception as exc:  # noqa: BLE001 — no recurring failed-rope retries.
+                carb.log_warn(f"[virtual-gantry] Step failed for {path}: {exc!r}")
+                self._remove(path)
+        return bool(self._gantries)
 
     def toggle_all(self) -> None:
-        """Flip the ``enabled`` attribute on every managed gantry (the ``G`` hotkey).
+        """Toggle discovered prims while inactive, admitted ropes during playback.
 
-        Only flips the prim attribute; the per-step enabled-sync in :meth:`step`
-        performs the actual enable/disable + re-anchor in physics-step context,
-        where the articulation view read is valid. (Doing it directly here, on the
-        keyboard/UI thread, makes the re-anchor's link-transform read unreliable.)
+        Enabling a removed or newly created gantry takes effect at the next
+        inactive/start boundary. UI actions never construct physics objects.
         """
-        for _path, (_gantry, prim) in self._gantries.items():
-            attr = prim.GetAttribute(_ATTR_ENABLED)
-            if attr is not None and attr.IsValid():
-                attr.Set(not bool(attr.Get()))
+        prims = (
+            [prim for _gantry, prim in self._gantries.values()]
+            if self._active
+            else [descriptor.prim for descriptor in self._descriptors.values()]
+        )
+        for prim in prims:
+            if prim.IsValid():
+                attr = prim.GetAttribute(_ATTR_ENABLED)
+                if attr and attr.IsValid():
+                    attr.Set(not bool(attr.Get()))
 
     def adjust_rope_length_all(self, delta: float) -> None:
-        """Lengthen/shorten every managed gantry's rope live (the ``[`` / ``]`` hotkeys).
-
-                Transient: the adjustment is NOT written back to the prim's ``ropeLength``,
-                so a disable -> enable re-derives the rope (just-taut at the current pose,
-                or the authored ``ropeLength``) and catches the robot in place rather than
-                restoring the last adjusted height. Mirrors the deploy gantry.
+        """Adjust admitted ropes without changing the authored length.
 
         Args:
             delta: Signed length change in meters.
         """
-        for _path, (gantry, _prim) in self._gantries.items():
+        for gantry, _prim in self._gantries.values():
             gantry.adjust_rope_length(float(delta))
 
     @staticmethod
@@ -248,65 +360,156 @@ class VirtualGantryManager:
             target_world = cache.GetLocalToWorldTransform(parent).GetInverse().Transform(target_world)
         op.Set(Gf.Vec3d(target_world))
 
-    def _sync(self, stage: Any) -> None:
-        """Add newly created/wired gantry prims, drop deleted ones.
+    def _watch(self, stage: Any) -> None:
+        """Listen only while inactive, keeping the descriptor cache intact.
+
+        Args:
+            stage: USD stage whose structural changes are observed.
+
+        Raises:
+            RuntimeError: If physics is active.
+        """
+        from pxr import Tf, Usd
+
+        if self._active:
+            raise RuntimeError("Cannot watch USD during active physics")
+        if self._listener is None:
+            self._stage = stage
+            self._listener = Tf.Notice.Register(Usd.Notice.ObjectsChanged, self._on_objects_changed, stage)
+
+    def _unwatch(self) -> None:
+        """Revoke discovery without clearing cached USD descriptors."""
+        if self._listener is not None:
+            self._listener.Revoke()
+            self._listener = None
+
+    def _on_objects_changed(self, notice: Any, _sender: Any) -> None:
+        """Reconcile structural edits while physics is inactive.
+
+        Args:
+            notice: USD objects-changed notice containing resynced paths.
+            _sender: Unused stage that emitted the notice.
+        """
+        if self._active or self._stage is None:
+            return
+        changed = {path for path in notice.GetResyncedPaths() if not path.IsPropertyPath()}
+        if not changed:
+            return
+        if self._dirty_paths is not None:
+            self._dirty_paths.update(changed)
+        # Reconcile synchronously while physics is inactive. Play only filters
+        # known prim descriptors and cannot perform delayed discovery work.
+        self._sync(self._stage)
+
+    def _refresh_candidates(self, stage: Any) -> None:
+        """Bring the gantry candidate set up to date with the recorded stage changes.
+
+        A full traversal happens only on the first sync (or a root resync, such as
+        a sublayer edit); otherwise only the resynced subtrees are re-scanned.
 
         Args:
             stage: The USD stage to operate on.
         """
-        found = {prim.GetPath().pathString: prim for prim in stage.Traverse() if prim.GetTypeName() == GANTRY_PRIM_TYPE}
-        # Drop gantries whose prim was deleted.
-        for path in list(self._gantries):
-            if path not in found:
-                gantry, _prim = self._gantries.pop(path)
-                self._last_rope.pop(path, None)
-                try:
-                    gantry.disable()
-                except Exception:  # noqa: BLE001
-                    pass
-        # Add new prims. An unwired prim (no resolvable articulation) is skipped
-        # silently and retried on a later sync, once the user sets its relationships.
-        for path, prim in found.items():
-            if path in self._gantries:
-                continue
-            try:
-                articulation = self._make_articulation(stage, prim)
-                if articulation is None:
-                    continue
-                # Build disabled; the per-step enabled-sync performs enable +
-                # re-anchor uniformly (whether initial, mid-run, or re-enable).
-                gantry = VirtualGantry(
-                    articulation,
-                    replace(config_from_prim(prim), enabled=False),
-                    anchor_provider=self._make_anchor_provider(prim),
+        from pxr import Sdf, Usd
+
+        dirty = self._dirty_paths
+        self._dirty_paths = set()
+        if dirty is None or Sdf.Path.absoluteRootPath in dirty:
+            self._candidates = {
+                prim.GetPath().pathString for prim in stage.Traverse() if prim.GetTypeName() == GANTRY_PRIM_TYPE
+            }
+            return
+        # Coalesce structural resyncs so nested roots are traversed only once.
+        roots: list[Any] = []
+        for path in sorted(dirty):
+            if not roots or not path.HasPrefix(roots[-1]):
+                roots.append(path)
+        for root in roots:
+            self._candidates = {c for c in self._candidates if not Sdf.Path(c).HasPrefix(root)}
+            prim = stage.GetPrimAtPath(root)
+            if _is_traversable(prim):
+                self._candidates.update(
+                    p.GetPath().pathString for p in Usd.PrimRange(prim) if p.GetTypeName() == GANTRY_PRIM_TYPE
                 )
-                self._gantries[path] = (gantry, prim)
-                _LOGGER.info(f"[virtual-gantry] managing {path}")
-            except Exception as exc:  # noqa: BLE001 — skip a broken prim, keep the rest.
-                _LOGGER.warning(f"[virtual-gantry] failed to build {path}: {exc!r}")
+
+    def _sync(self, stage: Any) -> None:
+        """Refresh USD-only descriptors at an inactive boundary.
+
+        Args:
+            stage: USD stage whose gantry descriptors are refreshed.
+
+        Raises:
+            RuntimeError: If physics is active.
+        """
+        if self._active:
+            raise RuntimeError("Cannot discover gantries during active physics")
+        self._refresh_candidates(stage)
+        self._descriptors = {}
+        for path in self._candidates:
+            prim = stage.GetPrimAtPath(path)
+            self._descriptors[path] = _Descriptor(prim)
 
     @staticmethod
-    def _clear_overlay() -> None:
-        """Clear the global debug-draw overlay (rope lines + anchor markers)."""
-        try:
-            from isaacsim.util.debug_draw import _debug_draw
+    def _read_binding(stage: Any, prim: Any) -> tuple[str | None, Any]:
+        """Read the articulation and attachment identities for a gantry.
 
-            draw = _debug_draw.acquire_debug_draw_interface()
-            draw.clear_lines()
-            draw.clear_points()
-        except Exception:  # noqa: BLE001 — visualization is best-effort only.
-            pass
+        Args:
+            stage: USD stage containing the gantry and its targets.
+            prim: Gantry prim whose relationships are read.
+
+        Returns:
+            The articulation path and attach-body target, with None for unresolved
+            articulation or absent attachment relationships.
+        """
+        return VirtualGantryManager._resolve_articulation_path(stage, prim), _first_target(prim, _REL_ATTACH_BODY)
+
+    @staticmethod
+    def _is_wired(stage: Any, prim: Any) -> bool:
+        """Check whether a gantry has valid attachment and articulation targets.
+
+        Args:
+            stage: USD stage containing the gantry and its targets.
+            prim: Gantry prim to check.
+
+        Returns:
+            True when both required targets resolve to valid prims.
+        """
+        target = _first_target(prim, _REL_ATTACH_BODY)
+        attach = stage.GetPrimAtPath(target) if target is not None else None
+        return bool(attach and attach.IsValid() and VirtualGantryManager._resolve_articulation_path(stage, prim))
 
     @staticmethod
     def _make_anchor_provider(prim: Any) -> Callable[[], Any]:
+        """Create a callable that reads the gantry anchor position when invoked.
+
+        Args:
+            prim: Gantry prim that supplies the world-space anchor position.
+
+        Returns:
+            A callable that returns the prim's current world-space anchor position.
+        """
+
         def _provider() -> Any:
+            """Read the gantry prim's current world-space anchor position.
+
+            Returns:
+                The world-space anchor position, or None when it cannot be resolved.
+            """
             return anchor_from_prim(prim)
 
         return _provider
 
     @staticmethod
-    def _make_articulation(stage: Any, prim: Any) -> Any:
-        from isaacsim.core.experimental.prims import Articulation
+    def _resolve_articulation_path(stage: Any, prim: Any) -> str | None:
+        """Resolve the gantry's articulation relationship or attachment ancestor.
+
+        Args:
+            stage: USD stage containing the gantry and its targets.
+            prim: Gantry prim whose articulation root is resolved.
+
+        Returns:
+            A valid articulation prim path, or None when no root can be resolved.
+        """
         from pxr import UsdPhysics
 
         art_path = articulation_path_from_prim(prim)
@@ -319,6 +522,20 @@ class VirtualGantryManager:
                     art_path = cur.GetPath().pathString
                     break
                 cur = cur.GetParent()
-        if not art_path:
-            return None
-        return Articulation(art_path)
+        return art_path if art_path and stage.GetPrimAtPath(art_path).IsValid() else None
+
+    @staticmethod
+    def _make_articulation(stage: Any, prim: Any) -> Any:
+        """Construct a physics articulation for the gantry's resolved root.
+
+        Args:
+            stage: USD stage containing the gantry and its targets.
+            prim: Gantry prim whose articulation is constructed.
+
+        Returns:
+            The articulation, or None when no valid root can be resolved.
+        """
+        from isaacsim.core.experimental.prims import Articulation
+
+        art_path = VirtualGantryManager._resolve_articulation_path(stage, prim)
+        return Articulation(art_path) if art_path else None

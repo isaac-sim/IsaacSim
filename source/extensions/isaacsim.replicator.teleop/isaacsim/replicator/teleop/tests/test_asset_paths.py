@@ -26,7 +26,7 @@ import omni.kit.test
 import yaml
 from isaacsim.replicator.teleop import resolve_floating_gripper_asset_path_async as resolve_asset
 from isaacsim.replicator.teleop import scripted_floating_gripper as grippers
-from isaacsim.replicator.teleop._asset_paths import _resolve_definition_grasp_config_path
+from isaacsim.replicator.teleop._definitions import resolve_definition_grasp_config_path
 
 _STORAGE = "isaacsim.storage.native"
 
@@ -107,7 +107,7 @@ class TestGripperAssetPaths(omni.kit.test.AsyncTestCase):
                     await resolve_asset(
                         "overlays/gripper.usda", base_dir=directory, assets_root="https://unused", verify=False
                     ),
-                    str(asset),
+                    str(asset.resolve()),
                 )
 
     async def test_missing_relative_file_falls_back_to_assets_root(self) -> None:
@@ -124,8 +124,14 @@ class TestGripperAssetPaths(omni.kit.test.AsyncTestCase):
         """An unavailable absolute file follows the documented assets-root convention."""
         with TemporaryDirectory() as directory:
             missing = str(Path(directory) / "missing.usda")
-            resolved = await resolve_asset(missing, assets_root="https://host/pack", verify=False)
-            self.assertEqual(resolved, "https://host/pack/" + Path(missing).as_posix().lstrip("/"))
+            for authored, fragment in (
+                (missing, Path(missing).as_posix().lstrip("/")),
+                (r"C:\grippers\missing.usda", "C:/grippers/missing.usda"),
+                (r"\\server\share\missing.usda", "server/share/missing.usda"),
+            ):
+                with self.subTest(authored=authored), patch("pathlib.Path.is_file", return_value=False):
+                    resolved = await resolve_asset(authored, assets_root="https://host/pack", verify=False)
+                    self.assertEqual(resolved, "https://host/pack/" + fragment)
 
     async def test_file_uri_failure_does_not_fall_back(self) -> None:
         """A file URI explicitly requires its authored local location."""
@@ -141,7 +147,7 @@ class TestGripperAssetPaths(omni.kit.test.AsyncTestCase):
         with TemporaryDirectory() as directory, patch(f"{_STORAGE}.path_exists", new=AsyncMock(return_value=False)):
             with self.assertRaises(ValueError) as error:
                 await resolve_asset("missing.usda", base_dir=directory, assets_root="https://host/pack")
-            self.assertIn(str(Path(directory) / "missing.usda"), str(error.exception))
+            self.assertIn(repr(str((Path(directory) / "missing.usda").resolve())), str(error.exception))
             self.assertIn("https://host/pack/missing.usda", str(error.exception))
 
     async def test_relative_path_without_base_does_not_use_cwd(self) -> None:
@@ -210,14 +216,21 @@ class TestPortableGripperDefinitions(omni.kit.test.AsyncTestCase):
                     shutil.move(str(original), str(relocated))
                 with patch.object(grippers, "_get_floating_grippers_dir", return_value=directory):
                     spec = grippers.get_floating_gripper_spec("xarm")
-                self.assertEqual(spec["asset_path"], str(directory / "overlay.usda"))
-                self.assertEqual(spec["grasp_controller"]["config_path"], str(directory / "maps/grasp.yaml"))
+                self.assertEqual(spec["asset_path"], str((directory / "overlay.usda").resolve()))
+                self.assertEqual(
+                    spec["grasp_controller"]["config_path"], str((directory / "maps/grasp.yaml").resolve())
+                )
 
     def test_builtin_and_absolute_grasp_maps_are_preserved(self) -> None:
         """Existing built-in and absolute map locations do not change."""
         with TemporaryDirectory() as temporary:
             for path in ("builtin://xarm_grasp", str(Path(temporary) / "map.yaml")):
-                self.assertEqual(_resolve_definition_grasp_config_path(path, Path(temporary)), path)
+                self.assertEqual(
+                    resolve_definition_grasp_config_path(
+                        path, Path(temporary), field="Gripper grasp_controller.config_path"
+                    ),
+                    path,
+                )
 
     async def test_loader_opens_local_overlay_without_assets_root(self) -> None:
         """A local definition composes its overlay even when asset-root discovery would fail."""
@@ -255,8 +268,10 @@ class TestPortableGripperDefinitions(omni.kit.test.AsyncTestCase):
         """A missing sibling map is not interpreted against the process CWD."""
         with TemporaryDirectory() as temporary:
             with self.assertRaises(ValueError) as error:
-                _resolve_definition_grasp_config_path("missing.yaml", Path(temporary))
-            self.assertIn(str(Path(temporary) / "missing.yaml"), str(error.exception))
+                resolve_definition_grasp_config_path(
+                    "missing.yaml", Path(temporary), field="Gripper grasp_controller.config_path"
+                )
+            self.assertIn(str((Path(temporary) / "missing.yaml").resolve()), str(error.exception))
 
     async def test_loader_resolves_assets_before_changing_stage(self) -> None:
         """An unavailable second asset must not leave a partially loaded first gripper."""

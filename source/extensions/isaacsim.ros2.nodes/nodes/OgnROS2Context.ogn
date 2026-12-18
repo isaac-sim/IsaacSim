@@ -1,9 +1,9 @@
 {
     "isaacsim.ros2.bridge.ROS2Context": {
-        "version": 2,
+        "version": 3,
         "icon": "icons/isaac-sim.svg",
         "description": [
-            "This node creates a ROS2 Context for a given domain ID"
+            "This node provides a ROS2 context for a given domain ID, sharing the global context by default when domains match. Domain and sharing changes take effect after Stop and Play."
         ],
         "metadata": {
             "uiName": "ROS2 Context"
@@ -15,6 +15,11 @@
                 "type": "uchar",
                 "description": "Domain ID for ROS context",
                 "default": 0
+            },
+            "useGlobalContext": {
+                "type": "bool",
+                "description": "Reuse the global context when its domain matches. Disable to create a separate context.",
+                "default": true
             },
             "useDomainIDEnvVar": {
                 "type": "bool",

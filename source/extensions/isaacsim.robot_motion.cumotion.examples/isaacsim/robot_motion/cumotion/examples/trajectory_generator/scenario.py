@@ -17,6 +17,7 @@
 
 import carb
 import cumotion
+import isaacsim.robot_motion.experimental.motion_generation as mg
 import numpy as np
 import omni.kit.app
 from isaacsim.core.experimental.prims import Articulation, XformPrim
@@ -94,7 +95,7 @@ class UR10TrajectoryGeneratorExample:
         self._controlled_joint_names = self._robot_config.controlled_joint_names
         self._generator = TrajectoryGenerator(
             cumotion_robot=self._robot_config,
-            robot_joint_space=self._robot_joint_space,
+            robot_spec=mg.RobotSpec(joint_space=self._robot_joint_space),
         )
 
     # ------------------------------------------------------------- trajectories

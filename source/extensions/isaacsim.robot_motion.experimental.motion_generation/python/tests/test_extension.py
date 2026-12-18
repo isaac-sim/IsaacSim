@@ -13,15 +13,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Smoke-test discovery of the experimental motion-generation extension tests.
+"""Smoke-test the experimental motion-generation extension in Kit.
 
-This file intentionally keeps the assertion minimal; its purpose is to confirm
-that Kit can collect and execute the extension's async Python test case.
+Confirm that Kit collects the extension's async tests, loads the library from the
+extension, and receives the library's warnings as Carbonite log records.
 """
 
+import carb
 import isaacsim.robot_motion.experimental.motion_generation as motion_generation
 import omni.kit.test
-from isaacsim.robot_motion.experimental.motion_generation.impl._logging import get_logger
 
 
 class TestExtension(omni.kit.test.AsyncTestCase):
@@ -50,8 +50,34 @@ class TestExtension(omni.kit.test.AsyncTestCase):
 
     async def test_extension(self) -> None:
         """Test case for the extension functionality."""
-        self.assertEqual(get_logger().channel, "isaacsim.robot_motion.experimental.motion_generation")
         module_path = getattr(motion_generation, "__file__", None)
         self.assertIsNotNone(module_path)
         print(f"Motion generation module: {module_path}")
         self.assertIn("pip_prebundle", module_path)
+
+    async def test_warnings_use_carbonite(self) -> None:
+        """Report rejected robot states as Carbonite warnings from the emitting module."""
+        records: list[tuple[str, int, str]] = []
+
+        def capture(source: str, level: int, filename: str, line_number: int, message: str) -> None:
+            if source.startswith("isaacsim.robot_motion.experimental.motion_generation"):
+                records.append((source, level, message))
+
+        spec = motion_generation.RobotSpec(joint_space=["elbow"])
+        other = motion_generation.RobotSpec(joint_space=["wrist"])
+        carb_logging = carb.logging.acquire_logging()
+        handle = carb_logging.add_logger(capture)
+        try:
+            self.assertFalse(motion_generation.check_robot_state_specs(spec, motion_generation.RobotState(other), None))
+        finally:
+            carb_logging.remove_logger(handle)
+        self.assertEqual(
+            records,
+            [
+                (
+                    "isaacsim.robot_motion.experimental.motion_generation.impl.types",
+                    carb.logging.LEVEL_WARN,
+                    "RobotState RobotSpec does not match the expected interface.",
+                )
+            ],
+        )

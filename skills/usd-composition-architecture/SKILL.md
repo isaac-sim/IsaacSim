@@ -14,8 +14,8 @@ Author sim-ready USD with layered payloads (base, instances, materials, physics,
 
 ## Prerequisites
 
-- OpenUSD plus the matching foundation distribution for standalone composition.
-- Built Isaac Sim only for Asset Transformer UI or wheel staging, live Kit-stage, MDL,
+- Installed OpenUSD Python bindings for standalone composition.
+- An installed or built Isaac Sim for Asset Transformer UI, live Kit stages, MDL,
   or renderer validation.
 
 ## Limitations
@@ -32,10 +32,10 @@ Author sim-ready USD with layered payloads (base, instances, materials, physics,
 
 ## Composition execution routes
 
-The `isaacsim.foundation.usd.openusd` backend runs in a normal library
-environment, with tested reference and variant operations. The standalone
-`isaacsim.foundation.usd.ovstage` backend does not currently support adding
-references or getting or setting variants; confirm parity in the module tests.
+Use the installed OpenUSD Python APIs (`pxr.Usd`) for standalone layer,
+reference, payload, and variant authoring. Check behavior against that
+distribution's APIs and upstream tests. Validate repository-owned integrations
+through their owning extension suites.
 
 Asset Transformer UI, live `omni.usd` context, Kit commands, MDL, rendering,
 and extension lifecycle remain Kit-specific.

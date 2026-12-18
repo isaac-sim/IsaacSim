@@ -218,7 +218,9 @@ class _DeferredRetryProbe(UIBuilder):
         )
         self.resetup_count = 0
 
-    def _on_articulation_selection(self, articulation_path: str, force: bool = False) -> None:
+    def _on_articulation_selection(
+        self, articulation_path: str, force: bool = False, *, preserve_home: bool = False
+    ) -> None:
         """Count the re-setup, then re-arm through the production decision."""
         self.resetup_count += 1
         self._arm_deferred_joint_wait()

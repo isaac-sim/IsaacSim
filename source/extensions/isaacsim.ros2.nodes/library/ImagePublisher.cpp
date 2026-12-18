@@ -52,6 +52,13 @@ bool ImagePublisher::prepareMessage(
 
     m_message->writeHeader(timestamp, m_frameId);
     m_message->generateBuffer(height, width, encoding, usePinnedMemory);
+    if (m_message->getTotalBytes() == 0)
+    {
+        // The message rejected the encoding or dimensions and holds no payload; do not publish it.
+        CARB_LOG_ERROR(
+            "ImagePublisher: encoding '%s' is not supported for a %ux%u image", encoding.c_str(), width, height);
+        return false;
+    }
     return true;
 }
 
@@ -130,6 +137,12 @@ bool ImagePublisher::prepareFromDevice(const void* devicePtr,
     }
 
     size_t totalBytes = m_message->getTotalBytes();
+    // bufferSize == 0 selects the texture path below, which validates its own size per format.
+    if (bufferSize != 0 && bufferSize != totalBytes)
+    {
+        CARB_LOG_ERROR("ImagePublisher: device buffer size %zu does not match expected %zu", bufferSize, totalBytes);
+        return false;
+    }
     void* bufPtr = m_message->getBufferPtr();
 
     isaacsim::core::includes::ScopedDevice scopedDev(cudaDeviceIndex);

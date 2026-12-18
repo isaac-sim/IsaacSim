@@ -18,6 +18,9 @@
 from __future__ import annotations
 
 import math
+import warnings
+from collections.abc import Callable
+from typing import Any
 
 import isaacsim.core.experimental.utils.stage as stage_utils
 import omni.kit.app
@@ -482,6 +485,39 @@ class TestArticulationActuators(omni.kit.test.AsyncTestCase):
         finally:
             actuated.close()
 
+    async def test_step_actuators_reads_dofs_with_current_backend(self) -> None:
+        """Verify that `step_actuators` reads the physics view on the tensor backend and the getters on USD."""
+        import isaacsim.core.experimental.utils.backend as backend_utils
+
+        self._author_pd_actuator(f"{_ART_ROOT}/Actuators/joint_actuator", Sdf.Path(_REVOLUTE_JOINT_PATH))
+        actuated = ArticulationActuators(_ART_ROOT, auto_step_pre_physics=False)
+        getters = ["get_dof_positions", "get_dof_velocities", "get_dof_position_targets", "get_dof_velocity_targets"]
+        calls = []
+
+        def record(name: str) -> Callable[..., Any]:
+            getter = getattr(actuated.articulation, name)
+
+            def wrapper(*args: Any, **kwargs: Any) -> Any:
+                calls.append(name)
+                return getter(*args, **kwargs)
+
+            return wrapper
+
+        for name in getters:
+            setattr(actuated.articulation, name, record(name))
+        try:
+            self._timeline.play()
+            await omni.kit.app.get_app().next_update_async()
+
+            actuated.step_actuators(step_dt=1.0 / 60.0, context=None)
+            self.assertEqual(calls, [])
+
+            with backend_utils.use_backend("usd"):
+                actuated.step_actuators(step_dt=1.0 / 60.0, context=None)
+            self.assertEqual(calls, getters)
+        finally:
+            actuated.close()
+
     async def test_both_joints_converge_to_targets(self) -> None:
         """Verify that both DOFs converge to their respective targets when each has its own PD actuator."""
         revolute_path = Sdf.Path(_REVOLUTE_JOINT_PATH)
@@ -546,7 +582,7 @@ class TestArticulationActuators(omni.kit.test.AsyncTestCase):
             for _ in range(30):
                 await omni.kit.app.get_app().next_update_async()
 
-            integral_values = actuated._cur_states[0].controller_state.integral.numpy()
+            integral_values = actuated._cur_states[0].control_state.integral.numpy()
             self.assertTrue(
                 any(abs(v) > 0.0 for v in integral_values),
                 "PID integral must be non-zero after stepping with sustained position error",
@@ -554,7 +590,7 @@ class TestArticulationActuators(omni.kit.test.AsyncTestCase):
 
             actuated.reset()
 
-            integral_after_reset = actuated._cur_states[0].controller_state.integral.numpy()
+            integral_after_reset = actuated._cur_states[0].control_state.integral.numpy()
             self.assertTrue(
                 all(v == 0.0 for v in integral_after_reset),
                 "PID integral must be zero after reset()",
@@ -666,7 +702,7 @@ class TestArticulationActuators(omni.kit.test.AsyncTestCase):
     # ------------------------------------------------------------------
 
     def _make_pd_config(self, kp: float = 100.0, kd: float = 10.0, device: str | None = None) -> ActuatorConfig:
-        """Build an `ActuatorConfig` with a `DrivePD`.
+        """Build an `ActuatorConfig` with a `ActuatorControlPD`.
 
         Args:
             kp: Proportional gain for the PD controller.
@@ -674,13 +710,13 @@ class TestArticulationActuators(omni.kit.test.AsyncTestCase):
             device: Warp device on which to allocate the controller's gain arrays.
 
         Returns:
-            An `ActuatorConfig` containing a one-DOF `DrivePD`.
+            An `ActuatorConfig` containing a one-DOF `ActuatorControlPD`.
         """
         import warp as wp
-        from newton.actuators import DrivePD
+        from newton.actuators import ActuatorControlPD
 
         return ActuatorConfig(
-            controller=DrivePD(
+            controller=ActuatorControlPD(
                 kp=wp.array([kp], dtype=wp.float32, device=device),
                 kd=wp.array([kd], dtype=wp.float32, device=device),
             )
@@ -708,7 +744,7 @@ class TestArticulationActuators(omni.kit.test.AsyncTestCase):
     def _make_pid_config(
         self, kp: float = 100.0, ki: float = 10.0, kd: float = 5.0, device: str | None = None
     ) -> ActuatorConfig:
-        """Build an `ActuatorConfig` with a `DrivePID`.
+        """Build an `ActuatorConfig` with a `ActuatorControlPID`.
 
         Args:
             kp: Proportional gain for the PID controller.
@@ -717,13 +753,13 @@ class TestArticulationActuators(omni.kit.test.AsyncTestCase):
             device: Warp device on which to allocate the controller's gain arrays.
 
         Returns:
-            An `ActuatorConfig` containing a one-DOF `DrivePID`.
+            An `ActuatorConfig` containing a one-DOF `ActuatorControlPID`.
         """
         import warp as wp
-        from newton.actuators import DrivePID
+        from newton.actuators import ActuatorControlPID
 
         return ActuatorConfig(
-            controller=DrivePID(
+            controller=ActuatorControlPID(
                 kp=wp.array([kp], dtype=wp.float32, device=device),
                 ki=wp.array([ki], dtype=wp.float32, device=device),
                 kd=wp.array([kd], dtype=wp.float32, device=device),
@@ -739,9 +775,24 @@ class TestArticulationActuators(omni.kit.test.AsyncTestCase):
                 [(object(), "RevoluteJoint")],  # type: ignore[list-item]
             ).close()
 
+    async def test_from_actuators_without_deprecated_newton_aliases(self) -> None:
+        """Preserve a Python-built delay through Newton's canonical command interface."""
+        import warp as wp
+        from newton.actuators import CommandInterfaceDelay
+
+        config = self._make_pd_config(kp=200.0, kd=20.0)
+        config.delay = CommandInterfaceDelay(wp.array([2], dtype=wp.int32), max_delay=4)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            actuated = ArticulationActuators.from_actuators(_ART_ROOT, [(config, "RevoluteJoint")])
+        try:
+            self.assertIs(actuated.actuators[0].command_interface, config.delay)
+        finally:
+            actuated.close()
+
     async def test_from_actuators_adds_python_actuator(self) -> None:
         """Verify that a Python-constructed `Actuator` is present when no USD prims are authored."""
-        from newton.actuators import DrivePD
+        from newton.actuators import ActuatorControlPD
 
         actuated = ArticulationActuators.from_actuators(
             _ART_ROOT,
@@ -749,7 +800,7 @@ class TestArticulationActuators(omni.kit.test.AsyncTestCase):
         )
         try:
             self.assertEqual(len(actuated.actuators), 1)
-            self.assertIsInstance(actuated.actuators[0].drive, DrivePD)
+            self.assertIsInstance(actuated.actuators[0].control, ActuatorControlPD)
         finally:
             actuated.close()
 
@@ -875,10 +926,10 @@ class TestArticulationActuators(omni.kit.test.AsyncTestCase):
     async def test_from_actuators_multiple_dofs(self) -> None:
         """Verify that one config can group two DOFs into one vectorized actuator."""
         import warp as wp
-        from newton.actuators import DrivePD
+        from newton.actuators import ActuatorControlPD
 
         config = ActuatorConfig(
-            controller=DrivePD(
+            controller=ActuatorControlPD(
                 kp=wp.array([100.0, 200.0], dtype=wp.float32),
                 kd=wp.array([10.0, 20.0], dtype=wp.float32),
             )
@@ -898,7 +949,7 @@ class TestArticulationActuators(omni.kit.test.AsyncTestCase):
         """Verify that grouping equivalent actuator components does not change their outputs."""
         import numpy as np
         import warp as wp
-        from newton.actuators import ClampingMaxEffort, Delay, DrivePD
+        from newton.actuators import ActuatorControlPD, ClampingMaxEffort, CommandInterfaceDelay
 
         dof_names = ["RevoluteJoint", "PrismaticJoint"]
         kp = [37.0, 61.0]
@@ -909,7 +960,7 @@ class TestArticulationActuators(omni.kit.test.AsyncTestCase):
 
         def make_config(indices: list[int]) -> ActuatorConfig:
             return ActuatorConfig(
-                controller=DrivePD(
+                controller=ActuatorControlPD(
                     kp=wp.array([kp[index] for index in indices], dtype=wp.float32),
                     kd=wp.array([kd[index] for index in indices], dtype=wp.float32),
                     const_effort=wp.array([const_effort[index] for index in indices], dtype=wp.float32),
@@ -917,7 +968,7 @@ class TestArticulationActuators(omni.kit.test.AsyncTestCase):
                 clamping=[
                     ClampingMaxEffort(max_effort=wp.array([max_effort[index] for index in indices], dtype=wp.float32))
                 ],
-                delay=Delay(
+                delay=CommandInterfaceDelay(
                     delay_steps=wp.array([delay_steps[index] for index in indices], dtype=wp.int32),
                     max_delay=max(delay_steps),
                 ),
@@ -971,10 +1022,10 @@ class TestArticulationActuators(omni.kit.test.AsyncTestCase):
     async def test_from_actuators_supports_position_based_clamping(self) -> None:
         """Verify that grouped actuators support shared position-clamping lookup tables."""
         import warp as wp
-        from newton.actuators import ClampingPositionBased, DrivePD
+        from newton.actuators import ActuatorControlPD, ClampingPositionBased
 
         config = ActuatorConfig(
-            controller=DrivePD(
+            controller=ActuatorControlPD(
                 kp=wp.array([1.0, 1.0], dtype=wp.float32),
                 kd=wp.array([1.0, 1.0], dtype=wp.float32),
             ),
@@ -1238,9 +1289,9 @@ class TestArticulationActuatorsMultiFranka(omni.kit.test.AsyncTestCase):
                 actuator.effort_indices.numpy().tolist(),
                 [robot_index * 2 + column for robot_index in range(_NUM_FRANKAS) for column in (1, 0)],
             )
-            self.assertEqual(actuator.drive.kp.numpy().tolist(), [10.0, 11.0] * _NUM_FRANKAS)
-            self.assertEqual(actuator.drive.kd.numpy().tolist(), [1.0, 2.0] * _NUM_FRANKAS)
-            self.assertEqual(actuator.delay.delay_steps.numpy().tolist(), [0, 1] * _NUM_FRANKAS)
+            self.assertEqual(actuator.control.kp.numpy().tolist(), [10.0, 11.0] * _NUM_FRANKAS)
+            self.assertEqual(actuator.control.kd.numpy().tolist(), [1.0, 2.0] * _NUM_FRANKAS)
+            self.assertEqual(actuator.command_interface.delay_steps.numpy().tolist(), [0, 1] * _NUM_FRANKAS)
             self.assertEqual(actuator.clamping[0].max_effort.numpy().tolist(), [20.0, 21.0] * _NUM_FRANKAS)
         finally:
             actuated.close()
@@ -1249,7 +1300,7 @@ class TestArticulationActuatorsMultiFranka(omni.kit.test.AsyncTestCase):
         """Verify per-(instance, joint) PD effort matches ``kp*(target - q) - kd*qd``.
 
         Spawns ``_NUM_FRANKAS`` Franka Panda instances under ``/World/Franka_<i>`` and attaches
-        one grouped ``DrivePD`` to all arm joints, with a *distinct* ``kp`` and ``kd`` on
+        one grouped ``ActuatorControlPD`` to all arm joints, with a *distinct* ``kp`` and ``kd`` on
         every joint so that no two cells of the resulting ``(n_robots, n_arm_dofs)`` effort matrix
         share the same expected value. After a few unactuated physics ticks (so velocities
         are non-trivially non-zero from gravity), the test sets per-(instance, joint) position
@@ -1259,7 +1310,7 @@ class TestArticulationActuatorsMultiFranka(omni.kit.test.AsyncTestCase):
         """
         import numpy as np
         import warp as wp
-        from newton.actuators import DrivePD
+        from newton.actuators import ActuatorControlPD
 
         # Distinct gains per joint so each (joint, instance) cell of the effort matrix is
         # uniquely identifiable.  Picking values an order of magnitude apart makes off-by-one
@@ -1268,7 +1319,7 @@ class TestArticulationActuatorsMultiFranka(omni.kit.test.AsyncTestCase):
         joint_kds = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]
 
         config = ActuatorConfig(
-            controller=DrivePD(
+            controller=ActuatorControlPD(
                 kp=wp.array(joint_kps * _NUM_FRANKAS, dtype=wp.float32),
                 kd=wp.array(joint_kds * _NUM_FRANKAS, dtype=wp.float32),
             )

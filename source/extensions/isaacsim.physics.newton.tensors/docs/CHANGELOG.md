@@ -1,5 +1,44 @@
 # Changelog
 
+## [0.9.6] - 2026-12-13
+
+### Fixed
+
+- Include third-party license notices in the Linux ARM64 extension archive.
+
+## [0.9.5] - 2026-12-03
+### Changed
+- Check disabled contact-force outputs through Newton 1.9 solver observables.
+
+## [0.9.4] - 2026-11-30
+### Fixed
+- Enable incoming joint wrench and projected DOF force queries on first use, including previously created tensor views.
+
+## [0.9.3] - 2026-11-16
+### Changed
+- Remove deprecated function call and update force report to use observables
+
+## [0.9.2] - 2026-11-10
+### Fixed
+- Expose unique multi-axis DOF paths and correct linear/angular axis metadata.
+
+## [0.9.1] - 2026-10-14
+### Fixed
+- Exclude Newton 1.7 loop-closing joints from articulation DOFs, links, and body classification.
+
+## [0.9.0] - 2026-10-05
+### Added
+- Support Kamino tensor state setters and propagate body inertial property changes to the solver.
+- Run existing tensor suites with Kamino across CPU and GPU device combinations, including CPU actuation.
+
+### Changed
+- Call solver adapters directly for tensor synchronization, sharing graph invalidation and solver-reference updates.
+
+### Fixed
+- Report failed solver property notifications through tensor setters instead of returning success.
+- Apply runtime gravity and inertia changes to solver dynamics without replacing shared buffers.
+- Exclude fixed-root Jacobian rows and scope closed-loop restrictions to the queried articulations.
+
 ## [0.8.1] - 2026-10-02
 ### Fixed
 - Rigid body, articulation and rigid contact views report `check() == False` and fail their queries once Newton re-initializes and rebuilds its model and `state_0`, instead of reading released buffers; recreate the views.

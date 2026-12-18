@@ -16,8 +16,46 @@
 import argparse
 import os
 import sys
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import TextIO
 
 import toml
+
+
+@contextmanager
+def _open_generated_script(path: str) -> Iterator[TextIO]:
+    """Publish a complete script with owner-only Unix permissions.
+
+    Args:
+        path: Destination to replace after writing the temporary script.
+
+    Yields:
+        Open temporary text file in the destination directory.
+
+    Raises:
+        OSError: If creation, writing, permission changes or replacement fails.
+    """
+    destination = Path(path).absolute()
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=destination.parent, prefix=f".{destination.name}.", suffix=".tmp", delete=False
+        ) as writer:
+            temporary_path = Path(writer.name)
+            yield writer
+            change_mode = getattr(os, "fchmod", None)
+            if change_mode is not None:
+                change_mode(writer.fileno(), 0o700)
+            else:
+                os.chmod(temporary_path, 0o700)
+        os.replace(temporary_path, destination)
+        temporary_path = None
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
 
 
 def __parse_arguments(argv=None):
@@ -105,7 +143,7 @@ def main(argv=None):
             for path in exclude_paths:
                 out_file.write(path + "\n")
 
-    with open("./generated_rsync_package.sh", "w") as out_file:
+    with _open_generated_script("./generated_rsync_package.sh") as out_file:
         out_file.write(f"output_folder={output_folder}\n\n")
         out_file.write(f"config=release\nplatform={arguments.platform}\n")
         out_file.write("mkdir -p ${output_folder}\n\n")
@@ -157,8 +195,6 @@ def main(argv=None):
                 out_file.write(
                     f"find ${{output_folder}} -type f -ipath '{file_strip}' {excludes} -exec sh -c 'strip \"$1\" || true' _ {{}} \\;\n"
                 )
-
-    os.chmod("./generated_rsync_package.sh", 0o755)
 
 
 if __name__ == "__main__":

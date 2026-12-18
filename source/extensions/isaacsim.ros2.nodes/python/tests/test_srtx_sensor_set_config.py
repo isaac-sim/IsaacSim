@@ -29,7 +29,7 @@ import unittest
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import carb
 import omni
@@ -332,7 +332,7 @@ def _load_module(module_name: str, file_path: Path) -> types.ModuleType:
 
 
 @contextmanager
-def mock_srtx_binding(srtx_instance: FakeSrtxInstance) -> Any:
+def mock_srtx_binding(srtx_instance: FakeSrtxInstance | RecordingSrtxInstance) -> Any:
     """Patch only the SRTX Python binding needed by unit-level setup tests.
 
     Args:
@@ -359,7 +359,7 @@ def mock_srtx_binding(srtx_instance: FakeSrtxInstance) -> Any:
 
     class SrtxCore:
         @staticmethod
-        def get_instance(_usd_scene: str) -> FakeSrtxInstance:
+        def get_instance(_usd_scene: str) -> FakeSrtxInstance | RecordingSrtxInstance:
             return srtx_instance
 
     with (
@@ -607,6 +607,58 @@ class TestConfiguredSrtxSensorSets(omni.kit.test.AsyncTestCase):
         )
         self.assertEqual(capture_calls, [("ss-configured", "/Render/Product/A/LdrColorSD")])
         self.assertEqual(state._srtx_sensor_set, "ss-configured")
+
+    async def test_shared_camera_capture_lifetime(self) -> None:
+        """Keep RGB and NV12 callbacks capturing until both helpers release their shared render var."""
+        from isaacsim.ros2.nodes.bindings import _ros2_nodes
+
+        camera = _load_module("test_ogn_ros2_shared_camera_capture", CAMERA_HELPER_PATH)
+        instance = RecordingSrtxInstance()
+        product = "/Render/Product/SharedCamera"
+        sensor_set = "shared-camera"
+        self._settings.set(SRTX_SENSOR_SET_NAME_SETTING, sensor_set)
+        color_path = f"{product}/LdrColorSD"
+        depth_path = f"{product}/DistanceToImagePlaneSD"
+        states = {}
+        with (
+            mock_srtx_binding(instance),
+            patch.object(_ros2_nodes, "create_image_publisher_capsule", return_value=object()),
+            patch.object(ros2_common, "_srtx_capture_state", ros2_common.SrtxCaptureState()),
+            patch.object(
+                camera, "ensure_render_var_on_product", side_effect=lambda stage, rp, aov, *args: (True, f"{rp}/{aov}")
+            ),
+        ):
+            for kind in ("rgb", "nv12", "depth"):
+                states[kind] = types.SimpleNamespace()
+                self.assertTrue(
+                    camera.OgnROS2CameraHelper._setup_srtx(
+                        config=camera.SENSOR_CONFIGS[kind],
+                        init_params={
+                            "topicName": kind,
+                            "frameId": "cam",
+                            "nodeNamespace": "",
+                            "queueSize": 1,
+                            "qosProfile": "",
+                        },
+                        render_product_path=product,
+                        sensor_type=kind,
+                        state=states[kind],
+                        compression_type=None,
+                    )
+                )
+
+            self.assertEqual(
+                instance.start_capture_calls, [(sensor_set, [color_path]), (sensor_set, [color_path, depth_path])]
+            )
+            ros2_common.cleanup_srtx_state(states["rgb"])
+            self.assertEqual(len(instance.stop_capture_calls), 2)
+            self.assertEqual(len(instance.start_capture_calls), 2)
+            ros2_common.cleanup_srtx_state(states["nv12"])
+            self.assertEqual(instance.start_capture_calls[-1], (sensor_set, [depth_path]))
+            ros2_common.cleanup_srtx_state(states["depth"])
+            self.assertEqual(instance.stop_capture_calls, [sensor_set] * 4)
+            self.assertEqual(len(instance.start_capture_calls), 3)
+            self.assertEqual(instance.unregister_calls, [(sensor_set, 1), (sensor_set, 2), (sensor_set, 3)])
 
     async def test_camera_info_setup_declares_and_uses_configured_sensor_set(self) -> None:
         """CameraInfo helper should use the render-product-specific configured sensor set."""
@@ -933,6 +985,42 @@ class TestConfiguredSrtxSensorSets(omni.kit.test.AsyncTestCase):
         self.assertEqual(at360_count, 2089)
         self.assertEqual(lidar_helper.OgnROS2RtxLidarHelper._calculate_rotary_output_count(1e-7, 1080), 1)
         self.assertEqual(lidar_helper.OgnROS2RtxLidarHelper._calculate_rotary_output_count(0.0, 1080), 0)
+
+    async def test_solid_state_laser_scan_metadata_includes_both_endpoints(self) -> None:
+        """Use N-1 angular intervals for N solid-state emitters."""
+        helper = _load_module("test_ogn_ros2_lidar_solid_state_metadata", LIDAR_HELPER_PATH)
+        for bearings in ([-137.5 + i / 6 for i in range(1651)], [-5.0, 5.0], list(range(-180, 181))):
+            with self.subTest(count=len(bearings)):
+                attributes = {
+                    "omni:sensor:Core:scanType": "SOLID_STATE",
+                    "omni:sensor:Core:emitterState:s001:azimuthDeg": bearings,
+                }
+                prim = Mock()
+                prim.IsA.return_value = False
+                prim.GetAttribute.side_effect = lambda name: Mock(Get=lambda: attributes.get(name))
+                metadata = helper.OgnROS2RtxLidarHelper._read_laser_scan_metadata(prim)
+                self.assertIsNotNone(metadata)
+                self.assertAlmostEqual(metadata["azimuth_range_start"], min(bearings))
+                expected_end = 179.0 if len(bearings) == 361 else max(bearings)
+                self.assertAlmostEqual(metadata["azimuth_range_end"], expected_end)
+                self.assertAlmostEqual(
+                    metadata["horizontal_resolution"], (max(bearings) - min(bearings)) / (len(bearings) - 1)
+                )
+
+    async def test_solid_state_laser_scan_metadata_rejects_degenerate_emitters(self) -> None:
+        """Reject emitter arrays that cannot define an angular interval."""
+        helper = _load_module("test_ogn_ros2_lidar_degenerate_metadata", LIDAR_HELPER_PATH)
+        for bearings in (None, [], [0.0], [5.0, 5.0]):
+            with self.subTest(bearings=bearings), patch.object(carb, "log_error") as log_error:
+                attributes = {
+                    "omni:sensor:Core:scanType": "SOLID_STATE",
+                    "omni:sensor:Core:emitterState:s001:azimuthDeg": bearings,
+                }
+                prim = Mock()
+                prim.IsA.return_value = False
+                prim.GetAttribute.side_effect = lambda name: Mock(Get=lambda: attributes.get(name))
+                self.assertIsNone(helper.OgnROS2RtxLidarHelper._read_laser_scan_metadata(prim))
+                log_error.assert_called_once()
 
     async def test_laser_scan_setup_does_not_forward_removed_max_points_metadata(self) -> None:
         """LaserScan setup should ignore stale max_points metadata before calling pybind."""

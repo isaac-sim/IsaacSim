@@ -18,6 +18,12 @@
 #include <isaacsim/ros2/core/Ros2Macros.hpp>
 #include <rcl/rcl.h>
 
+#if defined(ISAACSIM_ROS2_HAS_CUDA_BUFFER)
+#    include <rmw/rmw.h>
+#endif
+
+#include <cstring>
+
 namespace isaacsim
 {
 namespace ros2
@@ -56,6 +62,18 @@ Ros2PublisherImpl::Ros2PublisherImpl(Ros2NodeHandle* nodeHandle,
         m_publisher.reset();
         return;
     }
+}
+
+bool Ros2PublisherImpl::supportsNativeBuffers() const
+{
+#if defined(ISAACSIM_ROS2_HAS_CUDA_BUFFER)
+    const rmw_qos_profile_t* qos = m_publisher ? rcl_publisher_get_actual_qos(m_publisher.get()) : nullptr;
+    const char* middleware = rmw_get_implementation_identifier();
+    return qos && qos->durability == RMW_QOS_POLICY_DURABILITY_VOLATILE && middleware &&
+           std::strcmp(middleware, "rmw_fastrtps_cpp") == 0;
+#else
+    return false;
+#endif
 }
 
 Ros2PublisherImpl::~Ros2PublisherImpl()

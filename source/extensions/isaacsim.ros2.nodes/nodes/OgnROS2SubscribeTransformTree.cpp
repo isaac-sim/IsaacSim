@@ -127,13 +127,12 @@ public:
     virtual void reset()
     {
         m_startupState = 0;
+        m_subscriber.reset();
+        Ros2Node::reset();
         if (m_anonLayer == nullptr)
         {
             return;
         }
-
-        m_subscriber.reset(); // This should be reset before we reset the handle.
-        Ros2Node::reset();
 
         // IMPORTANT NOTE
         // It seems that removing the anonymous layer triggers some sort of internal update in

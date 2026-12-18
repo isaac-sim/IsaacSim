@@ -22,7 +22,9 @@ from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
+import omni.kit.app
 import omni.kit.test
+import omni.ui as ui
 from isaacsim.robot_setup import gain_tuner
 from isaacsim.robot_setup.gain_tuner.ui.backend_context import BackendContext
 from isaacsim.robot_setup.gain_tuner.ui.gain_display import (
@@ -33,7 +35,12 @@ from isaacsim.robot_setup.gain_tuner.ui.gain_display import (
 )
 from isaacsim.robot_setup.gain_tuner.ui.gains_tuner_backend import GainsTestMode
 from isaacsim.robot_setup.gain_tuner.ui.style import LABEL_COLOR
-from isaacsim.robot_setup.gain_tuner.ui.test_table_widget import ColumnIndex, TestMode, default_test_column_id_map
+from isaacsim.robot_setup.gain_tuner.ui.test_table_widget import (
+    ColumnIndex,
+    TestMode,
+    default_test_column_id_map,
+    fit_column_widths,
+)
 from isaacsim.robot_setup.gain_tuner.ui.ui_builder import _TEST_MODE_COMBO_MODES, UIBuilder
 from pxr import Usd, UsdPhysics
 
@@ -220,6 +227,32 @@ class TestTestTableColumnMap(omni.kit.test.AsyncTestCase):
         """dt Sweep uses the same minimal Joint / Test / Sequence layout as snap/stress."""
         column_map = default_test_column_id_map()
         self.assertEqual(column_map[TestMode.DISCRETIZATION], column_map[TestMode.SNAP_TO_LIMITS])
+
+
+class TestFitColumnWidths(omni.kit.test.AsyncTestCase):
+    """Test Gains table column sizing (NVBug 7111797)."""
+
+    _SIZING = [("fr", 2), ("px", 44), ("fr", 1), ("fr", 2)]
+    _MINS = [80, 36, 76, 104]
+
+    async def test_wide_panel_fills_proportionally(self) -> None:
+        """With room to spare, flexible columns split the width by weight."""
+        widths = fit_column_widths(self._SIZING, self._MINS, 544)
+        self.assertEqual(widths, [200, 44, 100, 200])
+
+    async def test_narrow_panel_keeps_minimum_widths(self) -> None:
+        """A narrow panel never squeezes a column below its minimum; the table scrolls instead."""
+        widths = fit_column_widths(self._SIZING, self._MINS, 200)
+        self.assertEqual(widths, [80, 44, 76, 104])
+        self.assertGreater(sum(widths), 200)
+
+    async def test_pinned_column_frees_width_for_the_others(self) -> None:
+        """A column pinned at its minimum hands the leftover width to the other columns."""
+        widths = fit_column_widths(self._SIZING, self._MINS, 400)
+        # SEQUENCE's share (71) is below its minimum, so it is pinned at 76 and
+        # the remaining 280 px are split 1:1 between the two weight-2 columns.
+        self.assertEqual(widths, [140, 44, 76, 140])
+        self.assertEqual(sum(widths), 400)
 
 
 class TestDeferredTestStart(omni.kit.test.AsyncTestCase):
@@ -588,22 +621,15 @@ class TestAdvancedParamMessages(omni.kit.test.AsyncTestCase):
 
         resolution = UIBuilder._joint_param_resolution(joint, spec, "PhysX", "")
         display = UIBuilder._joint_param_display(joint, spec, resolution)
-        # PhysX reads nothing here, so the field shows PhysX's own default rather
-        # than the Newton value it does not consume -- and marks it as a default.
-        self.assertFalse(display.authored)
-        self.assertEqual(display.value, 0.0)
-        self.assertIn("PhysX", display.note)
-        self.assertIn("default", display.field_format)
+        # PhysX reads the authored shared value, not an engine default.
+        self.assertTrue(display.authored)
+        self.assertEqual(display.value, 0.25)
+        self.assertEqual(display.note, "")
+        self.assertEqual(display.field_format, "")
         self.assertIsNotNone(UIBuilder._joint_param_attr(joint, spec, resolution))
 
     async def test_unauthored_newton_armature_shows_newtons_own_default(self) -> None:
-        """The primary blocker: an unauthored Newton armature is 0.1, not 0.
-
-        Newton copies ``NewtonPhysicsConfig.armature`` onto its ``ModelBuilder``
-        default, so a joint that authors none is still simulated with rotor inertia.
-        Showing 0 states a value no engine uses, and the field is live enough to
-        author that fiction with one drag.
-        """
+        """Show Newton's current unauthored armature default in the value and tooltip."""
         joint = self._joint()
         spec = gain_tuner.joint_param_spec("armature")
         joint.ApplyAPI(gain_tuner.NEWTON_JOINT_API)
@@ -615,7 +641,7 @@ class TestAdvancedParamMessages(omni.kit.test.AsyncTestCase):
         # The engine is named in the note (the cell's tooltip), not in the cell: the
         # field has room for the number and "(default)" and nothing more.
         self.assertIn("Newton", display.note)
-        self.assertIn("0.1", display.note)
+        self.assertIn(f"default {gain_tuner.NEWTON_DEFAULT_ARMATURE:g}. Edit this field", display.note)
         self.assertIn("default", display.field_format)
         # Still writable: a marked default is not a read-only field.
         self.assertTrue(display.editable)
@@ -659,8 +685,8 @@ class TestAdvancedParamMessages(omni.kit.test.AsyncTestCase):
         spec = gain_tuner.joint_param_spec("joint_friction")
         self.assertIsNone(self._builder(None, armature=0.3)._engine_param_value(entry, spec))
 
-    async def test_an_edit_writes_only_the_active_backend_schema(self) -> None:
-        """The panel's write path leaves the other backend's value untouched."""
+    async def test_an_edit_writes_the_shared_schema(self) -> None:
+        """The panel writes shared data without creating a legacy opinion."""
         joint = self._joint()
         spec = gain_tuner.joint_param_spec("armature")
         joint.ApplyAPI(gain_tuner.NEWTON_JOINT_API)
@@ -670,8 +696,8 @@ class TestAdvancedParamMessages(omni.kit.test.AsyncTestCase):
             UIBuilder._author_joint_param(joint, spec, 0.5, "PhysX")
             log_warn.assert_not_called()
 
-        self.assertAlmostEqual(joint.GetAttribute(spec.physx_attr).Get(), 0.5, places=5)
-        self.assertAlmostEqual(joint.GetAttribute(spec.newton_attr).Get(), 0.25, places=5)
+        self.assertFalse(joint.GetAttribute(spec.physx_attr).HasAuthoredValue())
+        self.assertAlmostEqual(joint.GetAttribute(spec.newton_attr).Get(), 0.5, places=5)
 
     async def test_an_edit_after_an_engine_switch_writes_the_new_backend(self) -> None:
         """The silent one: a write must never land on the schema the engine dropped.
@@ -797,11 +823,13 @@ class TestAdvancedParamMessages(omni.kit.test.AsyncTestCase):
         builder._gains_tuner = tuner
         builder._make_plot_on_next_frame = True
         builder._awaiting_articulation_dofs = False
-        builder._on_articulation_selection = lambda path, force=False: calls.append(("rebound", path, force))
+        builder._on_articulation_selection = lambda path, force=False, preserve_home=False: calls.append(
+            ("rebound", path, force, preserve_home)
+        )
 
         builder._reacquire_articulation_for_engine_switch()
 
-        self.assertEqual(calls, ["invalidated", ("rebound", "/World/Robot", True)])
+        self.assertEqual(calls, ["invalidated", ("rebound", "/World/Robot", True, True)])
         # Recorded traces belong to the solver that produced them, so nothing is
         # replotted across the switch.
         self.assertFalse(builder._make_plot_on_next_frame)
@@ -812,7 +840,7 @@ class TestAdvancedParamMessages(omni.kit.test.AsyncTestCase):
         with mock.patch("carb.log_warn") as log_warn:
             self.assertFalse(UIBuilder._author_joint_param(object(), spec, 0.5, "PhysX"))
             log_warn.assert_called_once()
-            self.assertIn(spec.physx_attr, log_warn.call_args.args[0])
+            self.assertIn(spec.newton_attr, log_warn.call_args.args[0])
 
     async def test_a_failed_write_reverts_the_field_and_toasts(self) -> None:
         """The field must not keep a number the stage never took.
@@ -855,7 +883,7 @@ class TestAdvancedParamMessages(omni.kit.test.AsyncTestCase):
 
         toast.assert_not_called()
         self.assertEqual(model.values, [])
-        self.assertAlmostEqual(joint.GetAttribute(spec.physx_attr).Get(), 0.5, places=5)
+        self.assertAlmostEqual(joint.GetAttribute(spec.newton_attr).Get(), 0.5, places=5)
 
     async def test_engine_velocity_warning_when_the_sweep_uses_another_limit(self) -> None:
         """The panel says so when the engine enforces a limit USD does not author."""
@@ -1144,3 +1172,46 @@ class TestSelfCollisionBackendGate(omni.kit.test.AsyncTestCase):
         probe = _BackendGateProbe("PhysX")
         probe._restore_self_collision_override()
         self.assertEqual(probe.restore_calls, 1)
+
+
+class TestNavigationScroll(omni.kit.test.AsyncTestCase):
+    """Returning from long test results makes the gain settings visible."""
+
+    async def test_switching_pages_resets_the_shared_scroll_position(self) -> None:
+        """Tab navigation returns to the top of the destination page."""
+        window = ui.Window("gt_navigation_scroll_test", width=600, height=400)
+        builder = UIBuilder.__new__(UIBuilder)
+        builder._gains_settings_button = None
+        builder._charts_button = None
+        builder._charts_frame = None
+        builder._nav_show_charts = True
+        try:
+            with window.frame:
+                scroll = ui.ScrollingFrame()
+                with scroll:
+                    with ui.VStack(height=0):
+                        builder._gain_settings_page = ui.Frame(visible=False, height=600)
+                        with builder._gain_settings_page:
+                            ui.Label("Gain Settings", alignment=ui.Alignment.TOP)
+                        builder._charts_page = ui.Frame(height=1600)
+                        with builder._charts_page:
+                            ui.Label("Test Gains", alignment=ui.Alignment.TOP)
+            builder.set_scroll_frame_ref(scroll)
+            for _ in range(5):
+                await omni.kit.app.get_app().next_update_async()
+            scroll.scroll_y = 1000
+            self.assertGreater(scroll.scroll_y, 500)
+            builder._on_nav_gains_settings()
+            for _ in range(3):
+                await omni.kit.app.get_app().next_update_async()
+            self.assertEqual(scroll.scroll_y, 0)
+            self.assertTrue(builder._gain_settings_page.visible)
+            self.assertFalse(builder._charts_page.visible)
+            scroll.scroll_y = 100
+            builder._on_nav_charts()
+            for _ in range(3):
+                await omni.kit.app.get_app().next_update_async()
+            self.assertEqual(scroll.scroll_y, 0)
+            self.assertTrue(builder._charts_page.visible)
+        finally:
+            window.destroy()

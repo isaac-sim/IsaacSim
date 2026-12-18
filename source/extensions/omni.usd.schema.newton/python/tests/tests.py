@@ -41,8 +41,20 @@ class NewtonSchemaTests(omni.kit.test.AsyncTestCaseFailOnLogError):
         self.assertTrue(reg.IsAppliedAPISchema(typeName))
 
         for typeName in (
+            "NewtonDCMotorAPI",
+            "NewtonCurrentDutyClampingAPI",
+            "NewtonCollisionPipelineAPI",
             "NewtonCurvesDeformableMaterialAPI",
+            "NewtonKaminoSccSceneAPI",
             "NewtonMPMSceneAPI",
             "NewtonPointsDeformableSimAPI",
         ):
             self.assertTrue(reg.IsAppliedAPISchema(typeName), msg=typeName)
+
+    async def test_power_supply_schema_types(self) -> None:
+        """Register the concrete actuator power supplies from schemas 0.9."""
+        stage = Usd.Stage.CreateInMemory()
+        for type_name in ("NewtonDCSource", "NewtonBattery"):
+            with self.subTest(type_name=type_name):
+                prim = stage.DefinePrim("/Supply", type_name)
+                self.assertTrue(prim.GetAttribute("newton:resistance"))

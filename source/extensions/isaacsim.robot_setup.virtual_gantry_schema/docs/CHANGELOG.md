@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.0.2] - 2026-11-10
+### Changed
+- Restore schema source ownership and generation to the extension build.
+
 ## [1.0.1] - 2026-08-24
 ### Changed
 - Build, generate, test and package the schema through the standalone library CMake build, following the `Migrate USD schemas to source libraries` restructure on `develop`.

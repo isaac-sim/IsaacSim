@@ -32,12 +32,12 @@ if threadCount:
 from .bindings import _simulation_manager  # noqa: F401
 from .impl.extension import Extension as Extension
 from .impl.isaac_events import IsaacEvents as IsaacEvents
+from .impl.kamino_scene import NewtonKaminoScene as NewtonKaminoScene
 from .impl.mjc_scene import NewtonMjcScene as NewtonMjcScene
+from .impl.mpm_scene import NewtonMPMScene as NewtonMPMScene
 from .impl.physics_scene import PhysicsScene as PhysicsScene
 from .impl.physx_scene import PhysxGpuCfg as PhysxGpuCfg
 from .impl.physx_scene import PhysxScene as PhysxScene
-
-# from .impl.vbd_scene import NewtonVbdScene as NewtonVbdScene
 from .impl.simulation_event import SimulationEvent as SimulationEvent
 from .impl.simulation_manager import SimulationManager as SimulationManager
 from .impl.vbd_scene import NewtonVbdScene as NewtonVbdScene
@@ -50,8 +50,9 @@ __all__ = [
     "PhysxScene",
     "NewtonMjcScene",
     "NewtonXpbdScene",
-    # disabled until VBD schema release
-    # "NewtonVbdScene",
+    "NewtonKaminoScene",
+    "NewtonVbdScene",
+    "NewtonMPMScene",
     "SimulationEvent",
     "SimulationManager",
 ]

@@ -9,7 +9,7 @@
 # top-level directory (`simready/`) that already exists, so once the first
 # `simready.*` wheel creates it, a second wheel's `simready/foundation/...`
 # payload is silently skipped -> `ModuleNotFoundError: No module named
-# 'simready.foundation'`. Installing BOTH tiers together in ONE pip pass into one
+# 'simready.foundation'`. Installing all tiers together in ONE pip pass into one
 # target dir avoids the per-package clobber entirely.
 #
 # Runtime dependencies are already provided by the surrounding Kit runtime and by
@@ -20,15 +20,14 @@
 # The tiers' non-runtime deps (jinja2, usd_profiles_nvidia, ...) are codegen-time
 # only and are intentionally not shipped here.
 #
-# Versions are pinned exactly: the published wheels are pre-releases (0.0.1aN), and
-# pip ignores pre-releases unless the specifier pins them exactly (an exact `==`
-# pin opts into the pre-release). Bump these as new tier wheels are published.
+# Pin public releases and install all three tiers together to preserve their shared namespace.
 
 [[dependency]]
 python = "../_build/target-deps/python"
 packages = [
-    "simready-foundation-tier-core==0.0.1a6",  # SimReady foundation core validation tier
-    "simready-foundation-tier-isaac==0.0.1a6", # SimReady foundation Isaac Sim validation tier
+    "simready-foundation-tier-core==2026.10.0", # SimReady foundation core validation tier
+    "simready-foundation-tier-isaac==2026.10.0", # SimReady foundation Isaac Sim validation tier
+    "simready-foundation-tier-newton==2026.10.0", # Required by the core tier
 ]
 target = "../_build/target-deps/isaac_simready_tiers_prebundle"
 platforms = ["*-x86_64", "linux-aarch64"]

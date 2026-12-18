@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from enum import Enum, auto
+from enum import IntEnum, auto
 from types import MappingProxyType
 from typing import Protocol
 
@@ -69,7 +69,7 @@ class Observation:
         object.__setattr__(self, "cube_positions", MappingProxyType(cubes))
 
 
-class PickPlacePhase(Enum):
+class PickPlacePhase(IntEnum):
     PRE_GRASP = auto()
     APPROACH = auto()
     GRASP = auto()
@@ -164,27 +164,77 @@ class _PickPlacePolicy(Protocol):
 
 # DOCS: BEGIN gripper_controller
 class GripperController(mg.BaseController):
-    """Command the Franka finger joints to one fixed position."""
+    """Command the Franka finger joints to one fixed position.
 
-    def __init__(self, *, joint_space: list[str], finger_joint_names: tuple[str, ...], target_position: float) -> None:
+    Args:
+        robot_spec: Shared robot interface.
+        finger_joint_names: Finger joints to command.
+        target_position: Position commanded to each finger joint.
+
+    Raises:
+        ValueError: If robot_spec is not a RobotSpec.
+
+    Example:
+
+        .. code-block:: python
+
+            >>> controller = GripperController(
+            ...     robot_spec=spec, finger_joint_names=("finger",), target_position=0.0
+            ... )
+    """
+
+    def __init__(
+        self, *, robot_spec: mg.RobotSpec, finger_joint_names: tuple[str, ...], target_position: float
+    ) -> None:
+        self._robot_spec: mg.RobotSpec = robot_spec
+        if not isinstance(self._robot_spec, mg.RobotSpec):
+            raise ValueError("robot_spec must be a RobotSpec.")
+        joint_space = robot_spec.joint_space
         self._joint_space = joint_space
         self._finger_names = [name for name in finger_joint_names if name in joint_space]
         self._positions = wp.array([target_position] * len(self._finger_names), dtype=wp.float32)
 
+    @property
+    def robot_spec(self) -> mg.RobotSpec:
+        """Return the shared robot interface.
+
+        Returns:
+            The spec supplied when constructing this controller.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> controller.robot_spec is spec
+                True
+        """
+        return self._robot_spec
+
     def reset(
-        self, estimated_state: mg.RobotState, setpoint_state: mg.RobotState | None, t: float, **kwargs: object
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: object,
     ) -> bool:
+        if not mg.check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return False
         return True
 
     def forward(
-        self, estimated_state: mg.RobotState, setpoint_state: mg.RobotState | None, t: float, **kwargs: object
-    ) -> mg.RobotState:
-        return mg.RobotState(
-            joints=mg.JointState.from_name(
-                robot_joint_space=self._joint_space,
-                positions=(self._finger_names, self._positions),
-            )
-        )
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: object,
+    ) -> mg.RobotState | None:
+        """Return the finger position command when both states share this spec."""
+
+        if not mg.check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return None
+        return self.robot_spec.joint_state(names=self._finger_names, positions=self._positions, as_robot_state=True)
 
 
 # DOCS: END gripper_controller
@@ -210,6 +260,9 @@ class PickPlaceController(mg.BaseController):
         site_space: list[str],
         tool_frame: str,
     ) -> None:
+        self._robot_spec: mg.RobotSpec = arm_controller.robot_spec
+        if not isinstance(self._robot_spec, mg.RobotSpec):
+            raise ValueError("robot_spec must be a RobotSpec.")
         self._config = config
         self._policy = policy
         self._site_space = site_space
@@ -218,12 +271,12 @@ class PickPlaceController(mg.BaseController):
         # Pair the arm controller with an open or closed gripper. Each pair is a
         # single controller that moves the arm and holds the hand at one width.
         open_gripper = GripperController(
-            joint_space=joint_space,
+            robot_spec=self.robot_spec,
             finger_joint_names=_FINGER_JOINTS,
             target_position=config.open_position,
         )
         closed_gripper = GripperController(
-            joint_space=joint_space,
+            robot_spec=self.robot_spec,
             finger_joint_names=_FINGER_JOINTS,
             target_position=config.closed_position,
         )
@@ -232,7 +285,7 @@ class PickPlaceController(mg.BaseController):
         # DOCS: END combined_controller
         # DOCS: BEGIN selectable_controller
         # Map every phase to the pair it needs. The container swaps between them
-        # by enum key and resets each controller the first time it becomes active.
+        # by integer phase key and resets the selected controller on phase changes.
         self._controllers = mg.SelectableController(
             controller_options={
                 PickPlacePhase.PRE_GRASP: open_and_move,
@@ -245,32 +298,58 @@ class PickPlaceController(mg.BaseController):
                 PickPlacePhase.RETRACT: open_and_move,
             },
             initial_controller_selection=PickPlacePhase.PRE_GRASP,
+            selection_signal=self.robot_spec.signals["pick_place_phase"],
         )
         # DOCS: END selectable_controller
         self._target: np.ndarray | None = None
         self._gripper_open: bool | None = None
         self.done = False
 
+    @property
+    def robot_spec(self) -> mg.RobotSpec:
+        """Return the shared robot interface.
+
+        Returns:
+            The spec supplied when constructing this controller.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> controller.robot_spec is spec
+                True
+        """
+        return self._robot_spec
+
     def reset(
-        self, estimated_state: mg.RobotState, setpoint_state: mg.RobotState | None, t: float, **kwargs: object
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: object,
     ) -> bool:
+        if not mg.check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return False
         self._policy.reset()
         self._target = None
         self._gripper_open = None
         self.done = False
-        return self._controllers.reset(estimated_state, setpoint_state, t, **kwargs)
+        return self._controllers.reset(estimated_state=estimated_state, setpoint_state=setpoint_state, t=t, **kwargs)
 
     def forward(
         self,
-        estimated_state: mg.RobotState,
-        setpoint_state: mg.RobotState | None,
-        t: float,
         *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
         observation: Observation,
         **kwargs: object,
     ) -> mg.RobotState | None:
+        if not mg.check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return None
         decision = self._policy.forward(
-            observation,
+            observation=observation,
             target_reached=self._target_reached(observation),
             gripper_reached=self._gripper_reached(observation),
         )
@@ -279,12 +358,25 @@ class PickPlaceController(mg.BaseController):
         self._target = self._target_for_decision(observation, decision)
         self._gripper_open = phase not in self._CLOSED_PHASES
         # DOCS: BEGIN phase_to_controller
+        # Pass the selected phase alongside the arm target.
+        arm_setpoint = (
+            None
+            if self._target is None
+            else self.robot_spec.spatial_state(
+                names=[self._tool_frame],
+                positions=wp.array([self._target.tolist()], dtype=wp.float32),
+                orientations=wp.array([_DOWN_ORIENTATION.tolist()], dtype=wp.float32),
+                as_robot_state=True,
+            )
+        )
         # The policy chose a phase; the container maps it to the matching
         # controller and runs it. This is the only line that couples the
         # task decision to the low-level controllers.
-        self._controllers.set_next_controller(phase)
-        setpoint = None if self._target is None else self._setpoint(self._target)
-        return self._controllers.forward(estimated_state, setpoint, t, **kwargs)
+        setpoint = self.robot_spec.state(
+            sites=None if arm_setpoint is None else arm_setpoint.sites,
+            signals={self.robot_spec.signals["pick_place_phase"]: wp.array([phase], dtype=int, device="cpu")},
+        )
+        return self._controllers.forward(estimated_state=estimated_state, setpoint_state=setpoint, t=t, **kwargs)
         # DOCS: END phase_to_controller
 
     def _target_reached(self, observation: Observation) -> bool:
@@ -321,15 +413,6 @@ class PickPlaceController(mg.BaseController):
             target = np.array([decision.destination[0], decision.destination[1], decision.destination[2] + low])
         target[1] += self._config.tool_y_offset
         return target
-
-    def _setpoint(self, position: np.ndarray) -> mg.RobotState:
-        return mg.RobotState(
-            sites=mg.SpatialState.from_name(
-                spatial_space=self._site_space,
-                positions=([self._tool_frame], wp.array([position.tolist()], dtype=wp.float32)),
-                orientations=([self._tool_frame], wp.array([_DOWN_ORIENTATION.tolist()], dtype=wp.float32)),
-            )
-        )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -429,11 +512,15 @@ class FrankaStackingSceneIO:
         self._site_space = robot_config.robot_description.tool_frame_names()
         self._tool_frame = self._site_space[0]
         self._finger_indices = [self._joint_space.index(name) for name in _FINGER_JOINTS if name in self._joint_space]
+        self._robot_spec = mg.RobotSpec(
+            joint_space=self._joint_space,
+            site_space=self._site_space,
+            signals=[mg.SignalKey("pick_place_phase", dtype=int)],
+        )
         self._arm_controller = RmpFlowController(
             cumotion_robot=robot_config,
             cumotion_world_interface=self._world.get_world_interface(),
-            robot_joint_space=self._joint_space,
-            robot_site_space=self._site_space,
+            robot_spec=self._robot_spec,
             tool_frame=self._tool_frame,
         )
         self._arm_controller.get_rmp_flow_config().set_param("cspace_target_rmp/metric_scalar", 50.0)
@@ -468,7 +555,11 @@ class FrankaStackingSceneIO:
             raise RuntimeError("Apply the previous observation's command before reading again")
         self._synchronize_world()
         self._sample_id += 1
-        self._estimated = self._estimated_state()
+        self._estimated = self._robot_spec.joint_state(
+            positions=articulation.get_dof_positions(),
+            velocities=articulation.get_dof_velocities(),
+            as_robot_state=True,
+        )
         positions = articulation.get_dof_positions().numpy().flatten()
         gripper_position = (
             float(np.mean([positions[index] for index in self._finger_indices])) if self._finger_indices else 0.0
@@ -496,16 +587,6 @@ class FrankaStackingSceneIO:
             self._require_articulation().get_world_poses()
         )
         world.synchronize_transforms()
-
-    def _estimated_state(self) -> mg.RobotState:
-        articulation = self._require_articulation()
-        return mg.RobotState(
-            joints=mg.JointState.from_name(
-                robot_joint_space=self._joint_space,
-                positions=(self._joint_space, articulation.get_dof_positions()),
-                velocities=(self._joint_space, articulation.get_dof_velocities()),
-            )
-        )
 
     def _apply_joints(self, desired: mg.RobotState | None) -> None:
         if desired is not None and desired.joints is not None and desired.joints.positions is not None:

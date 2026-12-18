@@ -14,12 +14,11 @@
 -- limitations under the License.
 
 local ext = get_current_extension_info()
-dofile(root .. "/tools/isaac_build/extension_wheel.lua")
 
 project_ext(ext)
-stage_isaacsim_extension_wheel_with_python_overlays(ext, "isaacsim.robot_motion.experimental.motion_generation", {
-    "isaacsim/robot_motion/experimental/motion_generation/impl/extension.py",
-})
+repo_build.prebuild_copy {
+    { "isaacsim/robot_motion/experimental/motion_generation", ext.target_dir .. "/pip_prebundle/isaacsim/robot_motion/experimental/motion_generation" },
+}
 
 repo_build.prebuild_link {
     { "data", ext.target_dir .. "/data" },

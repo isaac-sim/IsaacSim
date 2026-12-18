@@ -168,6 +168,7 @@ class RtfStabilityRecorder(MeasurementDataRecorder):
                 logger.warning("RtfStabilityRecorder: PRE_UPDATE payload missing dt; using timeline time")
                 self._logged_timeline_fallback = True
             try:
+                # No isaacsim.core.experimental.utils.app helper reads the current timeline time.
                 tiface = omni.timeline.get_timeline_interface()
                 t_s = float(tiface.get_current_time())
             except Exception:

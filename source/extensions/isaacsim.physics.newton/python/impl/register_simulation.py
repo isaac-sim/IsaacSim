@@ -113,8 +113,11 @@ class NewtonSimulationRegistry:
                 self.stage_update_fns.force_load_physics_from_usd
             )
             self.simulation.stage_update_fns.release_physics_objects = self.stage_update_fns.release_physics_objects
-            self.simulation.stage_update_fns.handle_raycast = self.stage_update_fns.handle_raycast
+            self.simulation.stage_update_fns.handle_raycast = newton_stage.interaction.handle_raycast
             self.simulation.stage_update_fns.reset_simulation = self.stage_update_fns.reset_simulation
+
+            # Mouse picking is also dispatched through the backend-agnostic interaction interface.
+            self.simulation.interaction_fns.handle_raycast = newton_stage.interaction.handle_raycast
 
             # Register with physics interface
             physics = get_physics_interface()
@@ -139,6 +142,8 @@ class NewtonSimulationRegistry:
 
     def unregister_newton(self) -> None:
         """Unregister Newton simulation from physics interface."""
+        if self.newton_stage is not None:
+            self.newton_stage.interaction.reset()
         if self.simulation_id is not None:
             try:
                 from omni.physics.core import get_physics_interface

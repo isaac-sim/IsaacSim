@@ -25,39 +25,29 @@ from unittest.mock import patch
 import numpy as np
 import omni.kit.test
 import torch
-from isaacsim.robot_setup.sysid.analytical_presolve import (
+from pxr import Gf
+
+from ..calibration.analytical_presolve import (
     EFFORT_SEMANTICS_EXTERNAL,
     EFFORT_SEMANTICS_LINK_SIDE,
     MAX_IDENTIFIABLE_CONDITION,
     VELOCITY_DEADBAND,
     _assemble_inertial_delta_regressor,
     _baseline_inertial_params,
-    _collect_unmapped_subtree_links,
     _inertial_params_for_theta,
-    assemble_joint_scale_torque_regressor,
     run_analytical_presolve,
 )
-from isaacsim.robot_setup.sysid.inertia_param import inertia_matrix_to_log_cholesky
-from isaacsim.robot_setup.sysid.ingest.config_types import (
-    CsvColumnMapping,
-    TopicSignalMapping,
-    TrajectoryIngestError,
-)
-from isaacsim.robot_setup.sysid.parameter_space import ParameterBaselineState
-from isaacsim.robot_setup.sysid.parameter_types import (
-    GLOBAL_DOF_INDEX,
-    SysIdParameterEntry,
-    SysIdParameterType,
-)
-from isaacsim.robot_setup.sysid.provenance import build_dataset_metadata
-from isaacsim.robot_setup.sysid.regressor import (
+from ..calibration.inertia_param import inertia_matrix_to_log_cholesky
+from ..calibration.parameter_space import ParameterBaselineState
+from ..calibration.regressor import (
     AnalyticalDynamicsContext,
     UnmappedSubtreeLink,
     assemble_inverse_dynamics_regressor,
     finite_difference_acceleration,
     rnea_inverse_dynamics,
 )
-from isaacsim.robot_setup.sysid.trajectory_csv import TrajectoryDataset
+from ..contracts.parameter_types import GLOBAL_DOF_INDEX, SysIdParameterEntry, SysIdParameterType
+from ..contracts.trajectory import TrajectoryDataset, build_dataset_metadata
 
 _ARM_LENGTH = 0.3
 _NUM_STEPS = 120
@@ -67,19 +57,6 @@ _DT = 0.02
 _TRUE_MASS_SCALE = 1.15
 _TRUE_COM_DELTA = np.array([0.015, 0.0, -0.008], dtype=np.float64)
 _TRUE_FRICTION_SCALE = 1.4
-
-
-class UnmappedSubtreeDiagnosticsTests(omni.kit.test.AsyncTestCase):
-    """Verify optional unmapped-subtree diagnostics remain observable and nonfatal."""
-
-    async def test_collection_failure_is_logged_and_remains_nonfatal(self) -> None:
-        with patch("carb.log_verbose") as log_verbose:
-            result = _collect_unmapped_subtree_links(None, [], {}, {})
-
-        self.assertEqual(result, ())
-        log_verbose.assert_called_once()
-        self.assertIn("collection failed", log_verbose.call_args.args[0])
-        self.assertIn("Traceback", log_verbose.call_args.args[0])
 
 
 def _skew(v: np.ndarray) -> np.ndarray:
@@ -391,71 +368,6 @@ class TestAnalyticalPresolveLinkSideTorque(omni.kit.test.AsyncTestCase):
             self.assertAlmostEqual(float(seed[idx]), 1.0, places=6)
         self.assertTrue(any("stiffness/damping" in warning for warning in result.warnings))
 
-    async def test_old_summed_model_double_counts_and_biases_the_seed(self) -> None:
-        """The pre-fix regression (drive PD + RNEA vs measured torque) is provably biased.
-
-        Both halves individually equal the link-side measurement at the true parameters,
-        so their sum predicts ~2x the measurement. Least squares then cancels the excess
-        by collapsing the drive-gain scales to zero and driving friction negative (on
-        real, non-ideally-consistent telemetry the bias additionally spreads into the
-        inertial seeds). The new link-side regression has no PD columns to corrupt.
-        """
-        steps = _NUM_STEPS
-        q = self.trajectory.positions
-        qd = self.trajectory.velocities
-        qdd = finite_difference_acceleration(self.trajectory.times, qd)
-        theta_np = self.theta_initial.numpy().astype(np.float64)
-        y = self.tau_measured.reshape(-1)
-
-        drive_regressor = assemble_joint_scale_torque_regressor(
-            q, qd, self.trajectory.commands, self.entries, self.baseline
-        )
-        inertial_regressor, initial_inertial_tau, inertial_ok = _assemble_inertial_delta_regressor(
-            q,
-            qd,
-            qdd,
-            self.entries,
-            self.theta_initial,
-            self.theta_min,
-            self.theta_max,
-            self.baseline,
-            self.context,
-            [0, 1, 2],
-            warnings=None,
-        )
-        self.assertTrue(inertial_ok)
-
-        # Both models individually predict the measurement at (approximately) the true
-        # parameters, so the summed initial prediction is ~2x the measurement.
-        old_prediction = drive_regressor @ theta_np + initial_inertial_tau.reshape(-1)
-        double_count_ratio = float(np.dot(old_prediction, y) / np.dot(y, y))
-        self.assertGreater(double_count_ratio, 1.7)
-
-        old_solution, *_ = np.linalg.lstsq(drive_regressor + inertial_regressor, y - old_prediction, rcond=None)
-        old_seed = theta_np + old_solution
-        # True drive-gain scales are 1.0 (commands were generated with the baseline
-        # gains) and the true friction scale is 1.4 -- the old model collapses the
-        # gains and flips friction to a nonphysical negative value.
-        self.assertLess(abs(old_seed[5]), 0.3)
-        self.assertLess(abs(old_seed[7]), 0.3)
-        self.assertLess(float(old_seed[3]), 0.0)
-
-        new_result = run_analytical_presolve(
-            self.trajectory,
-            self.entries,
-            self.theta_initial,
-            self.theta_min,
-            self.theta_max,
-            self.baseline,
-            dynamics_context=self.context,
-            max_steps=steps,
-        )
-        new_seed = new_result.theta_seed.numpy().astype(np.float64)
-        self.assertLess(abs(float(new_seed[0]) - _TRUE_MASS_SCALE), 0.02)
-        self.assertLess(abs(float(new_seed[3]) - _TRUE_FRICTION_SCALE), 0.05)
-        for idx in (5, 6, 7, 8):
-            self.assertAlmostEqual(float(new_seed[idx]), 1.0, places=6)
-
     async def test_external_semantics_ignores_measured_torque(self) -> None:
         result = run_analytical_presolve(
             self.trajectory,
@@ -476,38 +388,6 @@ class TestAnalyticalPresolveLinkSideTorque(omni.kit.test.AsyncTestCase):
             self.assertFalse(result.identifiable[idx])
         for idx in (3, 4, 5, 6, 7, 8):
             self.assertTrue(result.identifiable[idx])
-
-    async def test_external_semantics_read_from_trajectory_metadata(self) -> None:
-        metadata = build_dataset_metadata(
-            source_type="csv",
-            source_path="synthetic.csv",
-            times=self.trajectory.times,
-            positions=self.trajectory.positions,
-            velocities=self.trajectory.velocities,
-            commands=self.trajectory.commands,
-            extra={"torque_semantics": EFFORT_SEMANTICS_EXTERNAL},
-        )
-        trajectory = TrajectoryDataset(
-            times=self.trajectory.times,
-            positions=self.trajectory.positions,
-            velocities=self.trajectory.velocities,
-            commands=self.trajectory.commands,
-            metadata=metadata,
-            torques=self.trajectory.torques,
-        )
-
-        result = run_analytical_presolve(
-            trajectory,
-            self.entries,
-            self.theta_initial,
-            self.theta_min,
-            self.theta_max,
-            self.baseline,
-            dynamics_context=self.context,
-        )
-
-        self.assertEqual(result.target_source, "baseline_inverse_dynamics")
-        self.assertFalse(result.identifiable[0])
 
     async def test_missing_torque_semantics_fails_closed(self) -> None:
         trajectory = TrajectoryDataset(
@@ -556,11 +436,6 @@ class TestAnalyticalPresolveLinkSideTorque(omni.kit.test.AsyncTestCase):
         for idx in (3, 4, 5, 6, 7, 8):
             self.assertTrue(result.identifiable[idx])
 
-    async def test_baseline_inertial_params_match_theta_decode_at_initial_theta(self) -> None:
-        baseline_params = _baseline_inertial_params(self.context, self.baseline)
-        decoded_params = _inertial_params_for_theta(self.baseline, self.context, self.entries, self.theta_initial)
-        np.testing.assert_allclose(baseline_params, decoded_params, rtol=1e-6, atol=1e-9)
-
 
 class TestAnalyticalPresolveNumericalGates(omni.kit.test.AsyncTestCase):
     """Fail closed on unstable or malformed least-squares systems."""
@@ -588,11 +463,11 @@ class TestAnalyticalPresolveNumericalGates(omni.kit.test.AsyncTestCase):
 
         with (
             patch(
-                "isaacsim.robot_setup.sysid.analytical_presolve.assemble_joint_scale_torque_regressor",
+                "isaacsim.robot_setup.sysid.calibration.analytical_presolve.assemble_joint_scale_torque_regressor",
                 return_value=regressor,
             ),
             patch(
-                "isaacsim.robot_setup.sysid.analytical_presolve._baseline_inverse_dynamics",
+                "isaacsim.robot_setup.sysid.calibration.analytical_presolve._baseline_inverse_dynamics",
                 return_value=np.zeros((4, 2), dtype=np.float64),
             ),
         ):
@@ -616,11 +491,11 @@ class TestAnalyticalPresolveNumericalGates(omni.kit.test.AsyncTestCase):
         regressor = np.ones((8, 1), dtype=np.float64)
         with (
             patch(
-                "isaacsim.robot_setup.sysid.analytical_presolve.assemble_joint_scale_torque_regressor",
+                "isaacsim.robot_setup.sysid.calibration.analytical_presolve.assemble_joint_scale_torque_regressor",
                 return_value=regressor,
             ),
             patch(
-                "isaacsim.robot_setup.sysid.analytical_presolve._baseline_inverse_dynamics",
+                "isaacsim.robot_setup.sysid.calibration.analytical_presolve._baseline_inverse_dynamics",
                 return_value=np.full((4, 2), 100.0, dtype=np.float64),
             ),
         ):
@@ -637,42 +512,6 @@ class TestAnalyticalPresolveNumericalGates(omni.kit.test.AsyncTestCase):
         self.assertEqual(result.seeded_count, 0)
         torch.testing.assert_close(result.theta_seed, torch.ones(1))
         self.assertTrue(any("unconstrained seed" in warning for warning in result.warnings))
-
-    async def test_target_and_regressor_row_mismatch_raises(self) -> None:
-        entry = SysIdParameterEntry(SysIdParameterType.JOINT_FRICTION, 0)
-        with (
-            patch(
-                "isaacsim.robot_setup.sysid.analytical_presolve.assemble_joint_scale_torque_regressor",
-                return_value=np.ones((8, 1), dtype=np.float64),
-            ),
-            patch(
-                "isaacsim.robot_setup.sysid.analytical_presolve._baseline_inverse_dynamics",
-                return_value=np.zeros((3, 2), dtype=np.float64),
-            ),
-        ):
-            with self.assertRaisesRegex(ValueError, "target has 6 rows.*regressor has 8 rows"):
-                run_analytical_presolve(
-                    self.trajectory,
-                    [entry],
-                    torch.ones(1),
-                    torch.zeros(1),
-                    torch.full((1,), 2.0),
-                    self.baseline,
-                )
-
-    async def test_rnea_rejects_non_topological_parent_indices(self) -> None:
-        context = replace(_build_two_dof_context(_build_baseline()), parents=np.asarray([1, -1], dtype=np.int64))
-        inertial = np.zeros((2, 10), dtype=np.float64)
-
-        with self.assertRaisesRegex(ValueError, "not topologically ordered"):
-            rnea_inverse_dynamics(context, np.zeros(2), np.zeros(2), np.zeros(2), inertial)
-
-    async def test_rnea_rejects_incomplete_parent_indices(self) -> None:
-        context = replace(_build_two_dof_context(_build_baseline()), parents=np.asarray([-1], dtype=np.int64))
-        inertial = np.zeros((2, 10), dtype=np.float64)
-
-        with self.assertRaisesRegex(ValueError, "provide 2 parent indices"):
-            rnea_inverse_dynamics(context, np.zeros(2), np.zeros(2), np.zeros(2), inertial)
 
 
 class TestAnalyticalPresolveUnmappedSubtrees(omni.kit.test.AsyncTestCase):
@@ -783,11 +622,6 @@ class TestAnalyticalPresolveUnmappedSubtrees(omni.kit.test.AsyncTestCase):
         bare_gain_error = max(abs(float(bare_seed[idx]) - 1.0) for idx in (3, 4, 5, 6, 7, 8))
         self.assertGreater(bare_gain_error, 0.05)
 
-    async def test_theta_decode_includes_unmapped_lumps(self) -> None:
-        decoded = _inertial_params_for_theta(self.baseline, self.context, self.entries, self.theta_initial)
-        lumped = _baseline_inertial_params(self.context, self.baseline, include_unmapped_subtrees=True)
-        np.testing.assert_allclose(decoded, lumped, rtol=1e-6, atol=1e-9)
-
     async def test_lump_shifts_prediction_but_not_regressor_columns(self) -> None:
         # The hand carries no theta entries, so it must appear as a constant in the
         # predicted torque and cancel out of the finite-difference columns.
@@ -826,22 +660,6 @@ class TestAnalyticalPresolveUnmappedSubtrees(omni.kit.test.AsyncTestCase):
         self.assertGreater(float(np.max(np.abs(lumped_tau - bare_tau))), 0.5)
 
 
-class TestTorqueSemanticsMappingConfig(omni.kit.test.AsyncTestCase):
-    """`torque_semantics` parsing in the CSV/topic mapping configs."""
-
-    async def test_topic_mapping_leaves_semantics_unspecified(self) -> None:
-        mapping = TopicSignalMapping.from_dict({"position_topic": "/joint_states"})
-        self.assertIsNone(mapping.torque_semantics)
-
-    async def test_topic_mapping_accepts_external(self) -> None:
-        mapping = TopicSignalMapping.from_dict({"position_topic": "/joint_states", "torque_semantics": "external"})
-        self.assertEqual(mapping.torque_semantics, "external")
-
-    async def test_csv_mapping_rejects_unknown_semantics(self) -> None:
-        with self.assertRaises(TrajectoryIngestError):
-            CsvColumnMapping.from_dict({"position_columns": ["q1"], "torque_semantics": "motor"})
-
-
 _GRAVITY_VEC = np.array([0.0, 0.0, -9.80665], dtype=np.float64)
 
 # Serial chain with rotated AND offset joint frames on both the parent and child
@@ -866,13 +684,13 @@ _CHAIN_INERTIAS = (
 )
 
 
-def _axis_unit(axis: str) -> "Gf.Vec3d":
+def _axis_unit(axis: str) -> Gf.Vec3d:
     from pxr import Gf
 
     return {"X": Gf.Vec3d(1, 0, 0), "Y": Gf.Vec3d(0, 1, 0), "Z": Gf.Vec3d(0, 0, 1)}[axis]
 
 
-def _local_matrix(pos, rot) -> "Gf.Matrix4d":
+def _local_matrix(pos, rot) -> Gf.Matrix4d:
     from pxr import Gf
 
     matrix = Gf.Matrix4d(1.0)
@@ -1015,9 +833,7 @@ class TestUsdContextAgainstWorldNewtonEuler(omni.kit.test.AsyncTestCase):
     """
 
     def _build_context(self):
-        from isaacsim.robot_setup.sysid.analytical_presolve import (
-            build_fixed_base_context_from_usd,
-        )
+        from ..usd.dynamics_context import build_fixed_base_context_from_usd
 
         stage, link_paths, joint_paths = _author_chain_stage(_CHAIN_JOINTS)
         baseline = ParameterBaselineState(
@@ -1033,9 +849,7 @@ class TestUsdContextAgainstWorldNewtonEuler(omni.kit.test.AsyncTestCase):
 
     async def test_single_joint_gravity_matches_closed_form(self) -> None:
         """Anchor the sign convention: axis Y at the origin, CoM at +x => tau = -m*g*x."""
-        from isaacsim.robot_setup.sysid.analytical_presolve import (
-            build_fixed_base_context_from_usd,
-        )
+        from ..usd.dynamics_context import build_fixed_base_context_from_usd
 
         joints = (
             {"axis": "Y", "pos0": (0.0, 0.0, 0.0), "rot0": ("X", 0.0), "pos1": (0.0, 0.0, 0.0), "rot1": ("X", 0.0)},
@@ -1053,9 +867,7 @@ class TestUsdContextAgainstWorldNewtonEuler(omni.kit.test.AsyncTestCase):
         self.assertAlmostEqual(float(tau[0]), -mass * 9.80665 * float(com[0]), places=9)
 
     async def test_context_rejects_non_topological_joint_order(self) -> None:
-        from isaacsim.robot_setup.sysid.analytical_presolve import (
-            build_fixed_base_context_from_usd,
-        )
+        from ..usd.dynamics_context import build_fixed_base_context_from_usd
 
         stage, link_paths, joint_paths = _author_chain_stage(_CHAIN_JOINTS)
         baseline = ParameterBaselineState(
@@ -1071,9 +883,7 @@ class TestUsdContextAgainstWorldNewtonEuler(omni.kit.test.AsyncTestCase):
         self.assertIsNone(context)
 
     async def test_context_rejects_reversed_usd_joint_bodies(self) -> None:
-        from isaacsim.robot_setup.sysid.analytical_presolve import (
-            build_fixed_base_context_from_usd,
-        )
+        from ..usd.dynamics_context import build_fixed_base_context_from_usd
 
         stage, link_paths, joint_paths = _author_chain_stage(_CHAIN_JOINTS[:1])
         joint = stage.GetPrimAtPath(joint_paths[0])
@@ -1090,10 +900,9 @@ class TestUsdContextAgainstWorldNewtonEuler(omni.kit.test.AsyncTestCase):
         self.assertIsNone(context)
 
     async def test_rotated_fixed_base_receives_gravity_in_base_frame(self) -> None:
-        from isaacsim.robot_setup.sysid.analytical_presolve import (
-            build_fixed_base_context_from_usd,
-        )
         from pxr import UsdGeom
+
+        from ..usd.dynamics_context import build_fixed_base_context_from_usd
 
         joints = (
             {
@@ -1227,20 +1036,3 @@ class TestInverseDynamicsRegressorComCoupling(omni.kit.test.AsyncTestCase):
                 atol=1e-4,
                 err_msg=f"analytic column {col} ({entry.param_type}) disagrees with exact finite differences",
             )
-
-    async def test_baseline_com_coupling_is_load_bearing(self) -> None:
-        """Dropping ``link_coms`` (the pre-fix basis) must change the mass/CoM columns."""
-        kwargs = {"baseline_link_inertia_lc": {1: self.baseline.link_inertia_lc[1]}}
-        coupled = assemble_inverse_dynamics_regressor(
-            self.positions, self.velocities, self.accelerations, self.entries, self.context, **kwargs
-        )
-        uncoupled = assemble_inverse_dynamics_regressor(
-            self.positions,
-            self.velocities,
-            self.accelerations,
-            self.entries,
-            replace(self.context, link_coms=None),
-            **kwargs,
-        )
-        for col in (0, 1, 3):  # mass scale, CoM x, CoM z
-            self.assertGreater(np.max(np.abs(coupled[:, col] - uncoupled[:, col])), 1e-2)

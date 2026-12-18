@@ -18,7 +18,9 @@
 import ctypes
 import importlib
 import json
+import os
 import sys
+from pathlib import Path
 from typing import Any
 
 import omni.graph.core as og
@@ -94,7 +96,9 @@ SERVICE_FIELD_TYPE_CASES = [
 def _load_ros2_library(stem: str) -> Any:
     """Load a ROS 2 native support library if it is available to the test process."""
     if sys.platform == "win32":
-        candidates = [stem + ".dll"]
+        filename = stem + ".dll"
+        candidates = [str(Path(directory) / filename) for directory in os.get_exec_path()]
+        candidates.append(filename)
     elif sys.platform == "darwin":
         candidates = ["lib" + stem + ".dylib", stem + ".dylib"]
     else:
@@ -262,15 +266,17 @@ class TestRos2Service(ROS2TestCase):
         )
 
         await og.Controller.evaluate(test_graph)
-        await omni.kit.app.get_app().next_update_async()
-
-        if (
-            not self._has_attributes(client_node, ["inputs:Request:a", "inputs:Request:b", "outputs:Response:sum"])
-            or not self._has_attributes(server_req_node, ["outputs:Request:a", "outputs:Request:b"])
-            or not self._has_attributes(server_res_node, ["inputs:Response:sum"])
-        ):
-            self._timeline.stop()
-            self.skipTest("example_interfaces/srv/AddTwoInts is not available in the ROS 2 environment")
+        expected_attributes = (
+            (client_node, ["inputs:Request:a", "inputs:Request:b", "outputs:Response:sum"]),
+            (server_req_node, ["outputs:Request:a", "outputs:Request:b"]),
+            (server_res_node, ["inputs:Response:sum"]),
+        )
+        for _ in range(5):
+            await omni.kit.app.get_app().next_update_async()
+            if all(self._has_attributes(node, names) for node, names in expected_attributes):
+                break
+        for node, names in expected_attributes:
+            self.assertTrue(self._has_attributes(node, names), f"Missing dynamic service attributes: {names}")
 
         og.Controller.attribute("inputs:Request:a", client_node).set(11)
         og.Controller.attribute("inputs:Request:b", client_node).set(10)

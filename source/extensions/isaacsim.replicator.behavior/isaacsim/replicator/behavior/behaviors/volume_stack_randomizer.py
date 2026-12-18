@@ -784,13 +784,27 @@ class VolumeStackRandomizer(BehaviorScript):
 
         return collision_walls
 
-    def set_rng(self, rng: np.random.Generator | None = None) -> None:
+    def set_rng(self, rng: np.random.Generator | None = None, *, seed: int | None = None) -> None:
         """Set the random number generator, overriding the USD seed attribute.
 
         The injected generator is kept until the USD seed changes or the behavior resets.
 
         Args:
-            rng: Numpy random generator. If None, creates a new default generator.
+            rng: Numpy random generator. If None, creates a generator from ``seed``.
+            seed: Optional seed for a reproducible injected generator. Negative or missing seeds remain
+                non-deterministic.
+
+        Raises:
+            ValueError: If both ``rng`` and ``seed`` are provided.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> behavior.set_rng(seed=42)
         """
-        self._rng = rng if rng is not None else np.random.default_rng()
+        if rng is not None and seed is not None:
+            raise ValueError("Pass either rng or seed, not both.")
+        rng_seed = None if seed is None or seed < 0 else seed
+        self._rng = rng if rng is not None else np.random.default_rng(rng_seed)
         self._rng_injected = True

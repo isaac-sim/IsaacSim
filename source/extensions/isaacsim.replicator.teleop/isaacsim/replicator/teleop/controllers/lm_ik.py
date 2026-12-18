@@ -13,70 +13,87 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Levenberg-Marquardt IK controller - multi-iteration damped least-squares.
+"""Bounded nonlinear Levenberg-Marquardt IK using authored-chain forward kinematics.
 
-Runs multiple LM iterations per ``compute()`` call on a single Jacobian read,
-converging closer to the target within one frame than a single-step solver.
-Uses the Articulation API for Jacobians and joint state - same data pipeline
-as ``PositionBasedIKController`` and ``VelocityBasedIKController``.
-
-Drop-in compatible - matches the same three-method interface::
-
-    set_target(position, orientation)
-    compute() -> np.ndarray | None
-    reset()
+Each trial evaluates a new end-effector pose and Jacobian without writing joint
+state to the simulation. Only residual-reducing trials are accepted. The final
+command respects both the actual joint limits and the per-call step limit.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING
 
 import carb
+import isaacsim.core.experimental.utils.transform as transform_utils
 import numpy as np
+import warp as wp
 from isaacsim.core.experimental.prims import Articulation, RigidPrim
 
 from ._utils import (
     FloatingBaseArticulationError,
     ema_blend,
-    quat_conjugate_wxyz,
-    quat_mul_wxyz,
-    slice_ee_jacobian,
+    quat_error_wxyz,
+    read_arm_joint_limits,
+    read_link_origin_jacobian,
+    validate_solver_parameter,
     xyzw_to_wxyz,
 )
+from .timing import IKTiming, resolve_control_dt
+
+if TYPE_CHECKING:
+    from ..arm_workspace import ArmKinematics
+
+# World position, world rotation matrix, and linear-first geometric Jacobian,
+# with joint columns in the same order as the controlled articulation DOFs.
+ForwardKinematics = Callable[[np.ndarray], tuple[np.ndarray, np.ndarray, np.ndarray]]
+_MODEL_POSITION_TOLERANCE = 1e-3
+_MODEL_ANGLE_TOLERANCE = 1e-3
+
+
+def _linearize_pose_error(error: np.ndarray, geometric_jacobian: np.ndarray) -> np.ndarray:
+    """Linearize a world-frame position/rotation-vector IK residual.
+
+    The angular Jacobian needs the inverse right Jacobian of the rotation log;
+    using the geometric angular rows directly is only accurate near zero error.
+    """
+    vector = error[3:]
+    angle = float(np.linalg.norm(vector))
+    x, y, z = vector
+    cross = np.array([[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]])
+    coefficient = (
+        1.0 / 12.0 + angle * angle / 720.0
+        if angle < 1e-4
+        else (1.0 - 0.5 * angle / np.tan(0.5 * angle)) / (angle * angle)
+    )
+    result = geometric_jacobian.copy()
+    result[3:] = (np.eye(3) + 0.5 * cross + coefficient * (cross @ cross)) @ result[3:]
+    return result
 
 
 class LMIKController:
-    """Per-arm Levenberg-Marquardt IK solver.
+    """Per-arm nonlinear LM solver for fixed-base, authored kinematic chains.
 
-    Each ``compute()`` call reads the Jacobian and EE pose once from
-    PhysX, then runs up to ``max_iters`` damped least-squares steps on
-    the joint-space residual.  The current joint state serves as warm
-    start, giving faster per-frame convergence than single-step methods.
-
-    Built-in safeguards for VR teleop:
-    - **VR target filtering**: EMA low-pass filter on the raw VR target.
-    - **Joint-step clamp**: caps total joint change per frame.
-    - **Joint limits**: hard clamp every iteration via cached DOF limits.
-    - **Convergence check**: early exit when pose error drops below threshold.
-
-    The articulation must have a fixed base: the Jacobian is indexed for the
-    fixed-base layout ``(num_links - 1, 6, num_dofs)``.
+    The chain is built lazily and checked against the live PhysX pose and
+    Jacobian before it is used. A mismatch refuses the command. Unavailable
+    joint limits never fall back to invented bounds. ``reachable`` is a legacy
+    alias for command validity; ``converged`` separately describes the returned
+    command's modeled pose error, not proof of global target feasibility.
 
     Args:
-        robot: Value for robot.
-        ee_link: Value for ee link.
-        ee_link_index: Value for ee link index.
-        num_arm_dofs: Number of controlled joints. Without explicit indices, controls the first N DOFs.
-        arm_dof_indices: Optional articulation DOF indices of the controlled arm joints,
-            in ascending order.
-        damping: Value for damping.
-        max_iters: Value for max iters.
-        convergence_threshold: Value for convergence threshold.
-        vr_target_filter: Value for vr target filter.
-        max_joint_step_rad: Value for max joint step rad.
-
-    Raises:
-        ValueError: If ``arm_dof_indices`` is empty.
+        timing: Smoothing time, joint-target speed limit, and PINK response in physical units.
+        robot: Articulation supplying joint state, limits, and the measured Jacobian.
+        ee_link: End-effector link supplying the measured world pose.
+        ee_link_index: Link index for the fixed-base PhysX Jacobian.
+        num_arm_dofs: Number of controlled DOFs; defaults to the first N indices.
+        damping: Initial regularization strength; the normal equations use its square.
+        max_iters: Maximum candidate evaluations per compute call, including rejected trials.
+        convergence_threshold: Position tolerance in metres and rotation tolerance in radians.
+        arm_dof_indices: Optional explicit controlled articulation DOF indices.
+        scale: Nonnegative trial-step multiplier.
+        forward_kinematics: Optional world-space kinematics callback for a custom model.
+            Returns position, rotation matrix, and geometric Jacobian in controlled DOF order.
     """
 
     def __init__(
@@ -88,226 +105,261 @@ class LMIKController:
         damping: float = 1e-2,
         max_iters: int = 20,
         convergence_threshold: float = 1e-4,
-        vr_target_filter: float = 0.0,
-        max_joint_step_rad: float = 0.0,
         *,
         arm_dof_indices: Sequence[int] | None = None,
+        timing: IKTiming | None = None,
+        scale: float = 1.0,
+        forward_kinematics: ForwardKinematics | None = None,
     ) -> None:
+        self.timing = timing.copy() if timing is not None else IKTiming()
         if arm_dof_indices is None:
             arm_dof_indices = range(num_arm_dofs)
-        if len(arm_dof_indices) != num_arm_dofs:
-            raise ValueError("num_arm_dofs must match the number of arm_dof_indices")
-        if len(arm_dof_indices) == 0:
-            raise ValueError("arm_dof_indices must name at least one articulation DOF")
-        self._robot = robot
-        self._ee_link = ee_link
+        if len(arm_dof_indices) != num_arm_dofs or len(arm_dof_indices) == 0:
+            raise ValueError("num_arm_dofs must match a nonempty arm_dof_indices sequence")
+        self._robot, self._ee_link = robot, ee_link
         self._ee_link_index = ee_link_index
         self._arm_dof_indices = np.asarray(arm_dof_indices, dtype=np.int64)
-        self._num_arm_dofs = len(self._arm_dof_indices)
-        self._damping = max(1e-6, damping)
-        self._max_iters = max(1, max_iters)
-        self._convergence_threshold = max(1e-8, convergence_threshold)
-        self._vr_target_filter = np.clip(vr_target_filter, 0.0, 0.99)
-        self._max_joint_step_rad = max(0.0, max_joint_step_rad)
-
-        # Cache joint limits as 1-D arrays over the arm DOFs. `get_dof_limits`
-        # returns the lower and upper bounds as two separate arrays.
+        if np.any(self._arm_dof_indices < 0) or len(set(self._arm_dof_indices)) != num_arm_dofs:
+            raise ValueError("Controlled DOF indices must be distinct and nonnegative")
+        self._num_arm_dofs = num_arm_dofs
+        self.damping = damping
+        self.scale = scale
+        self._max_iters = max(1, int(max_iters))
+        self._convergence_threshold = max(
+            1e-8, validate_solver_parameter(convergence_threshold, "convergence threshold")
+        )
+        self._lo = self._hi = None
+        self._ee_com_offset = None
         try:
-            lower, upper = (array.numpy().reshape(-1) for array in robot.get_dof_limits())
-            self._lo = lower[self._arm_dof_indices].astype(np.float64)
-            self._hi = upper[self._arm_dof_indices].astype(np.float64)
-        except Exception:
-            self._lo = np.full(self._num_arm_dofs, -2 * np.pi)
-            self._hi = np.full(self._num_arm_dofs, 2 * np.pi)
-
-        self._raw_position: np.ndarray | None = None
-        self._raw_orientation: np.ndarray | None = None  # wxyz (1, 4)
-        self._filtered_position: np.ndarray | None = None
-        self._filtered_orientation: np.ndarray | None = None
-        self._reachable: bool = True
-        self._floating_base_reported: bool = False
-
-    # ------------------------------------------------------------------
-    # Properties
-    # ------------------------------------------------------------------
+            self._lo, self._hi = read_arm_joint_limits(robot, self._arm_dof_indices)
+        except RuntimeError:
+            # Configuration can precede Play. Retry on compute before commanding motion.
+            pass
+        self._forward_kinematics = forward_kinematics
+        self._chain: ArmKinematics | None = None
+        self._base_link: RigidPrim | None = None
+        self._base_position = np.zeros(3)
+        self._base_rotation = np.eye(3)
+        self._chain_to_arm: np.ndarray | None = None
+        self._arm_to_chain: np.ndarray | None = None
+        self._raw_position = self._raw_orientation = None
+        self._filtered_position = self._filtered_orientation = None
+        self._reachable = False
+        self._converged = False
+        self._residual_norm = float("inf")
+        self._iterations = 0
+        self._last_error = ""
 
     @property
-    def reachable(self) -> bool:
-        """Whether the last compute() produced a valid solution.
-
-        Returns:
-            The requested value.
-        """
+    def solution_valid(self) -> bool:
+        """Whether the last call produced a finite, bounded command."""
         return self._reachable
 
     @property
-    def vr_target_filter(self) -> float:
-        """Return the EMA low-pass filter strength for VR targets.
-
-        Returns:
-            The requested value.
-        """
-        return float(self._vr_target_filter)
-
-    @vr_target_filter.setter
-    def vr_target_filter(self, value: float) -> None:
-        """Set the EMA low-pass filter strength for VR targets.
-
-        Args:
-            value: Value for value.
-        """
-        self._vr_target_filter = np.clip(value, 0.0, 0.99)
+    def reachable(self) -> bool:
+        """Legacy alias for solution_valid; does not establish target feasibility."""
+        return self.solution_valid
 
     @property
-    def max_joint_step_rad(self) -> float:
-        """Return the maximum allowed joint change per step in radians.
+    def converged(self) -> bool:
+        """Whether the returned command meets both modeled pose tolerances."""
+        return self._converged
 
-        Returns:
-            The requested value.
-        """
-        return float(self._max_joint_step_rad)
+    @property
+    def residual_norm(self) -> float:
+        """Combined modeled residual at the returned command, after all clipping."""
+        return self._residual_norm
 
-    @max_joint_step_rad.setter
-    def max_joint_step_rad(self, value: float) -> None:
-        """Set the maximum allowed joint change per step in radians.
+    @property
+    def iterations(self) -> int:
+        """Candidate evaluations used by the last call."""
+        return self._iterations
 
-        Args:
-            value: Value for value.
-        """
-        self._max_joint_step_rad = max(0.0, value)
+    @property
+    def damping(self) -> float:
+        """Initial LM damping; updated values apply to the next solve."""
+        return self._damping
 
-    # ------------------------------------------------------------------
-    # Interface
-    # ------------------------------------------------------------------
+    @damping.setter
+    def damping(self, value: float) -> None:
+        self._damping = max(1e-6, validate_solver_parameter(value, "damping"))
 
-    def set_target(
-        self,
-        position: tuple[float, float, float],
-        orientation: tuple[float, float, float, float] | None,
-    ) -> None:
-        """Set the 6DOF goal pose (sim coordinates, xyzw quaternion).
+    @property
+    def scale(self) -> float:
+        """Trial-step multiplier, independent of damping and joint-step limits."""
+        return self._scale
 
-        Args:
-            position: Value for position.
-            orientation: Value for orientation.
-        """
-        self._raw_position = np.array([list(position)], dtype=np.float64)
-        if orientation is not None:
-            self._raw_orientation = xyzw_to_wxyz(orientation)
-        else:
-            self._raw_orientation = None
+    @scale.setter
+    def scale(self, value: float) -> None:
+        self._scale = validate_solver_parameter(value, "scale")
 
-        self._filtered_position = ema_blend(
-            self._filtered_position,
-            self._raw_position,
-            self._vr_target_filter,
-        )
+    def set_target(self, position: tuple, orientation: tuple | None, *, dt: float | None = None) -> None:
+        """Set a world-space target with an optional xyzw orientation."""
+        filter_strength = self.timing.retention(dt)
+        self._raw_position = np.asarray(position, dtype=np.float64).reshape(1, 3)
+        self._raw_orientation = xyzw_to_wxyz(orientation) if orientation is not None else None
+        self._filtered_position = ema_blend(self._filtered_position, self._raw_position, filter_strength)
         self._filtered_orientation = (
-            ema_blend(
-                self._filtered_orientation,
-                self._raw_orientation,
-                self._vr_target_filter,
-                normalize=True,
-            )
+            ema_blend(self._filtered_orientation, self._raw_orientation, filter_strength, normalize=True)
             if self._raw_orientation is not None
             else None
         )
 
-    def compute(self) -> np.ndarray | None:
-        """Run multi-iteration LM solve and return absolute joint positions.
-
-        Returns:
-            The requested value.
-        """
-        if self._filtered_position is None:
-            return None
-
-        try:
-            current_dofs = self._robot.get_dof_positions().numpy()
-            ee_pos, ee_orient = (arr.numpy() for arr in self._ee_link.get_world_poses())
-            jacobians = self._robot.get_jacobian_matrices().numpy()
-            jacobian_ee = slice_ee_jacobian(jacobians, self._robot.num_dofs, self._ee_link_index, self._arm_dof_indices)
-        except FloatingBaseArticulationError as exc:
-            self._report_floating_base(exc)
-            return None
-        except (AssertionError, RuntimeError):
-            return None
-
-        q = current_dofs[0, self._arm_dof_indices].astype(np.float64).copy()
-        J = jacobian_ee[0]  # (6, arm_dofs)
-        lam = self._damping
-        eye_n = np.eye(self._num_arm_dofs)
-
-        goal_pos = self._filtered_position
-        goal_orient = self._filtered_orientation if self._filtered_orientation is not None else ee_orient
-
-        last_error_norm = float("inf")
-        for i in range(self._max_iters):
-            # 6D pose error: [orientation_error (3), position_error (3)]
-            # Position component
-            pos_err = goal_pos - ee_pos  # (1, 3)
-
-            # Orientation component via relative quaternion
-            q_rel = quat_mul_wxyz(goal_orient, quat_conjugate_wxyz(ee_orient))
-            orient_err = q_rel[:, 1:] * np.sign(q_rel[:, [0]])  # (1, 3)
-
-            e = np.concatenate([pos_err, orient_err], axis=-1).squeeze(0)  # (6,)
-            error_norm = np.linalg.norm(e)
-            last_error_norm = error_norm
-
-            if error_norm < self._convergence_threshold:
-                break
-
-            # LM step: (J^T J + lambda * I) dq = J^T e
-            JtJ = J.T @ J
-            Jte = J.T @ e
-            dq = np.linalg.solve(JtJ + lam * eye_n, Jte)
-
-            q = np.clip(q + dq, self._lo, self._hi)
-
-            # Update EE pose estimate for next iteration using linearization:
-            # approximate new EE state by applying the Jacobian delta
-            ee_delta = J @ dq
-            ee_pos = ee_pos + ee_delta[:3].reshape(1, 3)
-            # For orientation: apply small rotation to current orientation estimate
-            dw = ee_delta[3:6]  # angular velocity-like
-            half_dw = 0.5 * dw
-            dq_orient = np.array([[1.0, half_dw[0], half_dw[1], half_dw[2]]])  # wxyz
-            norm_dq = np.linalg.norm(dq_orient)
-            if norm_dq > 1e-8:
-                dq_orient /= norm_dq
-            ee_orient = quat_mul_wxyz(dq_orient, ee_orient)
-            norm_o = np.linalg.norm(ee_orient)
-            if norm_o > 1e-8:
-                ee_orient /= norm_o
-
-        # Clamp total delta from initial joint state
-        initial_q = current_dofs[0, self._arm_dof_indices]
-        total_delta = q - initial_q
-        if self._max_joint_step_rad > 0.0:
-            total_delta = np.clip(total_delta, -self._max_joint_step_rad, self._max_joint_step_rad)
-        q = initial_q + total_delta
-
-        self._reachable = last_error_norm < 0.5
-
-        return q
-
-    def reset(self) -> None:
-        """Clear the target pose, filter state, and reachability flag."""
-        self._raw_position = None
-        self._raw_orientation = None
-        self._filtered_position = None
-        self._filtered_orientation = None
-        self._reachable = True
-
-    def _report_floating_base(self, error: FloatingBaseArticulationError) -> None:
-        """Report a refused floating-base articulation once per solver.
+    def compute(self, *, dt: float | None = None) -> np.ndarray | None:
+        """Solve on the kinematic model and return only the bounded final joint command.
 
         Args:
-            error: The refusal raised while slicing the Jacobian.
+            dt: Physics timestep in seconds; omitted values use the active physics scene.
         """
-        self._reachable = False
-        if self._floating_base_reported:
-            return
-        self._floating_base_reported = True
-        carb.log_warn(f"[Teleop][IK] {error}")
+        self._reachable = self._converged = False
+        dt = resolve_control_dt(dt)
+        max_step = self.timing.max_joint_speed * dt
+        self._iterations = 0
+        self._residual_norm = float("inf")
+        if self._filtered_position is None:
+            return None
+        try:
+            initial = self._robot.get_dof_positions().numpy()[0, self._arm_dof_indices].astype(np.float64)
+            position, orientation = (value.numpy() for value in self._ee_link.get_world_poses())
+            jacobian, self._ee_com_offset = read_link_origin_jacobian(
+                self._robot, self._ee_link_index, self._arm_dof_indices, orientation, com_offset=self._ee_com_offset
+            )
+            physical_jacobian = jacobian[0]
+            if not all(
+                np.all(np.isfinite(v))
+                for v in (initial, position, orientation, physical_jacobian, self._filtered_position)
+            ):
+                raise RuntimeError("Non-finite joint state, target, or measured kinematics")
+            if self._lo is None:
+                self._lo, self._hi = read_arm_joint_limits(self._robot, self._arm_dof_indices)
+            if self._forward_kinematics is None:
+                self._prepare_chain()
+            evaluate = self._forward_kinematics or self._evaluate_chain
+            measured_position, measured_rotation, measured_jacobian = evaluate(initial)
+            modeled_quat = (
+                transform_utils.rotation_matrix_to_quaternion(measured_rotation, dtype=wp.float64, device="cpu")
+                .numpy()
+                .reshape(1, 4)
+            )
+            position_disagreement = float(np.linalg.norm(measured_position - position.reshape(3)))
+            angle_disagreement = float(np.linalg.norm(quat_error_wxyz(modeled_quat, orientation.reshape(1, 4))))
+            jacobian_disagreement = float(np.max(np.abs(measured_jacobian - physical_jacobian)))
+            if (
+                position_disagreement > _MODEL_POSITION_TOLERANCE
+                or angle_disagreement > _MODEL_ANGLE_TOLERANCE
+                or not np.allclose(measured_jacobian, physical_jacobian, atol=5e-3, rtol=5e-3)
+            ):
+                raise RuntimeError(
+                    "Authored-chain FK/Jacobian disagrees with PhysX; LM refuses this model "
+                    f"(position={position_disagreement:.6g}m, angle={angle_disagreement:.6g}rad, "
+                    f"Jacobian max difference={jacobian_disagreement:.6g})"
+                )
+            lower, upper = self._lo.copy(), self._hi.copy()
+            if max_step > 0:
+                lower = np.maximum(lower, initial - max_step)
+                upper = np.minimum(upper, initial + max_step)
+            if np.any(lower > upper):
+                raise RuntimeError("Joint limits and maximum step have no feasible intersection")
+            q = np.clip(initial, lower, upper)
+            error, jacobian = self._evaluate_residual(q, evaluate)
+            damping = self._damping**2
+            multiplier = 2.0
+            for iteration in range(self._max_iters):
+                if self._is_converged(error):
+                    break
+                linear = _linearize_pose_error(error, jacobian)
+                if self._filtered_orientation is None:
+                    linear[3:] = 0.0
+                delta = np.linalg.solve(linear.T @ linear + damping * np.eye(self._num_arm_dofs), linear.T @ error)
+                candidate = np.clip(q + self._scale * delta, lower, upper)
+                actual_delta = candidate - q
+                if np.linalg.norm(actual_delta) < 1e-12:
+                    break
+                trial_error, trial_jacobian = self._evaluate_residual(candidate, evaluate)
+                self._iterations = iteration + 1
+                reduction = float(error @ error - trial_error @ trial_error)
+                predicted = float(error @ error - (error - linear @ actual_delta) @ (error - linear @ actual_delta))
+                if reduction > 0.0 and predicted > 0.0:
+                    ratio = reduction / predicted
+                    q, error, jacobian = candidate, trial_error, trial_jacobian
+                    damping = max(1e-12, damping * max(1 / 3, 1 - (2 * ratio - 1) ** 3))
+                    multiplier = 2.0
+                else:
+                    damping = min(1e12, damping * multiplier)
+                    multiplier = min(1e6, multiplier * 2)
+            self._residual_norm = float(np.linalg.norm(error))
+            self._converged = self._is_converged(error)
+            self._reachable = bool(np.all(np.isfinite(q)))
+            self._last_error = ""
+            return q if self._reachable else None
+        except (FloatingBaseArticulationError, RuntimeError, AssertionError, ValueError, np.linalg.LinAlgError) as exc:
+            message = str(exc)
+            # Measured values in parentheses change every step; repeat only for a different failure.
+            if message.split(" (", 1)[0] != self._last_error.split(" (", 1)[0]:
+                carb.log_warn(f"[Teleop][IK][LM] {message}")
+            self._last_error = message
+            return None
+
+    def reset(self) -> None:
+        """Clear targets, diagnostics, and caches tied to a physics lifecycle."""
+        self._lo = self._hi = None
+        self._ee_com_offset = None
+        self._chain = self._base_link = None
+        self._last_error = ""
+        self._raw_position = self._raw_orientation = None
+        self._filtered_position = self._filtered_orientation = None
+        self._reachable = self._converged = False
+        self._residual_norm = float("inf")
+        self._iterations = 0
+
+    def _is_converged(self, error: np.ndarray) -> bool:
+        return bool(
+            np.linalg.norm(error[:3]) <= self._convergence_threshold
+            and np.linalg.norm(error[3:]) <= self._convergence_threshold
+        )
+
+    def _evaluate_residual(self, q: np.ndarray, evaluate: ForwardKinematics) -> tuple[np.ndarray, np.ndarray]:
+        position, rotation, jacobian = evaluate(q)
+        if not all(np.all(np.isfinite(value)) for value in (position, rotation, jacobian)):
+            raise RuntimeError("Non-finite kinematic model result")
+        angular = np.zeros(3)
+        if self._filtered_orientation is not None:
+            quat = transform_utils.rotation_matrix_to_quaternion(rotation, dtype=wp.float64, device="cpu").numpy()
+            angular = quat_error_wxyz(self._filtered_orientation, quat.reshape(1, 4))[0]
+        return np.concatenate([self._filtered_position[0] - position, angular]), jacobian
+
+    def _prepare_chain(self) -> None:
+        if self._chain is None:
+            from ..arm_workspace import build_arm_kinematics
+
+            arm_names = [str(self._robot.dof_paths[0][i]).rsplit("/", 1)[-1] for i in self._arm_dof_indices]
+            chain = build_arm_kinematics(
+                self._robot.paths[0],
+                str(self._ee_link.paths[0]),
+                dof_limits={name: (float(lo), float(hi)) for name, lo, hi in zip(arm_names, self._lo, self._hi)},
+            )
+            if set(chain.dof_names) != set(arm_names) or len(chain.dof_names) != len(arm_names):
+                raise RuntimeError("LM chain joints do not match the controlled articulation DOFs")
+            self._chain_to_arm = np.asarray([arm_names.index(name) for name in chain.dof_names])
+            self._arm_to_chain = np.argsort(self._chain_to_arm)
+            self._base_link = RigidPrim(str(self._robot.link_paths[0][0]), reset_xform_op_properties=False)
+            self._chain = chain
+        positions, orientations = self._base_link.get_world_poses()
+        self._base_position = positions.numpy().reshape(3)
+        self._base_rotation = (
+            transform_utils.quaternion_to_rotation_matrix(
+                orientations.numpy().reshape(4), dtype=wp.float64, device="cpu"
+            )
+            .numpy()
+            .reshape(3, 3)
+        )
+
+    def _evaluate_chain(self, q: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        positions, rotations, jacobians = self._chain.compute_poses_and_jacobians(q[self._chain_to_arm][None, :])
+        jacobian = jacobians[0][:, self._arm_to_chain]
+        world_jacobian = np.vstack((self._base_rotation @ jacobian[:3], self._base_rotation @ jacobian[3:]))
+        return (
+            self._base_position + self._base_rotation @ positions[0],
+            self._base_rotation @ rotations[0],
+            world_jacobian,
+        )

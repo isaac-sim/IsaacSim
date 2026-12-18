@@ -54,6 +54,22 @@ class RequirementStatus(Enum):
 
 
 @dataclass(frozen=True)
+class ReportIssue:
+    """Read-only finding returned by an isolated saved-asset validation worker."""
+
+    message: str
+    severity: IssueSeverity
+    at: str = ""
+    code: str = ""
+    reported_suggestion: str = ""
+    reported_rule: str = ""
+    rule: None = None
+    suggestion: None = None
+    suggestions: tuple[object, ...] = ()
+    all_fix_sites: tuple[object, ...] = ()
+
+
+@dataclass(frozen=True)
 class RequirementResult:
     """Validation result for one requirement.
 
@@ -81,7 +97,7 @@ class RequirementResult:
     category: str
     rule_name: str
     status: RequirementStatus
-    issues: tuple[Issue, ...]
+    issues: tuple[Issue | ReportIssue, ...]
 
     @property
     def actionable(self) -> bool:
@@ -210,18 +226,24 @@ class ValidationController:
         self.error_message = ""
         self._notify()
 
-        registry = RequirementsRegistry()
-        requirements = self._selected_requirements()
-        engine = ValidationEngine(init_rules=False)
-        for requirement in requirements:
-            if registry.is_implemented(requirement):
-                engine.enable_requirement(requirement)
+        engine = self._create_engine()
 
         validation_results: Results | None = None
+        loop = asyncio.get_running_loop()
+        accepting_progress = True
+
+        def publish_progress(progress: AssetProgress) -> None:
+            if not accepting_progress:
+                return
+            self.progress = progress.progress
+            if progress.results is not None:
+                self.results = self._build_results(tuple(progress.results.issues), partial=True)
+            self._notify()
 
         def on_progress(progress: AssetProgress) -> None:
-            self.progress = progress.progress
-            self._notify()
+            # Validator callbacks can run on worker threads; mutate UI-observed
+            # state only on Kit's event loop.
+            loop.call_soon_threadsafe(publish_progress, progress)
 
         def on_validated(results: Results) -> None:
             nonlocal validation_results
@@ -241,6 +263,49 @@ class ValidationController:
             raise
         except Exception as exc:
             self.error_message = str(exc)
+        finally:
+            accepting_progress = False
+            self.running = False
+            self._task = None
+            self._notify()
+
+    def _create_engine(self) -> ValidationEngine:
+        registry = RequirementsRegistry()
+        engine = ValidationEngine(init_rules=False)
+        for requirement in self._selected_requirements():
+            if registry.is_implemented(requirement):
+                engine.enable_requirement(requirement)
+        return engine
+
+    def validate_sync(self) -> None:
+        """Run native rules on the calling Kit thread inside an isolated, killable worker.
+
+        Block until validation finishes, retaining findings in ``results`` and validation errors
+        in ``error_message``. Set the asset and profile before calling this method.
+
+        Raises:
+            RuntimeError: If no asset or profile is selected.
+
+        Example:
+
+            .. code-block:: python
+
+                controller.validate_sync()
+                print(controller.error_message)
+        """
+        if self.asset is None or self.profile is None:
+            raise RuntimeError("Select an asset and SimReady profile before validating")
+        self.running = True
+        self.progress = 0.0
+        self.results = ()
+        self.error_message = ""
+        self._notify()
+        try:
+            result = self._create_engine().validate(self.asset)
+            self.results = self._build_results(tuple(result.issues))
+            self.progress = 1.0
+        except Exception as exc:
+            self.error_message = str(exc) or type(exc).__name__
         finally:
             self.running = False
             self._task = None
@@ -285,7 +350,7 @@ class ValidationController:
                 requirements.setdefault((requirement.code, requirement.version), requirement)
         return tuple(requirements.values())
 
-    def _build_results(self, issues: tuple[Issue, ...]) -> tuple[RequirementResult, ...]:
+    def _build_results(self, issues: tuple[Issue, ...], *, partial: bool = False) -> tuple[RequirementResult, ...]:
         registry = RequirementsRegistry()
         results: list[RequirementResult] = []
         emitted_codes: set[str] = set()
@@ -300,6 +365,10 @@ class ValidationController:
                     for issue in issues
                     if issue.requirement is not None and issue.requirement.code == requirement.code
                 )
+                # A partial snapshot contains findings, not proof that a check
+                # without findings has finished. Synthesize passes only at the end.
+                if partial and registry.is_implemented(requirement) and not requirement_issues:
+                    continue
                 status = self._compute_status(requirement, requirement_issues)
                 results.append(
                     RequirementResult(

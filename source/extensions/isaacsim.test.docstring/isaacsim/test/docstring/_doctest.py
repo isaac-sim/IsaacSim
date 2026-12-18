@@ -16,9 +16,18 @@
 """Module providing custom doctest functionality with extended output checking capabilities."""
 
 from __future__ import annotations
+import __future__
 
+import ast
+import asyncio
 import doctest
 import inspect
+import sys
+import traceback
+from collections.abc import Coroutine, Generator
+from contextlib import contextmanager, redirect_stdout
+from io import StringIO
+from types import coroutine
 
 NO_CHECK = doctest.register_optionflag("NO_CHECK")
 """Custom doctest directive to run an example but ignore its output.
@@ -89,6 +98,116 @@ class _Checker(doctest.OutputChecker):
             if optionflags & NO_CHECK:
                 return True
         return result
+
+
+@contextmanager
+def _capture_output(output: StringIO) -> Generator[None, None, None]:
+    displayhook = sys.displayhook
+    try:
+        sys.displayhook = sys.__displayhook__
+        with redirect_stdout(output):
+            yield
+    finally:
+        sys.displayhook = displayhook
+
+
+@coroutine
+def _await_with_output(awaitable: Coroutine, output: StringIO) -> Generator:
+    # Restore stdout before yielding to Kit. Other tasks may print while the
+    # example is waiting for a frame or an asyncio future.
+    resume, value = awaitable.send, None
+    while True:
+        try:
+            with _capture_output(output):
+                pending = resume(value)
+        except StopIteration:
+            return
+        try:
+            value = yield pending
+        except GeneratorExit:
+            with _capture_output(output):
+                awaitable.close()
+            raise
+        except BaseException as error:
+            resume, value = awaitable.throw, error
+        else:
+            resume = awaitable.send
+
+
+class _AsyncRunner(doctest.DocTestRunner):
+    """Run doctest examples in the caller's event loop and namespace."""
+
+    def __init__(self, checker: _Checker, optionflags: int) -> None:
+        super().__init__(checker=checker, optionflags=optionflags)
+        self._output_checker = checker
+
+    async def run_async(self, test: doctest.DocTest) -> bool:
+        compileflags = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
+        for name in __future__.all_feature_names:
+            feature = getattr(__future__, name)
+            if test.globs.get(name) is feature:
+                compileflags |= feature.compiler_flag
+
+        original_flags = self.optionflags
+        failed = False
+        try:
+            for index, example in enumerate(test.examples):
+                quiet = failed and bool(self.optionflags & doctest.REPORT_ONLY_FIRST_FAILURE)
+                self.optionflags = original_flags
+                for flag, enabled in example.options.items():
+                    if enabled:
+                        self.optionflags |= flag
+                    else:
+                        self.optionflags &= ~flag
+                if self.optionflags & doctest.SKIP:
+                    continue
+                if not await self._run_example(test, example, index, compileflags, quiet):
+                    failed = True
+                if failed and self.optionflags & doctest.FAIL_FAST:
+                    break
+        finally:
+            self.optionflags = original_flags
+        return not failed
+
+    async def _run_example(
+        self, test: doctest.DocTest, example: doctest.Example, index: int, compileflags: int, quiet: bool
+    ) -> bool:
+        output = StringIO()
+        want = example.want
+        try:
+            code = compile(example.source, f"<doctest {test.name}[{index}]>", "single", compileflags, True)
+            with _capture_output(output):
+                result = eval(code, test.globs)
+            if code.co_flags & inspect.CO_COROUTINE:
+                await _await_with_output(result, output)
+            got = output.getvalue()
+            if got and not got.endswith("\n"):
+                got += "\n"
+        except (Exception, asyncio.CancelledError) as error:
+            if isinstance(error, asyncio.CancelledError):
+                task = asyncio.current_task()
+                if task is not None and task.cancelling():
+                    raise
+            if example.exc_msg is None:
+                if not quiet:
+                    self.report_unexpected_exception(sys.stdout.write, test, example, sys.exc_info())
+                return False
+            want = example.exc_msg
+            formatted = traceback.format_exception_only(type(error), error)
+            if isinstance(error, SyntaxError):
+                prefix = f"{type(error).__qualname__}:"
+                first = next((i for i, line in enumerate(formatted) if line.startswith(prefix)), 0)
+                formatted = formatted[first:]
+            got = "".join(formatted)
+            if self.optionflags & doctest.IGNORE_EXCEPTION_DETAIL:
+                want = want.splitlines()[0].partition(":")[0].rsplit(".", 1)[-1]
+                got = got.splitlines()[0].partition(":")[0].rsplit(".", 1)[-1]
+
+        if self._output_checker.check_output(want, got, self.optionflags):
+            return True
+        if not quiet:
+            self.report_failure(sys.stdout.write, test, example, got)
+        return False
 
 
 class DocTest:
@@ -224,6 +343,22 @@ class DocTest:
         return True
 
     checkDocTest = _check_doc_test_impl
+
+    async def checkDocTestAsync(self, expr: object, flags: int) -> bool:
+        """Check docstrings that can await work in the caller's event loop."""
+        finder = doctest.DocTestFinder(verbose=False, recurse=False)
+        runner = _AsyncRunner(checker=self._checker, optionflags=flags)
+        for test in finder.find(expr, name="module"):
+            test.globs = self._globs
+            try:
+                if not await runner.run_async(test):
+                    return False
+            except SystemExit as exc:
+                import carb
+
+                carb.log_error(f"SystemExit({exc.code}) raised during doctest for {expr!r}.")
+                return False
+        return True
 
     def _is_pybind11_module(self, obj: object) -> bool:
         """Check if this is a pybind11 module.

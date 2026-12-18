@@ -1,5 +1,135 @@
 # Changelog
 
+## [1.29.2] - 2026-12-13
+
+### Fixed
+
+- Include third-party license notices in the Linux ARM64 extension archive.
+
+## [1.29.1] - 2026-12-11
+### Fixed
+- The ROS system clock test checks that the published timestamp falls within the playback interval, including when message delivery takes more than half a second.
+- The OpenCV pinhole camera test waits for ROS publisher discovery before checking the first camera info message.
+- Typed ROS 2 subscriber queue tests keep playback from looping while they read queued messages.
+
+## [1.29.0] - 2026-12-08
+### Added
+- The ROS 2 Camera Helper and camera graph shortcut can publish raw NV12, NV21, and NV24 color images from a render product.
+- The ROS 2 image publisher's encoding dropdown includes NV21 and NV24 for preformatted buffers.
+
+### Fixed
+- Color, depth, and camera info writers now read the timestamp when a frame is ready, avoiding writer sync gate cycles while the viewport renders during paused playback.
+- The SRTX Camera Helper publishes three-channel `rgb8` when RGB8 is selected. Helpers sharing a color render product can disconnect independently while the remaining topics continue publishing.
+
+## [1.28.11] - 2026-12-08
+### Fixed
+- Add a ground plane to the DD100 ROS 2 drive tests so the robot does not fall.
+
+## [1.28.10] - 2026-12-04
+### Fixed
+- Prevent timeline wraps during the large ROS 2 JointState subscriber queue test.
+- Allow ROS 2 camera semantic-label tests to wait for DDS discovery and message delivery.
+
+## [1.28.9] - 2026-12-03
+### Fixed
+- `ROS2RtxLidarHelper` warns and retries on the next tick when its render product or camera is unavailable.
+- Typed ROS 2 subscriber queue tests sample one message per playback tick.
+
+## [1.28.8] - 2026-12-03
+### Fixed
+- ROS 2 Publish Joint State publishes GPU articulation data when an existing graph uses `targetPrim`.
+
+## [1.28.7] - 2026-12-02
+### Fixed
+- Prevent the large ROS 2 Clock subscriber queue test from missing samples between playback ticks.
+
+## [1.28.6] - 2026-12-01
+### Fixed
+- Release cached compressed camera annotators and their writers when the stage closes so they do not accumulate across stage loads.
+- Publish the stereo `CameraInfo` baseline in meters regardless of stage units.
+
+## [1.28.5] - 2026-11-30
+### Fixed
+- `ROS2Publisher` reports an error instead of crashing when a message type is set after ROS 2 bridge startup fails.
+
+## [1.28.4] - 2026-11-25
+### Fixed
+- `ROS2Subscriber` now reports an error when a message type is configured after ROS 2 bridge startup fails.
+
+## [1.28.3] - 2026-11-25
+### Added
+- A Lyrical camera regression test verifies that a separate subscriber process receives CUDA-backed 1920×1080 images starting with the first frame.
+
+## [1.28.2] - 2026-11-17
+### Fixed
+- `ROS2CameraHelper`, `ROS2CameraInfoHelper`, `ROS2RtxLidarHelper`, `ROS2RtxRadarHelper`: detach Replicator writers when the node or its graph is removed during playback.
+
+## [1.28.1] - 2026-11-16
+
+### Fixed
+- `ROS2SubscribeAckermannDrive`: prevent crashes when deleting initialized nodes with unavailable output buffers.
+
+## [1.28.0] - 2026-11-15
+### Added
+- `ROS2PublishPointCloud`: configurable height and width preserve organized clouds on host and CUDA paths.
+- ROS tests cover organized raycast point clouds.
+
+## [1.27.1] - 2026-11-14
+### Added
+- Differential base tests for the Clearpath Dingo-D (DD100) ROS 2 sample.
+
+### Changed
+- Use the DD100 ZED X left camera and a native 1920×1200 golden for ROS RGB and compressed-image comparisons.
+
+## [1.27.0] - 2026-11-13
+### Added
+- RTX lidar helpers automatically publish `is_dense=false` when the sensor retains invalid returns.
+- Point-cloud publishers expose `isDense` to describe clouds containing invalid points.
+
+## [1.26.0] - 2026-11-03
+### Added
+- `ROS2PublishTransformTree`: `mode` input. `Computed` (default) publishes the transforms from `parentFrames`/`childFrames`/`translations`/`orientations` or `targetPrims`, as before. `Manual` publishes one transform from the new `manualParentFrameId`, `manualChildFrameId`, `manualTranslation` (meters, not scaled by the stage units), and `manualRotation` inputs, which are read every tick.
+- `ROS2PublishTransformTree` warns once when inputs that belong to the other mode are set, and reports an error when `Manual` mode is missing a frame ID.
+
+### Changed
+- `create_ros2_odometry_graph` publishes odometry transforms with `ROS2PublishTransformTree` nodes in `Manual` mode.
+
+### Deprecated
+- `ROS2PublishRawTransformTree`; use `ROS2PublishTransformTree` with `mode` set to `Manual` instead.
+
+## [1.25.0] - 2026-10-30
+### Added
+- `ROS2PublishImage`: add `nv12` to the encoding choices; publish tightly packed NV12 buffers (`width * height * 3 / 2` bytes).
+
+### Fixed
+- `ROS2PublishImage`: report unsupported encodings explicitly; a rejected frame no longer disables the NITROS bridge publisher.
+- SRTX image publisher and `ImagePublisher`: skip frames with a rejected encoding or a buffer size that does not match the image layout instead of publishing an empty or truncated message.
+
+## [1.24.2] - 2026-10-29
+### Fixed
+- Solid-state RTX LaserScan uses inclusive endpoint counts and maps rounded emitter angles to the nearest sample, preserving rotary scan counts and avoiding duplicate full-circle endpoints.
+
+## [1.24.1] - 2026-10-29
+### Fixed
+- RTX LaserScan publishers use positive infinity for scan bins without a return, following REP 117.
+
+## [1.24.0] - 2026-10-21
+### Changed
+- `ROS2Context` shares the global context by default when the effective domain matches its actual domain; set `useGlobalContext=false` to force a private context.
+
+### Fixed
+- Clean up TF subscribers when simulation stops early.
+
+## [1.23.1] - 2026-10-20
+### Added
+- Add `test_sim_clock_time_origin` covering the simulation time origin in the ROS 2 `/clock` publisher.
+- `ROS2PublishJointState` adds the simulation time origin to sensor-fed (`sensorTime`) stamps so `/joint_states` agrees with `/clock`.
+- Add tests covering the simulation time origin in `/joint_states` stamps.
+
+## [1.23.0] - 2026-10-09
+### Added
+- Publish GPU images and point clouds through Lyrical CUDA buffers with volatile QoS, retaining CPU fallback and per-frame ownership.
+
 ## [1.22.9] - 2026-10-02
 ### Fixed
 - `test_stereo_without_distortion`: wait for both ROS 2 CameraInfo publishers before checking message delivery.

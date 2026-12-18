@@ -19,215 +19,48 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import fields
 from typing import Any
 
-from .errors import SysIdSchemaError
-from .ingest.config_types import TrajectorySourceType
-from .optimizer_config import OptimizerBackend
-from .parameter_types import SysIdParameterType
-from .run_spec import (
+from .calibration.optimizers.optimizer_config import OptimizerBackend
+from .contracts.actuator_compatibility import (
     NEWTON_SOLVER_FEATHERSTONE_DIFF,
     NEWTON_SOLVER_MUJOCO,
     SIMULATION_ENGINE_ISAAC_SIM,
     SIMULATION_ENGINE_NEWTON,
 )
-from .trajectory_segments import TELEMETRY_CHUNK_ROLES
+from .contracts.parameter_types import SysIdParameterType
+from .contracts.schema_issues import SysIdSchemaIssue
+from .contracts.schema_issues import validate_enum as _validate_enum
+from .contracts.schema_issues import warn_unknown_keys as _warn_unknown_keys
+from .errors import SysIdSchemaError
+from .ingest.config_types import TrajectorySourceType
+from .ingest.trajectory_segments import TELEMETRY_CHUNK_ROLES, TelemetryChunkRunSpec
+from .run_spec import (
+    NewtonSimulationRunSpec,
+    OutputsRunSpec,
+    ParameterRunSpec,
+    ParametersRunSpec,
+    ResidualsRunSpec,
+    SamplingRunSpec,
+    SimulationRunSpec,
+    SolverRunSpec,
+    SysIdRunSpec,
+    TelemetryRunSpec,
+)
 
-
-@dataclass(frozen=True)
-class SysIdSchemaIssue:
-    """One schema validation issue surfaced as a warning in v1."""
-
-    path: str
-    message: str
-    severity: str = "warning"
-
-    def to_dict(self) -> dict[str, Any]:
-        """Return a JSON-ready representation of this schema issue.
-
-        Returns:
-            Dataclass fields as a JSON-compatible mapping.
-        """
-        return asdict(self)
-
-
-_RUN_SPEC_KEYS = {
-    "schema_version",
-    "telemetry_quality",
-    "stage",
-    "telemetry",
-    "simulation",
-    "parameters",
-    "solver",
-    "residuals",
-    "outputs",
-    "sampling",
-}
-_SIMULATION_KEYS = {
-    "engine",
-    "robot_prim_path",
-    "source_env_path",
-    "env_paths_root",
-    "parallel_clones",
-    "co_locate_clones",
-    "fabric_clones",
-    "offline_stepping",
-    "physics_backend",
-    "actuator_runtime",
-    "explicit_actuator_policy",
-    "newton",
-}
-_NEWTON_KEYS = {
-    "device",
-    "actuator_source",
-    "controller",
-    "effort_clamp",
-    "actuator_dt_mode",
-    "solver",
-    "featherstone_substeps",
-    "mujoco_substeps",
-    "feedforward",
-    "cuda_graph_capture",
-}
-_PARAMETERS_KEYS = {"space", "selected"}
-_PARAMETER_KEYS = {
-    "param_type",
-    "dof_index",
-    "link_index",
-    "component_index",
-    "category",
-    "initial",
-    "min",
-    "max",
-}
-_TELEMETRY_KEYS = {
-    "source_type",
-    "source_path",
-    "mapping_path",
-    "chunk_manifest_path",
-    "time_window",
-    "chunks",
-    "lerobot_episode_index",
-    "auto_split",
-    "auto_split_train_fraction",
-    "auto_split_min_chunk_seconds",
-    "command_alignment_seconds",
-}
-_CHUNK_KEYS = {"name", "role", "excitation", "start", "end", "weight"}
-_SOLVER_KEYS = {
-    "optimizer",
-    "damping_initial",
-    "epsilon",
-    "max_iterations",
-    "max_rollout_steps",
-    "use_analytical_jacobian",
-    "use_analytical_presolve",
-    "cma_population_size",
-    "cma_sigma",
-    "cma_batch_size",
-    "cma_seed",
-    "bo_initial_samples",
-    "bo_candidate_count",
-    "bo_batch_size",
-    "bo_seed",
-    "gd_learning_rate",
-    "gd_num_restarts",
-    "gd_seed",
-}
-_RESIDUAL_KEYS = {
-    "position_weight",
-    "velocity_weight",
-    "torque_weight",
-    "end_effector_pose_weight",
-    "contact_force_weight",
-    "sample_weights",
-    "end_effector_link_index",
-}
-_OUTPUTS_KEYS = {
-    "apply_parameters_to_usd",
-    "write_usd_provenance",
-    "export_provenance_sidecar",
-    "provenance_path",
-    "remove_clones_after_run",
-    "render_validation_animation",
-    "validation_animation_path",
-    "validation_animation_fps",
-    "validation_animation_max_frames",
-    "validation_relative_change_threshold",
-    "validation_absolute_change_threshold",
-    "compute_parameter_confidence",
-    "parameter_confidence_rollout_budget",
-}
-_SAMPLING_KEYS = {
-    "mode",
-    "target_dt_mode",
-    "command_interpolation",
-    "measured_interpolation",
-    "auto_dt_ratio_threshold",
-    "auto_jitter_threshold",
-    "max_resampled_steps",
-}
-_TOPIC_MAPPING_KEYS = {
-    "time_topic",
-    "time_field",
-    "position_topic",
-    "position_fields",
-    "velocity_topic",
-    "velocity_fields",
-    "command_topic",
-    "command_fields",
-    "torque_topic",
-    "torque_fields",
-    "torque_semantics",
-    "end_effector_pose_topic",
-    "end_effector_pose_fields",
-    "contact_force_topic",
-    "contact_force_fields",
-    "joint_names",
-}
-
-_CHECK_REPORT_REQUIRED_KEYS = {
-    "schema_version",
-    "ok",
-    "telemetry_quality",
-    "presolve",
-    "parameter_verdicts",
-    "issues",
-}
-_RUN_REPORT_REQUIRED_KEYS = {
-    "report_schema_version",
-    "run_spec",
-    "schema_issues",
-    "telemetry_quality",
-    "backend",
-    "simulation_engine",
-    "newton_config",
-    "robot_prim_path",
-    "train_chunks",
-    "untuned_validation_metrics",
-    "tuned_validation_metrics",
-    "validation_metrics",
-    "untuned_validation_summary",
-    "tuned_validation_summary",
-    "validation_summary",
-    "validation_comparison",
-    "validation_artifacts",
-    "resampling_diagnostics",
-    "tuning_assessment",
-    "parameters",
-    "command_alignment_seconds",
-    "actuator_command_delay_seconds",
-    "parameters_written",
-    "provenance_path",
-    "final_status",
-    "last_accepted_status",
-    "selected_status",
-    "parameter_confidence",
-    "extra",
-}
-# Keys added by run-report version 4. A version-3 artifact predates them, so
-# requiring them would reject a report the validator declares readable.
+_RUN_SPEC_KEYS = {item.name for item in fields(SysIdRunSpec)}
+_SIMULATION_KEYS = {item.name for item in fields(SimulationRunSpec)}
+_NEWTON_KEYS = {item.name for item in fields(NewtonSimulationRunSpec)}
+_PARAMETERS_KEYS = {item.name for item in fields(ParametersRunSpec)}
+_PARAMETER_KEYS = {item.name for item in fields(ParameterRunSpec)}
+_TELEMETRY_KEYS = {item.name for item in fields(TelemetryRunSpec)}
+_CHUNK_KEYS = {item.name for item in fields(TelemetryChunkRunSpec)}
+_SOLVER_KEYS = {item.name for item in fields(SolverRunSpec)}
+_RESIDUAL_KEYS = {item.name for item in fields(ResidualsRunSpec)}
+_OUTPUTS_KEYS = {item.name for item in fields(OutputsRunSpec)}
+_SAMPLING_KEYS = {item.name for item in fields(SamplingRunSpec)}
+# Version 3 reports predate paired validation; require only their original keys.
 _RUN_REPORT_V4_ADDED_KEYS = {
     "untuned_validation_metrics",
     "tuned_validation_metrics",
@@ -235,39 +68,10 @@ _RUN_REPORT_V4_ADDED_KEYS = {
     "tuned_validation_summary",
     "validation_comparison",
 }
-_RUN_REPORT_REQUIRED_KEYS_BY_VERSION = {
-    3: _RUN_REPORT_REQUIRED_KEYS - _RUN_REPORT_V4_ADDED_KEYS,
-}
-
-
-def validate_sysid_check_report_payload(payload: dict[str, Any]) -> list[SysIdSchemaIssue]:
-    """Validate the stable top-level SysID check-report contract.
-
-    Args:
-        payload: Serialized check-report payload.
-
-    Returns:
-        Contract violations with JSON paths into the payload.
-    """
-    issues = _validate_report_envelope(
-        payload,
-        required_keys=_CHECK_REPORT_REQUIRED_KEYS,
-        version_key="schema_version",
-        version=1,
-        report_name="check report",
-    )
-    if not isinstance(payload, dict):
-        return issues
-    if "ok" in payload and not isinstance(payload["ok"], bool):
-        issues.append(SysIdSchemaIssue("$.ok", "ok must be a boolean.", "error"))
-    verdicts = payload.get("parameter_verdicts")
-    if verdicts is not None and not isinstance(verdicts, list):
-        issues.append(SysIdSchemaIssue("$.parameter_verdicts", "parameter_verdicts must be an array.", "error"))
-    return issues
 
 
 def validate_sysid_run_report_payload(payload: dict[str, Any]) -> list[SysIdSchemaIssue]:
-    """Validate the stable top-level SysID run-report version 4 contract.
+    """Validate the stable top-level SysID run-report contract; older versions are read with a warning.
 
     Args:
         payload: Serialized run-report payload.
@@ -275,13 +79,22 @@ def validate_sysid_run_report_payload(payload: dict[str, Any]) -> list[SysIdSche
     Returns:
         Contract violations with JSON paths into the payload.
     """
+    from .host.run_report import SYSID_RUN_REPORT_SCHEMA_VERSION, SysIdRunReport
+
+    required_keys = {item.name for item in fields(SysIdRunReport)}
+    # Fields that version 6 added; earlier reports do not carry them.
+    legacy_keys = required_keys - {"cancelled"}
     return _validate_report_envelope(
         payload,
-        required_keys=_RUN_REPORT_REQUIRED_KEYS,
+        required_keys=required_keys,
         version_key="report_schema_version",
-        version=4,
+        version=SYSID_RUN_REPORT_SCHEMA_VERSION,
         report_name="run report",
-        readable_versions=_RUN_REPORT_REQUIRED_KEYS_BY_VERSION,
+        readable_versions={
+            3: legacy_keys - _RUN_REPORT_V4_ADDED_KEYS,
+            4: legacy_keys,
+            5: legacy_keys,
+        },
     )
 
 
@@ -294,6 +107,20 @@ def _validate_report_envelope(
     report_name: str,
     readable_versions: Mapping[int, set[str]] | None = None,
 ) -> list[SysIdSchemaIssue]:
+    """Check the required top-level keys and schema version of a report payload.
+
+    Args:
+        payload: Report payload to check.
+        required_keys: Keys required by the current schema version.
+        version_key: Name of the key that holds the schema version.
+        version: Current schema version.
+        report_name: Report name used in issue messages.
+        readable_versions: Superseded versions that remain readable, mapped to the keys each one requires. A payload
+            with one of these versions is checked against its own key set and reported as a warning.
+
+    Returns:
+        Issues found. Empty when the payload matches the current version.
+    """
     issues: list[SysIdSchemaIssue] = []
     if not isinstance(payload, dict):
         return [SysIdSchemaIssue("$", f"SysID {report_name} must be a JSON object.", "error")]
@@ -442,9 +269,18 @@ def validate_sysid_run_spec_payload(payload: dict[str, Any]) -> list[SysIdSchema
         _validate_positive_number(solver, "damping_initial", "$.solver.damping_initial", issues)
         _validate_positive_int(solver, "max_iterations", "$.solver.max_iterations", issues)
         _validate_int_min(solver, "max_rollout_steps", "$.solver.max_rollout_steps", issues, minimum=2)
-        _validate_nonnegative_int(solver, "cma_seed", "$.solver.cma_seed", issues)
-        _validate_nonnegative_int(solver, "bo_seed", "$.solver.bo_seed", issues)
-        _validate_nonnegative_int(solver, "gd_seed", "$.solver.gd_seed", issues)
+        for key in ("cma_seed", "bo_seed", "gd_seed"):
+            _validate_nonnegative_int(solver, key, f"$.solver.{key}", issues)
+        for key in ("cma_sigma", "gd_learning_rate"):
+            _validate_positive_number(solver, key, f"$.solver.{key}", issues)
+        for key in ("bo_initial_samples", "bo_candidate_count", "bo_batch_size", "gd_num_restarts"):
+            _validate_positive_int(solver, key, f"$.solver.{key}", issues)
+        for key in ("cma_population_size", "cma_batch_size"):
+            # Null selects the optimizer's own default.
+            if solver.get(key) is not None:
+                _validate_positive_int(solver, key, f"$.solver.{key}", issues)
+        for key in ("use_analytical_jacobian", "use_analytical_presolve", "ignore_check_blockers"):
+            _validate_boolean(solver, key, f"$.solver.{key}", issues)
 
     residuals = _mapping(payload.get("residuals"), "$.residuals", issues)
     if residuals is not None:
@@ -481,18 +317,6 @@ def validate_sysid_run_spec_payload(payload: dict[str, Any]) -> list[SysIdSchema
     outputs = _mapping(payload.get("outputs"), "$.outputs", issues)
     if outputs is not None:
         _warn_unknown_keys(outputs, _OUTPUTS_KEYS, "$.outputs", issues)
-        _validate_positive_int(
-            outputs,
-            "validation_animation_fps",
-            "$.outputs.validation_animation_fps",
-            issues,
-        )
-        _validate_positive_int(
-            outputs,
-            "validation_animation_max_frames",
-            "$.outputs.validation_animation_max_frames",
-            issues,
-        )
         _validate_nonnegative_number(
             outputs,
             "validation_relative_change_threshold",
@@ -672,6 +496,9 @@ def validate_sysid_run_spec_payload(payload: dict[str, Any]) -> list[SysIdSchema
                             issues,
                         )
                     _validate_parameter_bounds(item, item_path, issues)
+                    # Index ranges depend on the robot, so preflight checks them against the stage and telemetry.
+                    for key in ("dof_index", "link_index", "component_index"):
+                        _validate_integer(item, key, f"{item_path}.{key}", issues)
 
     return issues
 
@@ -727,57 +554,6 @@ def _validate_parameter_bounds(item: dict[str, Any], path: str, issues: list[Sys
         )
 
 
-def validate_topic_mapping_payload(payload: dict[str, Any]) -> list[SysIdSchemaIssue]:
-    """Validate a ROS 2 / MCAP topic mapping payload.
-
-    Args:
-        payload: Serialized input payload.
-
-    Returns:
-        Ordered topic-map warnings and errors.
-    """
-    issues: list[SysIdSchemaIssue] = []
-    if not isinstance(payload, dict):
-        return [SysIdSchemaIssue("$", "Topic mapping must be a JSON/YAML object.", "error")]
-    _warn_unknown_keys(payload, _TOPIC_MAPPING_KEYS, "$", issues)
-    if not payload.get("position_topic"):
-        issues.append(
-            SysIdSchemaIssue(
-                "$.position_topic",
-                "position_topic is required for topic ingestion.",
-                "error",
-            )
-        )
-    if "torque_semantics" in payload:
-        _validate_enum(
-            payload.get("torque_semantics"),
-            {"link_side", "external"},
-            "$.torque_semantics",
-            issues,
-        )
-    elif payload.get("torque_topic"):
-        issues.append(
-            SysIdSchemaIssue(
-                "$.torque_semantics",
-                "torque_semantics is required when torque_topic is configured.",
-                "error",
-            )
-        )
-    for key in (
-        "position_fields",
-        "velocity_fields",
-        "command_fields",
-        "torque_fields",
-        "end_effector_pose_fields",
-        "contact_force_fields",
-        "joint_names",
-    ):
-        value = payload.get(key)
-        if value is not None and not isinstance(value, list):
-            issues.append(SysIdSchemaIssue(f"$.{key}", f"{key} must be an array.", "error"))
-    return issues
-
-
 def schema_issues_to_dicts(issues: list[SysIdSchemaIssue]) -> list[dict[str, Any]]:
     """Return JSON-ready dictionaries for schema validation issues.
 
@@ -825,6 +601,7 @@ def raise_for_schema_errors(issues: Iterable[SysIdSchemaIssue], *, context: str)
 
 
 def _mapping(value: Any, path: str, issues: list[SysIdSchemaIssue]) -> dict[str, Any] | None:
+    """Return the value when it is a dict, None when it is None, and record an issue and return None otherwise."""
     if value is None:
         return None
     if not isinstance(value, dict):
@@ -833,50 +610,32 @@ def _mapping(value: Any, path: str, issues: list[SysIdSchemaIssue]) -> dict[str,
     return value
 
 
-def _warn_unknown_keys(
-    payload: dict[str, Any],
-    allowed: set[str],
-    path: str,
-    issues: list[SysIdSchemaIssue],
-) -> None:
-    for key in sorted(set(payload) - allowed):
-        issues.append(
-            SysIdSchemaIssue(
-                f"{path}.{key}",
-                "Unknown field will be ignored by current SysID loaders.",
-            )
-        )
-
-
-def _validate_enum(value: Any, allowed: set[str], path: str, issues: list[SysIdSchemaIssue]) -> None:
-    if str(value) not in allowed:
-        issues.append(
-            SysIdSchemaIssue(
-                path,
-                f"Unsupported value {value!r}; expected one of {sorted(allowed)}.",
-                "error",
-            )
-        )
-
-
 def _validate_positive_number(
     payload: dict[str, Any],
     key: str,
     path: str,
     issues: list[SysIdSchemaIssue],
 ) -> None:
+    """Record an issue when the key is present and its value is not a finite number greater than zero."""
     if key not in payload:
         return
-    raw_value = payload[key]
-    if isinstance(raw_value, bool) or not isinstance(raw_value, (int, float)):
+    value = payload[key]
+    if not is_finite_number(value):
         issues.append(SysIdSchemaIssue(path, "Expected a finite number.", "error"))
-        return
-    value = float(raw_value)
-    if not math.isfinite(value):
-        issues.append(SysIdSchemaIssue(path, "Expected a finite number.", "error"))
-        return
-    if value <= 0.0:
+    elif value <= 0.0:
         issues.append(SysIdSchemaIssue(path, "Expected a positive number.", "error"))
+
+
+def is_finite_number(value: object) -> bool:
+    """Check a configuration scalar without accepting booleans or coercing strings.
+
+    Args:
+        value: Unparsed JSON value or a field from a programmatically constructed run spec.
+
+    Returns:
+        Whether the value is a finite integer or float.
+    """
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(float(value))
 
 
 def _validate_finite_number(
@@ -885,10 +644,11 @@ def _validate_finite_number(
     path: str,
     issues: list[SysIdSchemaIssue],
 ) -> None:
+    """Record an issue when the key is present and its value is not a finite number."""
     if key not in payload:
         return
     value = payload[key]
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+    if not is_finite_number(value):
         issues.append(SysIdSchemaIssue(path, "Expected a finite number.", "error"))
 
 
@@ -898,21 +658,18 @@ def _validate_nonnegative_number(
     path: str,
     issues: list[SysIdSchemaIssue],
 ) -> None:
+    """Record an issue when the key is present and its value is not a finite number greater than or equal to zero."""
     if key not in payload:
         return
-    raw_value = payload[key]
-    if isinstance(raw_value, bool) or not isinstance(raw_value, (int, float)):
+    value = payload[key]
+    if not is_finite_number(value):
         issues.append(SysIdSchemaIssue(path, "Expected a finite number.", "error"))
-        return
-    value = float(raw_value)
-    if not math.isfinite(value):
-        issues.append(SysIdSchemaIssue(path, "Expected a finite number.", "error"))
-        return
-    if value < 0.0:
+    elif value < 0.0:
         issues.append(SysIdSchemaIssue(path, "Expected a non-negative number.", "error"))
 
 
 def _validate_positive_int(payload: dict[str, Any], key: str, path: str, issues: list[SysIdSchemaIssue]) -> None:
+    """Record an issue when the key is present and its value is not an integer of at least 1."""
     _validate_int_min(payload, key, path, issues, minimum=1)
 
 
@@ -924,6 +681,7 @@ def _validate_int_min(
     *,
     minimum: int,
 ) -> None:
+    """Record an issue when the key is present and its value is not a non-boolean integer of at least ``minimum``."""
     if key not in payload:
         return
     value = payload[key]
@@ -935,6 +693,7 @@ def _validate_int_min(
 
 
 def _validate_integer(payload: dict[str, Any], key: str, path: str, issues: list[SysIdSchemaIssue]) -> None:
+    """Record an issue when the key is present and its value is not a non-boolean integer."""
     if key not in payload:
         return
     value = payload[key]
@@ -943,11 +702,13 @@ def _validate_integer(payload: dict[str, Any], key: str, path: str, issues: list
 
 
 def _validate_boolean(payload: dict[str, Any], key: str, path: str, issues: list[SysIdSchemaIssue]) -> None:
+    """Record an issue when the key is present and its value is not a boolean."""
     if key in payload and not isinstance(payload[key], bool):
         issues.append(SysIdSchemaIssue(path, "Expected a boolean.", "error"))
 
 
 def _validate_nonnegative_int(payload: dict[str, Any], key: str, path: str, issues: list[SysIdSchemaIssue]) -> None:
+    """Record an issue when the key is present and its value is not a non-boolean integer of at least 0."""
     if key not in payload:
         return
     value = payload[key]

@@ -139,8 +139,6 @@ void GpuRigidContactView::_allocateFallbackBuffers()
 
 const float* GpuRigidContactView::_resolveContactForce() const
 {
-    if (!m_hasSpatialForce)
-        return m_cachedContactForce;
     if (!m_cachedSpatialForce)
         return nullptr;
     if (m_deviceExtractedForce)

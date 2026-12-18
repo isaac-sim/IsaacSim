@@ -12,6 +12,9 @@ comes from a `Recordable` that declares its schema, samples data each tick,
 applies it to the stage on replay, and round-trips through a JSON manifest
 stored inside the HDF5 file.
 
+Load and replay only HDF5 recordings that you created or obtained from a trusted
+source. `EpisodeReplayer` starts reading the file when you construct it.
+
 ## Key Components
 
 - {class}`EpisodeRecorder
@@ -43,6 +46,18 @@ stored inside the HDF5 file.
   <isaacsim.replicator.episode_recorder.dispatch_episode_command>` — carb
   event-bus commands for `start` / `end` / `toggle` / `pause` / `resume` /
   `step` / `open_session` / `close_session`.
+
+## Sampling
+
+`SamplingConfig` selects physics post-step callbacks (`physics_post_step`) or application updates (`app_update`).
+`decimation` must be a positive integer: `1` records every selected callback, and `3` records every third callback.
+Python and NumPy integer scalars are accepted. Booleans, floats (including whole-valued floats), strings, zero,
+negative values, NaN, and infinity raise `ValueError`. The effective sampling frequency follows the selected
+callback source; decimation does not assume a fixed physics or application rate.
+
+`EpisodeRecorder` validates and copies these settings when constructed. Editing the caller's config afterward
+does not change capture cadence or the sampling metadata written into the session manifest. Construct a new
+recorder to use different sampling settings. Replay consumes recorded frames and keeps sampling metadata descriptive.
 
 ## Built-in recordables
 
@@ -131,3 +146,9 @@ Recording and replay from the desktop is provided by the dedicated
 can be driven entirely from scripts or from the
 {data}`EPISODE_CMD_EVENT
 <isaacsim.replicator.episode_recorder.EPISODE_CMD_EVENT>` carb bus.
+
+### Live track status
+
+Recordable plugins can implement `describe_recording_status()` to report input availability in the Episode Recorder
+window. The default returns an empty string. The method must be lightweight and must not sample the stage or acquire
+resources. Channel descriptors and manifests remain the authoritative recording contract.

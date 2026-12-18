@@ -15,18 +15,21 @@
 
 -- Setup the basic extension variables
 local ext = get_current_extension_info()
-dofile(root .. "/tools/isaac_build/extension_wheel.lua")
 
 -- Set up the basic shared project information
 project_ext(ext)
 
 -- -------------------------------------
 -- Link/copy folders and files to be packaged with the extension
-stage_isaacsim_extension_wheel_with_python_overlays(ext, "isaacsim.robot_motion.cumotion", {
-    "isaacsim/robot_motion/cumotion/__init__.py",
-    "isaacsim/robot_motion/cumotion/extension.py",
-    "isaacsim/robot_motion/cumotion/impl/kit_cumotion_debug_visualizer.py",
-})
+repo_build.prebuild_copy {
+    { "isaacsim/robot_motion/cumotion/impl", ext.target_dir .. "/pip_prebundle/isaacsim/robot_motion/cumotion/impl" },
+    { "isaacsim/robot_motion/cumotion/robot_configurations", ext.target_dir .. "/pip_prebundle/isaacsim/robot_motion/cumotion/robot_configurations" },
+    { "isaacsim/robot_motion/cumotion/py.typed", ext.target_dir .. "/pip_prebundle/isaacsim/robot_motion/cumotion/py.typed" },
+    { "$root/_build/target-deps/isaac_cumotion_prebundle", ext.target_dir .. "/pip_prebundle" },
+    { "$root/_build/target-deps/cumotion/PACKAGE-LICENSES", ext.target_dir .. "/pip_prebundle/isaacsim/robot_motion/cumotion/_licenses" },
+    { "isaacsim/robot_motion/cumotion/__init__.py", ext.target_dir .. "/pip_prebundle/isaacsim/robot_motion/cumotion/__init__.py" },
+    { "isaacsim/robot_motion/cumotion/extension.py", ext.target_dir .. "/pip_prebundle/isaacsim/robot_motion/cumotion/extension.py" },
+}
 
 repo_build.prebuild_link {
     { "data", ext.target_dir.."/data" },

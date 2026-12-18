@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.4.9] - 2026-12-14
+### Fixed
+- Save recorder configurations in the user data directory when the installation is read-only.
+
+## [2.4.8] - 2026-10-19
+### Fixed
+- Use the canonical `/Isaac/People` Worker asset in recorder output tests.
+
 ## [2.4.7] - 2026-08-17
 ### Fixed
 - Clear the recorder on stage CLOSED instead of CLOSING.

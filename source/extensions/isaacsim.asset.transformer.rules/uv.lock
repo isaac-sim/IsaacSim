@@ -1,0 +1,39 @@
+version = 1
+revision = 5
+requires-python = ">=3.12"
+
+[[package]]
+name = "isaacsim-asset-transformer-rules"
+version = "1.9.3"
+source = { editable = "." }
+dependencies = [
+    { name = "isaacsim-robot-schema" },
+    { name = "usd-exchange" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "isaacsim-robot-schema", specifier = "==6.1.0" },
+    { name = "usd-exchange", specifier = "==2.3.0" },
+]
+
+[[package]]
+name = "isaacsim-robot-schema"
+version = "6.1.0.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "usd-exchange" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c9/25/561a0be0d8711d6869b80bc861f90d6e6b3257e81a9cdc09ab0111a00196/isaacsim_robot_schema-6.1.0.0-py3-none-any.whl", hash = "sha256:b75235cca20fca732f3d0c9834f8d894a89b074220b115198286e28b41c32400", size = 53091, upload-time = "2026-09-09T19:28:54.744Z" },
+]
+
+[[package]]
+name = "usd-exchange"
+version = "2.3.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9a/66/9a630f44a6fc980e3fbc728c13efc79736ac8cf02b50b3215149a4e07310/usd_exchange-2.3.0-cp312-cp312-manylinux_2_35_aarch64.whl", hash = "sha256:3beddb68abb89b1f3be207a35275604a6eb89b179ba052ca3eada5cd7202e534", size = 20462820, upload-time = "2026-05-20T20:36:03.947Z" },
+    { url = "https://files.pythonhosted.org/packages/09/61/65cfeab3319fb57d598393dc680ee9707b6da2b0dd3068bc9cae686bde95/usd_exchange-2.3.0-cp312-cp312-manylinux_2_35_x86_64.whl", hash = "sha256:358c858fafebc0ca37a0e62608e595d894ff732eb723ed871292755f5882e8b4", size = 20891027, upload-time = "2026-05-20T20:36:02.772Z" },
+    { url = "https://files.pythonhosted.org/packages/11/f2/dbf7a49c7b33dd07b22fe1cb21f06a0e1c9a3b28db0f8a29006e63fca1c6/usd_exchange-2.3.0-cp312-cp312-win_amd64.whl", hash = "sha256:f5ab1b54ce670d8e36786c40750f86396463f2185cfaa5f5e813d6c5207e35ae", size = 29040115, upload-time = "2026-05-20T20:36:04.446Z" },
+]

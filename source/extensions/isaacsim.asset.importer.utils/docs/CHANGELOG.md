@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.10.2] - 2026-12-14
+### Fixed
+- Preserve MJCF actuator gains, force limits, and shared-joint drives during conversion.
+- Preserve D6 joint axes, local frames, limits, and passive dynamics.
+
+## [1.10.1] - 2026-12-11
+### Fixed
+- Keep existing fixed anchors fixed when importing with `fix_base=True`.
+
+## [1.10.0] - 2026-12-08
+### Changed
+- Ship the implementation in this extension instead of loading it from the published `isaacsim-asset` wheel.
+- Log through `carb.log_*` instead of Isaac Sim common logging. Records keep their module source names; per-channel `/log/channels/<name>` thresholds no longer apply to them.
+- Profile with `carb.profiler.profile`. Zones are recorded only when Kit's profiler is enabled before the extension loads.
+
+## [1.9.2] - 2026-11-16
+### Changed
+
+- Route asset-library diagnostics through Isaac Sim common logging.
+
 ## [1.9.1] - 2026-08-07
 ### Added
 - Added a dependency on `omni.usd.schema.mujoco`

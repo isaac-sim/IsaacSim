@@ -518,10 +518,10 @@ class PalletizingSDGDemo:
         rep.functional.modify.material(pallet, pallet_mat)
         assets_root_path = get_assets_root_path()
         texture_paths = [
-            assets_root_path + "/NVIDIA/Materials/Base/Wood/Oak/Oak_BaseColor.png",
-            assets_root_path + "/NVIDIA/Materials/Base/Wood/Ash/Ash_BaseColor.png",
-            assets_root_path + "/NVIDIA/Materials/Base/Wood/Plywood/Plywood_BaseColor.png",
-            assets_root_path + "/NVIDIA/Materials/Base/Wood/Timber/Timber_BaseColor.png",
+            assets_root_path + "/Isaac/Materials/Base/Wood/Oak/Oak_BaseColor.png",
+            assets_root_path + "/Isaac/Materials/Base/Wood/Ash/Ash_BaseColor.png",
+            assets_root_path + "/Isaac/Materials/Base/Wood/Plywood/Plywood_BaseColor.png",
+            assets_root_path + "/Isaac/Materials/Base/Wood/Timber/Timber_BaseColor.png",
         ]
         cam = rep.functional.create.camera(parent="/World", name="SdgPalletCam")
         return cam, materials, pallet_mat, texture_paths, pallet_loc

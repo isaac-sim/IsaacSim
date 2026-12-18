@@ -521,6 +521,12 @@ class TableWidget:
         width: The width of the table widget.
     """
 
+    horizontal_scroll: bool = False
+    #: Whether the table scrolls horizontally when the panel is narrower than its columns.
+
+    _V_SCROLLBAR_W: int = 14
+    #: Width of the vertical scrollbar; horizontally scrolling tables pad their content by it.
+
     def __init__(self, value_changed_fn=None, model=None, delegate=None, mode=None, width=None):
         self.model = model
         self.delegate = delegate
@@ -539,7 +545,11 @@ class TableWidget:
     def _build_ui(self):
         """Builds the table widget user interface with scrollable frame and tree views."""
         self._scroll_frame = ui.ScrollingFrame(
-            horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
+            horizontal_scrollbar_policy=(
+                ui.ScrollBarPolicy.SCROLLBAR_AS_NEEDED
+                if self.horizontal_scroll
+                else ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF
+            ),
             vertical_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_AS_NEEDED,
             style_type_name_override="TreeView",
         )
@@ -555,6 +565,8 @@ class TableWidget:
                     resizeable_on_columns_resized=True,
                 )
                 self.build_tree_view()
+                if self.horizontal_scroll:
+                    ui.Spacer(width=ui.Pixel(self._V_SCROLLBAR_W))
 
     def build_tree_view(self):
         """Creates the main tree view component with resizable columns and headers."""

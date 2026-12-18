@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import os
 import tempfile
+import xml.etree.ElementTree as ET
 from collections import OrderedDict
 
 import isaacsim.core.experimental.utils.stage as stage_utils
@@ -1230,9 +1231,11 @@ class TestXrdfPipelineIntegration(omni.kit.test.AsyncTestCase):
                     root_prim_path=articulation_base_path,
                     mesh_dir_name="meshes",
                     mesh_path_prefix="./",
+                    urdf_version="1.0",
                 )
                 converter.convert(urdf_path)
                 self.assertTrue(os.path.exists(urdf_path), "URDF was not produced")
+                self.assertEqual(ET.parse(urdf_path).getroot().get("version"), "1.0")
 
                 # Export XRDF via the refactored API.
                 state.export_xrdf(xrdf_path, format_version=XRDF_VERSION_2)

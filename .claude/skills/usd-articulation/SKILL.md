@@ -33,11 +33,10 @@ Assemble and validate multi-link robot articulations with ArticulationRootAPI, f
 
 ## Schema authoring versus runtime interaction
 
-The robot schema is generated and packaged from
-`source/libraries/isaacsim_usd_schemas/robot/`; use that distribution for
-standalone schema application and validation with OpenUSD. For robot-motion
-schema metadata, use the separate `isaacsim.robot_motion.schema` module. These
-schema packages do not require a Kit extension registry merely to import.
+The robot schema is owned by `source/extensions/isaacsim.robot.schema/`, including its public headers and
+`usd.schema.isaac` Python helpers. Robot-motion schema metadata is owned by
+`source/extensions/isaacsim.robot_motion.schema/`. Repo/Premake generates their USD resources with the application's
+OpenUSD dependency.
 
 Kit commands, live timeline interaction, UI, and rendering stay on the Kit route.
 

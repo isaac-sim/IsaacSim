@@ -21,8 +21,10 @@ Python API
 
     RobotState
     JointState
-    RootState
+    RobotSpec
+    SignalKey
     SpatialState
+    check_robot_state_specs
     combine_robot_states
 
 .. rubric:: *Trajectory and Path*
@@ -108,7 +110,11 @@ State Types
     :inherited-members:
     :show-inheritance:
 
-.. autoclass:: isaacsim.robot_motion.experimental.motion_generation.RootState
+.. autoclass:: isaacsim.robot_motion.experimental.motion_generation.SignalKey
+    :members:
+    :show-inheritance:
+
+.. autoclass:: isaacsim.robot_motion.experimental.motion_generation.RobotSpec
     :members:
     :undoc-members:
     :inherited-members:
@@ -119,6 +125,8 @@ State Types
     :undoc-members:
     :inherited-members:
     :show-inheritance:
+
+.. autofunction:: isaacsim.robot_motion.experimental.motion_generation.check_robot_state_specs
 
 .. autofunction:: isaacsim.robot_motion.experimental.motion_generation.combine_robot_states
 

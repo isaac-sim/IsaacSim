@@ -20,12 +20,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from .errors import SysIdRuntimeUnavailableError
-
 if TYPE_CHECKING:
-    from .optimizer_base import OptimizationIterationStatus
-    from .run_controller import SysIdPreparedRun
-    from .run_session import SysIdRunResult, SysIdRunSession
+    from .calibration.optimizers.optimizer_base import OptimizationIterationStatus
+    from .host.controller import SysIdPreparedRun
+    from .host.session import SysIdRunResult, SysIdRunSession
     from .run_spec import SysIdRunSpec
 
 
@@ -40,9 +38,8 @@ async def run_sysid(
 ) -> SysIdRunResult:
     """Execute a complete SysID run from a run specification.
 
-    Isaac Sim execution uses the active Kit stage, opening ``stage.input_path``
-    when supplied. Newton execution can instead open that USD directly without
-    using the Kit stage.
+    All simulation engines use the active Kit stage, opening ``stage.input_path``
+    when supplied. Call from an Isaac Sim application or a headless ``SimulationApp``.
 
     Args:
         spec: SysID run specification.
@@ -56,8 +53,8 @@ async def run_sysid(
         Completed optimization result and generated artifacts.
     """
     if prepared_run is None:
-        from .run_controller import SysIdRunController
-        from .runtime import ensure_required_runtime_extensions_async
+        from .host.controller import SysIdRunController
+        from .runtimes.kit_services import ensure_required_runtime_extensions_async
 
         await ensure_required_runtime_extensions_async(spec.simulation)
         engine = str(spec.simulation.engine)
@@ -86,7 +83,7 @@ def create_sysid_session(
     provenance_sidecar_path: str | None = None,
     instance_local_writeback: bool = False,
 ) -> SysIdRunSession:
-    """Create the compatibility session used by advanced UI and CLI callers.
+    """Create the one-shot session that solves a prepared run with the spec's output settings.
 
     Args:
         spec: SysID run specification.
@@ -97,7 +94,7 @@ def create_sysid_session(
     Returns:
         Configured one-shot run session.
     """
-    from .run_session import SysIdRunSession
+    from .host.session import SysIdRunSession
 
     outputs = spec.outputs
     return SysIdRunSession(
@@ -110,56 +107,25 @@ def create_sysid_session(
         ),
         remove_clones_after_run=outputs.remove_clones_after_run,
         robot_path=spec.simulation.robot_prim_path,
-        validation_animation_enabled=outputs.render_validation_animation,
-        validation_animation_path=outputs.validation_animation_path,
-        validation_animation_fps=outputs.validation_animation_fps,
-        validation_animation_max_frames=outputs.validation_animation_max_frames,
         validation_relative_change_threshold=outputs.validation_relative_change_threshold,
         validation_absolute_change_threshold=outputs.validation_absolute_change_threshold,
         compute_parameter_confidence=outputs.compute_parameter_confidence,
         parameter_confidence_rollout_budget=outputs.parameter_confidence_rollout_budget,
         instance_local_writeback=instance_local_writeback,
+        ignore_check_blockers=spec.solver.ignore_check_blockers,
     )
 
 
 async def _resolve_stage(spec: SysIdRunSpec, engine: str) -> Any:
-    from .run_spec import SIMULATION_ENGINE_ISAAC_SIM, SIMULATION_ENGINE_NEWTON
+    """Open the stage named by the run spec, or return the active stage when no input path is set."""
+    from .contracts.actuator_compatibility import SIMULATION_ENGINE_ISAAC_SIM, SIMULATION_ENGINE_NEWTON
+    from .runtimes.kit_services import get_current_stage, open_stage_async
 
-    stage_path = str(spec.stage.input_path or "")
-    if engine == SIMULATION_ENGINE_ISAAC_SIM:
-        from .runtime import get_current_stage, open_stage_async, require_kit_runtime
-
-        require_kit_runtime("The Isaac Sim SysID engine")
-        if stage_path:
-            return await open_stage_async(stage_path)
-        stage = get_current_stage()
-        if stage is None:
-            raise SysIdRuntimeUnavailableError(
-                "The Isaac Sim SysID engine requires an active USD stage or stage.input_path."
-            )
-        return stage
-    if engine != SIMULATION_ENGINE_NEWTON:
+    if engine not in {SIMULATION_ENGINE_ISAAC_SIM, SIMULATION_ENGINE_NEWTON}:
         raise ValueError(f"Unsupported SysID simulation engine: {engine}")
-
-    from .runtime import get_current_stage, kit_runtime_available, open_stage_async
-
-    if stage_path and kit_runtime_available():
-        return await open_stage_async(stage_path)
-    if not stage_path:
-        if kit_runtime_available():
-            stage = get_current_stage()
-            if stage is not None:
-                return stage
-        raise ValueError("Newton SysID outside Kit requires stage.input_path.")
-    try:
-        from pxr import Usd
-    except ModuleNotFoundError as exc:
-        if str(exc.name or "") not in {"pxr", "pxr.Usd"}:
-            raise
-        raise SysIdRuntimeUnavailableError(
-            "Standalone Newton SysID requires OpenUSD from the Isaac Sim Python environment."
-        ) from exc
-    stage = Usd.Stage.Open(stage_path)
+    if spec.stage.input_path:
+        return await open_stage_async(str(spec.stage.input_path))
+    stage = get_current_stage()
     if stage is None:
-        raise RuntimeError(f"Failed to open USD stage: {stage_path}")
+        raise RuntimeError("SysID requires an active USD stage or stage.input_path.")
     return stage

@@ -1,13 +1,14 @@
 The Isaac Sim software in this repository is covered under the Apache 2.0
 License terms below.
 
-Building or using the software requires additional components licenced
-under other terms. These additional components include dependencies such
-as the Omniverse Kit SDK, as well as 3D models and textures.
+Building or using Isaac Sim requires components with separate terms.
 
-License terms for these additional NVIDIA owned and licensed components
-can be found here:
-   https://www.nvidia.com/en-us/agreements/enterprise-software/isaac-sim-additional-software-and-materials-license/
+NVIDIA-provided assets, including 3D models and textures:
+   NVIDIA Isaac Sim Asset License
+   https://docs.isaacsim.omniverse.nvidia.com/6.3.0/common/license-isaac-sim-asset.html
+
+Omniverse Kit SDK:
+   https://docs.omniverse.nvidia.com/ov/latest/common/NVIDIA_Omniverse_License_Agreement.html
 
 Any open source dependencies downloaded during the build process are owned
 by their respective owners and licensed under their respective terms.

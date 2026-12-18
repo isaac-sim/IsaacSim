@@ -22,6 +22,12 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--num-sensors", type=int, default=1, help="Number of sensors")
 parser.add_argument("--num-frames", type=int, default=600, help="Number of frames to run benchmark for")
 parser.add_argument("--num-gpus", type=int, default=None, help="Number of GPUs on machine.")
+parser.add_argument("--non-headless", action="store_false", help="Run with GUI - nonheadless mode")
+parser.add_argument(
+    "--debug-draw",
+    action="store_true",
+    help="Draw each radar's point cloud (RtxRadarDebugDrawPointCloud); visible only with --non-headless",
+)
 parser.add_argument(
     "--backend-type",
     default="OmniPerfKPIFile",
@@ -38,10 +44,15 @@ n_sensor = args.num_sensors
 n_frames = args.num_frames
 n_gpus = args.num_gpus
 tick_rate = args.tick_rate
+headless = args.non_headless
+debug_draw = args.debug_draw
 
 from isaacsim import SimulationApp
 
-simulation_app = SimulationApp({"headless": True, "enable_motion_bvh": True, "max_gpu_count": n_gpus})
+# The viewport is not part of the radar workload: it does not render when headless.
+simulation_app = SimulationApp(
+    {"headless": headless, "enable_motion_bvh": True, "max_gpu_count": n_gpus, "disable_viewport_updates": True}
+)
 
 import carb
 import omni.kit.test
@@ -52,6 +63,14 @@ from pxr import Gf
 
 enable_extension("isaacsim.benchmark.services")
 from isaacsim.benchmark.services import BaseIsaacBenchmark
+from isaacsim.benchmark.services.validation_capture import (
+    CaptureSession,
+    capture_point_clouds,
+    check_products,
+    describe_product,
+)
+from isaacsim.benchmark.services.validation_report import ValidationReport, finish_validation
+from isaacsim.benchmark.services.workload_setup import viewport_products
 
 
 # Create RTX Radar from params
@@ -90,6 +109,7 @@ benchmark = BaseIsaacBenchmark(
     workflow_metadata={
         "metadata": [
             {"name": "num_radars", "data": n_sensor},
+            {"name": "debug_draw", "data": debug_draw},
             {"name": "num_gpus", "data": carb.settings.get_settings().get("/renderer/multiGpu/currentGpuCount")},
         ]
     },
@@ -99,9 +119,10 @@ benchmark.set_phase("loading", start_recording_frametime=False, start_recording_
 
 scene_path = "/Isaac/Environments/Simple_Warehouse/full_warehouse.usd"
 benchmark.fully_load_stage(benchmark.assets_root_path + scene_path)
-timeline = omni.timeline.get_timeline_interface
+timeline = omni.timeline.get_timeline_interface()
 sensors = []
-writers = []
+# Each radar's point-cloud consumer: the debug-draw writer, or the extraction annotator it is built on.
+consumers = []
 hydra_textures = []
 
 for i in range(n_sensor):
@@ -119,42 +140,70 @@ for i in range(n_sensor):
     hydra = rep.create.render_product(sensor.GetPath(), [1, 1], name="Isaac")
     hydra_textures.append(hydra)
 
-    # Post-process graph to publish the render var
-    writer = rep.writers.get("RtxRadarDebugDrawPointCloud")
-    writer.initialize()
-    writer.attach([hydra])
-    writers.append(writer)
+    if debug_draw:
+        # Extract each radar's point cloud and draw it; the drawing is visible only in the viewport.
+        consumer = rep.writers.get("RtxRadarDebugDrawPointCloud")
+        consumer.initialize()
+    else:
+        # The same point-cloud extraction without the drawing. A radar product with no consumer produces no scan.
+        consumer = rep.AnnotatorRegistry.get_annotator("IsaacExtractRTXSensorPointCloudNoAccumulator")
+    consumer.attach([hydra])
+    consumers.append(consumer)
 
     omni.kit.app.get_app().update()
 
-benchmark.store_measurements()
-benchmark.set_phase("benchmark", warmup_frames=15)
+stage = omni.usd.get_context().get_stage()
+products = [describe_product(stage, texture.path) for texture in hydra_textures]
 
-timeline = omni.timeline.get_timeline_interface()
-timeline.play()
 
-# NOTE: Need extra updates to process full num of frames
-omni.kit.app.get_app().update()
-omni.kit.app.get_app().update()
+def collect_validation(report: ValidationReport) -> None:
+    """Record the detections each radar produced by the measurement end: counts and ranges only.
 
-for _ in range(0, n_frames):
+    Args:
+        report: Validation report.
+    """
+    check_products(report, stage, products)
+    with CaptureSession(report) as session:
+        capture_point_clouds(report, session, products)
+
+
+exit_code = 1
+try:
+    # Radar products are verified after the fixed warmup; finish_loading starts playback.
+    benchmark.finish_loading([product["path"] for product in products] + viewport_products(not headless))
+
+    # NOTE: Need extra updates to process full num of frames
+    omni.kit.app.get_app().update()
     omni.kit.app.get_app().update()
 
+    for _ in range(0, n_frames):
+        omni.kit.app.get_app().update()
 
-benchmark.store_measurements()
-benchmark.stop()
+    finish_validation(
+        benchmark,
+        {
+            "scene": scene_path,
+            "num_sensors": n_sensor,
+            "num_frames": n_frames,
+            "tick_rate": tick_rate,
+            "products": products,
+        },
+        collect_validation,
+    )
+    exit_code = 0
+finally:
+    timeline.stop()
 
-timeline.stop()
+    # Destroy sensor components
 
-# Destroy sensor components
-for writer in writers:
-    writer.detach()
-omni.kit.app.get_app().update()
-
-for texture in hydra_textures:
+    for consumer in consumers:
+        consumer.detach()
     omni.kit.app.get_app().update()
-    texture.destroy()
-    texture = None
-omni.kit.app.get_app().update()
 
-simulation_app.close()
+    for texture in hydra_textures:
+        omni.kit.app.get_app().update()
+        texture.destroy()
+        texture = None
+    omni.kit.app.get_app().update()
+
+    simulation_app.close(exit_code=exit_code)

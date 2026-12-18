@@ -1,5 +1,5 @@
 [package]
-version = "1.5.0"
+version = "3.0.0"
 category = "Simulation"
 title = "System Identification UI (Beta)"
 description = "Beta: interactive UI for the System Identification backend. Workflow and APIs may change in future releases."
@@ -14,13 +14,19 @@ feature = true
 [dependencies]
 "isaacsim.gui.components" = {}
 "isaacsim.robot_setup.sysid" = {}
+"omni.appwindow" = {}
 "omni.kit.actions.core" = {}
+"omni.kit.commands" = {}
 "omni.kit.menu.utils" = {}
+"omni.kit.property.usd" = {}
 "omni.kit.uiapp" = {}
 "omni.kit.viewport.utility" = {}
-"omni.kit.window.file" = {}
+"omni.kit.window.filepicker" = {}
+"omni.kit.window.popup_dialog" = {}
+"omni.physx.supportui" = {}
 "omni.timeline" = {}
 "omni.ui" = {}
+"omni.ui.scene" = {}
 "omni.usd" = {}
 
 [[python.module]]
@@ -35,7 +41,6 @@ name = "startup"
 dependencies = [
     "omni.isaac.ml_archive",
 ]
-
 stdoutFailPatterns.exclude = [
     '*The NumPy module was reloaded*',
 ]
@@ -46,7 +51,6 @@ dependencies = [
     "isaacsim.test.utils",
     "omni.isaac.ml_archive",
 ]
-
 stdoutFailPatterns.exclude = [
     '*The NumPy module was reloaded*',
     '*SyntheticData extension needs*FrameHistoryCount*',

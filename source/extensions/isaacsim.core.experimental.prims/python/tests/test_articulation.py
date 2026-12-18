@@ -34,7 +34,7 @@ from isaacsim.core.experimental.prims.impl._usd_articulation import (
 from isaacsim.core.experimental.utils.backend import use_backend
 from isaacsim.core.simulation_manager import SimulationManager
 from isaacsim.storage.native import get_assets_root_path
-from pxr import Gf, Sdf, UsdGeom, UsdPhysics
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
 
 from .common import (
     check_allclose,
@@ -46,6 +46,7 @@ from .common import (
     draw_sample,
     parametrize,
     requires_engines,
+    select_test_newton_solver,
 )
 
 
@@ -95,6 +96,36 @@ async def populate_stage_with_simple_articulations(count: int = 2) -> None:
         child_joint.CreateBody0Rel().SetTargets([root_path])
         child_joint.CreateBody1Rel().SetTargets([child_path])
         child_joint.CreateAxisAttr().Set("Y")
+
+
+async def populate_stage_with_multi_axis_articulation() -> None:
+    """Create a fixed-base articulation with undriven spherical, revolute, and prismatic joints."""
+    await stage_utils.create_new_stage_async()
+    stage = stage_utils.get_current_stage(backend="usd")
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
+    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+    UsdPhysics.Scene.Define(stage, "/World/PhysicsScene")
+    UsdPhysics.ArticulationRootAPI.Apply(UsdGeom.Xform.Define(stage, "/World/Robot").GetPrim())
+    for i, name in enumerate(("Base", "Ball", "Hinge", "Slide")):
+        body = UsdGeom.Cube.Define(stage, f"/World/Robot/{name}")
+        body.GetSizeAttr().Set(0.1)
+        body.AddTranslateOp().Set(Gf.Vec3d(0.0, 0.0, 1.0 + 0.3 * i))
+        UsdPhysics.RigidBodyAPI.Apply(body.GetPrim())
+        UsdPhysics.CollisionAPI.Apply(body.GetPrim())
+        UsdPhysics.MassAPI.Apply(body.GetPrim()).CreateMassAttr(1.0)
+    anchor = UsdPhysics.FixedJoint.Define(stage, "/World/Robot/Anchor")
+    anchor.CreateBody1Rel().SetTargets(["/World/Robot/Base"])
+    anchor.CreateLocalPos0Attr(Gf.Vec3f(0.0, 0.0, 1.0))
+    for schema, name, parent, child in (
+        (UsdPhysics.SphericalJoint, "BallJoint", "Base", "Ball"),
+        (UsdPhysics.RevoluteJoint, "HingeJoint", "Ball", "Hinge"),
+        (UsdPhysics.PrismaticJoint, "SlideJoint", "Hinge", "Slide"),
+    ):
+        joint = schema.Define(stage, f"/World/Robot/{name}")
+        joint.CreateBody0Rel().SetTargets([f"/World/Robot/{parent}"])
+        joint.CreateBody1Rel().SetTargets([f"/World/Robot/{child}"])
+        joint.CreateLocalPos0Attr(Gf.Vec3f(0.0, 0.0, 0.15))
+        joint.CreateLocalPos1Attr(Gf.Vec3f(0.0, 0.0, -0.15))
 
 
 async def populate_compensation_pendulum(max_num_prims: int, operation: str, **kwargs: Any) -> None:
@@ -158,8 +189,14 @@ class TestArticulation(omni.kit.test.AsyncTestCase):
     # --------------------------------------------------------------------
 
     @requires_engines(supported_engines=["physx", "newton"])
-    async def test_link_incoming_joint_force_tensor_backend(self) -> None:
-        """Test the public incoming-joint-force API with each tensor physics engine."""
+    async def test_link_incoming_joint_force_tensor_backend(
+        self, newton_solver: Literal["mujoco", "kamino", "xpbd"] | None
+    ) -> None:
+        """Test the public incoming-joint-force API with each tensor physics engine.
+
+        Args:
+            newton_solver: Solver selected by the test matrix, or None for PhysX.
+        """
         restore_config = None
         if SimulationManager.get_active_physics_engine() == "newton":
             from isaacsim.physics.newton import NewtonConfig, configure_newton, get_newton_config
@@ -173,6 +210,7 @@ class TestArticulation(omni.kit.test.AsyncTestCase):
         timeline = omni.timeline.get_timeline_interface()
         try:
             await populate_stage_with_simple_articulations()
+            select_test_newton_solver(newton_solver)
             SimulationManager.set_physics_sim_device("cpu")
             prim = Articulation("/World/A_.*")
             timeline.play()
@@ -197,8 +235,14 @@ class TestArticulation(omni.kit.test.AsyncTestCase):
                 configure_newton(restore_config)
 
     @requires_engines(supported_engines=["physx", "newton"])
-    async def test_dof_projected_joint_force_tensor_backend(self) -> None:
-        """Test the public projected-DOF-force API with each tensor physics engine."""
+    async def test_dof_projected_joint_force_tensor_backend(
+        self, newton_solver: Literal["mujoco", "kamino"] | None
+    ) -> None:
+        """Test the public projected-DOF-force API with each tensor physics engine.
+
+        Args:
+            newton_solver: Solver selected by the test matrix, or None for PhysX.
+        """
         restore_config = None
         if SimulationManager.get_active_physics_engine() == "newton":
             from isaacsim.physics.newton import NewtonConfig, configure_newton, get_newton_config
@@ -212,6 +256,7 @@ class TestArticulation(omni.kit.test.AsyncTestCase):
         timeline = omni.timeline.get_timeline_interface()
         try:
             await populate_stage_with_simple_articulations()
+            select_test_newton_solver(newton_solver)
             SimulationManager.set_physics_sim_device("cpu")
             prim = Articulation("/World/A_.*")
             timeline.play()
@@ -1184,7 +1229,7 @@ class TestArticulation(omni.kit.test.AsyncTestCase):
     @parametrize(
         backends=["tensor"],
         operations=["wrap"],
-        supported_engines=["physx"],
+        supported_engines=["physx", "newton"],
         prim_class=Articulation,
         populate_stage_func=populate_stage,
     )
@@ -1262,7 +1307,7 @@ class TestArticulation(omni.kit.test.AsyncTestCase):
         backends=["tensor"],
         instances=["one"],
         operations=["wrap"],
-        supported_engines=["physx"],
+        supported_engines=["physx", "newton"],
         prim_class=Articulation,
         populate_stage_func=populate_stage,
     )
@@ -1681,6 +1726,10 @@ class TestArticulation(omni.kit.test.AsyncTestCase):
                         check_allclose(
                             (default_v0, default_v1), (prim._default_dof_stiffnesses, prim._default_dof_dampings)
                         )
+                        # Kamino will allocate more memory each time joint mode changed (as it need to reinitialize the solver)
+                        # Exit the test early if we are running out of vram
+                        if wp.get_device().free_memory / (1024 * 1024 * 1024) < 2.0:
+                            return
 
     @parametrize(
         backends=["usd"],
@@ -1724,15 +1773,19 @@ class TestArticulation(omni.kit.test.AsyncTestCase):
                             ["/World/A_2"],
                         )
 
-    async def _assert_articulation_metadata_consistent(self, asset_relative_path: str) -> None:
+    async def _assert_articulation_metadata_consistent(
+        self, asset_relative_path: str, newton_solver: Literal["mujoco", "kamino"] | None
+    ) -> None:
         """Assert link/joint/DOF metadata is non-empty pre-physics and matches post-physics.
 
         Args:
             asset_relative_path: Value passed by the caller.
+            newton_solver: Solver selected by the test matrix, or None for PhysX.
         """
         await stage_utils.create_new_stage_async()
         usd_path = f"{get_assets_root_path()}/{asset_relative_path}"
         stage_utils.add_reference_to_stage(usd_path=usd_path, path="/Robot")
+        select_test_newton_solver(newton_solver)
         articulation = Articulation("/Robot")
         engine = SimulationManager.get_active_physics_engine()
         self.assertIsNone(
@@ -1757,6 +1810,11 @@ class TestArticulation(omni.kit.test.AsyncTestCase):
         SimulationManager.initialize_physics()
         for _ in range(10):
             await omni.kit.app.get_app().next_update_async()
+
+        if engine == "newton":
+            from isaacsim.physics.newton.impl.extension import acquire_stage
+
+            self.assertTrue(acquire_stage().initialized, "Metadata comparison requires a live Newton model")
 
         post_link_names = list(articulation.link_names)
         post_joint_names = list(articulation.joint_names)
@@ -1784,12 +1842,247 @@ class TestArticulation(omni.kit.test.AsyncTestCase):
         self.assertListEqual(pre_joint_indices, post_joint_indices)
         self.assertListEqual(pre_dof_indices, post_dof_indices)
 
-    async def test_articulation_metadata_consistent_fixed_base(self) -> None:
-        """Fixed-base articulation (Franka): pre-physics metadata must match post-physics."""
+    @requires_engines(supported_newton_solvers=("mujoco",))
+    async def test_articulation_metadata_consistent_fixed_base(
+        self, newton_solver: Literal["mujoco", "kamino"] | None
+    ) -> None:
+        """Fixed-base articulation (Franka): pre-physics metadata must match post-physics.
+
+        Franka requires mimic constraints, so only MuJoCo is supported under Newton.
+
+        Args:
+            newton_solver: Solver selected by the test matrix, or None for PhysX.
+        """
         await self._assert_articulation_metadata_consistent(
-            "Isaac/Robots_Multiphysics/FrankaRobotics/FrankaPanda/franka/franka.usda"
+            "Isaac/Robots_Multiphysics/FrankaRobotics/FrankaPanda/franka/franka.usda", newton_solver
         )
 
-    async def test_articulation_metadata_consistent_floating_base(self) -> None:
-        """Floating-base articulation (Spot quadruped): pre-physics metadata must match post-physics."""
-        await self._assert_articulation_metadata_consistent("Isaac/Robots_Multiphysics/BostonDynamics/spot/spot.usda")
+    @requires_engines()
+    async def test_articulation_metadata_consistent_floating_base(
+        self, newton_solver: Literal["mujoco", "kamino"] | None
+    ) -> None:
+        """Floating-base articulation (Spot quadruped): pre-physics metadata must match post-physics.
+
+        Args:
+            newton_solver: Solver selected by the test matrix, or None for PhysX.
+        """
+        await self._assert_articulation_metadata_consistent(
+            "Isaac/Robots_Multiphysics/BostonDynamics/spot/spot.usda", newton_solver
+        )
+
+    @requires_engines()
+    async def test_multi_axis_dof_metadata_matches_physics(
+        self, newton_solver: Literal["mujoco", "kamino"] | None
+    ) -> None:
+        """Report one entry per joint axis before and during simulation for undriven multi-axis joints.
+
+        Args:
+            newton_solver: Solver selected by the test matrix, or None for PhysX.
+        """
+        await populate_stage_with_multi_axis_articulation()
+        select_test_newton_solver(newton_solver)
+        robot = Articulation("/World/Robot")
+        self.assertIsNone(SimulationManager.get_physics_simulation_view())
+        rotation, translation = omni.physics.tensors.DofType.Rotation, omni.physics.tensors.DofType.Translation
+        expected = (
+            5,
+            ["BallJoint:0", "BallJoint:1", "BallJoint:2", "HingeJoint", "SlideJoint"],
+            [["/World/Robot/BallJoint"] * 3 + ["/World/Robot/HingeJoint", "/World/Robot/SlideJoint"]],
+            [rotation, rotation, rotation, rotation, translation],
+        )
+        self.assertEqual((robot.num_dofs, robot.dof_names, robot.dof_paths, robot.dof_types), expected)
+        SimulationManager.initialize_physics()
+        self.assertTrue(robot.is_physics_tensor_entity_initialized())
+        self.assertEqual((robot.num_dofs, robot.dof_names, robot.dof_paths, robot.dof_types), expected)
+
+    @requires_engines()
+    async def test_dof_paths_resolve_joint_prims_for_axis_suffixed_tensor_paths(
+        self, newton_solver: Literal["mujoco", "kamino"] | None
+    ) -> None:
+        """Keep joint prim paths when a tensor view reports multi-axis DOF paths as ``<joint path>:<axis>``.
+
+        ``omni.physics.tensors`` documents that format for multi-DOF joints independently of the engine.
+
+        Args:
+            newton_solver: Solver selected by the test matrix, or None for PhysX.
+        """
+        await populate_stage_with_multi_axis_articulation()
+        select_test_newton_solver(newton_solver)
+        robot = Articulation("/World/Robot")
+        tail = ["/World/Robot/HingeJoint", "/World/Robot/SlideJoint"]
+        axis_paths = [[f"/World/Robot/BallJoint:{axis}" for axis in range(3)] + tail]
+        with patch.object(
+            omni.physics.tensors.api.ArticulationView, "dof_paths", new_callable=PropertyMock, return_value=axis_paths
+        ):
+            SimulationManager.initialize_physics()
+        self.assertTrue(robot.is_physics_tensor_entity_initialized())
+        self.assertEqual(robot.dof_paths, [["/World/Robot/BallJoint"] * 3 + tail])
+
+
+class TestArticulationSchemaAccess(omni.kit.test.AsyncTestCase):
+    """Verify that Articulation getters are read-only and setters apply only the schemas they own."""
+
+    _JOINT_PATH: str = "/World/Robot/Hinge"
+    #: Path of the revolute joint used by the tests.
+    _BASE_PATH: str = "/World/Robot/Base"
+    #: Path of the base body used by the tests.
+
+    @staticmethod
+    async def _populate_articulation_without_drive_schemas() -> None:
+        """Create a fixed-base revolute articulation with no drive or PhysX joint schemas applied."""
+        await stage_utils.create_new_stage_async()
+        stage = stage_utils.get_current_stage(backend="usd")
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
+        UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+        UsdPhysics.Scene.Define(stage, "/World/PhysicsScene")
+        UsdPhysics.ArticulationRootAPI.Apply(UsdGeom.Xform.Define(stage, "/World/Robot").GetPrim())
+        for i, name in enumerate(("Base", "Arm")):
+            body = UsdGeom.Cube.Define(stage, f"/World/Robot/{name}")
+            body.GetSizeAttr().Set(0.1)
+            body.AddTranslateOp().Set(Gf.Vec3d(0.0, 0.0, 1.0 + 0.3 * i))
+            UsdPhysics.RigidBodyAPI.Apply(body.GetPrim())
+            UsdPhysics.MassAPI.Apply(body.GetPrim()).CreateMassAttr(1.0)
+        anchor = UsdPhysics.FixedJoint.Define(stage, "/World/Robot/Anchor")
+        anchor.CreateBody1Rel().SetTargets(["/World/Robot/Base"])
+        anchor.CreateLocalPos0Attr(Gf.Vec3f(0.0, 0.0, 1.0))
+        joint = UsdPhysics.RevoluteJoint.Define(stage, TestArticulationSchemaAccess._JOINT_PATH)
+        joint.CreateBody0Rel().SetTargets(["/World/Robot/Base"])
+        joint.CreateBody1Rel().SetTargets(["/World/Robot/Arm"])
+        joint.CreateAxisAttr("Z")
+        joint.CreateLocalPos0Attr(Gf.Vec3f(0.0, 0.0, 0.15))
+        joint.CreateLocalPos1Attr(Gf.Vec3f(0.0, 0.0, -0.15))
+
+    @staticmethod
+    def _stage_schema_snapshot() -> dict[str, tuple[str, ...]]:
+        """Capture the applied API schemas of every prim in the stage.
+
+        Returns:
+            Mapping of prim path to the sorted applied schema identifiers.
+        """
+        stage = stage_utils.get_current_stage(backend="usd")
+        return {str(prim.GetPath()): tuple(sorted(prim.GetAppliedSchemas())) for prim in stage.Traverse()}
+
+    @staticmethod
+    def _diff_snapshot(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+        """Report prims whose applied API schemas changed.
+
+        Args:
+            before: Schema snapshot captured before the operation under test.
+            after: Schema snapshot captured after the operation under test.
+
+        Returns:
+            Mapping of prim path to the before and after applied schemas for every prim that changed.
+        """
+        return {
+            path: {"before": before.get(path), "after": after.get(path)}
+            for path in set(before) | set(after)
+            if before.get(path) != after.get(path)
+        }
+
+    @staticmethod
+    def _applied_schemas(path: str) -> tuple[str, ...]:
+        """Get the sorted applied schemas of a prim.
+
+        Args:
+            path: Path of the prim to query.
+
+        Returns:
+            Sorted applied schema identifiers.
+        """
+        stage = stage_utils.get_current_stage(backend="usd")
+        return tuple(sorted(stage.GetPrimAtPath(path).GetAppliedSchemas()))
+
+    @staticmethod
+    def _has_drive_api(schemas: tuple[str, ...]) -> bool:
+        """Check whether an applied-schema list contains any drive API instance.
+
+        Args:
+            schemas: Applied schema identifiers.
+
+        Returns:
+            True if a drive API is present, False otherwise.
+        """
+        return any(schema == "PhysicsDriveAPI" or schema.startswith("PhysicsDriveAPI:") for schema in schemas)
+
+    async def setUp(self) -> None:
+        """Method called to prepare the test fixture."""
+        super().setUp()
+        await TestArticulationSchemaAccess._populate_articulation_without_drive_schemas()
+
+    async def tearDown(self) -> None:
+        """Method called immediately after the test method has been called."""
+        super().tearDown()
+
+    async def test_getters_do_not_author_schemas(self) -> None:
+        """Verify that getters return defaults without applying API schemas."""
+        getters = [
+            ("get_dof_armatures", lambda prim: prim.get_dof_armatures()),
+            ("get_dof_max_velocities", lambda prim: prim.get_dof_max_velocities()),
+            ("get_link_masses", lambda prim: prim.get_link_masses()),
+            ("get_link_enabled_gravities", lambda prim: prim.get_link_enabled_gravities()),
+            ("get_dof_position_targets", lambda prim: prim.get_dof_position_targets()),
+            ("get_dof_velocity_targets", lambda prim: prim.get_dof_velocity_targets()),
+            ("get_dof_drive_types", lambda prim: prim.get_dof_drive_types()),
+            ("get_dof_max_efforts", lambda prim: prim.get_dof_max_efforts()),
+            ("get_dof_gains", lambda prim: prim.get_dof_gains()),
+            ("get_dof_friction_properties", lambda prim: prim.get_dof_friction_properties()),
+        ]
+        with use_backend("usd"):
+            prim = Articulation("/World/Robot")
+            for name, getter in getters:
+                before = TestArticulationSchemaAccess._stage_schema_snapshot()
+                # Absent schemas must yield a default instead of being applied on read.
+                getter(prim)
+                changes = TestArticulationSchemaAccess._diff_snapshot(
+                    before, TestArticulationSchemaAccess._stage_schema_snapshot()
+                )
+                self.assertEqual({}, changes, f"'{name}' applied schemas to the stage: {changes}")
+
+            # A DOF with no drive reports "none" rather than a default drive type.
+            drive_types = prim.get_dof_drive_types()
+            self.assertEqual(
+                [["none"] * prim.num_dofs],
+                drive_types,
+                f"DOFs without a drive must report 'none', got: {drive_types}",
+            )
+
+    async def test_setters_apply_owned_schemas(self) -> None:
+        """Verify that setters still apply the schemas they write to."""
+        with use_backend("usd"):
+            prim = Articulation("/World/Robot")
+            prim.set_dof_gains(10.0, 1.0)
+            prim.set_dof_armatures(0.5)
+            prim.set_link_masses(2.0)
+            self.assertTrue(
+                TestArticulationSchemaAccess._has_drive_api(
+                    TestArticulationSchemaAccess._applied_schemas(TestArticulationSchemaAccess._JOINT_PATH)
+                ),
+                "set_dof_gains must apply a drive API",
+            )
+            self.assertIn(
+                "PhysxJointAPI",
+                TestArticulationSchemaAccess._applied_schemas(TestArticulationSchemaAccess._JOINT_PATH),
+                "set_dof_armatures must apply PhysxJointAPI",
+            )
+            self.assertIn(
+                "PhysicsMassAPI",
+                TestArticulationSchemaAccess._applied_schemas(TestArticulationSchemaAccess._BASE_PATH),
+                "set_link_masses must apply MassAPI",
+            )
+            stiffnesses, dampings = prim.get_dof_gains()
+            self.assertAlmostEqual(10.0, float(stiffnesses.numpy().ravel()[0]), places=4)
+            self.assertAlmostEqual(1.0, float(dampings.numpy().ravel()[0]), places=4)
+
+    async def test_drive_api_instance_name_follows_dof_type(self) -> None:
+        """Verify that the drive API instance name follows the DOF type."""
+        stage = stage_utils.get_current_stage(backend="usd")
+        joint = stage.GetPrimAtPath(TestArticulationSchemaAccess._JOINT_PATH)
+        UsdPhysics.DriveAPI.Apply(joint, "angular")
+        self.assertTrue(joint.HasAPI(UsdPhysics.DriveAPI, "angular"), "angular instance must resolve")
+        self.assertFalse(joint.HasAPI(UsdPhysics.DriveAPI, "linear"), "linear instance must not resolve")
+        self.assertIsInstance(joint, Usd.Prim)
+        # reading the prim must not have authored anything beyond the explicitly applied instance
+        self.assertEqual(
+            ("PhysicsDriveAPI:angular",),
+            TestArticulationSchemaAccess._applied_schemas(TestArticulationSchemaAccess._JOINT_PATH),
+        )

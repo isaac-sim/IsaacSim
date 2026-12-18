@@ -14,6 +14,11 @@ Shared shell-variable contract (`$ISAAC_SIM_DIR`, `$ISAAC_LAB_DIR`,
 `$WORKSPACE_DIR`): declared in
 [`isaac-sim-orchestrator/SKILL.md`](isaac-sim-orchestrator/SKILL.md).
 
+For scoped scene authoring, synthetic data generation (SDG), and software-in-the-loop (SIL),
+use `isaac-sim-orchestrator` for ordered stage gates and specialist handoffs. Static SDG belongs
+to `data-collection-sim`, mobile record/replay to `mobility-gen`, and policy deployment to
+`isaac-sim-robot-navigation`. Use `isaac-sim-workflow` when the delivery contract is incomplete.
+
 ---
 
 ## Categories
@@ -51,6 +56,7 @@ without reading this file.
 
 ### Physics
 
+- [`joint-gain-tuning`](joint-gain-tuning/SKILL.md)
 - [`physics-simulation`](physics-simulation/SKILL.md)
 
 ### Mobile robot navigation

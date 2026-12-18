@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.3] - 2026-11-10
+### Changed
+- Restore schema source ownership and generation to the extension build.
+
 ## [0.2.2] - 2026-08-03
 ### Changed
 - Load the Robot Motion schema Python package and USD resources from the independently built `isaacsim-robot-motion-schema` wheel.

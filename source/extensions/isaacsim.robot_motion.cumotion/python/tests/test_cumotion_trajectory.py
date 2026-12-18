@@ -41,7 +41,7 @@ class TestCumotionTrajectoryFranka(omni.kit.test.AsyncTestCase):
         # Create trajectory generator to create test trajectories
         self.trajectory_generator = cu_mg.TrajectoryGenerator(
             cumotion_robot=self.cumotion_robot,
-            robot_joint_space=self.cumotion_robot.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=self.cumotion_robot.controlled_joint_names),
         )
 
     async def tearDown(self) -> None:
@@ -72,7 +72,7 @@ class TestCumotionTrajectoryFranka(omni.kit.test.AsyncTestCase):
         # Create CumotionTrajectory directly
         trajectory = cu_mg.CumotionTrajectory(
             trajectory=cumotion_traj,
-            robot_joint_space=self.cumotion_robot.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=self.cumotion_robot.controlled_joint_names),
             cumotion_robot=self.cumotion_robot,
         )
 
@@ -98,7 +98,7 @@ class TestCumotionTrajectoryFranka(omni.kit.test.AsyncTestCase):
         with self.assertRaises(ValueError):
             cu_mg.CumotionTrajectory(
                 trajectory=cumotion_traj,
-                robot_joint_space=invalid_joint_space,
+                robot_spec=mg.RobotSpec(joint_space=invalid_joint_space),
                 cumotion_robot=self.cumotion_robot,
             )
 
@@ -119,7 +119,7 @@ class TestCumotionTrajectoryFranka(omni.kit.test.AsyncTestCase):
         device = wp.get_device("cuda:0") if wp.is_cuda_available() else wp.get_device("cpu")
         trajectory = cu_mg.CumotionTrajectory(
             trajectory=cumotion_traj,
-            robot_joint_space=self.cumotion_robot.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=self.cumotion_robot.controlled_joint_names),
             cumotion_robot=self.cumotion_robot,
             device=device,
         )
@@ -233,8 +233,7 @@ class TestCumotionTrajectoryFranka(omni.kit.test.AsyncTestCase):
         self.assertIsNotNone(state)
         self.assertIsInstance(state, mg.RobotState)
         self.assertIsNotNone(state.joints)
-        self.assertIsNone(state.root)
-        self.assertIsNone(state.links)
+        self.assertIsInstance(state.robot_spec, mg.RobotSpec)
         self.assertIsNone(state.sites)
 
         # Verify joint state structure

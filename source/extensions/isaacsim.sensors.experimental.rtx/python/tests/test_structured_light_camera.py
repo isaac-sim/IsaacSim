@@ -30,6 +30,7 @@ import omni.kit.app
 import omni.kit.test
 import omni.replicator.core as rep
 import omni.timeline
+import warp as wp
 from isaacsim.core.experimental.objects import Cube
 from isaacsim.core.rendering_manager import ViewportManager
 from isaacsim.sensors.experimental.rtx import CameraSensor, RtxCamera, StructuredLightCamera
@@ -736,6 +737,12 @@ class TestStructuredLightCameraWithCameraSensor(_StructuredLightCameraTestBase):
                     break
             self.assertIsNotNone(data, "No RGB data after 30 app updates")
             self.assertEqual(tuple(data.shape), (*_RESOLUTION, 3))
+            self.assertIsInstance(data, wp.array)
+            self.assertTrue(data.device.is_cuda)
+            rgb_numpy = data.numpy()
+            self.assertIsInstance(rgb_numpy, np.ndarray)
+            self.assertEqual(rgb_numpy.shape, (*_RESOLUTION, 3))
+            self.assertEqual(rgb_numpy.dtype, np.uint8)
         finally:
             del sensor
 

@@ -23,30 +23,24 @@ from typing import Any
 import numpy as np
 from isaacsim.replicator.episode_recorder import (
     ChannelDescriptor,
-    Recordable,
     ReplayPolicy,
     register_recordable,
 )
+
+from ..teleop_input import TeleopPose
+from ._input import InputFrameRecordable, pose_channels, sample_pose, source_pose
 
 _SCALAR_FIELDS = ("trigger_value", "squeeze_value", "thumbstick_x", "thumbstick_y")
 _BOOL_FIELDS = ("primary_click", "secondary_click", "thumbstick_click")
 
 
-def _extract_aim(snapshot: Any) -> Any:
-    if snapshot is None:
-        return None
-    aim = getattr(snapshot, "aim_pose", None)
-    if aim is None or not getattr(aim, "is_valid", False) or getattr(aim, "pose", None) is None:
-        return None
-    return aim
-
-
 @register_recordable
-class TeleopControllerRecordable(Recordable):
+class TeleopControllerRecordable(InputFrameRecordable):
     """Records one VR controller's inputs + aim pose per frame.
 
-    Binds to a :class:`TeleopManager` via ``add_controller_inputs_observer``. The
-    observer caches the latest left/right snapshots; this recordable samples the cache.
+    Uses finalized ``TeleopFrame`` samples. Existing ``aim_*`` channels remain in
+    source tracking space; ``world_aim_*`` channels match resolved controller targets.
+    Manual Control has world targets but no raw source pose.
 
     One instance records one side. Create two for bimanual setups.
 
@@ -54,6 +48,7 @@ class TeleopControllerRecordable(Recordable):
         group: HDF5 group path (e.g. ``"teleop/left"``).
         side: ``"left"`` or ``"right"``.
         record_aim_pose: Whether to record aim_pose channels.
+        recording_version: Track layout version; absent in legacy manifests.
         teleop_manager: Live :class:`TeleopManager`. Passed here for binding; NOT persisted in the manifest (replay ignores teleop anyway).
     """
 
@@ -66,14 +61,13 @@ class TeleopControllerRecordable(Recordable):
         side: str,
         record_aim_pose: bool = True,
         teleop_manager: Any = None,
+        recording_version: int = 2,
     ) -> None:
-        super().__init__(group=group)
+        super().__init__(group=group, teleop_manager=teleop_manager, recording_version=recording_version)
         if side not in ("left", "right"):
             raise ValueError(f"TeleopControllerRecordable.side must be 'left' or 'right', got {side!r}.")
         self.side = side
         self.record_aim_pose = bool(record_aim_pose)
-        self._tm = teleop_manager
-        self._observer_attached: bool = False
         self._last_left: Any = None
         self._last_right: Any = None
 
@@ -95,34 +89,33 @@ class TeleopControllerRecordable(Recordable):
         if self.record_aim_pose:
             channels["aim_position"] = ChannelDescriptor(shape=(3,), dtype="f4")
             channels["aim_orientation"] = ChannelDescriptor(shape=(4,), dtype="f4", quaternion_order="wxyz")
+        if self.recording_version == 2:
+            channels.update(self._input_channels())
+            channels["inputs_valid"] = ChannelDescriptor(shape=(), dtype="u1")
+            if self.record_aim_pose:
+                channels.update(pose_channels("aim_", "source_tracking"))
+                channels.update(pose_channels("world_aim_", "world"))
         return channels
 
-    def on_session_open(self, stage: Any) -> None:
-        """Open the recordable session.
+    def _bind_legacy(self) -> None:
+        if hasattr(self._tm, "add_controller_inputs_observer"):
+            self._tm.add_controller_inputs_observer(self._on_inputs)
+            self._remove_observer = lambda: getattr(self._tm, "remove_controller_inputs_observer", lambda _cb: None)(
+                self._on_inputs
+            )
 
-        Args:
-            stage: Value for stage.
-        """
-        if self._tm is None:
-            return
-        if not hasattr(self._tm, "add_controller_inputs_observer"):
-            return
-        self._tm.add_controller_inputs_observer(self._on_inputs)
-        self._observer_attached = True
-
-    def on_session_close(self) -> None:
-        """Close the recordable session."""
-        if self._observer_attached and self._tm is not None:
-            remove = getattr(self._tm, "remove_controller_inputs_observer", None)
-            if remove is not None:
-                remove(self._on_inputs)
-        self._observer_attached = False
+    def _clear_legacy(self) -> None:
+        self._last_left = None
+        self._last_right = None
 
     def _on_inputs(self, left: Any, right: Any) -> None:
         self._last_left = left
         self._last_right = right
 
     def _current(self) -> Any:
+        if self._uses_frames:
+            frame = self._current_frame()
+            return getattr(frame, self.side).snapshot if frame is not None else None
         return self._last_left if self.side == "left" else self._last_right
 
     def sample(self) -> dict[str, Any]:
@@ -141,17 +134,34 @@ class TeleopControllerRecordable(Recordable):
         for field_name in _BOOL_FIELDS:
             value = 1 if (inputs is not None and bool(getattr(inputs, field_name, False))) else 0
             frame[field_name] = value
+        frame.update(self._sample_input())
+        if self.recording_version == 2:
+            frame["inputs_valid"] = int(inputs is not None)
         if self.record_aim_pose:
-            aim = _extract_aim(snapshot)
-            if aim is None:
-                frame["aim_position"] = np.zeros(3, dtype=np.float32)
-                frame["aim_orientation"] = np.zeros(4, dtype=np.float32)
+            typed = self._current_frame()
+            state = getattr(typed, self.side) if typed is not None else None
+            source = state.source_aim_pose if state is not None else source_pose(getattr(snapshot, "aim_pose", None))
+            frame.update(sample_pose(source, "aim_"))
+            if self.recording_version == 2:
+                frame.update(sample_pose(state.world_aim_pose if state is not None else TeleopPose(), "world_aim_"))
             else:
-                p = aim.pose.position
-                o = aim.pose.orientation
-                frame["aim_position"] = np.asarray([p.x, p.y, p.z], dtype=np.float32)
-                frame["aim_orientation"] = np.asarray([o.w, o.x, o.y, o.z], dtype=np.float32)
+                frame.pop("aim_valid")
+                if not source.is_valid:
+                    frame["aim_orientation"] = np.zeros(4, dtype=np.float32)
         return frame
+
+    def describe_recording_status(self) -> str:
+        """Describe the current input source and pose availability without sampling."""
+        if not self.record_aim_pose:
+            return f"{self._input_label()}: buttons and analog inputs; poses disabled"
+        typed = self._current_frame()
+        state = getattr(typed, self.side) if typed is not None else None
+        source = state.source_aim_pose if state is not None else source_pose(getattr(self._current(), "aim_pose", None))
+        world = state.world_aim_pose if state is not None else TeleopPose()
+        return (
+            f"{self._input_label()}: source {'valid' if source.is_valid else 'unavailable'}, "
+            f"world target {'valid' if world.is_valid else 'unavailable'}"
+        )
 
     def apply(self, frame: Mapping[str, Any], *, policy: ReplayPolicy) -> None:
         """Apply one recorded frame.
@@ -173,6 +183,7 @@ class TeleopControllerRecordable(Recordable):
             "group": self.group,
             "side": self.side,
             "record_aim_pose": self.record_aim_pose,
+            **self._pose_manifest(),
         }
 
     @classmethod
@@ -190,4 +201,5 @@ class TeleopControllerRecordable(Recordable):
             side=entry["side"],
             record_aim_pose=bool(entry.get("record_aim_pose", True)),
             teleop_manager=None,
+            recording_version=int(entry.get("recording_version", 1)),
         )

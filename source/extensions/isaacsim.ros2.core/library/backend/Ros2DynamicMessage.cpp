@@ -14,12 +14,17 @@
 // limitations under the License.
 
 #include "Ros2Impl.hpp"
+#include "Ros2UnicodeUtils.hpp"
 
 #include <carb/logging/Log.h>
 
 #include <nlohmann/json.hpp>
+#include <rosidl_runtime_c/u16string_functions.h>
 
+#include <algorithm>
 #include <iomanip>
+#include <string>
+#include <vector>
 
 namespace isaacsim
 {
@@ -27,6 +32,84 @@ namespace ros2
 {
 namespace core
 {
+
+namespace
+{
+
+std::string readU16String(const uint8_t* data)
+{
+    auto value = reinterpret_cast<const rosidl_runtime_c__U16String*>(data);
+    return details::convertUtf16ToUtf8(value->data, value->size);
+}
+
+void writeU16String(rosidl_runtime_c__U16String* destination, const std::string& value)
+{
+    const std::u16string utf16 = details::convertUtf8ToUtf16(value);
+    rosidl_runtime_c__U16String__assignn(destination, reinterpret_cast<const uint16_t*>(utf16.data()), utf16.size());
+}
+
+std::vector<std::string> readU16StringArray(const rosidl_typesupport_introspection_c__MessageMember* member,
+                                            const uint8_t* data)
+{
+    const rosidl_runtime_c__U16String* strings = nullptr;
+    size_t count = 0;
+    // non-fixed size array
+    if (member->is_upper_bound_ || !member->array_size_)
+    {
+        auto sequence = reinterpret_cast<const rosidl_runtime_c__U16String__Sequence*>(data);
+        strings = sequence->data;
+        count = sequence->size;
+    }
+    // fixed size array
+    else
+    {
+        strings = reinterpret_cast<const rosidl_runtime_c__U16String*>(data);
+        count = member->array_size_;
+    }
+    std::vector<std::string> values;
+    values.reserve(count);
+    for (size_t i = 0; i < count; ++i)
+    {
+        values.push_back(details::convertUtf16ToUtf8(strings[i].data, strings[i].size));
+    }
+    return values;
+}
+
+void writeU16StringArray(const rosidl_typesupport_introspection_c__MessageMember* member,
+                         uint8_t* data,
+                         const std::vector<std::string>& values)
+{
+    // non-fixed size array
+    if (member->is_upper_bound_ || !member->array_size_)
+    {
+        auto sequence = reinterpret_cast<rosidl_runtime_c__U16String__Sequence*>(data);
+        const size_t count = member->is_upper_bound_ ? std::min(values.size(), member->array_size_) : values.size();
+        // The message is reused across writes; re-initializing without finalizing leaks the previous buffer.
+        if (sequence->data != nullptr)
+        {
+            rosidl_runtime_c__U16String__Sequence__fini(sequence);
+        }
+        if (!rosidl_runtime_c__U16String__Sequence__init(sequence, count))
+        {
+            return;
+        }
+        for (size_t i = 0; i < count; ++i)
+        {
+            writeU16String(&sequence->data[i], values.at(i));
+        }
+    }
+    // fixed size array
+    else
+    {
+        auto strings = reinterpret_cast<rosidl_runtime_c__U16String*>(data);
+        for (size_t i = 0; i < member->array_size_; ++i)
+        {
+            writeU16String(&strings[i], i < values.size() ? values.at(i) : std::string());
+        }
+    }
+}
+
+} // namespace
 
 Ros2DynamicMessageImpl::Ros2DynamicMessageImpl(const std::string& pkgName,
                                                const std::string& msgSubfolder,
@@ -1009,14 +1092,13 @@ void Ros2DynamicMessageImpl::getMessageValues(const void* members, uint8_t* mess
         }
         case rosidl_typesupport_introspection_c__ROS_TYPE_WSTRING:
         {
-            // TODO: proccess WSTRING (no messages with 'path:*/msgs/*.msg "wstring"')
             if (member->is_array_)
             {
-                container[member->name_] = nlohmann::json::array();
+                container[member->name_] = readU16StringArray(member, data);
             }
             else
             {
-                container[member->name_] = std::string();
+                container[member->name_] = readU16String(data);
             }
             break;
         }
@@ -1256,14 +1338,13 @@ void Ros2DynamicMessageImpl::getMessageValues(const void* members,
         }
         case rosidl_typesupport_introspection_c__ROS_TYPE_WSTRING:
         {
-            // TODO: proccess WSTRING (no messages with 'path:*/msgs/*.msg "wstring"')
             if (member->is_array_)
             {
-                std::static_pointer_cast<std::vector<std::string>>(valuePtr)->clear();
+                *std::static_pointer_cast<std::vector<std::string>>(valuePtr) = readU16StringArray(member, data);
             }
             else
             {
-                *std::static_pointer_cast<std::string>(valuePtr) = std::string();
+                *std::static_pointer_cast<std::string>(valuePtr) = readU16String(data);
             }
             break;
         }
@@ -1528,7 +1609,15 @@ void Ros2DynamicMessageImpl::setMessageValues(const void* members, uint8_t* mess
         }
         case rosidl_typesupport_introspection_c__ROS_TYPE_WSTRING:
         {
-            // TODO: proccess WSTRING (no messages with 'path:*/msgs/*.msg "wstring"')
+            if (member->is_array_)
+            {
+                writeU16StringArray(member, data, value.get<std::vector<std::string>>());
+            }
+            else
+            {
+                writeU16String(reinterpret_cast<rosidl_runtime_c__U16String*>(data), value.get<std::string>());
+            }
+            break;
         }
         case rosidl_typesupport_introspection_c__ROS_TYPE_MESSAGE:
         {
@@ -1783,7 +1872,16 @@ void Ros2DynamicMessageImpl::setMessageValues(const void* members,
         }
         case rosidl_typesupport_introspection_c__ROS_TYPE_WSTRING:
         {
-            // TODO: proccess WSTRING (no messages with 'path:*/msgs/*.msg "wstring"')
+            if (member->is_array_)
+            {
+                writeU16StringArray(member, data, *std::static_pointer_cast<const std::vector<std::string>>(valuePtr));
+            }
+            else
+            {
+                writeU16String(reinterpret_cast<rosidl_runtime_c__U16String*>(data),
+                               *std::static_pointer_cast<const std::string>(valuePtr));
+            }
+            break;
         }
         case rosidl_typesupport_introspection_c__ROS_TYPE_MESSAGE:
         {

@@ -1,5 +1,15 @@
 # Changelog
 
+## [3.3.11] - 2026-12-01
+
+### Fixed
+- Create the scene assembly working layer in a private temporary directory so assembling works when the current working directory is read-only.
+
+## [3.3.10] - 2026-10-30
+
+### Fixed
+- Keep the menu check mark in sync with window visibility.
+
 ## [3.3.9] - 2026-10-02
 ### Fixed
 - Reject articulated attachments without a base articulation before editing the stage, excluding the attachment subtree from base-root lookup.

@@ -18,7 +18,12 @@
 import argparse
 import os
 import shutil
+import sys
 import time
+from pathlib import Path
+
+# Sibling package of the benchmark scripts: benchmarks/benchmark_workloads.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from typing import Any
 
 VALID_ANNOTATORS = {
@@ -140,6 +145,12 @@ from isaacsim.core.utils.extensions import enable_extension
 from omni.replicator.core import Writer
 
 enable_extension("isaacsim.benchmark.services")
+from benchmark_workloads.sdg import (
+    check_basic_writer_dataset,
+    check_body_motion,
+    check_writer_frames,
+    read_body_positions,
+)
 from isaacsim.benchmark.services import DEFAULT_RECORDERS, BaseIsaacBenchmark
 from isaacsim.benchmark.services.datarecorders import (
     MeasurementData,
@@ -147,6 +158,9 @@ from isaacsim.benchmark.services.datarecorders import (
     MeasurementDataRecorderRegistry,
 )
 from isaacsim.benchmark.services.metrics import measurements
+from isaacsim.benchmark.services.validation_report import ValidationReport, finish_validation
+from isaacsim.benchmark.services.workload_setup import viewport_products
+from isaacsim.core.experimental.prims import RigidPrim
 
 
 class FPSWriter(Writer):
@@ -160,6 +174,7 @@ class FPSWriter(Writer):
     def __init__(self, annotators: list[str] | None = None) -> None:
         self._last_frame_time = None
         self._times_per_frame = []
+        self.callbacks = 0
         self.annotators = annotators if annotators else ["rgb"]
 
     def write(self, data: dict[str, Any]) -> None:
@@ -168,6 +183,7 @@ class FPSWriter(Writer):
         Args:
             data: Annotator outputs for the current frame. The contents are ignored.
         """
+        self.callbacks += 1
         if self._last_frame_time is None:
             self._last_frame_time = time.time()
             return
@@ -317,6 +333,8 @@ if not skip_write:
         os.getcwd() + f"/_out_sdg_physics_{num_frames}f_{num_cameras}c_{asset_count}a_{len(annotators_kwargs)}ann"
     )
     print(f"[workflow_sdg_physics] Output directory: {output_directory}")
+    # Start from an empty folder, so files of an earlier run cannot stand in for missed writes.
+    shutil.rmtree(output_directory, ignore_errors=True)
     aw = {k.replace("_fast", ""): v for k, v in annotators_kwargs.items()}
     writer.initialize(output_dir=output_directory, **aw)
     writer.attach(render_products)
@@ -351,14 +369,28 @@ else:
             )
     rep.orchestrator.preview()
 
+bodies = RigidPrim([str(prim.GetPath()) for prim in assets])
 timeline = omni.timeline.get_timeline_interface()
-timeline.play()
+start_positions = None
 
-for _ in range(10):
-    omni.kit.app.get_app().update()
-benchmark.store_measurements()
 
-benchmark.set_phase("benchmark")
+def record_start() -> None:
+    """Read the bodies' positions at the measurement boundary; reading does not step the simulation."""
+    global start_positions
+    start_positions = bodies.get_world_poses()[0].numpy().copy()
+
+
+try:
+    # The profile declares no warmup updates: measurement starts with the bodies at rest.
+    benchmark.finish_loading(
+        [product.path for product in render_products] + viewport_products(not (headless and disable_viewport_updates)),
+        before_benchmark=record_start,
+    )
+except Exception:
+    simulation_app.close(exit_code=1)
+    raise
+
+writer_callbacks_at_start = fps_writer_instance.callbacks if replicator_fps_recorder else None
 start_time = time.time()
 for _i in range(num_frames):
     if with_functional_randomization:
@@ -379,10 +411,47 @@ for _i in range(num_frames):
     omni.kit.app.get_app().update()
 
 end_time = time.time()
-benchmark.store_measurements()
 
-if not skip_write:
+
+def collect_validation(report: ValidationReport) -> None:
+    """Check that the randomized bodies fell after the last randomization, then the written dataset.
+
+    Args:
+        report: Validation report.
+    """
+    positions, rendered = read_body_positions(bodies)
+    if with_functional_randomization:
+        # The bodies are teleported every frame and must have fallen since the last randomization.
+        check_body_motion(report, positions, random_poses, rendered)
+    else:
+        # The randomization graph rewrites rendered poses after the last physics step, so only motion is checked.
+        check_body_motion(report, positions, start_positions)
     rep.orchestrator.wait_until_complete()
+    if writer_callbacks_at_start is not None:
+        check_writer_frames(report, fps_writer_instance.callbacks - writer_callbacks_at_start, num_frames)
+    if not skip_write:
+        check_basic_writer_dataset(report, output_directory, num_frames, num_cameras, list(annotators_kwargs))
+
+
+validation_error = None
+try:
+    finish_validation(
+        benchmark,
+        {
+            "num_frames": num_frames,
+            "num_cameras": num_cameras,
+            "resolution": [width, height],
+            "asset_count": asset_count,
+            "annotators": sorted(annotators_kwargs),
+            "skip_write": skip_write,
+            "with_functional_randomization": with_functional_randomization,
+            "randomize_drop_height": randomize_drop_height,
+        },
+        collect_validation,
+    )
+except Exception as error:  # noqa: BLE001
+    # finish_validation has written the metrics; any failure must fail the process.
+    validation_error = error
 if delete_data_when_done and output_directory and os.path.isdir(output_directory):
     shutil.rmtree(output_directory)
 
@@ -391,5 +460,6 @@ if print_results:
     print(f"[workflow_sdg_physics] duration: {duration}s avg FPS: {num_frames / duration:.2f}")
 
 timeline.stop()
-benchmark.stop()
-simulation_app.close()
+if validation_error is not None:
+    print(validation_error)
+simulation_app.close(exit_code=int(validation_error is not None))

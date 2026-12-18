@@ -33,7 +33,23 @@ from isaacsim.core.experimental.prims.tests.common import (
     draw_sample,
 )
 from isaacsim.core.simulation_manager import SimulationManager
-from pxr import Sdf, UsdShade
+from pxr import Ar, Sdf, UsdShade
+
+
+async def _wait_for_mdl_resolution(mdl_name: str, max_frames: int = 600) -> None:
+    """Wait until the asset resolver can locate a core MDL module.
+
+    On a cold start, Kit registers the core MDL search paths with the asset resolver a few
+    frames after the app is ready, so a test that runs first can read an empty resolved path.
+
+    Args:
+        mdl_name: Core MDL module file name, e.g. ``OmniPBR.mdl``.
+        max_frames: Maximum number of app updates to wait.
+    """
+    for _ in range(max_frames):
+        if str(Ar.GetResolver().Resolve(mdl_name)):
+            return
+        await omni.kit.app.get_app().next_update_async()
 
 
 def parametrize(
@@ -165,6 +181,7 @@ class TestOmniPBR(omni.kit.test.AsyncTestCase):
             device: Simulation device selected by the parametrized case.
             backend: Prim backend selected by the parametrized case.
         """
+        await _wait_for_mdl_resolution("OmniPBR.mdl")
         mdl_path = prim.shaders[0].GetSourceAsset("mdl").resolvedPath
         self.assertTrue(mdl_path.endswith("OmniPBR.mdl"), f"Invalid MDL path: {mdl_path}")
         with open(mdl_path) as file:

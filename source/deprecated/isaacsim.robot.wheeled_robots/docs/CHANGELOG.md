@@ -1,5 +1,15 @@
 # Changelog
 
+## [5.2.7] - 2026-12-13
+
+### Fixed
+
+- Include third-party license notices in the Linux ARM64 extension archive.
+
+## [5.2.6] - 2026-11-05
+### Fixed
+- `HolonomicController.forward`: fix `TypeError` with NumPy 2.4 for any nonzero command.
+
 ## [5.2.5] - 2026-07-20
 ### Changed
 - Renamed C++ headers from `.h` to `.hpp`; update downstream include directives.

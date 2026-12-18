@@ -22,4 +22,4 @@ The {class}`ExampleBrowserWindow <isaacsim.examples.browser.ExampleBrowserWindow
 
 ## Integration
 
-The extension integrates with Omniverse Kit's menu system through **omni.kit.menu.utils**, registering menu items under "Window > Examples > Robotics Examples" that allow users to toggle the browser window visibility. The browser window can be shown or hidden based on user settings, with the visibility state configurable through the extension's settings.
+The extension integrates with Omniverse Kit's menu system through **omni.kit.menu.utils**, displaying **Window > Browsers > Robotics Examples** in Isaac Sim to toggle the browser window visibility. The browser window can be shown or hidden based on user settings, with the visibility state configurable through the extension's settings.

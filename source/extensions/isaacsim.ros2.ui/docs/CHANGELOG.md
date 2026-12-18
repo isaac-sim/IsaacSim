@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.11.0] - 2026-12-08
+### Added
+- The Camera OmniGraph shortcut exposes separate **Pixel format** and **Compression** controls under **Color image**. RGB8 supports H.264 or HEVC through Replicator. NV12, NV21, and NV24 publish uncompressed. The default is uncompressed RGB8 on `/rgb`.
+
+### Changed
+- The Camera shortcut groups each output with its ROS topic. Turning an output off disables its topic field and preserves the entered name.
+
+## [1.10.1] - 2026-11-30
+### Fixed
+- Require an articulation root for Joint States graphs that publish or control a robot, and for the default dialog.
+
+## [1.10.0] - 2026-11-05
+### Added
+- Added `Create > ROS 2 Assets > Clearpath Dingo-D`, which adds the DD100 ROS 2 robot.
+
+### Changed
+- Use the real DD100 articulation, chassis, ZED X camera, planar RTX lidar and driven wheel names in graph shortcut tests.
+
 ## [1.9.3] - 2026-10-02
 ### Fixed
 - ROS 2 menu tests share UI setup and cleanup, wait for widgets to become ready, and wait for camera publisher discovery before collecting messages.

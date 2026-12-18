@@ -1,0 +1,41 @@
+[core]
+reloadable = false
+order = -97
+
+[package]
+version = "0.1.4"
+category = "simulation"
+title = "LEAPP Deployment"
+description = "Delivers the LEAPP controller library and its runtime dependencies in Kit."
+keywords = ["leapp", "policy", "deployment"]
+changelog = "docs/CHANGELOG.md"
+readme = "docs/Overview.md"
+preview_image = "data/preview.png"
+icon = "data/icon.png"
+writeTarget.kit = true
+writeTarget.platform = true
+
+[dependencies]
+"isaacsim.core.experimental.utils" = {}
+"isaacsim.pip.onnx" = {}
+"isaacsim.robot_motion.experimental.motion_generation" = {}
+"isaacsim.robot_motion.schema" = {}
+"omni.isaac.ml_archive" = {}
+
+[[python.module]]
+path = "leapp_prebundle"
+
+[[python.module]]
+name = "isaacsim.robot_motion.leapp_deploy"
+path = "pip_prebundle"
+
+[[python.module]]
+name = "isaacsim.robot_motion.leapp_deploy.tests"
+
+[[test]]
+stdoutFailPatterns.exclude = [
+    "*The NumPy module was reloaded*",
+]
+
+[documentation]
+pages = ["docs/Overview.md", "docs/CHANGELOG.md"]

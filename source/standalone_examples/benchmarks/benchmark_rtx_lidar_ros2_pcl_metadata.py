@@ -81,7 +81,10 @@ if "ObjectId" in metadata_fields:
     extra_args.append("--/rtx-transient/stableIds/enabled=true")
 if "HitNormal" in metadata_fields:
     extra_args.append("--/app/sensors/nv/lidar/publishNormals=true")
-simulation_app = SimulationApp({"headless": headless, "max_gpu_count": n_gpu, "extra_args": extra_args})
+# The viewport is not part of the lidar workload: it does not render when headless.
+simulation_app = SimulationApp(
+    {"headless": headless, "max_gpu_count": n_gpu, "extra_args": extra_args, "disable_viewport_updates": True}
+)
 
 import carb
 import numpy as np
@@ -96,7 +99,17 @@ omni.kit.app.get_app().update()
 
 # Initialize ROS2
 import rclpy
+from benchmark_workloads.ros import count_fresh_messages
 from isaacsim.benchmark.services import DEFAULT_RECORDERS, BaseIsaacBenchmark
+from isaacsim.benchmark.services.validation_capture import (
+    CaptureSession,
+    capture_point_clouds,
+    check_products,
+    describe_product,
+)
+from isaacsim.benchmark.services.validation_report import ValidationReport, finish_validation
+from isaacsim.benchmark.services.workload_setup import viewport_products
+from sensor_msgs.msg import PointCloud2
 
 rclpy.init()
 
@@ -219,20 +232,48 @@ for i in range(n_sensor):
 
 print(f"Created {n_sensor} sensors with metadata: {metadata_fields}")
 
-benchmark.store_measurements()
+stage = omni.usd.get_context().get_stage()
+products = [describe_product(stage, str(sensor.render_product.GetPath())) for sensor in lidar_sensors]
+topics = [f"/lidar_{i}/point_cloud" for i in range(n_sensor)]
+validation_node = rclpy.create_node("benchmark_validation")
 
-# Perform benchmark
-benchmark.set_phase("benchmark", warmup_frames=15)
-timeline.play()
 
-for _ in range(1, n_frames):
-    omni.kit.app.get_app().update()
+def collect_validation(report: ValidationReport) -> None:
+    """Record the last scan each lidar completes at the measurement end, then check that every topic publishes.
 
-benchmark.store_measurements()
-benchmark.stop()
+    Args:
+        report: Validation report.
+    """
+    check_products(report, stage, products)
+    with CaptureSession(report) as session:
+        capture_point_clouds(report, session, products)
+    # The end state is recorded; resuming the simulation now cannot change it.
+    count_fresh_messages(report, validation_node, topics, PointCloud2)
 
-timeline.stop()
 
-# Cleanup
-rclpy.shutdown()
-simulation_app.close()
+exit_code = 1
+try:
+    # The ROS graphs tick only during playback: they publish during the fixed warmup, never while paused.
+    benchmark.finish_loading([product["path"] for product in products] + viewport_products(not headless))
+    for _ in range(1, n_frames):
+        omni.kit.app.get_app().update()
+
+    finish_validation(
+        benchmark,
+        {
+            "scene": scene_path,
+            "lidar_type": lidar_type,
+            "metadata": sorted(metadata_fields),
+            "num_frames": n_frames,
+            "products": products,
+        },
+        collect_validation,
+    )
+    exit_code = 0
+finally:
+    timeline.stop()
+
+    # Cleanup
+    validation_node.destroy_node()
+    rclpy.shutdown()
+    simulation_app.close(exit_code=exit_code)

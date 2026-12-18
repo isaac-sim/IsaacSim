@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.3.7] - 2026-12-13
+
+### Fixed
+
+- Include third-party license notices in the Linux ARM64 extension archive.
+
+## [2.3.6] - 2026-11-30
+
+### Fixed
+
+- Make occupancy map API examples self-contained.
+
 ## [2.3.5] - 2026-08-20
 ### Fixed
 - Reference count the scripting interface so one holder's release no longer invalidates others.

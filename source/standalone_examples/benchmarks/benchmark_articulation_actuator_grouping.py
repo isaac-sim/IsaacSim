@@ -84,7 +84,7 @@ from isaacsim.core.experimental.actuators import (
 )
 from isaacsim.core.simulation_manager import SimulationManager
 from isaacsim.storage.native import get_assets_root_path_async
-from newton.actuators import DrivePD
+from newton.actuators import ActuatorControlPD
 from pxr import Gf, UsdGeom
 
 FRANKA_USD_REL_PATH = "Isaac/Robots_Multiphysics/FrankaRobotics/FrankaPanda/franka/franka.usda"
@@ -167,7 +167,7 @@ def build_baseline_configs(num_robots: int, device: wp.DeviceLike) -> list[tuple
     return [
         (
             ActuatorConfig(
-                controller=DrivePD(
+                controller=ActuatorControlPD(
                     kp=wp.full(num_robots, kp, dtype=wp.float32, device=device),
                     kd=wp.full(num_robots, kd, dtype=wp.float32, device=device),
                 )
@@ -197,7 +197,7 @@ def build_grouped_config(num_robots: int, device: wp.DeviceLike) -> list[tuple[A
         1
     """
     config = ActuatorConfig(
-        controller=DrivePD(
+        controller=ActuatorControlPD(
             kp=wp.array(KP_GAINS * num_robots, dtype=wp.float32, device=device),
             kd=wp.array(KD_GAINS * num_robots, dtype=wp.float32, device=device),
         )

@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 
 import isaacsim.core.experimental.utils.app as app_utils
 import isaacsim.core.experimental.utils.stage as stage_utils
@@ -149,14 +150,15 @@ class TestGraspingWorkflow(omni.kit.test.AsyncTestCase):
 
         ext_path = app_utils.get_extension_path("isaacsim.replicator.grasping")
         config_path = os.path.join(ext_path, "data/gripper_configs/xarm_antipodal_soup_can.yaml")
-        output_dir = os.path.join(os.getcwd(), "xarm_antipodal")
+        with tempfile.TemporaryDirectory(prefix="grasping_workflow_") as tmp_dir:
+            output_dir = os.path.join(tmp_dir, "xarm_antipodal")
 
-        await run_example_async(stage_path=stage_path, config_path=config_path, output_dir=output_dir)
+            await run_example_async(stage_path=stage_path, config_path=config_path, output_dir=output_dir)
 
-        if not check_grasp_pose_generation_dependencies():
-            print("Warning: Skipping test because grasp pose generation dependencies are not installed.")
-            return
+            if not check_grasp_pose_generation_dependencies():
+                print("Warning: Skipping test because grasp pose generation dependencies are not installed.")
+                return
 
-        # Check that the expected files are present in the output directory
-        expected_num_files = 4
-        self.assertEqual(len(os.listdir(output_dir)), expected_num_files)
+            # Check that the expected files are present in the output directory
+            expected_num_files = 4
+            self.assertEqual(len(os.listdir(output_dir)), expected_num_files)

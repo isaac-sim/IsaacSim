@@ -1,0 +1,15 @@
+ZeroMQ 4.3.5 corresponding source
+
+The ZeroMQ library included with this extension is available under the Mozilla
+Public License, version 2.0. See zeromq-4.3.5-LICENSE.txt.
+
+Download the upstream source from
+https://github.com/zeromq/libzmq/releases/download/v4.3.5/zeromq-4.3.5.tar.gz
+
+The pinned build recipe contains the patches applied to this source and the
+build changes for the bundled libsodium dependency.
+https://github.com/conan-io/conan-center-index/tree/bab95647f8588594a809d59af368ffd798f602da/recipes/zeromq/all
+
+The bundled libsodium 1.0.20 source and pinned build recipe are available at
+https://github.com/jedisct1/libsodium/archive/1.0.20-RELEASE.tar.gz
+https://github.com/conan-io/conan-center-index/tree/bab95647f8588594a809d59af368ffd798f602da/recipes/libsodium/all

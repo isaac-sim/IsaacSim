@@ -1,5 +1,21 @@
 # Changelog
 
+## [7.1.0] - 2026-12-14
+### Added
+- Expose `GetJointLocalTransform` for reading either joint body frame with validated body indices.
+
+## [7.0.5] - 2026-12-11
+### Fixed
+- Start articulation discovery at the rigid endpoint when a root joint also targets a non-rigid world prim.
+
+## [7.0.4] - 2026-11-11
+### Fixed
+- Restore legacy sensor schema imports when Kit's fast importer is enabled.
+
+## [7.0.3] - 2026-11-10
+### Changed
+- Restore schema source ownership and generation to the extension build.
+
 ## [7.0.2] - 2026-08-27
 ### Fixed
 - Recover rigid links and joints from disconnected components behind non-rigid frames.

@@ -100,6 +100,33 @@ The extension integrates with **omni.physics** and **omni.physx.tensors** to pro
 
 - `exts."isaacsim.core.simulation_manager".default_engine` selects the default physics engine.
 - `exts."isaacsim.core.simulation_manager".enable_default_callbacks` controls whether the extension registers its default timeline and stage lifecycle callbacks during startup. Disable this setting when another manager owns the simulation lifecycle.
+- `exts."isaacsim.core.simulation_manager".simulation_time_origin` is a decimal-string origin in seconds added to published simulation timestamps. Change it only while the timeline is stopped. Internal simulation clocks remain zero-based. The string representation preserves epoch-scale double precision because Carb numeric settings use single-precision floats.
+
+Set the timestamp origin in an application Kit file:
+
+```{code-block} toml
+:caption: Application timestamp override
+
+[settings]
+exts."isaacsim.core.simulation_manager".simulation_time_origin = "1700000000.0"
+```
+
+Override it from the command line:
+
+```bash
+./isaac-sim.sh '--/exts/isaacsim.core.simulation_manager/simulation_time_origin="1700000000.0"'
+```
+
+Change it between simulation runs through Carb settings:
+
+```python
+import carb
+
+carb.settings.get_settings().set_string(
+    "/exts/isaacsim.core.simulation_manager/simulation_time_origin",
+    "1700000000.0",
+)
+```
 
 ## Functionality
 

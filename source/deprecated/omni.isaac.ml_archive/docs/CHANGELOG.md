@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.4.3] - 2026-12-03
+### Security
+- Remove the legacy zlib DLL from the Windows Torch prebundle.
+
+## [3.4.2] - 2026-11-26
+### Security
+- Remove the duplicate Python DLL from the Windows TorchVision prebundle.
+
+## [3.4.1] - 2026-11-24
+### Security
+- Update filelock to 4.2.10 and fsspec to 2026.9.0.
+
 ## [3.4.0] - 2026-06-26
 ### Changed
 - Moved the bundled `nvidia-*-cu12` CUDA runtime wheels and `cuda-bindings` into the new `isaacsim.pip.nv` extension and depend on it on Linux.

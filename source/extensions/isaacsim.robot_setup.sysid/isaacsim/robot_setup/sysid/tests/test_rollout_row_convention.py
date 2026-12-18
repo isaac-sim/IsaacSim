@@ -32,24 +32,16 @@ from types import SimpleNamespace
 import numpy as np
 import omni.kit.test
 import torch
-from isaacsim.robot_setup.sysid.newton_diff_sysid_bridge import (
-    NewtonDifferentiableSysIdBridge,
-)
-from isaacsim.robot_setup.sysid.newton_sysid_bridge import (
-    NewtonSysIdBridge,
-    newton_core_modules_available,
-    newton_modules_available,
-)
-from isaacsim.robot_setup.sysid.parameter_types import (
-    SysIdParameterEntry,
-    SysIdParameterType,
-)
-from isaacsim.robot_setup.sysid.run_spec import (
+from isaacsim.robot_setup.sysid.contracts.actuator_compatibility import (
     NEWTON_SOLVER_FEATHERSTONE_DIFF,
     NEWTON_SOLVER_MUJOCO,
-    NewtonSimulationRunSpec,
 )
-from isaacsim.robot_setup.sysid.trajectory_csv import TrajectoryDataset
+from isaacsim.robot_setup.sysid.run_spec import NewtonSimulationRunSpec
+
+from ..contracts.parameter_types import SysIdParameterEntry, SysIdParameterType
+from ..contracts.trajectory import TrajectoryDataset
+from ..runtimes.newton_featherstone import NewtonDifferentiableSysIdBridge
+from ..runtimes.newton_mujoco import NewtonSysIdBridge, newton_core_modules_available, newton_modules_available
 
 _NEWTON_CORE_AVAILABLE, _NEWTON_CORE_REASON = newton_core_modules_available()
 _NEWTON_MUJOCO_AVAILABLE, _NEWTON_MUJOCO_REASON = newton_modules_available()
@@ -133,7 +125,6 @@ class RowConventionAnchorTests(omni.kit.test.AsyncTestCase):
             joint_baselines=self._snapshots(2),
             joint_paths=["/robot/joint0", "/robot/joint1"],
             num_joints=2,
-            num_links=2,
             robot_builder=self._two_link_builder(),
         )
         bridge.set_trajectory(trajectory)

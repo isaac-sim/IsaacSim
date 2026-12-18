@@ -1,0 +1,31 @@
+{
+    "schema_version": 3,
+    "defaults": {
+        "start_mode": "timeline_playback",
+        "warmup_updates": 20,
+        "variants": {}
+    },
+    "profiles": {
+        "benchmark_camera": {"validation_checks": ["rgb_golden", "segmentation"], "variants": {"default": "--num-frames 10 --num-cameras 2"}, "render_sharing_split": {"default": "Camera 0's golden depends on render sharing because of an RTX Real-Time 2.0 radiance-cache bug: a render product gets darker indirect light when another product renders on the same GPU. 'shared' when another of the benchmark's render products is assigned to camera 0's GPU (recorded device masks overlap; one GPU in CI), 'alone' otherwise (two GPUs in CI). Measured with 1 to 3 co-resident products; the effect is binary (any other active product on the same GPU). Remove this split once the RTX issue is fixed."}},
+        "benchmark_mobility_gen_recording": {"start_mode": "explicit_stepping", "warmup_updates": 0, "validation_checks": ["robot_endpoints"], "variants": {"carter": "--num-steps 10 --warmup-steps 5", "h1": "--robot h1 --num-steps 10 --warmup-steps 5"}},
+        "benchmark_o3dyn_robot": {"validation_checks": ["robot_endpoints"], "variants": {"default": "--num-frames 10 --num-robots 2"}},
+        "benchmark_physx_lidar": {"validation_checks": ["raycast"], "variants": {"default": "--num-frames 10 --num-sensors 4"}},
+        "benchmark_robot_motion_cumotion_rmpflow": {"validation_checks": ["robot_endpoints"], "variants": {"default": "--num-frames 10"}},
+        "benchmark_robot_motion_lula_rmpflow": {"validation_checks": ["robot_endpoints"], "variants": {"default": "--num-frames 10"}},
+        "benchmark_robots_evobot": {"validation_checks": ["robot_endpoints"], "variants": {"default": "--num-frames 10 --num-robots 1 1 1"}, "reference_parts": {"default": ["population_0", "population_1", "population_2"]}},
+        "benchmark_robots_humanoid": {"validation_checks": ["robot_endpoints"], "variants": {"default": "--num-frames 10 --num-robots 2"}},
+        "benchmark_robots_nova_carter": {"validation_checks": ["robot_endpoints"], "variants": {"default": "--num-frames 10 --num-robots 2"}},
+        "benchmark_robots_nova_carter_ros2": {"validation_checks": ["pointcloud", "robot_endpoints"], "variants": {"default": "--num-frames 10 --num-robots 2 --enable-3d-lidar 1 --enable-2d-lidar 2 --enable-hawks 1 --non-headless"}},
+        "benchmark_robots_ur10": {"validation_checks": ["robot_endpoints"], "variants": {"default": "--num-frames 10 --num-robots 10"}},
+        "benchmark_rtx_lidar": {"validation_checks": ["pointcloud"], "variants": {"rotary": "--num-frames 10 --num-sensors 8 --lidar-type Rotary", "solid_state": "--num-frames 10 --num-sensors 8 --lidar-type Solid_State"}},
+        "benchmark_rtx_lidar_ros2_metadata": {"validation_checks": ["pointcloud"], "variants": {"default": "--num-frames 10 --num-sensors 2 --metadata Intensity ObjectId Timestamp --non-headless"}},
+        "benchmark_rtx_radar": {"validation_checks": ["pointcloud_summary"], "variants": {"default": "--num-frames 10 --num-sensors 2"}},
+        "benchmark_scene_loading": {"validation_checks": ["rgb_golden", "segmentation"], "variants": {"default": "--num-frames 10 --env-url /Isaac/Environments/Simple_Warehouse/full_warehouse.usd"}},
+        "benchmark_sdg": {"validation_checks": ["dataset"], "variants": {"rgb_depth": "--num-frames 10 --num-cameras 2 --resolution 1280 720 --asset-count 10 --annotators rgb distance_to_camera --disable-viewport-rendering --delete-data-when-done --print-results", "all_annotators": "--num-frames 10 --num-cameras 2 --resolution 1280 720 --asset-count 10 --annotators all --disable-viewport-rendering --delete-data-when-done --print-results"}},
+        "benchmark_sim_stability_nova_carter": {"validation_checks": ["robot_endpoints"], "variants": {"default": "--num-frames 60 --num-robots 2"}},
+        "benchmark_single_view_depth_sensor": {"validation_checks": ["depth", "segmentation"], "variants": {"default": "--num-frames 10 --num-cameras 2"}},
+        "benchmark_workflow_manipulation_vision_cumotion": {"warmup_updates": 60, "validation_checks": ["dataset", "robot_endpoints"], "variants": {"default": "--num-frames 60"}},
+        "benchmark_workflow_sdg_cosmos_writer": {"warmup_updates": 0, "validation_checks": ["dataset"], "variants": {"default": "--num-frames 30 --delete-data-when-done"}},
+        "benchmark_workflow_sdg_physics_randomization": {"warmup_updates": 0, "validation_checks": ["dataset"], "variants": {"default": "--num-frames 10 --num-cameras 2 --resolution 1280 720 --asset-count 10 --annotators rgb distance_to_image_plane --delete-data-when-done --print-results"}}
+    }
+}

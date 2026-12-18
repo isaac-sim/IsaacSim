@@ -200,7 +200,7 @@ def draw_annotator_data_to_image(
         buffer.seek(0)
         image = np.reshape(
             np.frombuffer(buffer.getvalue(), dtype=np.uint8),
-            newshape=(int(fig.bbox.bounds[3]), int(fig.bbox.bounds[2]), -1),
+            (int(fig.bbox.bounds[3]), int(fig.bbox.bounds[2]), -1),
         )
         buffer.close()
         plt.close(fig)
@@ -231,7 +231,7 @@ def draw_annotator_data_to_image(
         buffer.seek(0)
         image = np.reshape(
             np.frombuffer(buffer.getvalue(), dtype=np.uint8),
-            newshape=(int(fig.bbox.bounds[3]), int(fig.bbox.bounds[2]), -1),
+            (int(fig.bbox.bounds[3]), int(fig.bbox.bounds[2]), -1),
         )
         buffer.close()
         plt.close(fig)

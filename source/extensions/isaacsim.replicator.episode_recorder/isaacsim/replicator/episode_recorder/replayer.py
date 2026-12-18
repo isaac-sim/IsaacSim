@@ -246,6 +246,19 @@ class EpisodeReplayer:
         Args:
             episode: Episode identifier or index.
         """
+        episode_name = self._bind_episode(episode)
+        try:
+            self._frames_cache = self._prefetch_frames(episode_name, self._prepared)
+            self._prepared_episode = episode_name
+        except BaseException:
+            try:
+                self._release_prepared()
+            finally:
+                self._pop_replay_edit_target()
+            raise
+
+    def _bind_episode(self, episode: int | str) -> str:
+        """Bind recordables and build pose batches on the main thread for either preparation path."""
         episode_name = self._reader.normalize_episode(episode)
         self._release_prepared()
 
@@ -280,6 +293,10 @@ class EpisodeReplayer:
                 except Exception as exc:
                     carb.log_warn(f"[EpisodeReplayer] on_episode_start failed for {rec.group}: {exc}")
                 prepared.append(rec)
+            self._prepared = prepared
+            self._prepared_num_frames = self._reader.num_frames(episode_name)
+            self._build_replay_pose_batch(prepared)
+            self._sim_time_cache = self._load_sim_time(episode_name)
         except Exception:
             self._prepared = prepared
             try:
@@ -288,21 +305,7 @@ class EpisodeReplayer:
                 self._pop_replay_edit_target()
             raise
 
-        self._prepared = prepared
-        self._prepared_episode = episode_name
-        self._prepared_num_frames = self._reader.num_frames(episode_name)
-        self._build_replay_pose_batch(prepared)
-        self._sim_time_cache = self._load_sim_time(episode_name)
-        try:
-            self._frames_cache = self._prefetch_frames(episode_name, prepared)
-        except Exception:
-            # Pose batch was already built above; ``_release_prepared`` calls
-            # ``_teardown_replay_pose_batch`` so this single cleanup path covers it.
-            try:
-                self._release_prepared()
-            finally:
-                self._pop_replay_edit_target()
-            raise
+        return episode_name
 
     def _prefetch_frames(self, episode_name: str, recordables: list[Recordable]) -> dict[str, dict[str, np.ndarray]]:
         """Load every prepared recordable's datasets fully into memory.
@@ -333,11 +336,8 @@ class EpisodeReplayer:
         Returns:
             prefetch frames from new reader result.
         """
-        reader = SessionReader(self._hdf5_path)
-        try:
+        with SessionReader(self._hdf5_path) as reader:
             return self._prefetch_groups(reader, episode_name, groups)
-        finally:
-            reader.close()
 
     def _prefetch_groups(
         self, reader: SessionReader, episode_name: str, groups: list[str] | tuple[str, ...]
@@ -375,66 +375,20 @@ class EpisodeReplayer:
         """
         import asyncio
 
-        episode_name = self._reader.normalize_episode(episode)
-        self._release_prepared()
-
-        import omni.usd
-
-        stage = omni.usd.get_context().get_stage()
-        if stage is None:
-            raise RuntimeError("EpisodeReplayer: no USD stage loaded; cannot prepare episode.")
-
-        self._push_replay_edit_target()
-
-        manifest = self._reader.manifest()
-        prepared: list[Recordable] = []
-        try:
-            for entry in manifest.tracks:
-                try:
-                    rec = rehydrate(entry)
-                except KeyError as exc:
-                    if self._policy.strictness == "strict":
-                        raise
-                    carb.log_warn(f"[EpisodeReplayer] unknown recordable type in manifest: {exc}")
-                    continue
-                try:
-                    rec.on_session_open(stage)
-                except Exception as exc:
-                    if self._policy.strictness == "strict":
-                        raise RuntimeError(f"[EpisodeReplayer] on_session_open failed for {rec.group}: {exc}") from exc
-                    carb.log_warn(f"[EpisodeReplayer] bind failed for {rec.group}: {exc}")
-                    continue
-                try:
-                    rec.on_episode_start()
-                except Exception as exc:
-                    carb.log_warn(f"[EpisodeReplayer] on_episode_start failed for {rec.group}: {exc}")
-                prepared.append(rec)
-        except Exception:
-            self._prepared = prepared
-            try:
-                self._release_prepared()
-            finally:
-                self._pop_replay_edit_target()
-            raise
-
+        episode_name = self._bind_episode(episode)
         loop = asyncio.get_running_loop()
         try:
-            groups = tuple(rec.group for rec in prepared)
-            cache = await loop.run_in_executor(None, self._prefetch_frames_from_new_reader, episode_name, groups)
+            groups = tuple(rec.group for rec in self._prepared)
+            self._frames_cache = await loop.run_in_executor(
+                None, self._prefetch_frames_from_new_reader, episode_name, groups
+            )
+            self._prepared_episode = episode_name
         except BaseException:
-            self._prepared = prepared
             try:
                 self._release_prepared()
             finally:
                 self._pop_replay_edit_target()
             raise
-
-        self._prepared = prepared
-        self._prepared_episode = episode_name
-        self._prepared_num_frames = self._reader.num_frames(episode_name)
-        self._build_replay_pose_batch(prepared)
-        self._sim_time_cache = self._load_sim_time(episode_name)
-        self._frames_cache = cache
 
     def _release_prepared(self) -> None:
         for rec in list(self._prepared):

@@ -2,6 +2,124 @@
 
 ## Classes
 
+- class GripperAttachment
+  - arm_body_path: str
+  - gripper_body_path: str
+  - joint_paths: tuple[str, Ellipsis]
+
+- class StageIssue
+  - code: str
+  - prim_path: str
+  - message: str
+  - suggestion: str
+  - severity: Literal[error, warning]
+
+- class TeleopTargetAssessment
+  - selected_path: str
+  - control_kind: str
+  - candidate_paths: list[str]
+  - target_path: str | None
+  - rigid_body_path: str | None
+  - articulation_root_path: str | None
+  - articulation_root_paths: list[str]
+  - articulation_selection_path: str | None
+  - asset_articulation_paths: list[str]
+  - attachment_joint_paths: list[str]
+  - articulation_attachments: dict[str, list[str]]
+  - gripper_attachments: list[GripperAttachment]
+  - root_body_path: str | None
+  - body_paths: list[str]
+  - joint_paths: list[str]
+  - drive_joint_paths: list[str]
+  - mimic_joint_paths: list[str]
+  - controllable_joint_paths: list[str]
+  - chain_joint_paths: list[str]
+  - world_anchor_joint_paths: list[str]
+  - end_effector_path: str | None
+  - target_kind: str
+  - available_drive_modes: tuple[str, Ellipsis]
+  - resolved_drive_mode: str | None
+  - editable: bool
+  - issues: list[StageIssue]
+  - [property] def structural_ready(self) -> bool
+
+- class IKTiming
+  - smoothing_time: float
+  - max_joint_speed: float
+  - response_rate: float
+  - def copy(self) -> IKTiming
+  - def retention(self, dt: float | None) -> float
+
+- class ProfileIssue
+  - code: str
+  - path: str
+  - message: str
+  - severity: Literal[error, warning]
+
+- class ProfileLoadReport
+  - profile: TeleopProfile | None
+  - issues: list[ProfileIssue]
+
+- class ProfileValidationError(ValueError)
+  - def __init__(self, issues: list[ProfileIssue])
+
+- class ArmContext(TypedDict)
+  - assignments: dict[str, str]
+  - paths: dict[str, dict[str, str]]
+  - active_sides: tuple[str, Ellipsis]
+  - controller: RobotIKController
+  - specs: dict[str, Mapping[str, Any]]
+  - validation: dict[str, IKValidationResult]
+  - robots: dict[str, Articulation]
+  - ee_links: dict[str, RigidPrim]
+  - ee_link_indices: dict[str, int]
+  - ee_rotation_offsets: dict[str, Sequence[float]]
+  - settle_steps: dict[str, int | None]
+  - home_joint_positions: dict[str, dict[str, float]]
+  - workspace: dict[str, dict[str, Any]]
+  - workspace_issues: dict[str, str]
+  - tool_to_tcp: dict[str, np.ndarray]
+  - grasp: NotRequired[GraspController]
+  - grasp_sides: NotRequired[tuple[str, Ellipsis]]
+  - grasp_dof_names: NotRequired[dict[str, list[str]]]
+  - grasp_dof_indices: NotRequired[dict[str, list[int]]]
+
+- class ArmMoveReport(TypedDict)
+  - status: ArmMoveStatus
+  - reached: bool
+  - position_error: float
+  - orientation_error: float
+  - commanded_distance: float
+  - position_tolerance: float
+  - orientation_tolerance: float
+  - sample_count: int
+  - completed_samples: int
+  - steps: int
+  - settle_steps: int
+  - arms: dict[str, ArmSideMoveReport]
+
+- class ArmSideMoveReport(TypedDict)
+  - status: ArmMoveStatus
+  - position_error: float
+  - orientation_error: float
+  - commanded_distance: float
+  - solver: str
+  - arm_dof_names: list[str]
+  - arm_dof_indices: list[int]
+  - diagnostics: dict[str, Any]
+
+- class FloatingGripperContext(TypedDict)
+  - assignments: dict[str, str | Mapping[str, Any]]
+  - paths: dict[str, dict[str, str]]
+  - active_sides: tuple[str, Ellipsis]
+  - markers: MarkersManager
+  - floating: FloatingRigidBodyController
+  - grasp: GraspController
+  - manager: TeleopManager
+  - visual_cues: VisualCuesManager | None
+  - handles: dict[str, RigidPrim]
+  - grasp_sides: tuple[str, Ellipsis]
+
 - class EndEffectorValidationResult
   - def __init__(self)
   - def add_error(self, message: str)
@@ -12,7 +130,10 @@
   - def __init__(self, target_coordinate_system: CoordinateSystem = CoordinateSystem.ISAAC_SIM)
   - def set_coordinate_system(self, target_coordinate_system: CoordinateSystem)
   - def set_target_rotation_offsets(self, side: str, x_deg: float = DEFAULT_ROTATION_OFFSET_DEG, y_deg: float = DEFAULT_ROTATION_OFFSET_DEG, z_deg: float = DEFAULT_ROTATION_OFFSET_DEG)
-  - def set_gains(self, position_kp: float = 15.0, position_kd: float = 0.5, orientation_kp: float = 15.0, orientation_kd: float = 0.2, side: str | None = None)
+  - def set_absolute_target_rotation(self, side: str, enabled: bool)
+  - def set_target_position_offset(self, side: str, translation: tuple[float, float, float])
+  - def compose_target_orientation(self, orient: tuple[float, float, float, float] | None, side: str) -> tuple[float, float, float, float] | None
+  - def set_gains(self, position_kp: float = DEFAULT_POSITION_KP, position_kd: float = DEFAULT_POSITION_KD, orientation_kp: float = DEFAULT_ORIENTATION_KP, orientation_kd: float = DEFAULT_ORIENTATION_KD, side: str | None = None)
   - def set_prim_path(self, side: str, path: str | None)
   - def get_prim_path(self, side: str) -> str | None
   - def validate(self, side: str) -> tuple[bool, str]
@@ -48,6 +169,7 @@
   - [property] def has_any_side_tracking_enabled(self) -> bool
   - [property] def is_enabled(self) -> bool
   - def get_side_config(self, side: str) -> GraspConfig | None
+  - def get_side_joint_bindings(self, side: str) -> dict[str, tuple[str, int]]
   - def get_side_drive_settings(self, side: str) -> tuple[str, str | None, dict[str, str]]
   - [property] def left_prim_path(self) -> str | None
   - [property] def right_prim_path(self) -> str | None
@@ -84,6 +206,7 @@
   - [property] def supports_method(self) -> bool
   - [property] def supports_gain(self) -> bool
   - [property] def supports_pink_advanced(self) -> bool
+  - [property] def supported_settings(self) -> frozenset[str]
   - [property] def label(self) -> str
   - [property] def description(self) -> str
 
@@ -99,6 +222,7 @@
   - is_fixed_base: bool | None
   - arm_dof_names: list[str]
   - arm_dof_indices: list[int]
+  - arm_dof_paths: list[str]
 
 - class JointMapping
   - name: str
@@ -111,26 +235,21 @@
 
 - class LocomotionController
   - DEADZONE: float
-  - DEFAULT_LINEAR_STEP: Unknown
-  - DEFAULT_ANGULAR_STEP: Unknown
   - DEFAULT_LINEAR_SPEED: float
   - DEFAULT_ANGULAR_SPEED: float
   - def __init__(self)
   - [property] def prim_path(self) -> str
   - [property] def tracking_space_prim_path(self) -> str
-  - [property] def linear_step(self) -> float
-  - [property] def angular_step(self) -> float
   - [property] def linear_speed(self) -> float
   - [property] def angular_speed(self) -> float
   - [property] def drive_mode(self) -> LocomotionDriveMode
   - [property] def effective_drive_mode(self) -> LocomotionDriveMode
+  - [property] def drive_mode_report(self) -> dict[str, Any]
   - [property] def is_running(self) -> bool
   - [property] def carry_tracking_space_enabled(self) -> bool
   - [property] def carry_tracking_space_available(self) -> bool
   - def set_prim_path(self, path: str)
   - def set_tracking_space_prim_path(self, path: str)
-  - def set_linear_step(self, step: float)
-  - def set_angular_step(self, step: float)
   - def set_linear_speed(self, speed: float)
   - def set_angular_speed(self, speed: float)
   - def set_drive_mode(self, mode: LocomotionDriveMode | str)
@@ -141,6 +260,7 @@
   - def set_carry_tracking_space(self, enabled: bool) -> bool
   - def stop_motion(self)
   - def update(self, left_ctrl: Any, right_ctrl: Any)
+  - def process_input_events(self, left_ctrl: Any)
   - [property] def carries_tracking_space_implicitly(self) -> bool
 
 - class LocomotionDriveMode(str, Enum)
@@ -149,12 +269,13 @@
   - VELOCITY: str
 
 - class PositionBasedIKController
-  - def __init__(self, robot: Articulation, ee_link: RigidPrim, ee_link_index: int, num_arm_dofs: int, method: str = 'damped-least-squares', scale: float = 1.0, damping: float = 0.05, vr_target_filter: float = 0.0, max_joint_step_rad: float = 0.0, min_manipulability: float = 0.001, error_scale_distance: float = 0.5)
+  - def __init__(self, robot: Articulation, ee_link: RigidPrim, ee_link_index: int, num_arm_dofs: int, method: str = 'damped-least-squares', scale: float = 1.0, damping: float = 0.05, min_manipulability: float = 0.001, error_scale_distance: float = 0.5)
+  - [property] def solution_valid(self) -> bool
   - [property] def reachable(self) -> bool
-  - [property] def vr_target_filter(self) -> float
-  - [vr_target_filter.setter] def vr_target_filter(self, value: float)
-  - [property] def max_joint_step_rad(self) -> float
-  - [max_joint_step_rad.setter] def max_joint_step_rad(self, value: float)
+  - [property] def scale(self) -> float
+  - [scale.setter] def scale(self, value: float)
+  - [property] def damping(self) -> float
+  - [damping.setter] def damping(self, value: float)
   - [property] def method(self) -> str
   - [method.setter] def method(self, value: str)
   - def set_target(self, position: tuple[float, float, float], orientation: tuple[float, float, float, float] | None)
@@ -176,15 +297,20 @@
   - def get_ik_method(self, side: Literal[left, right]) -> IKMethod
   - def set_scale(self, side: Literal[left, right], scale: float)
   - def set_damping(self, side: Literal[left, right], damping: float)
-  - def set_vr_target_filter(self, side: Literal[left, right], value: float)
-  - def set_max_joint_step(self, side: Literal[left, right], value: float)
+  - def get_scale(self, side: Literal[left, right]) -> float
+  - def get_damping(self, side: Literal[left, right]) -> float
+  - def get_supported_settings(self, side: Literal[left, right]) -> frozenset[str]
+  - def set_target_smoothing_time(self, side: Literal[left, right], value: float)
+  - def get_target_smoothing_time(self, side: Literal[left, right]) -> float
+  - def set_max_joint_speed(self, side: Literal[left, right], value: float)
+  - def get_max_joint_speed(self, side: Literal[left, right]) -> float
+  - def set_pink_response_rate(self, side: Literal[left, right], value: float)
+  - def get_pink_response_rate(self, side: Literal[left, right]) -> float
   - def set_solver_type(self, side: Literal[left, right], solver_type: IKSolverType) -> tuple[bool, str]
   - def get_solver_type(self, side: Literal[left, right]) -> IKSolverType
   - static def get_solver_availability(solver_type: IKSolverType) -> tuple[bool, str]
   - def set_gain(self, side: Literal[left, right], value: float)
   - def get_gain(self, side: Literal[left, right]) -> float
-  - def set_pink_task_gain(self, side: Literal[left, right], value: float)
-  - def get_pink_task_gain(self, side: Literal[left, right]) -> float
   - def set_pink_qp_solver(self, side: Literal[left, right], solver_name: str) -> tuple[bool, str]
   - def get_pink_qp_solver(self, side: Literal[left, right]) -> str
   - static def get_pink_qp_solver_names() -> tuple[str, Ellipsis]
@@ -197,25 +323,29 @@
   - def configure(self, side: Literal[left, right]) -> bool
   - def enable(self, side: Literal[left, right]) -> bool
   - def disable(self, side: Literal[left, right])
+  - def suspend(self, side: Literal[left, right])
+  - def reset_configuration(self, side: Literal[left, right])
   - def destroy(self, side: Literal[left, right])
+  - def stop_motion(self)
   - def is_configured(self, side: Literal[left, right]) -> bool
   - def is_running(self, side: Literal[left, right]) -> bool
+  - def is_enabled(self, side: Literal[left, right]) -> bool
+  - def is_solution_valid(self, side: Literal[left, right]) -> bool
   - def is_reachable(self, side: Literal[left, right]) -> bool
+  - def set_target_position_offset(self, side: str, translation: tuple[float, float, float])
+  - def get_target_position_offset(self, side: Literal[left, right]) -> tuple[float, float, float]
   - def update_targets(self, left_pos: tuple[float, float, float] | None, left_orient: tuple[float, float, float, float] | None, right_pos: tuple[float, float, float] | None, right_orient: tuple[float, float, float, float] | None)
 
 - class VelocityBasedIKController
-  - def __init__(self, robot: Articulation, ee_link: RigidPrim, ee_link_index: int, num_arm_dofs: int, method: str = 'damped-least-squares', damping: float = 0.05, min_singular_value: float = 1e-05, gain: float = 5.0, max_joint_step_rad: float = 0.0)
+  - def __init__(self, robot: Articulation, ee_link: RigidPrim, ee_link_index: int, num_arm_dofs: int, method: str = 'damped-least-squares', damping: float = 0.05, min_singular_value: float = 1e-05, gain: float = 5.0)
+  - [property] def solution_valid(self) -> bool
   - [property] def reachable(self) -> bool
   - [property] def gain(self) -> float
   - [gain.setter] def gain(self, value: float)
-  - [property] def max_joint_step_rad(self) -> float
-  - [max_joint_step_rad.setter] def max_joint_step_rad(self, value: float)
   - [property] def method(self) -> str
   - [method.setter] def method(self, value: str)
   - [property] def damping(self) -> float
   - [damping.setter] def damping(self, value: float)
-  - [property] def vr_target_filter(self) -> float
-  - [vr_target_filter.setter] def vr_target_filter(self, value: float)
   - def set_target(self, position: tuple[float, float, float], orientation: tuple[float, float, float, float] | None)
   - def compute(self) -> np.ndarray | None
   - def reset(self)
@@ -238,14 +368,19 @@
   - ORIGIN_PATH: Unknown
   - MARKER_PATHS: dict[str, str]
   - DEFAULT_MARKER_POSES: dict[str, tuple[tuple[float, float, float], tuple[float, float, float, float]]]
-  - FRAME_ASSET_PATH: str
   - DEFAULT_FRAME_SCALE: float
   - FRAME_CHILD_NAME: str
+  - CONTROLLER_CHILD_NAME: str
   - SUPPORTED_BACKENDS: tuple[str, Ellipsis]
   - def __init__(self)
   - [property] def has_active_markers(self) -> bool
   - [property] def layer(self) -> Sdf.Layer | None
   - [property] def frame_scale(self) -> float
+  - [property] def frames_visible(self) -> bool
+  - def set_frames_visible(self, visible: bool)
+  - [property] def controller_meshes_visible(self) -> bool
+  - def get_controller_mesh_availability(self) -> tuple[bool, str]
+  - def set_controller_meshes_visible(self, visible: bool)
   - [property] def backend(self) -> str
   - def set_backend(self, backend: Literal[usd, usdrt, fabric])
   - class def get_default_marker_pose(cls, name: str) -> tuple[tuple[float, float, float], tuple[float, float, float, float]]
@@ -302,24 +437,22 @@
   - left: VisualCueSideProfile
   - right: VisualCueSideProfile
 
-- class TeleopControllerRecordable(Recordable)
+- class TeleopControllerRecordable(InputFrameRecordable)
   - TYPE_ID: str
   - def __init__(self)
   - def describe_channels(self) -> dict[str, ChannelDescriptor]
-  - def on_session_open(self, stage: Any)
-  - def on_session_close(self)
   - def sample(self) -> dict[str, Any]
+  - def describe_recording_status(self) -> str
   - def apply(self, frame: Mapping[str, Any])
   - def to_manifest(self) -> dict[str, Any]
   - class def from_manifest(cls, entry: Mapping[str, Any]) -> TeleopControllerRecordable
 
-- class TeleopHeadRecordable(Recordable)
+- class TeleopHeadRecordable(InputFrameRecordable)
   - TYPE_ID: str
   - def __init__(self)
   - def describe_channels(self) -> dict[str, ChannelDescriptor]
-  - def on_session_open(self, stage: Any)
-  - def on_session_close(self)
-  - def sample(self) -> dict[str, np.ndarray]
+  - def sample(self) -> dict[str, Any]
+  - def describe_recording_status(self) -> str
   - def apply(self, frame: Mapping[str, Any])
   - def to_manifest(self) -> dict[str, Any]
   - class def from_manifest(cls, entry: Mapping[str, Any]) -> TeleopHeadRecordable
@@ -333,6 +466,7 @@
 
 - class TeleopManager
   - def __init__(self)
+  - def subscribe(self, event: str, callback: Callable) -> Callable[[], None]
   - def set_on_stage_cleanup_completed(self, callback: Callable[[], None] | None)
   - def destroy_all_controllers(self)
   - def set_on_command_executed(self, callback: Callable[[TeleopCommand, bool, str], None] | None)
@@ -346,6 +480,7 @@
   - [property] def last_input_frame(self) -> TeleopFrame | None
   - [property] def debug_tracking_enabled(self) -> bool
   - def set_debug_tracking(self, enabled: bool)
+  - def clear_debug_movement(self)
   - def set_debug_trigger(self, side: str, value: float)
   - def set_debug_squeeze(self, side: str, value: float)
   - def set_debug_thumbstick(self, side: str)
@@ -482,6 +617,18 @@
   - enabled: bool
   - settings: dict[str, Any]
 
+- class StageProfile
+  - teleop_root: str | None
+  - left: StageSideProfile | None
+  - right: StageSideProfile | None
+
+- class StageSideProfile
+  - floating_gripper: str | None
+  - arm: str | None
+  - spawn_position: list[float] | None
+  - spawn_orientation: list[float] | None
+  - def resolve_definition(self) -> tuple[str, str]
+
 - class TeleopProfile
   - session: TeleopSettingsProfile
   - floating: BimanualControllerProfile
@@ -489,6 +636,8 @@
   - grasp: GraspControllerProfile
   - locomotion: LocomotionProfile
   - visual_cues: VisualCuesProfile
+  - stage: StageProfile | None
+  - schema_version: int
   - def to_dict(self) -> dict[str, Any]
 
 - class TeleopSettingsProfile
@@ -496,6 +645,8 @@
   - tracking_space_enabled: bool
   - tracking_space_path: str
   - marker_scale: float
+  - marker_axes_visible: bool
+  - controller_meshes_visible: bool
   - anchor_x: float
   - anchor_y: float
   - anchor_z: float
@@ -503,10 +654,18 @@
   - anchor_smoothing: float
   - anchor_fixed_height: bool
 
+- class MotionResult(TypedDict)
+  - reached: bool
+  - completed_samples: int
+  - total_steps: int
+  - position_error: float
+  - orientation_error: float
+
 - class TeleopResolutionReport
   - stage_state: str
   - stage_message: str
   - issues: list[TeleopResolverIssue]
+  - assessments: dict[str, TeleopTargetAssessment]
   - [property] def error_count(self) -> int
   - [property] def warning_count(self) -> int
   - [property] def ready(self) -> bool
@@ -515,6 +674,9 @@
   - source: str
   - severity: str
   - message: str
+  - code: str
+  - prim_path: str
+  - suggestion: str
 
 - class ValidationResult
   - errors: list[str]
@@ -562,11 +724,22 @@
   - def sync(self) -> bool
   - def get_world_pose(self) -> tuple[Gf.Vec3d, Gf.Quatd]
 
+- class StageCheckSession
+  - def __init__(self, on_invalidated: Callable[[], None] | None = None)
+  - def close(self)
+  - def invalidate(self)
+  - def inspect(self, prim_path: str, control_kind: str) -> TeleopTargetAssessment
+
 ## Functions
 
+- def assess_teleop_target(prim_path: str, control_kind: str) -> TeleopTargetAssessment
+- def prepare_teleop_profile(profile: TeleopProfile) -> TeleopProfile
+- def validate_teleop_profile(profile: TeleopProfile) -> list[ProfileIssue]
+- def load_teleop_profile_report(path: str) -> ProfileLoadReport
 - def get_teleop_backend() -> str
 - def set_teleop_backend(backend: Literal['usd', 'usdrt', 'fabric'] | None)
 - def teleop_backend_ctx() -> Generator[None, None, None]
+- def classify_locomotion_target(prim: str | Usd.Prim) -> dict[str, Any]
 - def get_builtin_grasp_config_uri(name: str) -> str
 - def get_builtin_grasp_configs() -> list[tuple[str, str]]
 - def load_grasp_config(path: str) -> tuple[GraspConfig | None, list[str]]
@@ -579,14 +752,62 @@
 - def parse_grasp_retargeter_kind(value: str | GraspRetargeterKind | None) -> GraspRetargeterKind | None
 - def parse_joint_aliases(value: Any) -> dict[str, str]
 - def validate_trihand_joint_aliases(grasp_config: GraspConfig | None, joint_aliases: dict[str, str] | None) -> list[str]
+- async def derive_arm_spec_async(asset_path: str) -> dict[str, Any]
+- def get_arm_paths(teleop_root: str, side: str, arm: str | Mapping[str, Any]) -> dict[str, str]
+- def get_arm_search_path() -> tuple[str, Ellipsis]
+- def get_arm_spec(name: str | Mapping[str, Any]) -> dict[str, Any]
+- def get_supported_arms() -> tuple[str, Ellipsis]
+- async def inspect_arm_asset_async(asset_path: str) -> dict[str, Any]
+- def is_position_in_workspace(envelope: Mapping[str, Any], position: Sequence[float]) -> bool
+- async def load_arms_async(assignments: Mapping[str, str | Mapping[str, Any]], base_poses: PoseMap) -> dict[str, dict[str, str]]
+- async def measure_arm_frames_async(context: Mapping[str, Any]) -> dict[str, dict[str, Any]]
+- def measure_arm_manipulability(context: Mapping[str, Any]) -> dict[str, float]
+- def measure_arm_workspace(context: Mapping[str, Any]) -> dict[str, dict[str, Any]]
+- def measure_envelope_base_drift(envelope: Mapping[str, Any], base_position: Sequence[float]) -> float
+- def move_arm_tcp_targets(context: Mapping[str, Any], tcp_targets: PoseMap) -> dict[str, tuple]
+- async def move_arms_to_targets_async(context: ArmContext, targets: PoseMap) -> ArmMoveReport
+- async def move_arms_to_tcp_targets_async(context: ArmContext, tcp_targets: PoseMap, **kwargs: Any) -> ArmMoveReport
+- def read_arm_tcp_poses(context: Mapping[str, Any]) -> dict[str, tuple[np.ndarray, np.ndarray]]
+- def register_arm_definitions(directory: str | Path) -> str
+- def register_arm_spec(spec: Mapping[str, Any]) -> str
+- async def resolve_arm_asset_path_async(asset_path: str) -> str
+- async def set_arm_grasp_async(context: Mapping[str, Any], close: bool)
+- async def setup_arm_controllers_async(assignments: Mapping[str, str | Mapping[str, Any]], paths: Mapping[str, Mapping[str, str]]) -> ArmContext
+- def stop_arm_controllers(context: Mapping[str, Any])
+- def unregister_arm_definitions(directory: str | Path | None = None)
+- def unregister_arm_spec(name: str | None = None)
+- def validate_arm_spec(spec: Mapping[str, Any]) -> list[str]
+- async def validate_arm_spec_async(spec: Mapping[str, Any]) -> list[str]
+- async def verify_arm_async(context: Mapping[str, Any]) -> dict[str, Any]
+- def workspace_anchor_position(envelope: Mapping[str, Any], fractions: Sequence[float]) -> tuple[float, float, float]
+- def inspect_mobile_base(prim_path: str) -> dict[str, Any]
+- async def move_base_to_pose_async(prim_path: str, position: Sequence[float], orientation: Sequence[float] | None = None) -> dict[str, Any]
+- async def verify_mobile_base_async(prim_path: str) -> dict[str, Any]
+- async def derive_floating_gripper_spec_async(asset_path: str) -> dict[str, Any]
 - def get_floating_gripper_paths(teleop_root: str, side: str, gripper: str | Mapping[str, Any]) -> dict[str, str]
-- def get_floating_gripper_spec(name: str) -> dict[str, Any]
+- def get_floating_gripper_search_path() -> tuple[str, Ellipsis]
+- def get_floating_gripper_spec(name: str | Mapping[str, Any]) -> dict[str, Any]
 - def get_supported_floating_grippers() -> tuple[str, Ellipsis]
-- async def load_floating_grippers_async(assignments: Mapping[str, str], spawn_poses: PoseMap) -> dict[str, dict[str, str]]
-- async def move_floating_grippers_to_targets_async(context: dict[str, Any], targets: PoseMap) -> MotionResult
+- def get_teleop_definition_dirs_path() -> str
+- async def inspect_gripper_asset_async(asset_path: str) -> dict[str, Any]
+- async def load_floating_grippers_async(assignments: Mapping[str, str | Mapping[str, Any]], spawn_poses: PoseMap) -> dict[str, dict[str, str]]
+- async def measure_floating_gripper_frames_async(context: Mapping[str, Any]) -> dict[str, dict[str, Any]]
+- async def move_floating_grippers_to_targets_async(context: FloatingGripperContext, targets: PoseMap) -> MotionResult
+- def read_grasp_snapshot(context: Mapping[str, Any], object_path: str) -> dict[str, Any]
+- def register_floating_gripper_definitions(directory: str | Path) -> str
+- def register_floating_gripper_spec(spec: Mapping[str, Any]) -> str
+- def repair_floating_gripper_asset(stage: Usd.Stage, paths: Mapping[str, str]) -> dict[str, Any]
 - async def resolve_floating_gripper_asset_path_async(asset_path: str) -> str
+- async def save_floating_gripper_overlay_async(gripper: str | Mapping[str, Any], overlay_path: str | Path) -> dict[str, Any]
+- def unregister_floating_gripper_definitions(directory: str | Path | None = None)
+- def unregister_floating_gripper_spec(name: str | None = None)
+- def validate_floating_gripper_spec(spec: Mapping[str, Any]) -> list[str]
+- async def validate_floating_gripper_spec_async(spec: Mapping[str, Any]) -> list[str]
+- async def verify_floating_gripper_async(context: Mapping[str, Any]) -> dict[str, Any]
+- async def verify_grasp_async(context: Mapping[str, Any], object_path: str) -> dict[str, Any]
+- def verify_grasp_held(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, Any]
 - async def set_floating_gripper_grasp_async(context: Mapping[str, Any], close: bool)
-- async def setup_floating_gripper_controllers_async(assignments: Mapping[str, str], paths: Mapping[str, Mapping[str, str]], initial_poses: PoseMap) -> dict[str, Any]
+- async def setup_floating_gripper_controllers_async(assignments: Mapping[str, str | Mapping[str, Any]], paths: Mapping[str, Mapping[str, str]], initial_poses: PoseMap) -> FloatingGripperContext
 - def stop_floating_gripper_controllers(context: Mapping[str, Any])
 - def apply_cloudxr_env(values: dict[str, str])
 - def cloudxr_env_filepath(install_dir: Path | None = None) -> Path
@@ -604,29 +825,48 @@
 - def load_teleop_profile(path: str) -> tuple[TeleopProfile | None, list[str]]
 - def save_teleop_profile(path: str, profile: TeleopProfile) -> tuple[bool, str]
 - def scan_teleop_profiles(directory: str) -> list[tuple[str, str]]
+- def validate_teleop_profile_stage(profile: TeleopProfile) -> list[str]
+- async def build_teleop_profile_stage_async(profile: TeleopProfile) -> dict[str, Any]
+- def capture_teleop_profile_stage(session: Mapping[str, Any]) -> TeleopProfile
+- async def clear_teleop_profile_stage_async(session: Mapping[str, Any])
+- def resolve_teleop_profile_stage(profile: TeleopProfile) -> TeleopProfile
+- def stop_teleop_profile_stage(session: Mapping[str, Any])
 - async def execute_pose_trajectory_async(trajectory: Sequence[PoseMap], apply_targets: ApplyTargetsCallback, read_poses: ReadPosesCallback, update_async: UpdateCallback) -> MotionResult
 - def interpolate_pose_targets(starts: PoseMap, targets: PoseMap, sample_count: int = 100) -> list[dict[str, Pose]]
 - def make_pose(position: Sequence[float], orientation: Sequence[float] = (1.0, 0.0, 0.0, 0.0)) -> Pose
-- async def move_debug_markers_to_world_targets_async(markers_manager: object, controlled_prims: Mapping[str, object], targets: PoseMap, update_async: UpdateCallback) -> MotionResult
+- async def move_debug_markers_to_world_targets_async(markers_manager: MarkersManager, controlled_prims: Mapping[str, XformPrim], targets: PoseMap, update_async: UpdateCallback) -> MotionResult
 - async def move_to_pose_targets_async(starts: PoseMap, targets: PoseMap, apply_targets: ApplyTargetsCallback, read_poses: ReadPosesCallback, update_async: UpdateCallback) -> MotionResult
-- async def set_debug_grasp_async(teleop_manager: object, sides: Sequence[str], close: bool, update_async: UpdateCallback)
-- def set_debug_markers_world_poses(markers_manager: object, targets: PoseMap)
-- async def wait_for_controllers_running_async(controllers: Mapping[str, object], update_async: UpdateCallback) -> bool
+- async def set_debug_grasp_async(teleop_manager: DebugTriggerReceiver, sides: Sequence[str], close: bool, update_async: UpdateCallback)
+- def set_debug_markers_world_poses(markers_manager: MarkersManager, targets: PoseMap)
+- async def wait_for_controllers_running_async(controllers: Mapping[str, RunningController], update_async: UpdateCallback) -> bool
 - def resolve_teleop_profile(profile: TeleopProfile) -> TeleopResolutionReport
 - def validate_floating_end_effector(prim_path: str) -> ValidationResult
 - def validate_marker_path(prim_path: str) -> ValidationResult
 - def activate_pre_session_anchor() -> bool
 - def restore_pre_session_anchor()
+- def acquire_interactive_runtime() -> InteractiveTeleopRuntime
 
 ## Variables
 
+- TELEOP_CONTROL_KINDS: Tuple
+- TELEOP_PROFILE_SCHEMA_VERSION: int
+- ArmMoveStatus: Unknown
 - BUILTIN_GRASP_CONFIG_SCHEME: str
+- LOCOMOTION_TARGET_KINDS: Tuple
 - TRIHAND_SEMANTIC_JOINTS: tuple[str, Ellipsis]
+- ARM_GATES: Tuple
+- ARM_MOVE_STATUSES: tuple[ArmMoveStatus, Ellipsis]
+- LOCOMOTION_MODE_VALIDITY: dict[str, dict[str, Any]]
+- MOBILE_BASE_GATES: Tuple
+- CLOSE_ENGAGEMENT_VERDICTS: Tuple
+- GRASP_GATES: Tuple
+- GRIPPER_GATES: Tuple
 - OXR_TO_ISS_QUAT: tuple[float, float, float, float]
 - OXR_TO_ISS_ROTATION: np.ndarray
 - TELEOP_CMD_EVENT: str
 - TELEOP_STATUS_EVENT: str
-- MotionResult: Unknown
+- TELEOP_DEFINITION_KINDS: Tuple
+- DEFAULT_TELEOP_ROOT: str
 - Pose: Unknown
 - SEVERITY_ERROR: str
 - SEVERITY_WARNING: str

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import omni.ext
 import omni.ui as ui
+from isaacsim.asset.validation.ui import integration
 from omni.kit.menu.utils import MenuHelperExtension
 
 from .window import WINDOW_TITLE, SimReadyValidationWindow
@@ -34,16 +35,26 @@ class SimReadyValidationUIExtension(omni.ext.IExt, MenuHelperExtension):
             ext_id: Extension identifier provided by the extension manager.
         """
         self._window: SimReadyValidationWindow | None = None
+        self._saved_validation = integration.SavedValidationService(self._get_results_window)
+        integration._provider = self._saved_validation.start
         ui.Workspace.set_show_window_fn(WINDOW_TITLE, self.show_window)
         self.menu_startup(WINDOW_TITLE, WINDOW_TITLE, "Window")
 
     def on_shutdown(self) -> None:
         """Destroy the validation window and remove its menu item."""
+        integration._provider = None
+        self._saved_validation.destroy()
         self.menu_shutdown()
         if self._window is not None:
             self._window.destroy()
             self._window = None
         ui.Workspace.set_show_window_fn(WINDOW_TITLE, None)
+
+    def _get_results_window(self) -> SimReadyValidationWindow:
+        if self._window is not None and self._window.is_validating:
+            raise RuntimeError("SimReady validation is already running. Wait for it to finish or cancel it.")
+        self.show_window(True)
+        return self._window
 
     def show_window(self, visible: bool) -> None:
         """Show or hide the validation window.

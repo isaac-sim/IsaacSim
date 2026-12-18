@@ -43,13 +43,19 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Literal
 
+import carb
+import carb.eventdispatcher
 import isaacsim.core.experimental.utils.stage as stage_utils
 import omni.usd
 from isaacsim.core.experimental.prims import XformPrim
-from isaacsim.storage.native import get_assets_root_path
-from pxr import Sdf, Usd
+from pxr import Gf, Sdf, Usd, UsdGeom
 
+from ._backend import SUPPORTED_BACKENDS as _SUPPORTED_BACKENDS
 from ._backend import get_teleop_backend, set_teleop_backend, teleop_backend_ctx
+from ._controller_mesh import (
+    _read_controller_model_transform,
+    _resolve_controller_model_path,
+)
 from ._xform_utils import WorldPosePrimCache, read_world_pose_arrays
 
 
@@ -82,17 +88,26 @@ class MarkersManager:
         "head": ((0.0, 0.0, 1.5), (0.0, 0.0, 0.0, 1.0)),
     }
 
-    FRAME_ASSET_PATH = "/Isaac/Props/UIElements/frame_prim.usd"
     DEFAULT_FRAME_SCALE = 0.05
     FRAME_CHILD_NAME = "FramePrim"
+    CONTROLLER_CHILD_NAME = "ControllerMesh"
 
-    SUPPORTED_BACKENDS: tuple[str, ...] = ("usd", "usdrt", "fabric")
+    SUPPORTED_BACKENDS: tuple[str, ...] = _SUPPORTED_BACKENDS
 
-    def __init__(self) -> None:
+    def __init__(self, *, namespace: str = "/Teleop") -> None:
+        self.MARKERS_SCOPE = f"{namespace}/Markers"
+        self.ORIGIN_PATH = f"{self.MARKERS_SCOPE}/TrackingOrigin"
+        self.MARKER_PATHS = {name: f"{self.ORIGIN_PATH}/{name.capitalize()}" for name in ("left", "right", "head")}
+        self.MARKER_PATHS["origin"] = self.ORIGIN_PATH
+        self._namespace = namespace
+        self._layer_stage = None
         self._frame_scale: float = self.DEFAULT_FRAME_SCALE
+        self._frames_visible = True
+        self._controller_meshes_visible = True
+        self._failed_controller_models: set[str] = set()
+        self._controller_selection_sub = None
         self._markers: dict[str, XformPrim] = {}
         self._world_pose_caches: dict[str, WorldPosePrimCache] = {}
-        self._assets_root_path: str | None = None
         self._layer: Sdf.Layer | None = None
 
         # Pre-allocated buffers for set_local_poses (avoid per-frame allocs)
@@ -106,9 +121,8 @@ class MarkersManager:
     def _ensure_layer(self, stage: Usd.Stage) -> Sdf.Layer:
         """Return the anonymous teleop layer, creating it if needed.
 
-        On first call also cleans up any stale ``/Teleop`` specs that may
-        have leaked into the root layer from earlier sessions (before the
-        anonymous-layer approach was introduced).
+        User-authored prims remain untouched. The layer belongs to this manager
+        and is detached from its original stage during cleanup.
 
         Args:
             stage: Value for stage.
@@ -119,46 +133,31 @@ class MarkersManager:
         if self._layer is not None:
             return self._layer
 
-        self._cleanup_root_layer_overs(stage)
-
+        self._layer_stage = stage
         self._layer = Sdf.Layer.CreateAnonymous("anon_teleop_markers")
         session = stage.GetSessionLayer()
         session.subLayerPaths.append(self._layer.identifier)
         print(f"[Teleop][Markers] Created anonymous marker layer: {self._layer.identifier}")
         return self._layer
 
-    @staticmethod
-    def _cleanup_root_layer_overs(stage: Usd.Stage) -> None:
-        """Remove stale /Teleop prim specs from the root layer if present.
-
-        Args:
-            stage: Value for stage.
-        """
-        root = stage.GetRootLayer()
-        teleop_spec = root.GetPrimAtPath("/Teleop")
-        if teleop_spec:
-            del root.rootPrims["Teleop"]
-            print("[Teleop][Markers] Cleaned up stale /Teleop specs from root layer.")
-
     def _remove_layer(self) -> None:
         """Remove the anonymous layer from the session, deleting all teleop prims.
 
-        Also cleans up any stale ``/Teleop`` specs on the root layer that
-        may have been written outside the anonymous layer context (e.g. by
-        ``XformPrim`` reset operations).
+        Only this manager's anonymous layer is removed; authored root-layer
+        content and other scripted sessions are preserved.
         """
         if self._layer is None:
             return
 
-        stage = stage_utils.get_current_stage()
+        stage = self._layer_stage
         if stage:
             session = stage.GetSessionLayer()
             ident = self._layer.identifier
             if ident in session.subLayerPaths:
                 session.subLayerPaths.remove(ident)
-            self._cleanup_root_layer_overs(stage)
 
         self._layer = None
+        self._layer_stage = None
 
     @contextmanager
     def _edit_ctx(self) -> Generator[Usd.Stage | None, None, None]:
@@ -167,7 +166,7 @@ class MarkersManager:
         Yields:
             Stage for convenience, or None if no marker layer exists yet.
         """
-        stage = stage_utils.get_current_stage()
+        stage = omni.usd.get_context().get_stage()
         if stage and self._layer is not None:
             with Usd.EditContext(stage, self._layer):
                 yield stage
@@ -204,6 +203,170 @@ class MarkersManager:
             The requested value.
         """
         return self._frame_scale
+
+    @property
+    def frames_visible(self) -> bool:
+        """Return whether axis geometry is visible on existing and new markers."""
+        return self._frames_visible
+
+    def set_frames_visible(self, visible: bool) -> None:
+        """Set axis visibility while preserving target transforms and tracking.
+
+        Args:
+            visible: Whether marker axis geometry should be visible.
+        """
+        self._frames_visible = bool(visible)
+        with self._edit_ctx() as stage:
+            if stage is not None:
+                for name in self._markers:
+                    self._apply_frame_visibility(stage, name)
+
+    def _apply_frame_visibility(self, stage: Usd.Stage, name: str) -> None:
+        """Apply visibility only to a marker's axis geometry."""
+        path = f"{self.MARKER_PATHS[name]}/{self.FRAME_CHILD_NAME}"
+        prim = stage.GetPrimAtPath(path)
+        if prim and prim.IsValid():
+            UsdGeom.Imageable(prim).CreateVisibilityAttr().Set(
+                UsdGeom.Tokens.inherited if self._frames_visible else UsdGeom.Tokens.invisible
+            )
+
+    @property
+    def controller_meshes_visible(self) -> bool:
+        """Return the requested visibility of the optional hand-controller meshes.
+
+        Returns:
+            Whether available controller meshes should be shown.
+
+        Example:
+
+        .. code-block:: python
+
+            >>> markers_manager.controller_meshes_visible
+            True
+        """
+        return self._controller_meshes_visible
+
+    def get_controller_mesh_availability(self) -> tuple[bool, str]:
+        """Check whether both generic controller assets are installed locally.
+
+        This does not enable XR or create targets. A saved visibility preference
+        remains valid when assets are unavailable.
+
+        Returns:
+            Availability and an explanation when either asset is unavailable.
+
+        Example:
+
+        .. code-block:: python
+
+            >>> markers_manager.get_controller_mesh_availability()  # doctest: +NO_CHECK
+            (True, '')
+        """
+        for side in ("left", "right"):
+            path = _resolve_controller_model_path(side)
+            if path is None:
+                return (
+                    False,
+                    "Controller models are unavailable in this Kit installation. Target axes remain available.",
+                )
+            if path in self._failed_controller_models:
+                return False, "Controller model alignment is unavailable. Target axes remain available."
+        return True, ""
+
+    def set_controller_meshes_visible(self, visible: bool) -> None:
+        """Show or hide hand-controller meshes without changing targets or input.
+
+        Meshes reference installed Kit assets in the anonymous marker layer.
+        They keep their physical size independently of the axis scale. The
+        preference also applies to targets created later, and axes continue
+        working when the optional assets are unavailable.
+
+        Args:
+            visible: Whether available controller meshes should be shown.
+
+        Example:
+
+        .. code-block:: python
+
+            >>> markers_manager.set_controller_meshes_visible(True)
+            >>> markers_manager.controller_meshes_visible
+            True
+        """
+        self._controller_meshes_visible = bool(visible)
+        if not visible:
+            self._controller_selection_sub = None
+        with self._edit_ctx() as stage:
+            if stage is None:
+                return
+            for side in ("left", "right"):
+                if side not in self._markers:
+                    continue
+                if visible:
+                    self._ensure_controller_mesh(stage, side)
+                else:
+                    path = f"{self.MARKER_PATHS[side]}/{self.CONTROLLER_CHILD_NAME}"
+                    prim = stage.GetPrimAtPath(path)
+                    if prim:
+                        UsdGeom.Imageable(prim).CreateVisibilityAttr().Set(UsdGeom.Tokens.invisible)
+
+    def _ensure_controller_mesh(self, stage: Usd.Stage, side: str) -> None:
+        """Reference a controller inside an aim-aligned wrapper in the current edit context.
+
+        Args:
+            stage: Stage with the anonymous marker layer as the edit target.
+            side: Hand identifier, ``left`` or ``right``.
+        """
+        if side not in ("left", "right") or not self._controller_meshes_visible:
+            return
+        path = f"{self.MARKER_PATHS[side]}/{self.CONTROLLER_CHILD_NAME}"
+        prim = stage.GetPrimAtPath(path)
+        if not prim:
+            model_path = _resolve_controller_model_path(side)
+            if model_path is None or model_path in self._failed_controller_models:
+                return
+            try:
+                transform = Gf.Matrix4d(_read_controller_model_transform(model_path))
+                transform *= Gf.Matrix4d().SetScale(1.0 / UsdGeom.GetStageMetersPerUnit(stage))
+                wrapper = UsdGeom.Xform.Define(stage, path)
+                wrapper.MakeMatrixXform().Set(transform)
+                asset = UsdGeom.Xform.Define(stage, f"{path}/Asset").GetPrim()
+                if not asset.GetReferences().AddReference(model_path):
+                    raise ValueError(f"Cannot reference controller model '{model_path}'")
+                prim = wrapper.GetPrim()
+            except (ValueError, RuntimeError) as exc:
+                self._failed_controller_models.add(model_path)
+                stage.RemovePrim(path)
+                carb.log_warn(f"[Teleop][Markers] Controller mesh unavailable: {exc}")
+                return
+        UsdGeom.Imageable(prim).CreateVisibilityAttr().Set(UsdGeom.Tokens.inherited)
+        if self._controller_selection_sub is None:
+            context = omni.usd.get_context()
+            self._controller_selection_sub = carb.eventdispatcher.get_eventdispatcher().observe_event(
+                event_name=context.stage_event_name(omni.usd.StageEventType.SELECTION_CHANGED),
+                on_event=self._on_controller_selection_changed,
+                observer_name="MarkersManager._on_controller_selection_changed",
+            )
+
+    def _on_controller_selection_changed(self, _event: object) -> None:
+        """Redirect selection of controller geometry to its editable hand target.
+
+        Args:
+            _event: USD selection-change event.
+        """
+        selection = omni.usd.get_context().get_selection()
+        selected = selection.get_selected_prim_paths()
+        targets = []
+        for path in selected:
+            target = path
+            for side in ("left", "right"):
+                mesh_path = f"{self.MARKER_PATHS[side]}/{self.CONTROLLER_CHILD_NAME}"
+                if side in self._markers and (path == mesh_path or path.startswith(f"{mesh_path}/")):
+                    target = self.MARKER_PATHS[side]
+                    break
+            if target not in targets:
+                targets.append(target)
+        if targets != selected:
+            selection.set_selected_prim_paths(targets, True)
 
     @property
     def backend(self) -> str:
@@ -274,6 +437,7 @@ class MarkersManager:
         """
         self._markers.clear()
         self._world_pose_caches.clear()
+        self._controller_selection_sub = None
         self._remove_layer()
 
     # ------------------------------------------------------------------
@@ -386,6 +550,9 @@ class MarkersManager:
             The requested value.
         """
         if name in self._markers:
+            with self._edit_ctx() as stage:
+                if stage is not None:
+                    self._ensure_controller_mesh(stage, name)
             return True, f"Marker '{name}' already active"
 
         path = self.MARKER_PATHS.get(name)
@@ -406,18 +573,19 @@ class MarkersManager:
         with Usd.EditContext(stage, layer):
             stage_utils.define_prim(path, "Xform")
             child_path = f"{path}/{self.FRAME_CHILD_NAME}"
-            if not self._add_frame_reference(child_path):
-                return False, f"Failed to create frame reference for '{name}'"
+            self._create_frame_geometry(stage, child_path)
 
             xform = XformPrim(path, reset_xform_op_properties=True)
             frame_xform = XformPrim(child_path, reset_xform_op_properties=True)
             s = self._frame_scale
             frame_xform.set_local_scales([[s, s, s]])
+            self._apply_frame_visibility(stage, name)
             default_position, default_orientation = self.get_default_marker_pose(name)
             xform.set_local_poses(
                 translations=[list(default_position)],
                 orientations=[[default_orientation[3], *default_orientation[:3]]],
             )
+            self._ensure_controller_mesh(stage, name)
 
         self._markers[name] = xform
         self._world_pose_caches[name] = WorldPosePrimCache(path)
@@ -457,6 +625,8 @@ class MarkersManager:
             for child in ("left", "right", "head"):
                 self._markers.pop(child, None)
                 self._world_pose_caches.pop(child, None)
+        if not any(side in self._markers for side in ("left", "right")):
+            self._controller_selection_sub = None
         print(f"[Teleop][Markers] Removed '{name}' marker.")
         return True
 
@@ -473,6 +643,7 @@ class MarkersManager:
         self._clear_teleop_selection()
         self._markers.clear()
         self._world_pose_caches.clear()
+        self._controller_selection_sub = None
         self._remove_layer()
         print("[Teleop][Markers] Removed all markers (layer dropped).")
         return True
@@ -632,8 +803,7 @@ class MarkersManager:
     # Internal helpers
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _clear_teleop_selection() -> None:
+    def _clear_teleop_selection(self) -> None:
         """Clear the USD selection if any ``/Teleop`` prim (or descendant) is selected.
 
         This prevents Kit's Property panel from inspecting prims that are
@@ -647,8 +817,9 @@ class MarkersManager:
         if not selection:
             return
         selected = selection.get_selected_prim_paths()
-        if any(p.startswith("/Teleop") for p in selected):
-            selection.clear_selected_prim_paths()
+        retained = [p for p in selected if not (p == self._namespace or p.startswith(self._namespace + "/"))]
+        if retained != selected:
+            selection.set_selected_prim_paths(retained, False)
 
     def _set_pose(
         self,
@@ -687,28 +858,30 @@ class MarkersManager:
         position, orientation = self.get_default_marker_pose(name)
         self._set_pose(name, position, orientation)
 
-    def _add_frame_reference(self, path: str) -> bool:
-        """Add a frame_prim.usd reference at the given path.
+    @staticmethod
+    def _create_frame_geometry(stage: Usd.Stage, path: str) -> None:
+        """Author RGB axis arrows in the current edit layer without external assets.
 
-        Must be called inside a ``Usd.EditContext`` targeting the anonymous
-        layer so the reference is authored there, not on the root layer.
+        Each axis has unit length in meters before the marker's uniform scale.
 
         Args:
-            path: Prim path for the reference.
-
-        Returns:
-            The requested value.
+            stage: Stage with the anonymous marker layer as the edit target.
+            path: Frame geometry root beneath the target Xform.
         """
-        if self._assets_root_path is None:
-            self._assets_root_path = get_assets_root_path()
-
-        if not self._assets_root_path:
-            print("[Teleop][Markers] Could not resolve Isaac assets root path.")
-            return False
-
-        asset_path = self._assets_root_path + self.FRAME_ASSET_PATH
-        prim = stage_utils.add_reference_to_stage(asset_path, path)
-        if not prim or not prim.IsValid():
-            print(f"[Teleop][Markers] Failed to add frame reference at '{path}'.")
-            return False
-        return True
+        UsdGeom.Xform.Define(stage, path)
+        unit_scale = 1.0 / UsdGeom.GetStageMetersPerUnit(stage)
+        for index, axis in enumerate((UsdGeom.Tokens.x, UsdGeom.Tokens.y, UsdGeom.Tokens.z)):
+            color = Gf.Vec3f(0.0)
+            color[index] = 1.0
+            for part, schema, height, radius, center in (
+                ("Shaft", UsdGeom.Cylinder, 0.8, 0.025, 0.4),
+                ("Tip", UsdGeom.Cone, 0.2, 0.06, 0.9),
+            ):
+                geometry = schema.Define(stage, f"{path}/{axis.upper()}{part}")
+                geometry.CreateAxisAttr(axis)
+                geometry.CreateHeightAttr(height * unit_scale)
+                geometry.CreateRadiusAttr(radius * unit_scale)
+                geometry.CreateDisplayColorAttr([color])
+                translation = Gf.Vec3d(0.0)
+                translation[index] = center * unit_scale
+                geometry.AddTranslateOp().Set(translation)

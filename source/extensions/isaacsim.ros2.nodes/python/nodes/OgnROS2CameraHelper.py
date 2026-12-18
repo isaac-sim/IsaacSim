@@ -27,28 +27,25 @@ import omni.syntheticdata
 from isaacsim.core.nodes import BaseWriterNode
 from isaacsim.ros2.core import collect_namespace
 from isaacsim.ros2.nodes.impl.ros2_common import (
+    COLOR_IMAGE_WRITER_SUFFIXES,
     USE_SRTX_SETTING,
     CompressedImageManager,
     _start_or_extend_continuous_capture,
     cleanup_srtx_state,
     ensure_render_var_on_product,
     prepare_srtx_sensor_set,
+    set_writer_simulation_time_reset,
     validate_srtx_platform,
 )
+from isaacsim.ros2.nodes.ogn.OgnROS2CameraHelperDatabase import OgnROS2CameraHelperDatabase
 from pxr import Usd, UsdRender
 
 # Per-sensor-type configuration.
 #   aov:          AOV (render var)
 #   writer_suffix: appended after "ROS2" / "ROS2SystemTime" to form the writer name.
 #   srtx:         True if SRTX publishing is supported for this sensor type.
+#   output_encoding: optional color conversion for the SRTX frame callback.
 SENSOR_CONFIGS = {
-    "rgb": {
-        "aov": "LdrColorSD",
-        "writer_suffix": "PublishImage",
-        "srtx": True,
-        "is_image": True,
-        "aov_in_writer": True,
-    },
     "depth": {
         "aov": "DistanceToImagePlaneSD",
         "writer_suffix": "PublishImage",
@@ -113,6 +110,15 @@ SENSOR_CONFIGS = {
         "aov_in_writer": False,
     },
 }
+for encoding, writer_suffix in COLOR_IMAGE_WRITER_SUFFIXES.items():
+    SENSOR_CONFIGS[encoding] = {
+        "aov": "LdrColorSD",
+        "writer_suffix": writer_suffix,
+        "srtx": True,
+        "is_image": True,
+        "aov_in_writer": True,
+        "output_encoding": "rgb8" if encoding == "rgb" else encoding,
+    }
 
 COMPRESSED_IMAGE_TYPES = {
     "rgb_h264": "h264",
@@ -151,14 +157,12 @@ class OgnROS2CameraHelperInternalState(BaseWriterNode):
             writer: Writer attached to the render product.
             render_product: Render product path or prim.
         """
+        set_writer_simulation_time_reset(writer, render_product, self.resetSimulationTimeOnStop)
         try:
             if self.rv != "":
                 omni.syntheticdata.SyntheticData.Get().set_node_attributes(
                     self.rv + "IsaacSimulationGate", {"inputs:step": self.publishStepSize}, render_product
                 )
-            omni.syntheticdata.SyntheticData.Get().set_node_attributes(
-                "IsaacReadSimulationTime", {"inputs:resetOnStop": self.resetSimulationTimeOnStop}, render_product
-            )
         except Exception:
             pass
 
@@ -182,7 +186,7 @@ class OgnROS2CameraHelper:
         if not config["srtx"]:
             carb.log_error(
                 f"Sensor type '{sensor_type}' is not supported with SRTX. "
-                f"Disable SRTX or use a supported type (rgb, depth, distance_to_image_plane, distance_to_camera)."
+                "Disable SRTX or select a sensor type that supports SRTX."
             )
             return False
 
@@ -216,6 +220,7 @@ class OgnROS2CameraHelper:
             node_namespace=init_params["nodeNamespace"],
             queue_size=init_params["queueSize"],
             qos_profile=init_params["qosProfile"],
+            output_encoding=config.get("output_encoding", ""),
         )
 
         success, rendervar_path = ensure_render_var_on_product(
@@ -373,10 +378,12 @@ class OgnROS2CameraHelper:
             graph_instance_id: Graph instance identifier.
         """
         try:
-            state = OgnROS2CameraHelperInternalState.per_instance_internal_state(node)
-        except Exception:
+            state = OgnROS2CameraHelperDatabase.get_internal_state(node, graph_instance_id)
+        except Exception as e:
+            carb.log_warn(f"ROS2CameraHelper: could not get the internal state to release: {e}")
             state = None
 
         if state is not None:
-            cleanup_srtx_state(state)
+            # `custom_reset()` detaches the writers; `reset()` only drops the timeline-stop subscription.
+            state.custom_reset()
             state.reset()

@@ -29,7 +29,7 @@ import omni.physics.tensors as tensors
 import warp as wp
 from pxr import Gf
 
-from .test_helpers import NewtonTensorTestBase, parameterize, run_on_device_configs, warp_utils
+from .test_helpers import NewtonTensorTestBase, run_on_device_configs, warp_utils
 
 # ---------------------------------------------------------------------------
 # TestRigidBodyView
@@ -40,6 +40,29 @@ from .test_helpers import NewtonTensorTestBase, parameterize, run_on_device_conf
 @run_on_device_configs()
 class TestRigidBodyView(NewtonTensorTestBase):
     """Rigid body view: creation, counts, paths."""
+
+    async def test_indexed_state_setters_preserve_pending_forces(self) -> None:
+        """Editing one body must retain another body's pending external force."""
+        from isaacsim.physics.newton import acquire_stage
+
+        self.setup_ball_grid(num_envs=2)
+        sim = await self.create_sim()
+        bodies = sim.create_rigid_body_view("/envs/*/ball")
+        stage = acquire_stage()
+        for _ in range(3):
+            stage.step_sim(0.001)
+        edited = self.to_warp(np.array([0]), dtype=wp.int32)
+        forced = self.to_warp(np.array([1]), dtype=wp.int32)
+        forces = self.to_warp(np.array([[0, 0, 0], [7, 0, 0]], dtype=np.float32))
+        for setter in ("set_velocities", "set_transforms"):
+            with self.subTest(setter=setter):
+                bodies.apply_forces(forces, forced, is_global=True)
+                values = bodies.get_velocities() if setter == "set_velocities" else bodies.get_transforms()
+                before = stage.state_0.body_f.numpy().copy()
+                getattr(bodies, setter)(values, edited)
+                np.testing.assert_array_equal(stage.state_0.body_f.numpy(), before)
+                stage.step_sim(0.001)
+                self.assertGreater(float(bodies.get_velocities().numpy()[1, 0]), 0.0)
 
     async def test_rigid_body_view_counts(self) -> None:
         """Verify a wildcard ball view reports one rigid body per environment."""
@@ -69,6 +92,26 @@ class TestRigidBodyView(NewtonTensorTestBase):
 @run_on_device_configs()
 class TestRigidBodyProperties(NewtonTensorTestBase):
     """Body-level properties: mass, inv mass, COM, inertia, inv inertia."""
+
+    async def test_body_mass_updates_dynamics(self) -> None:
+        """Mass writes must change acceleration, including after graph capture."""
+        from isaacsim.physics.newton import acquire_stage
+
+        self.setup_ball_grid(num_envs=2)
+        sim = await self.create_sim()
+        bodies = sim.create_rigid_body_view("/envs/*/ball")
+        stage = acquire_stage()
+        for _ in range(3):
+            stage.step_sim(0.001)
+        indices = warp_utils.arange(bodies.count, device=self.DEVICE)
+        masses = np.array([[2.0], [4.0]], dtype=np.float32)
+        bodies.set_masses(self.to_warp(masses), indices)
+        before = bodies.get_velocities().numpy().copy()
+        forces = np.array([[8.0, 0, 0], [8.0, 0, 0]], dtype=np.float32)
+        bodies.apply_forces(self.to_warp(forces), indices, is_global=True)
+        stage.step_sim(0.01)
+        acceleration = (bodies.get_velocities().numpy()[:, 0] - before[:, 0]) / 0.01
+        np.testing.assert_allclose(acceleration, [4.0, 2.0], atol=1e-4)
 
     async def test_body_masses(self) -> None:
         """Verify rigid body masses can be written and read back for all balls."""
@@ -376,9 +419,9 @@ class TestRigidBodyAccelerations(NewtonTensorTestBase):
 
         newton_stage = acquire_newton_stage()
         self.assertIsNotNone(newton_stage)
+        newton_stage.cfg.solver_outputs.body_acceleration = True
         newton_stage.initialize_newton(self.SIM_DEVICE)
 
-        newton_stage.model.request_state_attributes("body_qdd")
         newton_stage.state_0 = newton_stage.model.state()
         newton_stage.state_1 = newton_stage.model.state()
 
@@ -676,11 +719,7 @@ class TestRigidBodySpatialLayout(NewtonTensorTestBase):
                 mass_api = UsdPhysics.MassAPI.Apply(prim)
             mass_api.CreateMassAttr().Set(float(mass_value))
 
-    # Parameterize currently parameterize only through different newton solvers
-    # We pick just one test to test all solvers for test time reasons,
-    # Free fall is a good test as all solver should handle free falls reasonably the same
-    @parameterize()
-    async def test_freefall_velocity_is_linear_z(self, solver) -> None:
+    async def test_freefall_velocity_is_linear_z(self) -> None:
         """Free-falling body under gravity should only have velocity in z (slots 0-2)."""
         self.setup_ball_grid(num_envs=4, radius=self.BALL_RADIUS, position=Gf.Vec3f(0, 0, 5.0))
         self._set_ball_masses(self.BALL_MASS)
@@ -697,11 +736,6 @@ class TestRigidBodySpatialLayout(NewtonTensorTestBase):
         np.testing.assert_allclose(vels[:, 2], vz_expected, rtol=5e-2, atol=1e-2)
         np.testing.assert_allclose(vels[:, 0:2], 0.0, atol=1e-3)
         np.testing.assert_allclose(vels[:, 3:6], 0.0, atol=1e-3)
-
-        # While we are at it, also check the correct solver has been created
-        from isaacsim.physics.newton.impl.extension import acquire_stage as acquire_newton_stage
-
-        self.assertEqual(acquire_newton_stage().cfg.solver_cfg.solver_type, solver)
 
         # clean up the scene for the next solver
         await self.tearDown()

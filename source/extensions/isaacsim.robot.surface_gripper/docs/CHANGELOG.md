@@ -1,5 +1,22 @@
 # Changelog
 
+## [3.7.4] - 2026-12-14
+
+### Fixed
+
+- Perform worker-requested close attempts during the physics step to avoid accessing joints during teardown.
+
+## [3.7.3] - 2026-12-13
+
+### Fixed
+
+- Include third-party license notices in the Linux ARM64 extension archive.
+
+## [3.7.2] - 2026-12-04
+### Fixed
+- Resolve joints during the physics step when opening surface grippers from a worker thread.
+- Keep queued gripper actions bound to the accepted joint, including when closing on a replacement attachment.
+
 ## [3.7.1] - 2026-09-29
 ### Added
 - Test repeated-path batches and active-joint removal during asynchronous physics.

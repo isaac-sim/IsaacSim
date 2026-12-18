@@ -39,10 +39,10 @@ import rclpy
 from isaacsim.ros2.core.impl.ros2_test_case import ROS2TestCase
 from isaacsim.sensors.experimental.rtx import Lidar, parse_generic_model_output_data
 from omni.replicator.core import Writer
-from sensor_msgs.msg import LaserScan, PointCloud2
+from sensor_msgs.msg import LaserScan, PointCloud2, PointField
 from std_msgs.msg import String
 
-from .common import create_sarcophagus, get_qos_profile
+from .common import assert_writers_detached_on_graph_removal, create_sarcophagus, get_qos_profile
 
 
 class _GmoCollectorWriter(Writer):
@@ -54,6 +54,8 @@ class _GmoCollectorWriter(Writer):
     the SD pipeline is observed in lockstep with the publisher writers on the same
     render product.
     """
+
+    _registered = False
 
     def __init__(self) -> None:
         # initialize() re-invokes __init__, so per-test state lives here.
@@ -83,18 +85,21 @@ class _GmoCollectorWriter(Writer):
             if ts_ns in self._seen_timestamp_ns:
                 continue
             self._seen_timestamp_ns.add(ts_ns)
-            self.snapshots.append(
-                {
-                    "x": gmo.x.copy(),
-                    "y": gmo.y.copy(),
-                    "z": gmo.z.copy(),
-                    "scalar": gmo.scalar.copy(),
-                    "numElements": int(gmo.numElements),
-                    "elementsCoordsType": gmo.elementsCoordsType,
-                    "timestampNs": ts_ns,
-                    "timeOffsetNs": gmo.timeOffsetNs.copy(),
-                }
-            )
+            snapshot = {
+                "x": gmo.x.copy(),
+                "y": gmo.y.copy(),
+                "z": gmo.z.copy(),
+                "scalar": gmo.scalar.copy(),
+                "numElements": int(gmo.numElements),
+                "elementsCoordsType": gmo.elementsCoordsType,
+                "timestampNs": ts_ns,
+                "timeOffsetNs": gmo.timeOffsetNs.copy(),
+            }
+            # These lidar fields are only present when the GMO includes auxiliary data.
+            if gmo.auxType in (gmo_utils.AuxType.BASIC, gmo_utils.AuxType.EXTRA, gmo_utils.AuxType.FULL):
+                snapshot["channelId"] = gmo.channelId.copy()
+                snapshot["echoId"] = gmo.echoId.copy()
+            self.snapshots.append(snapshot)
 
 
 class TestROS2SensorMsgRTX(ROS2TestCase):
@@ -399,6 +404,7 @@ class TestROS2SensorMsgRTX(ROS2TestCase):
                 "y": gmo.y.copy(),
                 "z": gmo.z.copy(),
                 "scalar": gmo.scalar.copy(),
+                "flags": gmo.flags.copy(),
                 "numElements": gmo.numElements,
                 "elementsCoordsType": gmo.elementsCoordsType,
                 "timestampNs": gmo.timestampNs,
@@ -540,6 +546,7 @@ class TestROS2PointCloudRTX(TestROS2SensorMsgRTX):
 
         # Test point cloud position data
         cartesian = self._snapshot_to_cartesian(snap)
+        cartesian[(snap["flags"] & (1 << 6)) == 0] = 0.0  # ElementFlags::VALID
         test_match([msg_points["x"], msg_points["y"], msg_points["z"]], cartesian, "position")
 
         if "intensity" in metadata:
@@ -590,11 +597,224 @@ class TestROS2PointCloudRTX(TestROS2SensorMsgRTX):
         if "radialVelocityMS" in metadata:
             self.fail("Radial velocity MS is not supported for Lidar")
 
+    async def _test_partial_scan(self, metadata: list[str]) -> None:
+        from sensor_msgs_py.point_cloud2 import read_points
+
+        await self._create_sensor("lidar", aux_output_level="BASIC" if metadata else "NONE", accumulate_outputs=False)
+        await self._create_omnigraph(use_system_time=False, metadata=metadata)
+
+        self.destroy_subscription(self._ros_node, self._ros_sub)
+        messages: list[PointCloud2] = []
+
+        def receive(message: PointCloud2) -> None:
+            messages.append(message)
+            self._ros_msg_data = message
+            self._ros_msg_count += 1
+
+        self._ros_sub = self.create_subscription(
+            self._ros_node, PointCloud2, self._ros_topic, receive, get_qos_profile(depth=100)
+        )
+
+        def spin() -> None:
+            rclpy.spin_once(self._ros_node, timeout_sec=0.01)
+
+        if not _GmoCollectorWriter._registered:
+            rep.WriterRegistry.register(_GmoCollectorWriter)
+            _GmoCollectorWriter._registered = True
+        writer = rep.WriterRegistry.get("_GmoCollectorWriter")
+        writer.initialize()
+        writer.attach([self._render_product_path])
+        try:
+            app_utils.play()
+            await self.simulate_until_condition(
+                lambda: len(writer.snapshots) >= 8 and len(messages) >= 2,
+                max_frames=600,
+                per_frame_callback=spin,
+                failure_message="Partial lidar output did not become ready",
+            )
+            first_message = len(messages)
+            await self.simulate_until_condition(
+                lambda: len(messages) >= first_message + 8,
+                max_frames=120,
+                per_frame_callback=spin,
+                failure_message="Expected eight successive partial lidar clouds after warmup",
+            )
+            messages = messages[first_message : first_message + 8]
+            snapshots = list(writer.snapshots)
+        finally:
+            app_utils.stop()
+            writer.detach()
+
+        timestamps = np.array(
+            [message.header.stamp.sec * 1_000_000_000 + message.header.stamp.nanosec for message in messages],
+            dtype=np.int64,
+        )
+        self.assertTrue(np.all(np.diff(timestamps) > 0), "Partial cloud timestamps must advance without repeats")
+        snapshot_timestamps = np.array([snapshot["timestampNs"] for snapshot in snapshots], dtype=np.int64)
+        frame_intervals = np.diff(snapshot_timestamps)
+        self.assertTrue(np.all(frame_intervals > 0), "Captured sensor frame timestamps must advance")
+        # Derive local matching windows from source frames; rendering need not run at a fixed rate.
+        frame_windows = np.maximum(
+            np.r_[frame_intervals[0], frame_intervals], np.r_[frame_intervals, frame_intervals[-1]]
+        )
+
+        prim = omni.usd.get_context().get_stage().GetPrimAtPath(self._sensor_prim_path)
+        self.assertFalse(prim.GetAttribute("omni:sensor:Core:accumulateOutputs").Get())
+        scan_period_ns = 1e9 / prim.GetAttribute("omni:sensor:Core:scanRateBaseHz").Get()
+        self.assertTrue(
+            np.all(np.diff(timestamps) < scan_period_ns), "Partial messages must arrive within a scan period"
+        )
+        expected_fields = [(name, offset * 4, PointField.FLOAT32, 1) for offset, name in enumerate(("x", "y", "z"))]
+        point_step = 12
+        if metadata:
+            expected_fields += [
+                ("intensity", 12, PointField.FLOAT32, 1),
+                ("timestamp", 16, PointField.UINT32, 2),
+                ("channel_id", 24, PointField.UINT32, 1),
+                ("echo_id", 28, PointField.UINT8, 1),
+            ]
+            point_step = 29
+
+        matched_indices = []
+        source_timestamps = []
+        for message, timestamp in zip(messages, timestamps):
+            with self.subTest(timestamp=int(timestamp)):
+                self.assertEqual(message.height, 1)
+                self.assertGreater(message.width, 0)
+                self.assertTrue(message.is_dense)
+                self.assertFalse(message.is_bigendian)
+                self.assertEqual(message.point_step, point_step)
+                self.assertEqual(message.row_step, message.width * point_step)
+                self.assertEqual(len(message.data), message.row_step)
+                self.assertEqual(
+                    [(field.name, field.offset, field.datatype, field.count) for field in message.fields],
+                    expected_fields,
+                )
+                points = read_points(message)
+                xyz = np.column_stack([points[name] for name in ("x", "y", "z")])
+                # Match actual payloads from the writer, bounded by one sensor-frame interval.
+                # The header can describe the frame end while the GMO describes its start.
+                matches = [
+                    index
+                    for index, snapshot in enumerate(snapshots)
+                    if abs(int(timestamp) - snapshot["timestampNs"]) <= frame_windows[index] + 1
+                    and message.width == snapshot["numElements"]
+                    and np.allclose(xyz, self._snapshot_to_cartesian(snapshot), atol=1e-6)
+                ]
+                self.assertEqual(len(matches), 1, "Each partial message must match one captured sensor payload")
+                index = matches[0]
+                snapshot = snapshots[index]
+                matched_indices.append(index)
+                source_timestamps.append(snapshot["timestampNs"])
+                self.assertLess(np.ptp(snapshot["timeOffsetNs"].astype(np.int64)), scan_period_ns / 2)
+                azimuths = np.sort(np.mod(np.arctan2(xyz[:, 1], xyz[:, 0]), 2 * np.pi))
+                gaps = np.diff(np.append(azimuths, azimuths[0] + 2 * np.pi))
+                angular_span = 2 * np.pi - np.max(gaps)
+                self.assertGreater(angular_span, 0)
+                self.assertLess(angular_span, np.pi, "A partial cloud must not contain a full revolution")
+                if metadata:
+                    np.testing.assert_array_equal(points["intensity"], snapshot["scalar"])
+                    np.testing.assert_array_equal(points["channel_id"], snapshot["channelId"])
+                    np.testing.assert_array_equal(points["echo_id"], snapshot["echoId"])
+                    point_timestamps = (points["timestamp_1"].astype(np.uint64) << np.uint64(32)) | points[
+                        "timestamp_0"
+                    ].astype(np.uint64)
+                    np.testing.assert_array_equal(
+                        point_timestamps,
+                        snapshot["timeOffsetNs"].astype(np.uint64) + snapshot["timestampNs"],
+                    )
+        np.testing.assert_array_equal(
+            np.diff(matched_indices), 1, err_msg="Partial sensor frames were dropped or repeated"
+        )
+        np.testing.assert_allclose(np.diff(timestamps), np.diff(source_timestamps), rtol=0, atol=1)
+
+    async def test_rtx_lidar_partial_scan_simulation_time_no_metadata(self) -> None:
+        """Verify successive XYZ-only partial lidar clouds, their layout, and publication cadence."""
+        await self._test_partial_scan(metadata=[])
+
+    async def test_rtx_lidar_partial_scan_simulation_time_metadata(self) -> None:
+        """Verify partial lidar XYZ and metadata stay aligned across successive sensor frames."""
+        await self._test_partial_scan(metadata=["intensity", "timestamp", "channelId", "echoId"])
+
     async def test_rtx_lidar_full_scan_simulation_time_no_metadata(self) -> None:
         """Verify full-scan lidar PointCloud2 output with simulation time and no metadata."""
         await self._test_sensor(
             sensor_type="lidar", full_scan=True, use_system_time=False, metadata=[], test_duration_s=0.5
         )
+        self.assertTrue(self._ros_msg_data.is_dense)
+
+    async def test_rtx_lidar_retained_invalid_points(self) -> None:
+        """Keep scan slots, metadata, and zero placeholders when scene returns disappear."""
+        from sensor_msgs_py.point_cloud2 import read_points
+
+        stage = omni.usd.get_context().get_stage()
+        # One wall produces both hits and misses; removing it produces only misses.
+        for index in range(1, 16):
+            stage.RemovePrim(f"/World/cube_{index}")
+        self._is_full_scan = True
+        await self._create_sensor(
+            "lidar",
+            aux_output_level="BASIC",
+            accumulate_outputs=True,
+            **{"omni:sensor:Core:skipDroppingInvalidPoints": True},
+        )
+        await self._create_omnigraph(metadata=["emitterId", "channelId", "echoId", "tickId"])
+
+        messages = []
+        previous_count = 0
+
+        def spin() -> None:
+            nonlocal previous_count
+            rclpy.spin_once(self._ros_node, timeout_sec=0.01)
+            if self._ros_msg_count != previous_count:
+                messages.append(self._ros_msg_data)
+                previous_count = self._ros_msg_count
+
+        self._timeline.play()
+        await self.simulate_until_condition(lambda: len(messages) >= 5, max_frames=600, per_frame_callback=spin)
+        self.assertGreaterEqual(len(messages), 5)
+        reference = read_points(messages[-1]).copy()
+        count = len(reference)
+        self.assertGreater(count, 0)
+
+        def check_message(message: PointCloud2, empty: bool) -> None:
+            self.assertFalse(message.is_dense)
+            self.assertEqual((message.height, message.width), (1, count))
+            self.assertEqual(message.row_step, count * message.point_step)
+            self.assertEqual(len(message.data), message.row_step)
+            points = read_points(message)
+            xyz = np.column_stack([points[field] for field in ("x", "y", "z")])
+            self.assertTrue(np.isfinite(xyz).all())
+            valid = np.any(xyz != 0, axis=1)
+            if empty:
+                self.assertFalse(valid.any())
+            else:
+                self.assertTrue(valid.any())
+                self.assertFalse(valid.all())
+            for field in ("emitter_id", "channel_id", "echo_id"):
+                np.testing.assert_array_equal(points[field], reference[field])
+            # Tick IDs can advance between scans; their scan-local order must stay fixed.
+            np.testing.assert_array_equal(
+                points["tick_id"] - points["tick_id"].min(),
+                reference["tick_id"] - reference["tick_id"].min(),
+            )
+
+        for message in messages:
+            check_message(message, empty=False)
+        stage.RemovePrim("/World/cube_0")
+        messages.clear()
+
+        def all_invalid() -> bool:
+            if len(messages) < 5:
+                return False
+            return all(
+                all(np.all(read_points(message)[field] == 0) for field in ("x", "y", "z")) for message in messages[-5:]
+            )
+
+        await self.simulate_until_condition(all_invalid, max_frames=600, per_frame_callback=spin)
+        self.assertTrue(all_invalid(), "No all-invalid scans received after removing the target")
+        for message in messages[-5:]:
+            check_message(message, empty=True)
 
     async def test_rtx_lidar_full_scan_simulation_time_partial_metadata(self) -> None:
         """Verify full-scan lidar PointCloud2 output with simulation time and echo metadata."""
@@ -660,8 +880,6 @@ class TestROS2LaserScanRTX(TestROS2SensorMsgRTX):
     _ros_msg_type = LaserScan
     _helper_type = "laser_scan"
 
-    _writer_registered = False
-
     async def setUp(self) -> None:
         """Replace the base subscriber with a buffered LaserScan subscriber and GMO writer."""
         await super().setUp()
@@ -690,9 +908,9 @@ class TestROS2LaserScanRTX(TestROS2SensorMsgRTX):
         # Attached in _test_sensor, detached in tearDown so assertions can bubble.
         self._gmo_writer = None
 
-        if not TestROS2LaserScanRTX._writer_registered:
+        if not _GmoCollectorWriter._registered:
             rep.WriterRegistry.register(_GmoCollectorWriter)
-            TestROS2LaserScanRTX._writer_registered = True
+            _GmoCollectorWriter._registered = True
 
     async def tearDown(self) -> None:
         """Detach the GMO writer before shared RTX sensor cleanup runs."""
@@ -849,17 +1067,20 @@ class TestROS2LaserScanRTX(TestROS2SensorMsgRTX):
         az_start = np.degrees(msg.angle_min)
         num_output = len(msg.ranges)
 
-        # Reproduce publishFromGMO's float32 binning. The np.where call mirrors the
-        # publisher's size_t cast for negative diffs (wraps then clamps to last slot).
+        # ROS consumers derive the range count from the inclusive angular metadata.
+        self.assertEqual(round((msg.angle_max - msg.angle_min) / msg.angle_increment) + 1, num_output)
+        self.assertEqual(num_output, 1651)  # Shipped SICK nanoScan3 emitter count.
+
+        # Recover grid indices despite the degree/radian float32 round trip.
         az_start_f32 = np.float32(az_start)
         h_res_f32 = np.float32(h_res)
         azimuth_f32 = np.asarray(azimuth_data, dtype=np.float32)
         diff_f32 = azimuth_f32 - az_start_f32
-        bin_indices = (diff_f32 / h_res_f32).astype(np.int64)
+        bin_indices = np.rint(diff_f32 / h_res_f32).astype(np.int64)
         bin_indices = np.where(diff_f32 < 0, num_output - 1, bin_indices)
         bin_indices = np.clip(bin_indices, 0, num_output - 1)
 
-        expected_ranges = np.full(num_output, -1.0, dtype=np.float32)
+        expected_ranges = np.full(num_output, np.inf, dtype=np.float32)
         expected_intensities = np.zeros(num_output, dtype=np.float32)
         for i in range(snap["numElements"]):
             expected_ranges[bin_indices[i]] = distance_data[i]
@@ -870,6 +1091,18 @@ class TestROS2LaserScanRTX(TestROS2SensorMsgRTX):
 
         self._assert_match_with_bin_tolerance(expected_ranges, ros_ranges, atol=1e-5, name="ranges")
         self._assert_match_with_bin_tolerance(expected_intensities, ros_intensities, atol=1e-5, name="intensities")
+
+    async def test_rtx_lidar_missing_returns_are_positive_infinity(self) -> None:
+        """An open scene publishes both finite hits and positive-infinity misses."""
+        stage = omni.usd.get_context().get_stage()
+        for path in self._cubes:
+            if path != "/World/cube_0":
+                stage.GetPrimAtPath(path).SetActive(False)
+        await self._test_sensor(sensor_type="lidar", test_duration_s=0.5, config="SICK_nanoScan3")
+        ranges = np.asarray(self._ros_messages[-1].ranges)
+        self.assertTrue(np.isfinite(ranges).any(), "The remaining wall must produce valid hits")
+        self.assertTrue(np.isposinf(ranges).any(), "Open directions must publish positive infinity")
+        self.assertFalse((ranges < 0).any(), "No-return bins must not contain a negative sentinel")
 
     async def test_rtx_lidar_full_scan_simulation_time(self) -> None:
         """Verify SICK nanoScan3 LaserScan output with simulation time."""
@@ -1110,6 +1343,16 @@ class TestROS2RtxHelperDoTransform(ROS2TestCase):
     async def test_radar_sensor_frame_enables_transform(self) -> None:
         """Verify radar debug draw transforms SENSOR-frame points into world space."""
         await self._assert_radar_debug_dotransform("SENSOR", expected=True)
+
+    async def test_lidar_release_instance_detaches_writers(self) -> None:
+        """Verify removing the lidar helper graph while playing detaches its Replicator writers."""
+        await self._setup_lidar_helper(None)
+        await assert_writers_detached_on_graph_removal(self, "/ActionGraph")
+
+    async def test_radar_release_instance_detaches_writers(self) -> None:
+        """Verify removing the radar helper graph while playing detaches its Replicator writers."""
+        await self._setup_radar_helper("SENSOR")
+        await assert_writers_detached_on_graph_removal(self, "/ActionGraph")
 
 
 class TestROS2PCLMetadataGating(TestROS2SensorMsgRTX):

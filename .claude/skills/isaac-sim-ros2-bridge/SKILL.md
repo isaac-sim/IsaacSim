@@ -29,7 +29,7 @@ Publish and subscribe to ROS 2 topics from Isaac Sim using OmniGraph bridge node
 
 | Script | Purpose | Arguments |
 |---|---|---|
-| `scripts/multi_robot_namespacing.py` | Fleet demo: play-gated per-robot bridge graphs (odom, TF, scan, joint states, cmd_vel) + shared clock | `--robots NAME:PRIM_PATH [...]` `--usd_path` `--lidar_suffix` `--headless` `--test` |
+| `scripts/multi_robot_namespacing.py` | Custom-graph scaffolding; not the prewired DD100 navigation workflow | `--robots NAME:PRIM_PATH [...]` `--usd_path` `--lidar_suffix` `--headless` `--test` |
 | `scripts/prerequisites.sh` | Prerequisites | positional args per script header (see script) |
 
 ## Running scripts
@@ -55,7 +55,7 @@ The ROS 2 Bridge in Isaac Sim 6.0 is extension-based (`isaacsim.ros2.bridge`) an
 | `isaacsim.ros2.bridge` | Top-level bridge extension (enables all) |
 | `isaacsim.ros2.tf_viewer` | TF tree visualization |
 | `isaacsim.ros2.urdf` | URDF import with ROS 2 conventions |
-| `isaacsim.ros2.examples` | Sample scenes (Nova Carter, iw_hub, hospital, office) |
+| `isaacsim.ros2.examples` | Sample scenes (DD100, iw_hub, hospital, office) |
 | `isaacsim.ros2.sim_control` | Simulation control via ROS 2 services |
 
 ### Prerequisites
@@ -127,10 +127,12 @@ When extending this pattern, use the current `isaacsim.ros2.bridge.ROS2Publish*`
 
 ## Multi-Robot Namespacing
 
-For multi-robot scenes, each robot needs its own namespace for ROS 2 topics. The repo's multi-robot scenario (Carter on hospital/office) demonstrates the manual loading + per-robot setup pattern; `scripts/multi_robot_namespacing.py` in this skill provides the full fleet bridge factory.
+For multi-robot scenes, each robot needs its own namespace for ROS 2 topics. The DD100 hospital and office scenarios provide prewired bridge graphs for `dd100_1`, `dd100_2`, and `dd100_3`.
 
-- Scenario reference: `source/standalone_examples/api/isaacsim.ros2.bridge/carter_multiple_robot_navigation.py`
-- Fleet graph factory: `scripts/multi_robot_namespacing.py`
+`scripts/multi_robot_namespacing.py` is custom-graph scaffolding, not a complete DD100 bridge. Its scan and drive wiring require further implementation. Do not add its graphs to the prewired DD100 scenes; duplicate publishers can conflict.
+
+- Scenario reference: `source/standalone_examples/api/isaacsim.ros2.bridge/dd100_navigation.py`
+- Custom-graph scaffolding: `scripts/multi_robot_namespacing.py`
 
 ### Play-Gated Activation
 
@@ -142,28 +144,20 @@ All bridge graphs use `OnPlaybackTick` as their execution trigger. This means:
 
 This is the correct pattern for fleet demos — Nav2 nodes can be launched and waiting before topics appear, and the fleet begins publishing atomically when Play starts.
 
-### API Usage
+### Run the DD100 scenarios
 
-```python
-from multi_robot_namespacing import setup_fleet, create_ros2_bridge_for_robot
+Set the asset root to the staged DD100 assets before launching. From the repository root, run one scenario at a time:
 
-# Full fleet setup (clock + per-robot graphs)
-setup_fleet([
-    ("carter1", "/World/Carter1"),
-    ("carter2", "/World/Carter2"),
-    ("carter3", "/World/Carter3"),
-])
-
-# Or create individual robot graphs
-create_ros2_bridge_for_robot(
-    robot_name="carter1",
-    robot_prim_path="/World/Carter1",
-    lidar_prim_path="/World/Carter1/Lidar",
-    publish_joint_states=True,
-)
+```bash
+./_build/linux-x86_64/release/python.sh source/standalone_examples/api/isaacsim.ros2.bridge/dd100_navigation.py --environment hospital
+./_build/linux-x86_64/release/python.sh source/standalone_examples/api/isaacsim.ros2.bridge/dd100_navigation.py --environment office
 ```
 
-### Per-Robot Published Topics (after Play)
+Use the matching `isaacsim_clearpath_nav2` launch and map from `docs/isaacsim/ros2_tutorials/robot_control/tutorial_ros2_multi_navigation.rst`.
+
+### Custom-graph topic layout (after wiring and Play)
+
+This table describes the helper's intended topic layout, not the prewired DD100 scenes.
 
 | Topic | Message Type | Frame |
 |-------|-------------|-------|
@@ -173,7 +167,7 @@ create_ros2_bridge_for_robot(
 | `/tf` | `tf2_msgs/TFMessage` | robot subtree |
 | `/clock` | `rosgraph_msgs/Clock` | shared, one graph |
 
-### Subscribed Topics
+### Custom-graph subscribed topics
 
 | Topic | Message Type | Use |
 |-------|-------------|-----|
@@ -196,13 +190,14 @@ To use Nav2 with Isaac Sim ROS 2 Bridge:
 
 ## Sample Scenes
 
-Pre-built example USD files (from `isaacsim.ros2.examples`):
+Example USD files registered by `isaacsim.ros2.examples`, relative to the configured asset root.
+DD100 files must be staged locally; these paths do not imply public asset availability.
 
 | Scene | Path | Description |
 |-------|------|-------------|
-| Nova Carter Navigation | `/Isaac/Samples/ROS2/Scenario/carter_warehouse_navigation.usd` | Single robot Nav2 |
-| Nova Carter Joint States | `/Isaac/Samples/ROS2/Scenario/carter_warehouse_navigation_joint_states.usd` | With joint state publishing |
-| iw_hub Navigation | `/Isaac/Samples/ROS2/Scenario/iw_hub_warehouse_navigation.usd` | iw_hub AMR |
-| Multi-Robot Navigation | ROS2/Navigation/Multiple Robots category | Fleet Nav2 |
-| Hospital Scene | `/Isaac/Samples/ROS2/Scenario/hospital_scene.usd` | Perceptor + hospital |
-| Office Scene | `/Isaac/Samples/ROS2/Scenario/office_scene.usd` | Office navigation |
+| Clearpath Dingo-D | `/Isaac/Samples/ROS2/Scenario/dd100_warehouse_navigation.usda` | Single robot Nav2 |
+| iw_hub | `/Isaac/Samples/ROS2/Scenario/iw_hub_warehouse_navigation.usd` | iw_hub AMR |
+| Sample Scene | `/Isaac/Samples/ROS2/Scenario/carter_warehouse_apriltags_worker.usd` | Nova Carter, workers, and AprilTags |
+| Perceptor Scene | `/Isaac/Samples/ROS2/Scenario/perceptor_navigation.usd` | Retained Perceptor workflow |
+| Dingo-D Hospital Scene | `/Isaac/Samples/ROS2/Scenario/multiple_robot_dd100_hospital_navigation.usda` | Three namespaced DD100 robots |
+| Dingo-D Office Scene | `/Isaac/Samples/ROS2/Scenario/multiple_robot_dd100_office_navigation.usda` | Three namespaced DD100 robots |

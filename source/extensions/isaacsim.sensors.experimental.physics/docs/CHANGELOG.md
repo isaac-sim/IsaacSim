@@ -1,5 +1,27 @@
 # Changelog
 
+## [4.0.5] - 2026-12-13
+
+### Fixed
+
+- Include third-party license notices in the Linux ARM64 extension archive.
+
+## [4.0.4] - 2026-12-01
+### Fixed
+- `create()` on `IMU`, `Contact` and `Raycast` is typed to return the calling class instead of the shared authoring base class.
+
+## [4.0.3] - 2026-11-11
+### Fixed
+- IMU acceleration tests tolerate near-zero solver residuals while rejecting invalid readings and missing acceleration responses.
+
+## [4.0.2] - 2026-10-29
+### Changed
+- Raycast sensors cast rays in parallel with carb tasking. Hit prim paths are set in a serial pass after the parallel cast.
+
+## [4.0.1] - 2026-10-22
+### Fixed
+- `IMUSensor` acceleration now includes the rigid-body term `omega x r` over the lever arm from the parent body's centre of mass to the sensor mount. A sensor mounted off the centre of mass previously lost the centripetal and tangential acceleration of its own mount.
+
 ## [4.0.0] - 2026-09-09
 ### Added
 - `get_sensor_reading_view()`: add read-only, zero-copy live raycast and joint-state buffers with dynamic validity.

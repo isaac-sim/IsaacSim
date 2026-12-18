@@ -19,6 +19,7 @@ import gc
 
 import omni.ext
 import omni.kit.commands
+from isaacsim.gui.menu.menu_delegate import MenuDelegate
 
 from .create_menu import CreateMenuExtension
 from .edit_menu.edit_menu import EditMenuExtension
@@ -43,6 +44,12 @@ class Extension(omni.ext.IExt):
         Args:
             ext_id: Extension identifier provided by the extension manager.
         """
+        # Layout-created submenus use Kit's fallback delegate rather than the root's delegate.
+        # Kit has no public setter for this default; restore it when this extension shuts down.
+        self.__menu_creator = omni.kit.menu.utils.get_instance()._menu_creator
+        self.__default_delegate = self.__menu_creator._icon_delegate
+        self.__menu_creator._icon_delegate = MenuDelegate()
+
         # kit menus
         self.__hook_menu = HookMenuHandler()
         self.__file_menu = FileMenuExtension(ext_id)
@@ -69,6 +76,7 @@ class Extension(omni.ext.IExt):
 
     def on_shutdown(self) -> None:
         """Tear down menu extensions and release resources."""
+        self.__menu_creator._icon_delegate = self.__default_delegate
         # remove_menu_items(self._menu_items, "Create")
         self.__hook_menu.shutdown()
         self.__file_menu.shutdown()

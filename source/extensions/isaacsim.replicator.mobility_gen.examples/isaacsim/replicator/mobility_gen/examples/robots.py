@@ -30,6 +30,7 @@ from isaacsim.core.experimental.utils.prim import join_prim_paths
 from isaacsim.core.experimental.utils.stage import add_reference_to_stage, get_current_stage
 from isaacsim.replicator.experimental.mobility_gen import (
     ROBOTS,
+    MobilityGenCamera,
     MobilityGenMultiSensorRobot,
     MobilityGenRobot,
     Module,
@@ -60,6 +61,9 @@ class WheeledMobilityGenRobot(MobilityGenRobot):
         controller: Differential controller for wheel-based movement control.
         front_camera: Optional camera module for front-facing visual perception.
     """
+
+    #: Articulation root relative to the referenced robot root.
+    articulation_path: str = ""
 
     # Wheeled robot parameters
     wheel_dof_names: list[str]
@@ -97,7 +101,7 @@ class WheeledMobilityGenRobot(MobilityGenRobot):
         add_reference_to_stage(usd_path=full_url, path=prim_path)
         stage = get_current_stage(backend="usd")
         stage.Load(prim_path)
-        articulation = Articulation(prim_path)
+        articulation = Articulation(join_prim_paths(prim_path, cls.articulation_path))
 
         controller = DifferentialController(wheel_radius=cls.wheel_radius, wheel_base=cls.wheel_base)
 
@@ -320,6 +324,62 @@ class JetbotRobot(WheeledMobilityGenRobot):
 
 
 @ROBOTS.register()
+class DD100Robot(WheeledMobilityGenRobot):
+    """Clearpath Dingo-D with differential drive and its existing ZED X left camera."""
+
+    usd_url: str = "/Isaac/Robots/Clearpath/DD100/dd100.usda"
+    articulation_path: str = "Geometry/base_link/chassis_link"
+    chassis_subpath: str = articulation_path
+    wheel_dof_names: list[str] = ["front_left_wheel_joint", "front_right_wheel_joint"]
+    wheel_radius: float = 0.049
+    wheel_base: float = 0.4523
+    physics_dt: float = 0.005
+    z_offset: float = 0.1
+    chase_camera_base_path: str = chassis_subpath
+    chase_camera_x_offset: float = -1.0
+    chase_camera_z_offset: float = 0.7
+    chase_camera_tilt_angle: float = 60.0
+    occupancy_map_radius: float = 0.4
+    occupancy_map_collision_radius: float = 0.35
+    occupancy_map_z_min: float = 0.05
+    occupancy_map_z_max: float = 0.5
+    occupancy_map_cell_size: float = 0.05
+    keyboard_linear_velocity_gain: float = 0.5
+    keyboard_angular_velocity_gain: float = 1.0
+    gamepad_linear_velocity_gain: float = 0.5
+    gamepad_angular_velocity_gain: float = 1.0
+    random_action_linear_velocity_range: tuple[float, float] = (-0.3, 0.5)
+    random_action_angular_velocity_range: tuple[float, float] = (-0.75, 0.75)
+    random_action_linear_acceleration_std: float = 1.0
+    random_action_angular_acceleration_std: float = 5.0
+    random_action_grid_pose_sampler_grid_size: float = 5.0
+    path_following_speed: float = 0.5
+    path_following_angular_gain: float = 1.0
+    path_following_stop_distance_threshold: float = 0.5
+    path_following_forward_angle_threshold: float = math.pi / 4
+    path_following_target_point_offset_meters: float = 1.0
+    front_camera_base_path: str = (
+        "Geometry/base_link/chassis_link/front_0_mount/post_0_link/post_0_mount/"
+        "camera_0_camera_link/zed_x_mount/zed_x/base_link/ZED_X/CameraLeft"
+    )
+
+    @classmethod
+    def build(cls, prim_path: str) -> DD100Robot:
+        """Use MobilityGen control instead of the asset's bundled ROS controller."""
+        layer = get_current_stage(backend="usd").GetRootLayer()
+        layer.expressionVariables = {**layer.expressionVariables, "ROS": False}
+        return super().build(prim_path)
+
+    @classmethod
+    def build_front_camera(cls, prim_path: str) -> MobilityGenCamera:
+        """Bind the existing ZED X camera without replacing its optical transform."""
+        stage = get_current_stage(backend="usd")
+        stage.GetPrimAtPath(prim_path).GetVariantSets().GetVariantSet("Sensors").SetVariantSelection("Enabled")
+        stage.Load(prim_path)
+        return MobilityGenCamera(join_prim_paths(prim_path, cls.front_camera_base_path), (960, 600))
+
+
+@ROBOTS.register()
 class CarterRobot(WheeledMobilityGenRobot):
     """A mobility generation robot implementation for the NVIDIA Nova Carter wheeled robot.
 
@@ -416,8 +476,40 @@ class CarterRobot(WheeledMobilityGenRobot):
     """Radius of the robot's wheels."""
 
 
+def _get_h1_camera_parent(prim_path: str) -> str:
+    """Use the torso mount when present, otherwise retain the robot-root camera path.
+
+    Args:
+        prim_path: Absolute USD prim path of the H1 robot root.
+
+    Returns:
+        The torso path if it contains the D435 mount, otherwise the robot root path.
+    """
+    torso_path = join_prim_paths(prim_path, "torso_link")
+    mount_path = join_prim_paths(torso_path, "d435_left_imager_link")
+    if get_current_stage(backend="usd").GetPrimAtPath(mount_path):
+        return torso_path
+    return prim_path
+
+
+class _H1FrontCameraMount:
+    """Attach the camera at the D435 frame in either H1 asset layout."""
+
+    @classmethod
+    def build_front_camera(cls, prim_path: str) -> Module:
+        """Mount the front camera on the H1's D435 frame.
+
+        Args:
+            prim_path: Absolute USD prim path of the H1 robot root.
+
+        Returns:
+            The front stereo camera module.
+        """
+        return super().build_front_camera(_get_h1_camera_parent(prim_path))
+
+
 @ROBOTS.register()
-class H1Robot(PolicyMobilityGenRobot):
+class H1Robot(_H1FrontCameraMount, PolicyMobilityGenRobot):
     """A humanoid robot implementation for mobility generation and navigation tasks.
 
     This class represents the Unitree H1 humanoid robot configured for autonomous navigation and mobility generation scenarios. It inherits from PolicyMobilityGenRobot and uses RobotPolicyRunner for locomotion control. The robot is equipped with front-facing cameras, occupancy mapping capabilities, and supports multiple control modes including keyboard, gamepad, random actions, and path following.
@@ -635,6 +727,9 @@ class WheeledMultiSensorRobot(MobilityGenMultiSensorRobot):
         sensor_rig: Optional pre-built sensor rig module.
     """
 
+    #: Articulation root relative to the referenced robot root.
+    articulation_path: str = ""
+
     def __init__(
         self,
         prim_path: str,
@@ -660,7 +755,7 @@ class WheeledMultiSensorRobot(MobilityGenMultiSensorRobot):
         add_reference_to_stage(usd_path=full_url, path=prim_path)
         stage = get_current_stage(backend="usd")
         stage.Load(prim_path)
-        articulation = Articulation(prim_path)
+        articulation = Articulation(join_prim_paths(prim_path, cls.articulation_path))
         controller = DifferentialController(wheel_radius=cls.wheel_radius, wheel_base=cls.wheel_base)
         sensor_rig = cls.build_sensor_rig(prim_path)
         return cls(prim_path=prim_path, articulation=articulation, controller=controller, sensor_rig=sensor_rig)
@@ -794,6 +889,28 @@ class PolicyMultiSensorRobot(MobilityGenMultiSensorRobot):
 
 
 @ROBOTS.register()
+class DD100MultiSensorRobot(WheeledMultiSensorRobot):
+    """Clearpath Dingo-D with its ZED X stereo rig, configured by ``dd100.yaml``."""
+
+    robot_config_path: str = "data/robots/dd100.yaml"
+
+    @classmethod
+    def build(cls, prim_path: str) -> DD100MultiSensorRobot:
+        """Use MobilityGen control instead of the asset's bundled ROS controller."""
+        layer = get_current_stage(backend="usd").GetRootLayer()
+        layer.expressionVariables = {**layer.expressionVariables, "ROS": False}
+        return super().build(prim_path)
+
+    @classmethod
+    def build_sensor_rig(cls, prim_path: str) -> Module | None:
+        """Enable the asset's sensors, then bind both existing ZED X cameras."""
+        stage = get_current_stage(backend="usd")
+        stage.GetPrimAtPath(prim_path).GetVariantSets().GetVariantSet("Sensors").SetVariantSelection("Enabled")
+        stage.Load(prim_path)
+        return super().build_sensor_rig(prim_path)
+
+
+@ROBOTS.register()
 class CarterMultiSensorRobot(WheeledMultiSensorRobot):
     """Nova Carter with full multi-sensor rig (8 Hawk cameras + 4 Owl cameras), driven by YAML config."""
 
@@ -808,7 +925,7 @@ class JetbotMultiSensorRobot(WheeledMultiSensorRobot):
 
 
 @ROBOTS.register()
-class H1MultiSensorRobot(PolicyMultiSensorRobot):
+class H1MultiSensorRobot(_H1FrontCameraMount, PolicyMultiSensorRobot):
     """Unitree H1 humanoid with front camera, driven by YAML config."""
 
     robot_config_path = "data/robots/h1.yaml"
@@ -820,6 +937,18 @@ class H1MultiSensorRobot(PolicyMultiSensorRobot):
     front_camera_translation = (-0.06, 0.0, 0.0)
     """Translation offset (x, y, z) applied to the front camera, in meters."""
     front_camera_type = HawkCamera
+
+    @classmethod
+    def build_sensor_rig(cls, prim_path: str) -> Module | None:
+        """Resolve both stereo camera paths relative to the parent of the H1's D435 frame.
+
+        Args:
+            prim_path: Absolute USD prim path of the H1 robot root.
+
+        Returns:
+            The sensor rig, or ``None`` when the robot has no configured sensors.
+        """
+        return super().build_sensor_rig(_get_h1_camera_parent(prim_path))
 
     @classmethod
     def build_policy(cls, prim_path: str) -> RobotPolicyRunner:

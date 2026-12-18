@@ -82,107 +82,115 @@ async def setup_stage_with_franka() -> None:
 # ============================================================================
 # 2. Building a stock PD actuator config
 # ============================================================================
-def build_pd_actuator_config(n_robots: int, kp: float, kd: float) -> ActuatorConfig:
-    """Build an ActuatorConfig with a Newton ``DrivePD``.
+# <start-build-pd-config-snippet>
+def build_pd_actuator_config(n_robots: int, kp: list[float], kd: list[float]) -> ActuatorConfig:
+    """Build an ActuatorConfig with a Newton ``ActuatorControlPD``.
 
     Args:
-        n_robots: Number of robot instances controlled by the actuator.
-        kp: Proportional gain shared by the robot instances.
-        kd: Derivative gain shared by the robot instances.
+        n_robots: Number of robot instances covered by the actuator group.
+        kp: Per-joint proportional gains in target name order, repeated for each robot.
+        kd: Per-joint derivative gains in target name order, repeated for each robot.
 
     Returns:
-        Actuator configuration containing the per-instance PD gains.
+        Actuator configuration containing the gains for every robot and target joint.
     """
-    # <start-build-pd-config-snippet>
     import warp as wp
     from isaacsim.core.experimental.actuators import ActuatorConfig
-    from newton.actuators import DrivePD
+    from newton.actuators import ActuatorControlPD
 
-    # Per-robot Warp arrays.  Even a single-robot scene must size them with
-    # n_robots = len(Articulation(paths)).
+    # Each array has `n_robots * len(kp)` entries. For this single Franka,
+    # supply one gain per joint; joints in the same group can have different gains.
     pd_config = ActuatorConfig(
-        controller=DrivePD(
-            kp=wp.array([kp] * n_robots, dtype=wp.float32),
-            kd=wp.array([kd] * n_robots, dtype=wp.float32),
+        controller=ActuatorControlPD(
+            kp=wp.array(kp * n_robots, dtype=wp.float32),
+            kd=wp.array(kd * n_robots, dtype=wp.float32),
         )
     )
-    # <end-build-pd-config-snippet>
     return pd_config
+
+
+# <end-build-pd-config-snippet>
 
 
 # ============================================================================
 # 3. Adding clamping and delay to an actuator config
 # ============================================================================
-def build_pd_with_clamping_and_delay(n_robots: int, kp: float, kd: float, max_effort: float) -> ActuatorConfig:
+# <start-build-pd-with-clamping-snippet>
+def build_pd_with_clamping_and_delay(
+    n_robots: int, kp: list[float], kd: list[float], max_effort: list[float]
+) -> ActuatorConfig:
     """Build an ActuatorConfig with PD control plus a max-effort clamp and an input delay.
 
-    ``kp``, ``kd``, and ``max_effort`` are single-joint scalars; each is fanned
-    out across ``n_robots`` instances.
+    Each list describes the target joints on one robot, in target name order.
+    Repeat the whole list for every robot instance.
 
     Args:
-        n_robots: Number of robot instances controlled by the actuator.
-        kp: Proportional gain shared by the robot instances.
-        kd: Derivative gain shared by the robot instances.
-        max_effort: Effort magnitude at which the controller output is clamped.
+        n_robots: Number of robot instances covered by the actuator group.
+        kp: Per-joint proportional gains in target name order, repeated for each robot.
+        kd: Per-joint derivative gains in target name order, repeated for each robot.
+        max_effort: Per-joint effort limits in target name order, repeated for each robot.
 
     Returns:
         Actuator configuration containing PD control, effort clamping, and a two-step input delay.
     """
-    # <start-build-pd-with-clamping-snippet>
     import warp as wp
     from isaacsim.core.experimental.actuators import ActuatorConfig
-    from newton.actuators import ClampingMaxEffort, Delay, DrivePD
+    from newton.actuators import ActuatorControlPD, ClampingMaxEffort, CommandInterfaceDelay
 
     config = ActuatorConfig(
-        controller=DrivePD(
-            kp=wp.array([kp] * n_robots, dtype=wp.float32),
-            kd=wp.array([kd] * n_robots, dtype=wp.float32),
+        controller=ActuatorControlPD(
+            kp=wp.array(kp * n_robots, dtype=wp.float32),
+            kd=wp.array(kd * n_robots, dtype=wp.float32),
         ),
         clamping=[
-            ClampingMaxEffort(max_effort=wp.array([max_effort] * n_robots, dtype=wp.float32)),
+            ClampingMaxEffort(max_effort=wp.array(max_effort * n_robots, dtype=wp.float32)),
         ],
-        delay=Delay(
-            delay_steps=wp.array([2] * n_robots, dtype=wp.int32),
+        delay=CommandInterfaceDelay(
+            delay_steps=wp.array([2] * (n_robots * len(kp)), dtype=wp.int32),
             max_delay=2,
         ),
     )
-    # <end-build-pd-with-clamping-snippet>
     return config
+
+
+# <end-build-pd-with-clamping-snippet>
 
 
 # ============================================================================
 # 4. Constructing ArticulationActuators with the configs
 # ============================================================================
-# Per-joint PD gains tuned for a single Franka.  Joints 1-4 are the heavy arm
-# joints; joints 5-7 are the wrist.
-KP_GAINS = [32.0, 32.0, 32.0, 16.0, 32.0, 32.0, 32.0]
-KD_GAINS = [8.0, 8.0, 8.0, 8.0, 8.0, 8.0, 8.0]
-MAX_EFFORTS = [1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0]
+# <start-joint-gains-snippet>
+# Entries follow `panda_joint1` through `panda_joint7` order.
+# `KP_GAINS[3] = 16.0` applies to `panda_joint4`, the fourth joint in the group.
+# One actuator group can use different gains and effort limits for every joint.
+KP_GAINS = [32.0, 30.0, 28.0, 16.0, 24.0, 22.0, 20.0]
+KD_GAINS = [8.0, 7.5, 7.0, 6.5, 6.0, 5.5, 5.0]
+MAX_EFFORTS = [90.0, 85.0, 80.0, 75.0, 20.0, 18.0, 16.0]
+# <end-joint-gains-snippet>
 
 
 def construct_articulation_actuators() -> ArticulationActuators:
-    """Attach a per-DOF ideal PD actuator to each of the seven Franka arm joints.
+    """Group the seven Franka arm actuators under one PD drive configuration.
 
     Returns:
-        Franka articulation and its seven configured PD actuators.
+        Franka articulation and its single PD actuator group.
     """
     # <start-construct-from-actuators-snippet>
     from isaacsim.core.experimental.actuators import ArticulationActuators
     from isaacsim.core.experimental.prims import Articulation
 
-    # FRANKA_PRIM_PATH = "/World/Franka"
-    # ARM_JOINTS       = ["panda_joint1", "panda_joint2", ..., "panda_joint7"]
-    # Single Franka instance, so n_robots = 1.
+    # One Franka, so `n_robots` is 1 and each gain array has seven entries.
     n_robots = len(Articulation(FRANKA_PRIM_PATH))
-
-    actuators = [
-        (build_pd_actuator_config(n_robots, kp, kd), name) for name, kp, kd in zip(ARM_JOINTS, KP_GAINS, KD_GAINS)
-    ]
+    # Parameter arrays follow this joint-name order, not the articulation DOF index order.
+    arm_joints = [f"panda_joint{i}" for i in range(1, 8)]
+    config = build_pd_actuator_config(n_robots, KP_GAINS, KD_GAINS)
 
     actuated = ArticulationActuators.from_actuators(
         FRANKA_PRIM_PATH,
-        actuators=actuators,
+        actuators=[(config, arm_joints)],
     )
+
+    print(f"Actuator groups: {len(actuated.actuators)}, arm joints: {len(arm_joints)}.")
 
     # A small armature on every DOF improves numerical stability when joints
     # are driven externally (the Newton-actuator effort can excite high-frequency
@@ -198,21 +206,17 @@ def construct_articulation_actuators_non_ideal() -> ArticulationActuators:
     """Construct `ArticulationActuators` with per-joint clamping and a 2-step input delay.
 
     Returns:
-        Franka articulation and its seven non-ideal actuator models.
+        Franka articulation and its single actuator group with clamping and delay.
     """
     from isaacsim.core.experimental.actuators import ArticulationActuators
     from isaacsim.core.experimental.prims import Articulation
 
     n_robots = len(Articulation(FRANKA_PRIM_PATH))
-
-    actuators = [
-        (build_pd_with_clamping_and_delay(n_robots, kp, kd, max_effort), name)
-        for name, kp, kd, max_effort in zip(ARM_JOINTS, KP_GAINS, KD_GAINS, MAX_EFFORTS)
-    ]
+    config = build_pd_with_clamping_and_delay(n_robots, KP_GAINS, KD_GAINS, MAX_EFFORTS)
 
     actuated = ArticulationActuators.from_actuators(
         FRANKA_PRIM_PATH,
-        actuators=actuators,
+        actuators=[(config, ARM_JOINTS)],
     )
     actuated.articulation.set_dof_armatures(0.1)
     return actuated
@@ -235,7 +239,7 @@ def drive_to_target(actuated: ArticulationActuators, num_steps: int = 240) -> No
     timeline.play()
     simulation_app.update()
 
-    # Send a per-DOF position target.  The PD controller reads it each tick.
+    # Send a per-DOF position target. The PD drive reads it each tick.
     # Values match the Franka robot descriptor's default_q (home pose).
     target_positions = [0.8, -1.3, 0.0, -2.87, 0.0, 2.0, 0.75]
     arm_dof_indices = articulation.get_dof_indices(ARM_JOINTS)
@@ -249,7 +253,7 @@ def drive_to_target(actuated: ArticulationActuators, num_steps: int = 240) -> No
     # <end-drive-to-target-snippet>
 
     # <start-feedforward-effort-snippet>
-    # Feedforward effort is added on top of the controller output every tick.
+    # Feedforward effort is added on top of the drive output every tick.
     # With kp = kd = 0 it becomes the entire output — a pure open-loop torque drive.
     feedforward_efforts = [50.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     actuated.set_dof_feedforward_effort_targets(

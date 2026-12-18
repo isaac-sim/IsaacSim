@@ -385,9 +385,9 @@ def main(args: argparse.Namespace, app: SimulationApp) -> None:
                 scene.reset()
                 time = SimulationManager.get_simulation_time()
                 estimated, observation = scene.read(time)
-                if not controller.reset(estimated, None, time):
+                if not controller.reset(estimated_state=estimated, t=time):
                     raise RuntimeError("Controller reset failed")
-                desired = controller.forward(estimated, None, time, observation=observation)
+                desired = controller.forward(estimated_state=estimated, t=time, observation=observation)
                 scene.apply(desired)
                 needs_reset = False
                 frame_count = 0
@@ -395,7 +395,7 @@ def main(args: argparse.Namespace, app: SimulationApp) -> None:
 
             time = SimulationManager.get_simulation_time()
             estimated, observation = scene.read(time)
-            desired = controller.forward(estimated, None, time, observation=observation)
+            desired = controller.forward(estimated_state=estimated, t=time, observation=observation)
             scene.apply(desired)
             frame_count += 1
             if frame_count % 60 == 0:

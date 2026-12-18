@@ -17,32 +17,15 @@
 
 from __future__ import annotations
 
-import json
-import tempfile
-from pathlib import Path
-
 import numpy as np
 import omni.kit.test
-from isaacsim.robot_setup.sysid.parameter_types import (
-    SysIdParameterEntry,
-    SysIdParameterType,
-)
-from isaacsim.robot_setup.sysid.provenance import (
-    ProvenanceWriter,
-    SysIdProvenanceRecord,
-    split_parameters_by_category,
-)
-from isaacsim.robot_setup.sysid.residual_config import ResidualWeightConfig
-from isaacsim.robot_setup.sysid.residual_engine import (
-    ResidualSignalType,
-    ResidualSpec,
-    WeightedResidualEngine,
-)
-from isaacsim.robot_setup.sysid.resource_loader import read_schema_resource
-from isaacsim.robot_setup.sysid.schema_validation import (
-    validate_sysid_run_spec_payload,
-    validate_topic_mapping_payload,
-)
+from isaacsim.robot_setup.sysid.ingest.config_types import validate_topic_mapping_payload
+from isaacsim.robot_setup.sysid.schema_validation import validate_sysid_run_spec_payload
+
+from ..calibration.residual_config import ResidualWeightConfig
+from ..calibration.residual_engine import ResidualSignalType, ResidualSpec, WeightedResidualEngine
+from ..contracts.parameter_types import SysIdParameterEntry, SysIdParameterType
+from ..host.provenance import split_parameters_by_category
 
 
 class FoundationValidationTests(omni.kit.test.AsyncTestCase):
@@ -78,6 +61,22 @@ class FoundationValidationTests(omni.kit.test.AsyncTestCase):
                 "$.residuals.velocity_weight",
             },
         )
+
+    async def test_ignore_check_blockers_round_trips_and_requires_a_boolean(self) -> None:
+        """Accept and parse the Check escape hatch; reject non-boolean values."""
+        from isaacsim.robot_setup.sysid.run_spec import SysIdRunSpec
+
+        payload = {"schema_version": 2, "solver": {"ignore_check_blockers": True}}
+        self.assertEqual(
+            [issue for issue in validate_sysid_run_spec_payload(payload) if issue.path.startswith("$.solver")], []
+        )
+        spec = SysIdRunSpec.from_dict(payload)
+        self.assertTrue(spec.solver.ignore_check_blockers)
+        self.assertFalse(SysIdRunSpec().solver.ignore_check_blockers)
+        self.assertTrue(SysIdRunSpec.from_dict(spec.to_dict()).solver.ignore_check_blockers)
+
+        issues = validate_sysid_run_spec_payload({"schema_version": 2, "solver": {"ignore_check_blockers": "yes"}})
+        self.assertIn("$.solver.ignore_check_blockers", {issue.path for issue in issues if issue.severity == "error"})
 
     async def test_residual_config_rejects_negative_or_nonfinite_weights(self) -> None:
         """Reject invalid channel and sample weights at construction."""
@@ -142,9 +141,6 @@ class FoundationValidationTests(omni.kit.test.AsyncTestCase):
         )
         self.assertEqual(issues, [])
 
-        schema = json.loads(read_schema_resource("topic_map.schema.json"))
-        self.assertEqual(schema["properties"]["torque_semantics"]["enum"], ["link_side", "external"])
-
         issues = validate_topic_mapping_payload(
             {
                 "position_topic": "/joint_states",
@@ -185,30 +181,3 @@ class FoundationValidationTests(omni.kit.test.AsyncTestCase):
                 "$.simulation.newton.featherstone_substeps",
             },
         )
-        run_schema = json.loads(read_schema_resource("sysid_run_spec.schema.json"))
-        telemetry_properties = run_schema["properties"]["telemetry"]["properties"]
-        self.assertIn("auto_split", telemetry_properties)
-        self.assertIn("auto_split_train_fraction", telemetry_properties)
-        self.assertIn("auto_split_min_chunk_seconds", telemetry_properties)
-        residual_schema = json.loads(read_schema_resource("residual_weights.schema.json"))
-        self.assertTrue(residual_schema["$id"].endswith("/residual_weights.schema.json"))
-
-    async def test_provenance_json_sidecar_round_trips(self) -> None:
-        """Write and reload a provenance record through the public sidecar API."""
-        record = SysIdProvenanceRecord(
-            schema_version="1",
-            dataset_source_type="csv",
-            dataset_source_path="run.csv",
-            optimized_at="2026-07-29T00:00:00+00:00",
-            optimizer_backend="levenberg_marquardt",
-            final_cost=0.25,
-            iterations=4,
-            robot_prim_path="/World/Robot",
-            extra={"accepted": True},
-        )
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "provenance.json"
-            written = ProvenanceWriter().export_json_sidecar(str(path), record)
-            restored = SysIdProvenanceRecord.from_dict(json.loads(Path(written).read_text(encoding="utf-8")))
-
-        self.assertEqual(restored.to_dict(), record.to_dict())

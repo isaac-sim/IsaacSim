@@ -35,11 +35,12 @@ def create_conveyor_belt(
     Creates an action graph containing OnPlaybackTick, IsaacConveyor, and
     ReadVariable nodes wired to the given prim. If the prim does not already
     have a rigid body API, the function walks up the hierarchy to find one
-    or applies RigidBodyAPI, CollisionAPI, and PhysxSurfaceVelocityAPI. For
-    ``UsdGeomMesh`` prims it additionally applies ``UsdPhysics.MeshCollisionAPI``
-    with the ``convexHull`` approximation, because PhysX rejects the default
-    ``meshSimplification`` (triangle mesh) approximation on dynamic bodies
-    and emits an error per parse otherwise. Non-mesh primitives
+    or creates a kinematic body with CollisionAPI and PhysxSurfaceVelocityAPI.
+    New conveyor bodies remain stationary while their surface velocity moves
+    contacting objects. Existing rigid body settings are preserved. Newly
+    configured ``UsdGeomMesh`` prims retain the ``convexHull`` collision
+    approximation. Child mesh colliders keep their existing approximations,
+    including triangle meshes supported by kinematic bodies. Non-mesh primitives
     (Cube/Sphere/Cylinder/Capsule) resolve to their analytic collision shapes
     and do not need (or accept) ``MeshCollisionAPI``.
 
@@ -61,7 +62,11 @@ def create_conveyor_belt(
                 break
             ancestor = ancestor.GetParent()
         if not found:
-            UsdPhysics.RigidBodyAPI.Apply(conveyor_prim)
+            rigid_body = UsdPhysics.RigidBodyAPI.Apply(conveyor_prim)
+            # Surface velocity moves contacting objects, not the conveyor body.
+            # Kinematic bodies also support the triangle-mesh colliders used
+            # by conveyor assets with multiple meshes under a Belt Xform.
+            rigid_body.CreateKinematicEnabledAttr(True)
             UsdPhysics.CollisionAPI.Apply(conveyor_prim)
             # MeshCollisionAPI applies only to UsdGeomMesh per the schema's
             # ``appliesTo`` clause. Applying it to a Cube/Sphere/Cylinder

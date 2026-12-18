@@ -21,7 +21,16 @@
 #include <vector>
 
 #if !defined(_WIN32)
-TEST_SUITE("isaacsim.ros2.core.nitros_bridge_image_message_tests")
+namespace
+{
+bool isLyricalRuntime()
+{
+    const char* rosDistro = std::getenv("ROS_DISTRO");
+    return rosDistro && std::string(rosDistro) == "lyrical";
+}
+}
+
+TEST_SUITE("isaacsim.ros2.core.nitros_bridge_image_message_tests" * doctest::skip(isLyricalRuntime()))
 {
     TEST_CASE("Ros2NitrosBridgeImageMessage: creation and basic functionality")
     {

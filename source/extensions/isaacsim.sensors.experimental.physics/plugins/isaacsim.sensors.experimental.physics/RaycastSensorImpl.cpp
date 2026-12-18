@@ -24,6 +24,7 @@
 #include <carb/events/EventsUtils.h>
 #include <carb/logging/Log.h>
 #include <carb/settings/ISettings.h>
+#include <carb/tasking/ITasking.h>
 
 #include <isaacsim/core/experimental/prims/IPrimDataReader.hpp>
 #include <isaacsim/core/experimental/prims/IPrimDataReaderManager.hpp>
@@ -161,6 +162,8 @@ public:
     std::vector<std::string> hitPrimPathStrings;
     std::vector<const char*> hitPrimPathPtrs;
     std::vector<std::string> retiredHitPrimPathStrings;
+    // Hit rigid-body path per ray (0 for no hit). Rays fill it in parallel; paths are then set in one serial pass.
+    std::vector<uint64_t> hitIds;
     float readingTime = 0.0f;
     bool readingValid = false;
 
@@ -297,6 +300,7 @@ public:
         {
             hitPrimPathStrings.resize(n);
             hitPrimPathPtrs.resize(n, nullptr);
+            hitIds.resize(n, 0);
             for (size_t i = 0; i < n; i++)
             {
                 // Reserve so every slot owns a heap buffer, but keep whatever path the last
@@ -968,7 +972,8 @@ void RaycastSensorImpl::_processSensor(ImplData& impl, const std::string& primPa
         }
     }
 
-    for (size_t i = 0; i < rayCount; i++)
+    // Each ray writes only its own index, so rays run in parallel.
+    auto castRay = [&](size_t i)
     {
         float timeOffset = 0.0f;
         if (i < sensor.rayTimeOffsets.size())
@@ -989,15 +994,17 @@ void RaycastSensorImpl::_processSensor(ImplData& impl, const std::string& primPa
                 writeVec3(sensor.rayEndPointsWorld.data(), i, sensorPos[0], sensorPos[1], sensorPos[2]);
                 if (sensor.reportHitPrimPaths)
                 {
-                    sensor.clearHitPrimPath(i);
+                    sensor.hitIds[i] = 0;
                 }
-                continue;
+                return;
             }
         }
 
         omni::math::linalg::vec3d rayPosW = sensorPosW;
-        usdrt::GfMatrix4d rayS2W = sensorToWorld;
-        usdrt::GfMatrix4d rayW2S = worldToSensor;
+        const usdrt::GfMatrix4d* rayS2W = &sensorToWorld;
+        const usdrt::GfMatrix4d* rayW2S = &worldToSensor;
+        usdrt::GfMatrix4d compensatedS2W;
+        usdrt::GfMatrix4d compensatedW2S;
 
         if (std::abs(timeOffset) > kTimeOffsetEpsilon &&
             (linVelW.GetLength() > kVelocityEpsilon || angVelW.GetLength() > kVelocityEpsilon))
@@ -1021,18 +1028,20 @@ void RaycastSensorImpl::_processSensor(ImplData& impl, const std::string& primPa
                 ny /= norm;
                 nz /= norm;
             }
-            rayS2W = usdrt::GfMatrix4d(1.0);
-            rayS2W.SetRotate(usdrt::GfQuatd(nw, nx, ny, nz));
-            rayW2S = rayS2W.GetInverse();
+            compensatedS2W.SetIdentity();
+            compensatedS2W.SetRotate(usdrt::GfQuatd(nw, nx, ny, nz));
+            compensatedW2S = compensatedS2W.GetInverse();
+            rayS2W = &compensatedS2W;
+            rayW2S = &compensatedW2S;
         }
 
         const pxr::GfVec3f& localOrigin = sensor.rayOrigins[i];
         const pxr::GfVec3f& localDir = sensor.rayDirections[i];
 
         omni::math::linalg::vec3d worldOrigin =
-            rayPosW + rayS2W.TransformDir(omni::math::linalg::vec3d(localOrigin[0], localOrigin[1], localOrigin[2]));
+            rayPosW + rayS2W->TransformDir(omni::math::linalg::vec3d(localOrigin[0], localOrigin[1], localOrigin[2]));
         omni::math::linalg::vec3d worldDir =
-            rayS2W.TransformDir(omni::math::linalg::vec3d(localDir[0], localDir[1], localDir[2]));
+            rayS2W->TransformDir(omni::math::linalg::vec3d(localDir[0], localDir[1], localDir[2]));
 
         double dirLen = worldDir.GetLength();
         if (dirLen > kVelocityEpsilon)
@@ -1066,8 +1075,8 @@ void RaycastSensorImpl::_processSensor(ImplData& impl, const std::string& primPa
             {
                 auto diff = hitPos - rayPosW;
                 omni::math::linalg::vec3d localHitPos =
-                    rayW2S.TransformDir(omni::math::linalg::vec3d(diff[0], diff[1], diff[2]));
-                omni::math::linalg::vec3d localHitNormal = rayW2S.TransformDir(hitNormal);
+                    rayW2S->TransformDir(omni::math::linalg::vec3d(diff[0], diff[1], diff[2]));
+                omni::math::linalg::vec3d localHitNormal = rayW2S->TransformDir(hitNormal);
                 writeVec3(sensor.hitPositions.data(), i, static_cast<float>(localHitPos[0]),
                           static_cast<float>(localHitPos[1]), static_cast<float>(localHitPos[2]));
                 writeVec3(sensor.hitNormals.data(), i, static_cast<float>(localHitNormal[0]),
@@ -1079,14 +1088,9 @@ void RaycastSensorImpl::_processSensor(ImplData& impl, const std::string& primPa
                 writeVec3(sensor.hitNormals.data(), i, hit.normal.x, hit.normal.y, hit.normal.z);
             }
 
-            if (sensor.reportHitPrimPaths && hit.rigidBody != 0)
+            if (sensor.reportHitPrimPaths)
             {
-                pxr::SdfPath hitPath = isaacsim::core::includes::getSdfPathFromUint64(hit.rigidBody);
-                sensor.setHitPrimPath(i, hitPath.GetString());
-            }
-            else if (sensor.reportHitPrimPaths)
-            {
-                sensor.clearHitPrimPath(i);
+                sensor.hitIds[i] = hit.rigidBody;
             }
         }
         else
@@ -1099,6 +1103,31 @@ void RaycastSensorImpl::_processSensor(ImplData& impl, const std::string& primPa
             writeVec3(sensor.hitPositions.data(), i, 0.0f, 0.0f, 0.0f);
             writeVec3(sensor.hitNormals.data(), i, 0.0f, 0.0f, 0.0f);
             if (sensor.reportHitPrimPaths)
+            {
+                sensor.hitIds[i] = 0;
+            }
+        }
+    };
+
+    carb::getCachedInterface<carb::tasking::ITasking>()->applyRangeBatch(rayCount, 0,
+                                                                         [&castRay](size_t begin, size_t end)
+                                                                         {
+                                                                             for (size_t i = begin; i < end; i++)
+                                                                             {
+                                                                                 castRay(i);
+                                                                             }
+                                                                         });
+
+    // setHitPrimPath may retire a buffer into a shared list, so set paths serially after the parallel cast.
+    if (sensor.reportHitPrimPaths)
+    {
+        for (size_t i = 0; i < rayCount; i++)
+        {
+            if (sensor.hitIds[i] != 0)
+            {
+                sensor.setHitPrimPath(i, isaacsim::core::includes::getSdfPathFromUint64(sensor.hitIds[i]).GetString());
+            }
+            else
             {
                 sensor.clearHitPrimPath(i);
             }

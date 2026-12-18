@@ -447,16 +447,16 @@ s = carb.settings.get_settings()
 # Read current asset root
 current = s.get("/persistent/isaac/asset_root/default")
 
-# Set to production for Isaac Sim 6.2
+# Set to production for Isaac Sim 6.3
 s.set("/persistent/isaac/asset_root/default",
-      "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.2")
+      "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.3")
 
 # Verify
 from isaacsim.storage.native import get_assets_root_path
 result = get_assets_root_path()
 ```
 
-Use `https://omniverse-content-staging.s3-us-west-2.amazonaws.com/Assets/Isaac/6.2`
+Use `https://omniverse-content-staging.s3-us-west-2.amazonaws.com/Assets/Isaac/6.3`
 only when explicitly testing staged assets. Otherwise, preserve the configured
 asset root or use the production preset.
 
@@ -558,5 +558,5 @@ These are typical paths in Isaac Sim (may vary by configuration):
 - `Create/Physics/Ground Plane` — Add ground plane
 - `Create/Physics/Physics Scene` — Add physics scene
 - `Edit/Capture Screenshot` — Built-in screenshot (F10)
-- `Window/Examples/Robotics Examples` — Open the examples browser
+- `Window/Browsers/Robotics Examples` — Open the examples browser
 - `Tools/...` — Various tool windows

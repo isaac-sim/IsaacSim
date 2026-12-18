@@ -4,7 +4,7 @@
 This extension is deprecated. Refer to `isaacsim.robot_motion.examples` for maintained examples.
 ```
 
-`**isaacsim.robot.manipulators.ui**` provides UI menus for creating OmniGraph-based robot controller graphs. It focuses on common manipulator workflows: joint position control, joint velocity control, and gripper control. Users access these tools from the `Tools/Robotics/OmniGraph Controllers` menu and use the windows to generate the required controller nodes and connections.
+`**isaacsim.robot.manipulators.ui**` provides UI menus for creating OmniGraph-based robot controller graphs. It focuses on common manipulator workflows: joint position control, joint velocity control, and gripper control. Users access these tools from **Tools > Robotics**, under the **OmniGraph Controllers** separator, and use the windows to generate the required controller nodes and connections.
 
 ## Functionality
 
@@ -20,17 +20,13 @@ The controller creation process stops the simulation timeline before modifying o
 
 ## UI Components
 
-### OmniGraph Controllers Menu
+### OmniGraph Controllers section
 
-The extension adds entries under:
+The extension adds entries directly to **Tools > Robotics**, under the **OmniGraph Controllers** separator. The entries open three controller windows:
 
-`Tools/Robotics/OmniGraph Controllers`
-
-The menu provides access to three controller windows:
-
-- `Articulation Position Controller`
-- `Articulation Velocity Controller`
-- `Gripper Controller`
+- **Joint Position**
+- **Joint Velocity**
+- **Open Loop Gripper**
 
 ### Articulation Position Window
 
@@ -64,7 +60,7 @@ The gripper window can also add optional keyboard controls:
 
 A typical workflow is:
 
-1. Open one of the controller windows from `Tools/Robotics/OmniGraph Controllers`.
+1. Open one of the controller windows from **Tools > Robotics**, under the **OmniGraph Controllers** separator.
 2. Select the robot or gripper prim to control.
 3. Choose whether to create a new OmniGraph or add nodes to an existing graph.
 4. Configure graph path and controller-specific parameters.

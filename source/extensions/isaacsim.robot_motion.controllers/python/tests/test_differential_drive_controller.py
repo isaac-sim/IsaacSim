@@ -43,13 +43,13 @@ def _assert_wheels(tc, controller, v, omega, setpoint=None):
     """Assert that controller.forward() produces the expected wheel velocities."""
     if setpoint is None:
         setpoint = _site_setpoint(v, omega)
-    result = controller.forward(_EMPTY_STATE, setpoint, 0.0)
+    result = controller.forward(estimated_state=_EMPTY_STATE, setpoint_state=setpoint, t=0.0)
     tc.assertTrue(np.allclose(result.joints.velocities.numpy(), _expected_wheels(v, omega), atol=1e-5))
 
 
 def _make_controller(**kwargs):
     defaults = dict(
-        robot_joint_space=JOINT_SPACE,
+        robot_spec=SPEC,
         left_wheel_joint="left_wheel_joint",
         right_wheel_joint="right_wheel_joint",
         wheel_radius=WHEEL_RADIUS,
@@ -59,26 +59,61 @@ def _make_controller(**kwargs):
     return ctrl.DifferentialDriveController(**defaults)
 
 
-def _site_setpoint(v, omega, device=None, site_name="control_point"):
+SPEC = mg.RobotSpec(joint_space=JOINT_SPACE, site_space=["control_point"])
+
+
+def _site_setpoint(
+    v: float,
+    omega: float,
+    device: wp.DeviceLike = None,
+    site_name: str = "control_point",
+    robot_spec: mg.RobotSpec = SPEC,
+) -> mg.RobotState:
+    """Create a site velocity setpoint using the controller's shared spec."""
     return mg.RobotState(
+        robot_spec=robot_spec,
         sites=mg.SpatialState.from_name(
-            spatial_space=[site_name],
+            spatial_space=robot_spec.site_space,
             linear_velocities=([site_name], wp.array([[v, 0.0, 0.0]], dtype=wp.float32, device=device)),
             angular_velocities=([site_name], wp.array([[0.0, 0.0, omega]], dtype=wp.float32, device=device)),
-        )
+        ),
     )
 
 
-_EMPTY_STATE = mg.RobotState()
+_EMPTY_STATE = mg.RobotState(robot_spec=SPEC)
 
 
 class TestDifferentialDriveControllerConstruction(omni.kit.test.AsyncTestCase):
     """Tests for constructor validation."""
 
-    async def test_default_construction(self):
+    async def test_without_estimated_state(self) -> None:
+        """Compute the same wheel commands without an unused estimated state."""
+        controller = _make_controller()
+        setpoint = _site_setpoint(1.0, 0.2)
+        self.assertTrue(controller.reset(setpoint_state=setpoint, t=0.0))
+        result = controller.forward(setpoint_state=setpoint, t=0.0)
+        self.assertIsNotNone(result)
+
+        # Supplying an empty estimate must not change the computed command.
+        self.assertTrue(controller.reset(estimated_state=_EMPTY_STATE, setpoint_state=setpoint, t=0.0))
+        expected = controller.forward(estimated_state=_EMPTY_STATE, setpoint_state=setpoint, t=0.0)
+        np.testing.assert_allclose(result.joints.velocities.numpy(), expected.joints.velocities.numpy())
+
+        # The setpoint is still required even though feedback is optional.
+        self.assertIsNone(controller.forward(t=0.0))
+
+    async def test_default_construction(self) -> None:
         """Controller constructs without error using default directions."""
         controller = _make_controller()
         self.assertIsNotNone(controller)
+        self.assertIs(controller.robot_spec, SPEC)
+        other = mg.RobotState(mg.RobotSpec(joint_space=SPEC.joint_space, site_space=SPEC.site_space))
+        self.assertTrue(controller.reset(estimated_state=other, setpoint_state=None, t=0.0))
+        self.assertIsNotNone(controller.forward(estimated_state=other, setpoint_state=_site_setpoint(1.0, 0.0), t=0.0))
+        other = mg.RobotState(mg.RobotSpec(joint_space=list(reversed(SPEC.joint_space)), site_space=SPEC.site_space))
+        self.assertFalse(controller.reset(estimated_state=other, setpoint_state=None, t=0.0))
+        self.assertIsNone(controller.forward(estimated_state=other, setpoint_state=_site_setpoint(1.0, 0.0), t=0.0))
+        self.assertIsNone(controller.forward(estimated_state=_EMPTY_STATE, setpoint_state=other, t=0.0))
 
     async def test_custom_perpendicular_directions(self):
         """Explicitly perpendicular directions (90°) are accepted."""
@@ -100,8 +135,12 @@ class TestDifferentialDriveControllerConstruction(omni.kit.test.AsyncTestCase):
         )
         for v, omega in [(1.0, 0.0), (0.0, 1.0), (0.5, 2.0)]:
             setpoint = _site_setpoint(v, omega)
-            scaled = controller_scaled.forward(_EMPTY_STATE, setpoint, 0.0).joints.velocities.numpy()
-            unit = controller_unit.forward(_EMPTY_STATE, setpoint, 0.0).joints.velocities.numpy()
+            scaled = controller_scaled.forward(
+                estimated_state=_EMPTY_STATE, setpoint_state=setpoint, t=0.0
+            ).joints.velocities.numpy()
+            unit = controller_unit.forward(
+                estimated_state=_EMPTY_STATE, setpoint_state=setpoint, t=0.0
+            ).joints.velocities.numpy()
             self.assertTrue(np.allclose(scaled, unit, atol=1e-5))
 
     async def test_zero_forward_direction_raises(self):
@@ -168,7 +207,7 @@ class TestDifferentialDriveControllerConstruction(omni.kit.test.AsyncTestCase):
             forward_direction=wp.array([1.0, 0.0, 0.0], dtype=wp.float32),
             rotation_direction=wp.array([0.0, 0.0, 1.0], dtype=wp.float32),
         )
-        result = controller.forward(_EMPTY_STATE, _site_setpoint(1.0, 0.0), 0.0)
+        result = controller.forward(estimated_state=_EMPTY_STATE, setpoint_state=_site_setpoint(1.0, 0.0), t=0.0)
         left_exp, right_exp = _expected_wheels(1.0, 0.0)
         actual = result.joints.velocities.numpy()
         self.assertTrue(np.allclose(actual, [left_exp, right_exp], atol=1e-5))
@@ -206,7 +245,7 @@ class TestDifferentialDriveControllerConstruction(omni.kit.test.AsyncTestCase):
         self.assertRaises(
             (ValueError, KeyError),
             _make_controller,
-            robot_joint_space=["joint_a", "joint_b"],
+            robot_spec=mg.RobotSpec(joint_space=["joint_a", "joint_b"], site_space=SPEC.site_space),
             left_wheel_joint="left_wheel_joint",
             right_wheel_joint="right_wheel_joint",
         )
@@ -227,7 +266,9 @@ class TestDifferentialDriveControllerCPU(omni.kit.test.AsyncTestCase):
     async def test_forward_on_cpu_device(self):
         """Controller constructed on the CPU device produces correct wheel velocities."""
         controller = _make_controller(device="cpu")
-        result = controller.forward(_EMPTY_STATE, _site_setpoint(1.0, 0.0, device="cpu"), 0.0)
+        result = controller.forward(
+            estimated_state=_EMPTY_STATE, setpoint_state=_site_setpoint(1.0, 0.0, device="cpu"), t=0.0
+        )
         self.assertTrue(np.allclose(result.joints.velocities.numpy(), _expected_wheels(1.0, 0.0), atol=1e-5))
 
 
@@ -237,8 +278,8 @@ class TestDifferentialDriveControllerReset(omni.kit.test.AsyncTestCase):
     async def test_reset_returns_true(self):
         """reset() always returns True (controller is stateless)."""
         controller = _make_controller()
-        self.assertTrue(controller.reset(_EMPTY_STATE, None, 0.0))
-        self.assertTrue(controller.reset(_EMPTY_STATE, _site_setpoint(1.0, 0.5), 1.0))
+        self.assertTrue(controller.reset(estimated_state=_EMPTY_STATE, setpoint_state=None, t=0.0))
+        self.assertTrue(controller.reset(estimated_state=_EMPTY_STATE, setpoint_state=_site_setpoint(1.0, 0.5), t=1.0))
 
 
 class TestDifferentialDriveControllerForward(omni.kit.test.AsyncTestCase):
@@ -248,33 +289,35 @@ class TestDifferentialDriveControllerForward(omni.kit.test.AsyncTestCase):
         self.controller = _make_controller()
 
     async def test_returns_none_for_none_setpoint(self):
-        self.assertIsNone(self.controller.forward(_EMPTY_STATE, None, 0.0))
+        self.assertIsNone(self.controller.forward(estimated_state=_EMPTY_STATE, setpoint_state=None, t=0.0))
 
     async def test_returns_none_for_missing_sites(self):
-        setpoint = mg.RobotState()
-        self.assertIsNone(self.controller.forward(_EMPTY_STATE, setpoint, 0.0))
+        setpoint = mg.RobotState(robot_spec=SPEC)
+        self.assertIsNone(self.controller.forward(estimated_state=_EMPTY_STATE, setpoint_state=setpoint, t=0.0))
 
     async def test_returns_none_for_missing_linear_velocity(self):
         setpoint = mg.RobotState(
+            robot_spec=SPEC,
             sites=mg.SpatialState.from_name(
-                spatial_space=["control_point"],
+                spatial_space=SPEC.site_space,
                 angular_velocities=(["control_point"], wp.array([[0.0, 0.0, 1.0]], dtype=wp.float32)),
-            )
+            ),
         )
-        self.assertIsNone(self.controller.forward(_EMPTY_STATE, setpoint, 0.0))
+        self.assertIsNone(self.controller.forward(estimated_state=_EMPTY_STATE, setpoint_state=setpoint, t=0.0))
 
     async def test_returns_none_for_missing_angular_velocity(self):
         setpoint = mg.RobotState(
+            robot_spec=SPEC,
             sites=mg.SpatialState.from_name(
-                spatial_space=["control_point"],
+                spatial_space=SPEC.site_space,
                 linear_velocities=(["control_point"], wp.array([[1.0, 0.0, 0.0]], dtype=wp.float32)),
-            )
+            ),
         )
-        self.assertIsNone(self.controller.forward(_EMPTY_STATE, setpoint, 0.0))
+        self.assertIsNone(self.controller.forward(estimated_state=_EMPTY_STATE, setpoint_state=setpoint, t=0.0))
 
     async def test_output_joint_names(self):
         """Output velocities are keyed only to the two wheel joints, not the full joint space."""
-        result = self.controller.forward(_EMPTY_STATE, _site_setpoint(1.0, 0.0), 0.0)
+        result = self.controller.forward(estimated_state=_EMPTY_STATE, setpoint_state=_site_setpoint(1.0, 0.0), t=0.0)
         self.assertIsNotNone(result)
         self.assertEqual(result.joints.velocity_names, ["left_wheel_joint", "right_wheel_joint"])
         self.assertEqual(len(result.joints.velocities.numpy()), 2)
@@ -286,7 +329,7 @@ class TestDifferentialDriveControllerForward(omni.kit.test.AsyncTestCase):
         so left_wheel_joint is at index 1 and right_wheel_joint is at index 3.
         Returning [0, 1] (indices within a 2-element wheel-only space) would be wrong.
         """
-        result = self.controller.forward(_EMPTY_STATE, _site_setpoint(1.0, 0.0), 0.0)
+        result = self.controller.forward(estimated_state=_EMPTY_STATE, setpoint_state=_site_setpoint(1.0, 0.0), t=0.0)
         indices = result.joints.velocity_indices.numpy().tolist()
         self.assertEqual(indices, [1, 3])
 
@@ -298,7 +341,9 @@ class TestDifferentialDriveControllerForward(omni.kit.test.AsyncTestCase):
         """v = 0, omega > 0 → equal and opposite wheel speeds."""
         omega = 1.0
         _assert_wheels(self, self.controller, 0.0, omega)
-        actual = self.controller.forward(_EMPTY_STATE, _site_setpoint(0.0, omega), 0.0).joints.velocities.numpy()
+        actual = self.controller.forward(
+            estimated_state=_EMPTY_STATE, setpoint_state=_site_setpoint(0.0, omega), t=0.0
+        ).joints.velocities.numpy()
         self.assertTrue(np.allclose(actual[0], -actual[1], atol=1e-5))
 
     async def test_combined_motion(self):
@@ -323,18 +368,19 @@ class TestDifferentialDriveControllerForward(omni.kit.test.AsyncTestCase):
             rotation_direction=[0.0, 0.0, 1.0],
         )
         setpoint = mg.RobotState(
+            robot_spec=SPEC,
             sites=mg.SpatialState.from_name(
-                spatial_space=["control_point"],
+                spatial_space=SPEC.site_space,
                 linear_velocities=(["control_point"], wp.array([[0.0, 1.0, 0.0]], dtype=wp.float32)),
                 angular_velocities=(["control_point"], wp.array([[0.0, 0.0, 0.0]], dtype=wp.float32)),
-            )
+            ),
         )
         _assert_wheels(self, controller, 1.0, 0.0, setpoint=setpoint)
 
     async def test_sequential_calls_update_output(self):
         """Calling forward() twice with different setpoints produces independently correct results."""
-        result1 = self.controller.forward(_EMPTY_STATE, _site_setpoint(1.0, 0.0), 0.0)
-        result2 = self.controller.forward(_EMPTY_STATE, _site_setpoint(0.0, 2.0), 0.0)
+        result1 = self.controller.forward(estimated_state=_EMPTY_STATE, setpoint_state=_site_setpoint(1.0, 0.0), t=0.0)
+        result2 = self.controller.forward(estimated_state=_EMPTY_STATE, setpoint_state=_site_setpoint(0.0, 2.0), t=0.0)
         actual1 = result1.joints.velocities.numpy()
         actual2 = result2.joints.velocities.numpy()
         self.assertTrue(np.allclose(actual1, _expected_wheels(1.0, 0.0), atol=1e-5))
@@ -358,7 +404,7 @@ class TestDifferentialDriveControllerForward(omni.kit.test.AsyncTestCase):
         #   right = (2*1 + 10*0.2) / (2*0.05) = (2 + 2) / 0.1 = 40
         # A max_wheel_speed of 20 should clamp right to 20, leave left at 0.
         controller = _make_controller(max_wheel_speed=20.0)
-        result = controller.forward(_EMPTY_STATE, _site_setpoint(1.0, 10.0), 0.0)
+        result = controller.forward(estimated_state=_EMPTY_STATE, setpoint_state=_site_setpoint(1.0, 10.0), t=0.0)
         actual = result.joints.velocities.numpy()
         self.assertTrue(np.allclose(actual[0], 0.0, atol=1e-5))
         self.assertTrue(np.allclose(actual[1], 20.0, atol=1e-5))
@@ -371,11 +417,12 @@ class TestDifferentialDriveControllerForward(omni.kit.test.AsyncTestCase):
             rotation_direction=[0.0, 1.0, 0.0],
         )
         setpoint = mg.RobotState(
+            robot_spec=SPEC,
             sites=mg.SpatialState.from_name(
-                spatial_space=["control_point"],
+                spatial_space=SPEC.site_space,
                 linear_velocities=(["control_point"], wp.array([[0.0, 0.0, 0.0]], dtype=wp.float32)),
                 angular_velocities=(["control_point"], wp.array([[0.0, 1.0, 0.0]], dtype=wp.float32)),
-            )
+            ),
         )
         _assert_wheels(self, controller, 0.0, 1.0, setpoint=setpoint)
 
@@ -383,10 +430,11 @@ class TestDifferentialDriveControllerForward(omni.kit.test.AsyncTestCase):
         """Velocity components orthogonal to forward_direction do not affect output."""
         # Add a large lateral component; only the X projection should matter.
         setpoint = mg.RobotState(
+            robot_spec=SPEC,
             sites=mg.SpatialState.from_name(
-                spatial_space=["control_point"],
+                spatial_space=SPEC.site_space,
                 linear_velocities=(["control_point"], wp.array([[1.0, 99.0, 99.0]], dtype=wp.float32)),
                 angular_velocities=(["control_point"], wp.array([[0.0, 0.0, 0.0]], dtype=wp.float32)),
-            )
+            ),
         )
         _assert_wheels(self, self.controller, 1.0, 0.0, setpoint=setpoint)

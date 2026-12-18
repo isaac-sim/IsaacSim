@@ -14,8 +14,7 @@ Configure PhysicsScene and per-prim rigid bodies, collisions, materials, joint d
 
 ## Prerequisites
 
-- For standalone physics: a completed `source/libraries` build or matching
-  installed wheels/SDKs; most unit and headless physics tests need no GPU.
+- For standalone physics: matching published wheels/SDKs; most unit and headless physics tests need no GPU.
 - For Kit settings, extension auto-switching, timeline, or viewport work: built
   Isaac Sim and the shell environment from `isaac-sim-orchestrator`.
 
@@ -33,32 +32,9 @@ Configure PhysicsScene and per-prim rigid bodies, collisions, materials, joint d
 
 ## Standalone library versus Kit adapter
 
-Use `source/libraries/isaacsim/physics/{manager,registration,entities,ovsim}`
-with the `source/libraries/isaacsim/physics_engines/{ovnewton,ovphysx}` engines
-for standalone physics implementation, backend registration, entities, and
-runtime control. `isaacsim.physics_engines.ovstage` is the process-level setup
-and native-handle bridge for the private OVStage runtime, not a physics engine.
-
-The `isaacsim.core.simulation_manager` settings, extension enablement and
-auto-switch behavior, Kit timeline, viewport, and `SimulationApp` stay on the
-Kit adapter route. Do not apply their launch flags to standalone module tests,
-and do not treat the library `PhysicsManager` as a drop-in spelling change for
-the Kit `SimulationManager` without verifying the consumer workflow.
-
-For a standalone engine whose public package documents import-time registration,
-import that package once and select it through `PhysicsManager`; normal examples
-must not add separate `activate()` or `shutdown()` calls. Drive setup,
-initialization, stepping, and invalidation through the manager, passing the stage
-identifier returned by the `Stage` object rather than a magic value. Prefer
-`RigidBodyEntity` and `ArticulationEntity` over raw simulation views and manual
-tensor conversion when the entity facade supports the operation.
-
-Tests should execute the example's normal public entry point without pre-activating
-its backend, so they detect missing registration and lifecycle ownership. Use the
-checked-out engine API documentation and the matching `source/examples` series as
-the canonical syntax; do not copy an older example's compatibility lifecycle.
-
-Targets Isaac Sim 6.0+ / Kit 110. Both backends share `UsdPhysics.*`; backend-specific behavior is called out per section.
+Physics implementations under `source/libraries` have been removed from this checkout. Use the published physics
+packages for standalone workflows. Kit settings, engine switching, timeline, and viewport integration remain owned
+by the corresponding extensions under `source/extensions`.
 
 ## Available Scripts
 
@@ -256,8 +232,8 @@ For chains of stiff contacts (Newton's cradle, escapements), set `restitutionCom
 joint = stage.GetPrimAtPath("/World/Robot/joint_arm")
 drive = UsdPhysics.DriveAPI.Apply(joint, "angular")    # "angular" | "linear"
 drive.CreateTypeAttr().Set("force")                    # "force" | "acceleration"
-drive.CreateStiffnessAttr().Set(1000.0)                # Kp (Nm/rad for angular)
-drive.CreateDampingAttr().Set(100.0)                   # Kd (Nm·s/rad)
+drive.CreateStiffnessAttr().Set(1000.0)                # angular: per-degree stored gain
+drive.CreateDampingAttr().Set(100.0)                   # angular: per-degree stored damping
 drive.CreateMaxForceAttr().Set(500.0)                  # torque/force limit
 drive.CreateTargetPositionAttr().Set(0.0)              # target (deg or m)
 ```
@@ -273,6 +249,13 @@ joint_api.CreateJointFrictionAttr().Set(0.0)
 ---
 
 ## Part 5 — Backend Selection (Newton vs PhysX)
+
+For gain-source diagnosis, inertia-based sizing, and persistence through the public
+Gain Tuner API, use [joint-gain-tuning](../joint-gain-tuning/SKILL.md). Resolve the
+controller per joint: Newton PD/PID actuators can drive either backend, while
+MuJoCo-native gains require the MuJoCo solver. Use the existing importer/Asset
+Transformer conversion workflow for backend migration; do not copy drive targets
+into `mjc:ref` (the joint zero reference).
 
 ### Quick Choice
 

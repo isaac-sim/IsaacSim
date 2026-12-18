@@ -30,6 +30,7 @@ from isaacsim.replicator.behavior.utils.behavior_utils import (
     apply_behavior_seed,
     check_if_exposed_variables_should_be_removed,
     create_exposed_variables,
+    ensure_prim_spec_in_edit_target,
     get_exposed_variable,
     order_range_vectors,
     remove_exposed_variables,
@@ -204,6 +205,7 @@ class LocationRandomizer(BehaviorScript):
 
         # Save the initial locations (and relative offsets) of the prims
         for prim in self._valid_prims:
+            ensure_prim_spec_in_edit_target(prim)
             if "xformOp:translate" in prim_utils.get_prim_attribute_names(prim):
                 self._initial_locations[prim] = Gf.Vec3d(prim_utils.get_prim_attribute_value(prim, "xformOp:translate"))
             else:
@@ -271,19 +273,29 @@ class LocationRandomizer(BehaviorScript):
 
         # Set the randomized location to the prim
         with stage_utils.use_stage(self.stage):
-            try:
-                rep.functional.modify.position(prim, loc, write_to_usd=True)
-            except RuntimeError as error:
-                if "Used null prim" not in str(error):
-                    raise
+            rep.functional.modify.position(prim, loc, write_to_usd=True)
 
-    def set_rng(self, rng: np.random.Generator | None = None) -> None:
+    def set_rng(self, rng: np.random.Generator | None = None, *, seed: int | None = None) -> None:
         """Set the random number generator, overriding the USD seed attribute.
 
         The injected generator is kept until the USD seed changes or the behavior resets.
 
         Args:
-            rng: Numpy random generator. If None, creates a new default generator.
+            rng: Numpy random generator. If None, creates a generator from ``seed``.
+            seed: Optional seed for a reproducible injected generator. Negative or missing seeds remain
+                non-deterministic.
+
+        Raises:
+            ValueError: If both ``rng`` and ``seed`` are provided.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> behavior.set_rng(seed=42)
         """
-        self._rng = rng if rng is not None else np.random.default_rng()
+        if rng is not None and seed is not None:
+            raise ValueError("Pass either rng or seed, not both.")
+        rng_seed = None if seed is None or seed < 0 else seed
+        self._rng = rng if rng is not None else np.random.default_rng(rng_seed)
         self._rng_injected = True

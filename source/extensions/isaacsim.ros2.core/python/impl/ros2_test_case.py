@@ -99,7 +99,13 @@ class ROS2TestCase(TimedAsyncTestCase):
         return publisher
 
     def create_subscription(
-        self, node: object, msg_type: type, topic_name: str, callback: object, qos_profile: int = 10
+        self,
+        node: object,
+        msg_type: type,
+        topic_name: str,
+        callback: object,
+        qos_profile: int = 10,
+        acceptable_buffer_backends: str | None = None,
     ) -> object:
         """Create a ROS2 subscription and track it for automatic cleanup.
 
@@ -113,12 +119,25 @@ class ROS2TestCase(TimedAsyncTestCase):
             topic_name: The topic name to subscribe to.
             callback: Callback function for received messages.
             qos_profile: QoS profile for the subscription (default: 10).
+            acceptable_buffer_backends: Comma-separated native buffer backends accepted by the subscription.
 
         Returns:
             The created ROS2 subscription.
         """
         cb_group = self._ros2_callback_groups.get(node)
-        subscription = node.create_subscription(msg_type, topic_name, callback, qos_profile, callback_group=cb_group)
+        if acceptable_buffer_backends is None:
+            subscription = node.create_subscription(
+                msg_type, topic_name, callback, qos_profile, callback_group=cb_group
+            )
+        else:
+            subscription = node.create_subscription(
+                msg_type,
+                topic_name,
+                callback,
+                qos_profile,
+                callback_group=cb_group,
+                acceptable_buffer_backends=acceptable_buffer_backends,
+            )
         self._ros2_subscribers.append((node, subscription))
         return subscription
 

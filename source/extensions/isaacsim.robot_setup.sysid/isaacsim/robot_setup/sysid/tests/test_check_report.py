@@ -19,35 +19,25 @@
 
 from __future__ import annotations
 
-import json
-
 import numpy as np
 import omni.kit.test
-from isaacsim.robot_setup.sysid.check_report import (
+from isaacsim.robot_setup.sysid.run_spec import ParameterRunSpec, SysIdRunSpec
+
+from ..calibration.parameter_space import ParameterBaselineState
+from ..contracts.parameter_types import SysIdParameterEntry, SysIdParameterType
+from ..contracts.trajectory import TrajectoryDataset, build_dataset_metadata
+from ..host.check_report import (
     VERDICT_IDENTIFIABLE,
     VERDICT_NOT_IDENTIFIABLE,
     VERDICT_UNKNOWN,
     VERDICT_WEAK,
     ParameterIdentifiabilityVerdict,
+    SysIdCheckIssue,
+    SysIdCheckReport,
     apply_zero_baseline_verdicts,
     build_sysid_check_report,
 )
-from isaacsim.robot_setup.sysid.parameter_space import ParameterBaselineState
-from isaacsim.robot_setup.sysid.parameter_types import (
-    SysIdParameterEntry,
-    SysIdParameterType,
-)
-from isaacsim.robot_setup.sysid.provenance import build_dataset_metadata
-from isaacsim.robot_setup.sysid.resource_loader import read_schema_resource
-from isaacsim.robot_setup.sysid.run_spec import ParameterRunSpec, SysIdRunSpec
-from isaacsim.robot_setup.sysid.schema_validation import (
-    validate_sysid_check_report_payload,
-)
-from isaacsim.robot_setup.sysid.trajectory_csv import TrajectoryDataset
-from isaacsim.robot_setup.sysid.trajectory_segments import (
-    TelemetryChunkRunSpec,
-    TrajectoryChunk,
-)
+from ..ingest.trajectory_segments import TelemetryChunkRunSpec, TrajectoryChunk
 
 
 def _trajectory(*, excite_joint_zero: bool = True) -> TrajectoryDataset:
@@ -79,6 +69,48 @@ class CheckReportTests(omni.kit.test.AsyncTestCase):
         self.assertIsNone(report.presolve)
         self.assertFalse(report.ok)
         self.assertIn("identifiability_unavailable", [issue.code for issue in report.issues])
+        self.assertIsNotNone(report.telemetry_quality_report)
+        self.assertEqual(report.telemetry_quality_report.to_dict(), report.telemetry_quality)
+        self.assertNotIn("telemetry_quality_report", report.to_dict())
+
+    async def test_unassessed_identifiability_warns_without_blocking_execution(self) -> None:
+        report = build_sysid_check_report(_spec_with_selection(), stage=None, trajectory=_trajectory())
+        decision = report.decision()
+        self.assertFalse(report.ok)
+        self.assertTrue(decision.can_execute)
+        self.assertEqual(decision.blockers, ())
+        self.assertEqual(len(decision.warnings), 1)
+        self.assertIn("could not be assessed", decision.warnings[0])
+
+    async def test_structural_failures_block_execution(self) -> None:
+        def report(verdict: str, issues: list[SysIdCheckIssue]) -> SysIdCheckReport:
+            return SysIdCheckReport(
+                schema_version=1,
+                ok=False,
+                telemetry_quality={},
+                presolve=None,
+                parameter_verdicts=[
+                    ParameterIdentifiabilityVerdict(
+                        index=0, name="friction[0]", param_type="joint_friction", verdict=verdict
+                    )
+                ],
+                issues=issues,
+            )
+
+        not_identifiable = report(VERDICT_NOT_IDENTIFIABLE, []).decision()
+        self.assertFalse(not_identifiable.can_execute)
+        self.assertIn("friction[0]", not_identifiable.blockers[0])
+
+        telemetry_error = report(
+            VERDICT_IDENTIFIABLE, [SysIdCheckIssue(code="telemetry_nan", message="NaN samples", severity="error")]
+        ).decision()
+        self.assertFalse(telemetry_error.can_execute)
+        self.assertEqual(telemetry_error.blockers, ("NaN samples",))
+
+        weak_warning = report(
+            VERDICT_WEAK, [SysIdCheckIssue(code="telemetry_short", message="short", severity="warning")]
+        ).decision()
+        self.assertTrue(weak_warning.can_execute)
 
     async def test_weak_excitation_joint_downgrades_verdict_with_note(self) -> None:
         # Joint 1 is never excited; its selected damping parameter must be flagged.
@@ -90,51 +122,8 @@ class CheckReportTests(omni.kit.test.AsyncTestCase):
         # unknown; with a presolve it would be downgraded to weak.
         self.assertIn(weak[0].verdict, (VERDICT_UNKNOWN, VERDICT_WEAK))
 
-    async def test_report_round_trips_through_json(self) -> None:
-        report = build_sysid_check_report(_spec_with_selection(), stage=None, trajectory=_trajectory())
-        payload = json.loads(json.dumps(report.to_dict()))
-        self.assertEqual(payload["schema_version"], 1)
-        self.assertEqual(len(payload["parameter_verdicts"]), 2)
-        self.assertIn("telemetry_quality", payload)
-        self.assertEqual(validate_sysid_check_report_payload(payload), [])
-        schema = json.loads(read_schema_resource("sysid_check_report.schema.json"))
-        self.assertEqual(schema["properties"]["schema_version"]["const"], 1)
-
-    async def test_check_report_validator_rejects_wrong_version(self) -> None:
-        payload = build_sysid_check_report(
-            _spec_with_selection(),
-            stage=None,
-            trajectory=_trajectory(),
-        ).to_dict()
-        payload["schema_version"] = 2
-
-        issues = validate_sysid_check_report_payload(payload)
-
-        self.assertEqual([issue.path for issue in issues if issue.severity == "error"], ["$.schema_version"])
-
-    async def test_summary_lines_are_compact(self) -> None:
-        report = build_sysid_check_report(_spec_with_selection(), stage=None, trajectory=_trajectory())
-        lines = report.summary_lines()
-        self.assertTrue(any("Identifiability:" in line for line in lines))
-
-    async def test_no_selection_produces_no_verdicts(self) -> None:
-        spec = SysIdRunSpec()
-        report = build_sysid_check_report(spec, stage=None, trajectory=_trajectory())
-        self.assertEqual(report.parameter_verdicts, [])
-
-    async def test_check_report_exposes_quality_object_for_downstream_reuse(self) -> None:
-        """The built assessment is handed back as an object, not just its dict."""
-        report = build_sysid_check_report(_spec_with_selection(), stage=None, trajectory=_trajectory())
-
-        self.assertIsNotNone(report.telemetry_quality_report)
-        self.assertEqual(report.telemetry_quality_report.to_dict(), report.telemetry_quality)
-        # The object is a reuse channel only; it must stay out of the JSON contract.
-        self.assertNotIn("telemetry_quality_report", report.to_dict())
-
     async def test_presolve_stacks_all_training_chunks_without_boundary_acceleration(self) -> None:
-        from isaacsim.robot_setup.sysid.check_report import (
-            _stack_presolve_training_data,
-        )
+        from ..host.check_report import stack_presolve_training_data
 
         first = _trajectory()
         second = _trajectory()
@@ -150,8 +139,9 @@ class CheckReportTests(omni.kit.test.AsyncTestCase):
             for index, item in enumerate((first, second))
         ]
 
-        stacked, accelerations = _stack_presolve_training_data(first, chunks, max_steps_per_chunk=60)
+        stacked, accelerations, steps = stack_presolve_training_data(first, chunks, max_steps_per_chunk=60)
 
+        self.assertEqual(steps, 120)
         self.assertEqual(stacked.positions.shape[0], 120)
         self.assertTrue(np.allclose(stacked.velocities[:60], 1.0))
         self.assertTrue(np.allclose(stacked.velocities[60:], 100.0))
@@ -231,10 +221,7 @@ class FeedforwardModelFitTests(omni.kit.test.AsyncTestCase):
     def _context_and_baseline(self, *, with_unmapped_hand: bool = False):
         from types import SimpleNamespace
 
-        from isaacsim.robot_setup.sysid.regressor import (
-            AnalyticalDynamicsContext,
-            UnmappedSubtreeLink,
-        )
+        from ..calibration.regressor import AnalyticalDynamicsContext, UnmappedSubtreeLink
 
         arm = 0.3
         # The hand variant models a light arm carrying a heavy end-effector that
@@ -281,9 +268,7 @@ class FeedforwardModelFitTests(omni.kit.test.AsyncTestCase):
             joint_paths=("/arm/joint0", "/arm/joint1"),
             unmapped_subtree_links=lumps,
         )
-        from isaacsim.robot_setup.sysid.inertia_param import (
-            inertia_matrix_to_log_cholesky,
-        )
+        from ..calibration.inertia_param import inertia_matrix_to_log_cholesky
 
         baseline = ParameterBaselineState(
             link_inertia_lc={
@@ -304,13 +289,8 @@ class FeedforwardModelFitTests(omni.kit.test.AsyncTestCase):
         return context, baseline, spec
 
     def _dynamic_trajectory(self, context, baseline, mode: str) -> TrajectoryDataset:
-        from isaacsim.robot_setup.sysid.analytical_presolve import (
-            _baseline_inertial_params,
-        )
-        from isaacsim.robot_setup.sysid.regressor import (
-            finite_difference_acceleration,
-            rnea_inverse_dynamics,
-        )
+        from ..calibration.analytical_presolve import _baseline_inertial_params
+        from ..calibration.regressor import finite_difference_acceleration, rnea_inverse_dynamics
 
         num_samples = 120
         times = np.arange(num_samples, dtype=np.float64) * 0.02
@@ -348,7 +328,7 @@ class FeedforwardModelFitTests(omni.kit.test.AsyncTestCase):
         )
 
     async def test_inverse_dynamics_fit_does_not_become_controller_recommendation(self) -> None:
-        from isaacsim.robot_setup.sysid.check_report import _recommend_feedforward_mode
+        from ..host.check_report import _recommend_feedforward_mode
 
         context, baseline, spec = self._context_and_baseline()
         trajectory = self._dynamic_trajectory(context, baseline, mode="inverse_dynamics")
@@ -364,7 +344,7 @@ class FeedforwardModelFitTests(omni.kit.test.AsyncTestCase):
     async def test_unmapped_distal_mass_lumps_into_candidate_models(self) -> None:
         from dataclasses import replace
 
-        from isaacsim.robot_setup.sysid.check_report import _recommend_feedforward_mode
+        from ..host.check_report import _recommend_feedforward_mode
 
         context, baseline, spec = self._context_and_baseline(with_unmapped_hand=True)
         # Measured torque from a gravity-compensating controller on the TRUE
@@ -387,15 +367,3 @@ class FeedforwardModelFitTests(omni.kit.test.AsyncTestCase):
             bare_payload["residual_rms"]["gravity"],
             payload["residual_rms"]["gravity"],
         )
-
-    async def test_no_mismatch_warning_when_configured_matches(self) -> None:
-        from isaacsim.robot_setup.sysid.check_report import _recommend_feedforward_mode
-
-        context, baseline, spec = self._context_and_baseline()
-        spec.simulation.newton.feedforward = "inverse_dynamics"
-        trajectory = self._dynamic_trajectory(context, baseline, mode="inverse_dynamics")
-        issues = []
-        payload = _recommend_feedforward_mode(spec, trajectory, context, baseline, issues)
-        self.assertEqual(payload["best_fit"], "inverse_dynamics")
-        self.assertIsNone(payload["recommended"])
-        self.assertFalse(any(issue.code == "feedforward_mode_mismatch" for issue in issues))

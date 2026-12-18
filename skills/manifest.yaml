@@ -129,6 +129,11 @@ skills:
     scope: external
     category: Robot asset pipeline
 
+  - path: skills/joint-gain-tuning
+    audience: user
+    scope: external
+    category: Physics
+
   - path: skills/physics-simulation
     audience: user
     scope: external
@@ -269,3 +274,23 @@ skills:
     scope: external
     category: ROS 2
 
+
+  - path: skills/_internal/asset-validation-sweep
+    audience: dev
+    scope: internal
+    category: Repo-native, dev-only
+
+  - path: skills/_internal/nucleus-asset-repair
+    audience: dev
+    scope: internal
+    category: Repo-native, dev-only
+
+  - path: skills/_internal/isaac-dev-storage-access
+    audience: dev
+    scope: internal
+    category: Repo-native, dev-only
+
+  - path: skills/_internal/mdl-material-repair
+    audience: dev
+    scope: internal
+    category: Repo-native, dev-only

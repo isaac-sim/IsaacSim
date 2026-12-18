@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.2.6] - 2026-12-13
+
+### Fixed
+
+- Include third-party license notices in the Linux ARM64 extension archive.
+
+## [1.2.5] - 2026-11-30
+
+### Fixed
+- Keep newly created conveyor bodies kinematic to prevent falling belts and support child triangle-mesh colliders.
+
 ## [1.2.4] - 2026-07-20
 ### Changed
 - Renamed C++ headers from `.h` to `.hpp`; update downstream include directives.

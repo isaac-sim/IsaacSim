@@ -31,7 +31,11 @@ import omni.ui as ui
 from isaacsim.gui.components.ui_utils import get_style
 from isaacsim.replicator.teleop import LocomotionProfile, TeleopManager
 from isaacsim.replicator.teleop.controllers import LocomotionController, LocomotionDriveMode
+from isaacsim.replicator.teleop.interactive_runtime import InteractiveTeleopRuntime
+from omni.kit.window.property.templates import LABEL_WIDTH
 
+from .controller_guide import build_controller_guide
+from .profile_binding import ProfilePanelMixin, profile_edit
 from .ui_helpers import (
     CLR_DIM,
     CLR_GREEN,
@@ -47,7 +51,6 @@ from .ui_helpers import (
 from .ui_helpers import set_status as _set_status_base
 
 _PANEL_NAME = "Locomotion"
-_LOG_NAMESPACE = "Locomotion"
 
 
 def set_status(label: ui.Label | None, text: str, color: int = CLR_DIM, emit_terminal: bool = False) -> None:
@@ -59,7 +62,7 @@ def set_status(label: ui.Label | None, text: str, color: int = CLR_DIM, emit_ter
         color: Label text color.
         emit_terminal: Whether to print the status change to the terminal.
     """
-    _set_status_base(label, text, color, source=_LOG_NAMESPACE, emit_terminal=emit_terminal)
+    _set_status_base(label, text, color, source=_PANEL_NAME, emit_terminal=emit_terminal)
 
 
 _SETTINGS_PREFIX = "/persistent/exts/isaacsim.replicator.teleop/locomotion"
@@ -68,13 +71,16 @@ _DRIVE_MODES = (LocomotionDriveMode.AUTO, LocomotionDriveMode.TELEPORT, Locomoti
 _DRIVE_MODE_LABELS = ("Auto", "Teleport (kinematic)", "Velocity (physics)")
 
 
-class LocomotionPanel:
+class LocomotionPanel(ProfilePanelMixin):
     """Panel for kinematic slide locomotion via VR controller input.
 
     Args:
         locomotion_controller: Controller backing locomotion tracking.
         teleop_manager: Shared teleop manager for locomotion state.
         collapsed_states: Mutable panel collapsed-state cache.
+        runtime: Shared runtime whose profile edits are published, or None for a standalone panel.
+        profile_section: Name of this panel's section in the teleop profile.
+        rendering_profile: Suppress widget edits until :meth:`enable_profile_edits`.
     """
 
     def __init__(
@@ -82,7 +88,12 @@ class LocomotionPanel:
         locomotion_controller: LocomotionController,
         teleop_manager: TeleopManager,
         collapsed_states: dict,
+        *,
+        runtime: InteractiveTeleopRuntime | None = None,
+        profile_section: str = "",
+        rendering_profile: bool = False,
     ) -> None:
+        self._init_profile_panel(runtime, profile_section, rendering_profile)
         self._loco = locomotion_controller
         self._tm = teleop_manager
         self._collapsed = collapsed_states
@@ -96,10 +107,8 @@ class LocomotionPanel:
         self._clear_btn: ui.Button | None = None
         self._status_label: ui.Label | None = None
         self._drive_mode_combo: ui.ComboBox | None = None
-        self._linear_step_slider: ui.FloatSlider | None = None
-        self._angular_step_slider: ui.FloatSlider | None = None
-        self._linear_speed_slider: ui.FloatSlider | None = None
-        self._angular_speed_slider: ui.FloatSlider | None = None
+        self._linear_speed_slider: ui.FloatDrag | None = None
+        self._angular_speed_slider: ui.FloatDrag | None = None
         self._configured: bool = False
         self._desired_enabled: bool = False
         self._is_playing: bool = False
@@ -128,27 +137,22 @@ class LocomotionPanel:
     def build(self) -> None:
         """Build the locomotion panel UI."""
         base_path_tooltip = (
-            "Base prim moved kinematically by locomotion. Use the robot root or mobile base that should carry "
-            "the attached teleop content."
+            "Base or tracking-origin prim moved by Locomotion. Use a transformable prim for Teleport, "
+            "or an enabled dynamic body or free articulation root for Velocity."
         )
-        linear_step_tooltip = (
-            "Slide distance per app update at full input. Affects forward/backward and left/right slide on the "
-            "left thumbstick, plus vertical motion from the right face buttons (`A` = down, `B` = up on "
-            "Meta-style controllers)."
-        )
-        angular_step_tooltip = "Turn angle per app update at full right-thumbstick left/right yaw input."
         drive_mode_tooltip = (
-            "How the base is moved. Auto picks Velocity for a dynamic (non-kinematic) rigid-body target and "
+            "How the base is moved. Auto picks Velocity for an eligible dynamic body or free articulation root and "
             "Teleport otherwise. Teleport writes the world pose kinematically and carries parented children even "
             "when they are not physically jointed. Velocity commands a physics velocity on the base rigid body, "
             "producing real contacts; only physically jointed payloads follow, and a plain Xform or kinematic body "
-            "cannot be velocity-driven (it falls back to Teleport)."
+            "cannot be velocity-driven. An explicit incompatible Velocity request is refused; choose Teleport "
+            "or configure a dynamic base or free articulation root. Neither mode simulates wheel actuation."
         )
         linear_speed_tooltip = (
-            "Maximum base linear speed (m/s) at full input in Velocity mode. Applies to forward/backward and "
+            "Maximum base linear speed (m/s) at full input in either drive mode. Applies to forward/backward and "
             "left/right slide, plus vertical motion from the right face buttons."
         )
-        angular_speed_tooltip = "Maximum base yaw rate (rad/s) at full right-thumbstick yaw input in Velocity mode."
+        angular_speed_tooltip = "Maximum base yaw rate (rad/s) at full right-thumbstick yaw input in either drive mode."
         enable_tooltip = (
             "Enable or disable slide locomotion for the next Play session. During Play, enabled locomotion reads "
             "the left thumbstick for slide motion, the right thumbstick for turn, and the right face buttons for "
@@ -169,6 +173,7 @@ class LocomotionPanel:
         with frame:
             frame.set_collapsed_changed_fn(lambda c, k=_PANEL_NAME: self._collapsed.__setitem__(k, c))
             with ui.VStack(spacing=SECTION_SPACING):
+                build_controller_guide("base")
                 path_btns = {}
                 self._path_field = build_prim_path_row(
                     "Prim Path:",
@@ -184,7 +189,7 @@ class LocomotionPanel:
 
                 with ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT):
                     ui.Spacer(width=INDENT)
-                    ui.Label("Drive Mode:", width=85, tooltip=drive_mode_tooltip)
+                    ui.Label("Drive Mode:", width=LABEL_WIDTH, tooltip=drive_mode_tooltip)
                     self._drive_mode_combo = ui.ComboBox(
                         _DRIVE_MODES.index(self._loco.drive_mode),
                         *_DRIVE_MODE_LABELS,
@@ -197,38 +202,8 @@ class LocomotionPanel:
 
                 with ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT):
                     ui.Spacer(width=INDENT)
-                    ui.Label("Slide Step:", width=85, tooltip=linear_step_tooltip)
-                    self._linear_step_slider = ui.FloatSlider(
-                        min=0.0,
-                        max=0.1,
-                        step=0.001,
-                        width=ui.Fraction(1),
-                        tooltip=linear_step_tooltip,
-                    )
-                    self._linear_step_slider.model.set_value(self._loco.linear_step)
-                    self._linear_step_slider.model.add_value_changed_fn(
-                        lambda m: self._loco.set_linear_step(m.get_value_as_float())
-                    )
-
-                with ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT):
-                    ui.Spacer(width=INDENT)
-                    ui.Label("Turn Step:", width=85, tooltip=angular_step_tooltip)
-                    self._angular_step_slider = ui.FloatSlider(
-                        min=0.0,
-                        max=0.1,
-                        step=0.001,
-                        width=ui.Fraction(1),
-                        tooltip=angular_step_tooltip,
-                    )
-                    self._angular_step_slider.model.set_value(self._loco.angular_step)
-                    self._angular_step_slider.model.add_value_changed_fn(
-                        lambda m: self._loco.set_angular_step(m.get_value_as_float())
-                    )
-
-                with ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT):
-                    ui.Spacer(width=INDENT)
-                    ui.Label("Lin Speed:", width=85, tooltip=linear_speed_tooltip)
-                    self._linear_speed_slider = ui.FloatSlider(
+                    ui.Label("Lin Speed:", width=LABEL_WIDTH, tooltip=linear_speed_tooltip)
+                    self._linear_speed_slider = ui.FloatDrag(
                         min=0.0,
                         max=5.0,
                         step=0.05,
@@ -237,13 +212,13 @@ class LocomotionPanel:
                     )
                     self._linear_speed_slider.model.set_value(self._loco.linear_speed)
                     self._linear_speed_slider.model.add_value_changed_fn(
-                        lambda m: self._loco.set_linear_speed(m.get_value_as_float())
+                        lambda m: self._on_numeric_changed("linear_speed", m.get_value_as_float())
                     )
 
                 with ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT):
                     ui.Spacer(width=INDENT)
-                    ui.Label("Ang Speed:", width=85, tooltip=angular_speed_tooltip)
-                    self._angular_speed_slider = ui.FloatSlider(
+                    ui.Label("Ang Speed:", width=LABEL_WIDTH, tooltip=angular_speed_tooltip)
+                    self._angular_speed_slider = ui.FloatDrag(
                         min=0.0,
                         max=5.0,
                         step=0.05,
@@ -252,7 +227,7 @@ class LocomotionPanel:
                     )
                     self._angular_speed_slider.model.set_value(self._loco.angular_speed)
                     self._angular_speed_slider.model.add_value_changed_fn(
-                        lambda m: self._loco.set_angular_speed(m.get_value_as_float())
+                        lambda m: self._on_numeric_changed("angular_speed", m.get_value_as_float())
                     )
 
                 with ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT):
@@ -298,6 +273,7 @@ class LocomotionPanel:
     # Callbacks
     # ------------------------------------------------------------------
 
+    @profile_edit
     def _on_drive_mode_changed(self, index: int) -> None:
         """Apply the selected drive mode to the controller.
 
@@ -307,6 +283,7 @@ class LocomotionPanel:
         index = max(0, min(index, len(_DRIVE_MODES) - 1))
         self._loco.set_drive_mode(_DRIVE_MODES[index])
 
+    @profile_edit
     def _on_configure(self) -> None:
         """Validate the base path and transitions to configured state."""
         if self._is_playing:
@@ -335,6 +312,7 @@ class LocomotionPanel:
             set_status(self._status_label, msg, CLR_RED, emit_terminal=True)
         self._sync_controls()
 
+    @profile_edit
     def _on_toggle(self) -> None:
         """Enable or disables locomotion for the next Play session."""
         if self._is_playing:
@@ -362,6 +340,7 @@ class LocomotionPanel:
 
         self._sync_controls()
 
+    @profile_edit
     def _on_clear(self) -> None:
         """Clear the configured locomotion state (path is preserved)."""
         if self._is_playing:
@@ -384,6 +363,10 @@ class LocomotionPanel:
         if self._clear_btn:
             self._clear_btn.enabled = (not self._is_playing) and self._configured
 
+    @profile_edit
+    def _on_numeric_changed(self, name: str, value: float) -> None:
+        getattr(self._loco, f"set_{name}")(value)
+
     def collect_profile(self) -> LocomotionProfile:
         """Collect the current locomotion-controller state into a teleop profile section.
 
@@ -394,8 +377,6 @@ class LocomotionPanel:
         settings = {
             "prim_path": path,
             "drive_mode": self._loco.drive_mode.value,
-            "linear_step": self._loco.linear_step,
-            "angular_step": self._loco.angular_step,
             "linear_speed": self._loco.linear_speed,
             "angular_speed": self._loco.angular_speed,
         }
@@ -404,67 +385,16 @@ class LocomotionPanel:
             settings=settings,
         )
 
-    def apply_profile(self, profile: LocomotionProfile, resolve_stage: bool) -> None:
-        """Apply a locomotion-controller teleop profile section.
-
-        Args:
-            profile: Locomotion profile section to apply.
-            resolve_stage: Whether to validate profile paths against the active stage.
-        """
-        self._loco.disable()
-        self._tm.set_locomotion_tracking(False)
-        self._configured = False
-        desired_enabled = bool(profile.enabled)
-        self._desired_enabled = False
-
-        path = str(profile.settings.get("prim_path", ""))
-        if self._path_field:
-            self._path_field.model.set_value(path)
-        self._save("path", path)
-        self._loco.set_prim_path(path)
-
-        try:
-            drive_mode = LocomotionDriveMode(str(profile.settings.get("drive_mode", self._loco.drive_mode.value)))
-        except ValueError:
-            drive_mode = LocomotionDriveMode.AUTO
-        self._loco.set_drive_mode(drive_mode)
-        if self._drive_mode_combo:
-            self._drive_mode_combo.model.get_item_value_model().set_value(_DRIVE_MODES.index(drive_mode))
-
-        linear_step = float(profile.settings.get("linear_step", self._loco.linear_step))
-        angular_step = float(profile.settings.get("angular_step", self._loco.angular_step))
-        linear_speed = float(profile.settings.get("linear_speed", self._loco.linear_speed))
-        angular_speed = float(profile.settings.get("angular_speed", self._loco.angular_speed))
-        if self._linear_step_slider:
-            self._linear_step_slider.model.set_value(linear_step)
-        else:
-            self._loco.set_linear_step(linear_step)
-        if self._angular_step_slider:
-            self._angular_step_slider.model.set_value(angular_step)
-        else:
-            self._loco.set_angular_step(angular_step)
-        if self._linear_speed_slider:
-            self._linear_speed_slider.model.set_value(linear_speed)
-        else:
-            self._loco.set_linear_speed(linear_speed)
-        if self._angular_speed_slider:
-            self._angular_speed_slider.model.set_value(angular_speed)
-        else:
-            self._loco.set_angular_speed(angular_speed)
-
-        if not path:
+    def render_profile(self, profile: LocomotionProfile) -> None:
+        """Refresh this view from the shared core profile."""
+        with self._rendering():
+            self._desired_enabled = profile.enabled
+            self._configured = self._runtime.locomotion_configured
+            self._path_field.model.set_value(profile.settings.get("prim_path", ""))
+            self._drive_mode_combo.model.get_item_value_model().set_value(_DRIVE_MODES.index(self._loco.drive_mode))
+            for key in ("linear_speed", "angular_speed"):
+                getattr(self, f"_{key}_slider").model.set_value(getattr(self._loco, key))
             self._sync_controls()
-            if self._status_label:
-                set_status(self._status_label, "", CLR_DIM)
-        elif resolve_stage:
-            self._on_configure()
-            if desired_enabled and self._configured:
-                self._on_toggle()
-        else:
-            self._desired_enabled = desired_enabled
-            self._sync_controls()
-            if self._status_label:
-                set_status(self._status_label, "Profile loaded - stage resolution deferred", CLR_YELLOW)
 
     def reset_ui(self) -> None:
         """Reset all UI widgets to idle state (e.g. after stage close)."""

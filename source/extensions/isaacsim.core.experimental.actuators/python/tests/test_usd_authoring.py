@@ -20,6 +20,7 @@ from __future__ import annotations
 import math
 import os
 import tempfile
+import warnings
 
 import isaacsim.core.experimental.utils.stage as stage_utils
 import omni.kit.test
@@ -36,14 +37,14 @@ from isaacsim.core.experimental.actuators import (
 )
 from isaacsim.storage.native import get_assets_root_path
 from newton.actuators import (
-    ClampingDCMotor,
+    ActuatorControlNeuralLSTM,
+    ActuatorControlNeuralMLP,
+    ActuatorControlPD,
+    ActuatorControlPID,
+    ClampingEffortSpeed,
     ClampingMaxEffort,
     ClampingPositionBased,
-    Delay,
-    DriveNeuralLSTM,
-    DriveNeuralMLP,
-    DrivePD,
-    DrivePID,
+    CommandInterfaceDelay,
 )
 from pxr import Usd
 
@@ -65,7 +66,7 @@ try:
     class _TinyLSTMModule(_torch.nn.Module):
         """Minimal wrapper around a single ``torch.nn.LSTM`` for the LSTM test.
 
-        ``DriveNeuralLSTM`` requires ``network.lstm`` to be a
+        ``ActuatorControlNeuralLSTM`` requires ``network.lstm`` to be a
         ``torch.nn.LSTM`` with ``input_size=2``, ``batch_first=True``,
         ``num_layers >= 1``, non-bidirectional, and ``proj_size == 0``.
         This module satisfies those constraints with the smallest network
@@ -113,8 +114,33 @@ class TestUsdAuthoring(omni.kit.test.AsyncTestCase):
     # Controllers — round-trip: author → discover correct type
     # ------------------------------------------------------------------
 
+    async def test_usd_authoring_without_deprecated_newton_aliases(self) -> None:
+        """Round-trip public bias and motor-limit configs through canonical Newton schemas."""
+        from newton.actuators import parse_actuator_prim
+
+        for controller in (
+            PDControlConfig(kp=2.0, kd=1.0, const_effort=3.0),
+            PIDControlConfig(kp=2.0, ki=1.0, kd=1.0, const_effort=3.0),
+        ):
+            with self.subTest(controller=type(controller).__name__), warnings.catch_warnings():
+                warnings.simplefilter("error", DeprecationWarning)
+                add_actuator(
+                    _ART_ROOT,
+                    target_names=_REVOLUTE_JOINT_NAME,
+                    name="canonical",
+                    controller=controller,
+                    clamping=[DCMotorClampingConfig(saturation_effort=20.0, velocity_limit=5.0, max_motor_effort=10.0)],
+                )
+                prim = self._get_prim("canonical")
+                self.assertTrue(prim.HasAPI("NewtonEffortSpeedClampingAPI"))
+                self.assertFalse(prim.HasAPI("NewtonDCMotorClampingAPI"))
+                self.assertFalse(prim.GetAttribute("newton:constEffort").HasAuthoredValueOpinion())
+                parsed = parse_actuator_prim(prim)
+                self.assertEqual(parsed.control_kwargs["bias"], 3.0)
+                self._stage().RemovePrim(prim.GetPath())
+
     async def test_pd_controller_authored_and_discovered(self) -> None:
-        """Verify that a `PDControlConfig` yields a `DrivePD` in `ArticulationActuators`."""
+        """Verify that a `PDControlConfig` yields a `ActuatorControlPD` in `ArticulationActuators`."""
         add_actuator(
             _ART_ROOT,
             target_names=_REVOLUTE_JOINT_NAME,
@@ -125,12 +151,12 @@ class TestUsdAuthoring(omni.kit.test.AsyncTestCase):
         actuated = ArticulationActuators(_ART_ROOT)
         try:
             self.assertEqual(len(actuated.actuators), 1)
-            self.assertIsInstance(actuated.actuators[0].controller, DrivePD)
+            self.assertIsInstance(actuated.actuators[0].control, ActuatorControlPD)
         finally:
             actuated.close()
 
     async def test_pid_controller_authored_and_discovered(self) -> None:
-        """Verify that a `PIDControlConfig` yields a `DrivePID` in `ArticulationActuators`."""
+        """Verify that a `PIDControlConfig` yields a `ActuatorControlPID` in `ArticulationActuators`."""
         add_actuator(
             _ART_ROOT,
             target_names=_REVOLUTE_JOINT_NAME,
@@ -141,7 +167,7 @@ class TestUsdAuthoring(omni.kit.test.AsyncTestCase):
         actuated = ArticulationActuators(_ART_ROOT)
         try:
             self.assertEqual(len(actuated.actuators), 1)
-            self.assertIsInstance(actuated.actuators[0].controller, DrivePID)
+            self.assertIsInstance(actuated.actuators[0].control, ActuatorControlPID)
         finally:
             actuated.close()
 
@@ -173,11 +199,11 @@ class TestUsdAuthoring(omni.kit.test.AsyncTestCase):
         return model_path
 
     async def test_neural_mlp_controller_authored_and_discovered(self) -> None:
-        """Verify that a `NeuralControlConfig` pointing at an MLP checkpoint yields a `DriveNeuralMLP`.
+        """Verify that a `NeuralControlConfig` pointing at an MLP checkpoint yields a `ActuatorControlNeuralMLP`.
 
         Exercises authoring → discovery → controller-class resolution for the
         neural-MLP path.  The `model_type` key in the checkpoint metadata is
-        what dispatches `NewtonNeuralControlAPI` to `DriveNeuralMLP`.
+        what dispatches `NewtonNeuralControlAPI` to `ActuatorControlNeuralMLP`.
         """
         if not _HAS_TORCH:
             self.skipTest("torch not installed")
@@ -193,16 +219,16 @@ class TestUsdAuthoring(omni.kit.test.AsyncTestCase):
             actuated = ArticulationActuators(_ART_ROOT)
             try:
                 self.assertEqual(len(actuated.actuators), 1)
-                self.assertIsInstance(actuated.actuators[0].controller, DriveNeuralMLP)
+                self.assertIsInstance(actuated.actuators[0].control, ActuatorControlNeuralMLP)
             finally:
                 actuated.close()
 
     async def test_neural_lstm_controller_authored_and_discovered(self) -> None:
-        """Verify that a `NeuralControlConfig` pointing at an LSTM checkpoint yields a `DriveNeuralLSTM`.
+        """Verify that a `NeuralControlConfig` pointing at an LSTM checkpoint yields a `ActuatorControlNeuralLSTM`.
 
         Same dispatch path as the MLP case but with ``model_type="lstm"`` in
         the metadata; the network has the structural constraints
-        ``DriveNeuralLSTM`` checks at construction (``network.lstm`` is a
+        ``ActuatorControlNeuralLSTM`` checks at construction (``network.lstm`` is a
         ``torch.nn.LSTM`` with ``input_size=2``, ``batch_first=True``, etc.).
         """
         if not _HAS_TORCH:
@@ -219,7 +245,7 @@ class TestUsdAuthoring(omni.kit.test.AsyncTestCase):
             actuated = ArticulationActuators(_ART_ROOT)
             try:
                 self.assertEqual(len(actuated.actuators), 1)
-                self.assertIsInstance(actuated.actuators[0].controller, DriveNeuralLSTM)
+                self.assertIsInstance(actuated.actuators[0].control, ActuatorControlNeuralLSTM)
             finally:
                 actuated.close()
 
@@ -244,7 +270,7 @@ class TestUsdAuthoring(omni.kit.test.AsyncTestCase):
             actuated.close()
 
     async def test_dc_motor_clamping_authored_and_discovered(self) -> None:
-        """Verify that `DCMotorClampingConfig` yields a `ClampingDCMotor` in `ArticulationActuators`."""
+        """Verify that `DCMotorClampingConfig` yields a `ClampingEffortSpeed` in `ArticulationActuators`."""
         add_actuator(
             _ART_ROOT,
             target_names=_REVOLUTE_JOINT_NAME,
@@ -255,7 +281,7 @@ class TestUsdAuthoring(omni.kit.test.AsyncTestCase):
 
         actuated = ArticulationActuators(_ART_ROOT)
         try:
-            self.assertIsInstance(actuated.actuators[0].clamping[0], ClampingDCMotor)
+            self.assertIsInstance(actuated.actuators[0].clamping[0], ClampingEffortSpeed)
         finally:
             actuated.close()
 
@@ -281,11 +307,11 @@ class TestUsdAuthoring(omni.kit.test.AsyncTestCase):
             actuated.close()
 
     # ------------------------------------------------------------------
-    # Delay — round-trip: author → discover correct type
+    # CommandInterfaceDelay — round-trip: author → discover correct type
     # ------------------------------------------------------------------
 
     async def test_delay_authored_and_discovered(self) -> None:
-        """Verify that `DelayConfig` yields a `Delay` in `ArticulationActuators`."""
+        """Verify that `DelayConfig` yields a `CommandInterfaceDelay` in `ArticulationActuators`."""
         add_actuator(
             _ART_ROOT,
             target_names=_REVOLUTE_JOINT_NAME,
@@ -296,7 +322,7 @@ class TestUsdAuthoring(omni.kit.test.AsyncTestCase):
 
         actuated = ArticulationActuators(_ART_ROOT)
         try:
-            self.assertIsInstance(actuated.actuators[0].delay, Delay)
+            self.assertIsInstance(actuated.actuators[0].command_interface, CommandInterfaceDelay)
         finally:
             actuated.close()
 
@@ -316,7 +342,7 @@ class TestUsdAuthoring(omni.kit.test.AsyncTestCase):
         self.assertTrue(prim.IsValid())
         self.assertAlmostEqual(prim.GetAttribute("newton:kp").Get(), 300.0)
         self.assertAlmostEqual(prim.GetAttribute("newton:kd").Get(), 30.0)
-        self.assertAlmostEqual(prim.GetAttribute("newton:constEffort").Get(), 5.0)
+        self.assertAlmostEqual(prim.GetAttribute("newton:bias").Get(), 5.0)
 
     async def test_pid_values_authored_on_prim(self) -> None:
         """Verify that authored PID gains, `integral_max`, and `const_effort` match the config on the prim."""
@@ -331,7 +357,7 @@ class TestUsdAuthoring(omni.kit.test.AsyncTestCase):
         self.assertAlmostEqual(prim.GetAttribute("newton:ki").Get(), 10.0)
         self.assertAlmostEqual(prim.GetAttribute("newton:kd").Get(), 30.0)
         self.assertAlmostEqual(prim.GetAttribute("newton:integralMax").Get(), 200.0)
-        self.assertAlmostEqual(prim.GetAttribute("newton:constEffort").Get(), 2.0)
+        self.assertAlmostEqual(prim.GetAttribute("newton:bias").Get(), 2.0)
 
     async def test_pid_default_integral_max_authored_on_prim(self) -> None:
         """Verify that `PIDControlConfig` authors `inf` for `integral_max` when callers omit the field."""
@@ -415,29 +441,32 @@ class TestUsdAuthoring(omni.kit.test.AsyncTestCase):
 
     async def test_targets_relationship_authored(self) -> None:
         """Verify that the `newton:targets` relationship points to the resolved joint `Sdf.Path`."""
-        add_actuator(
-            _ART_ROOT,
-            target_names=_REVOLUTE_JOINT_NAME,
-            name="act",
-            controller=PDControlConfig(kp=100.0, kd=10.0),
-        )
-        prim = self._get_prim("act")
-        targets = prim.GetRelationship("newton:targets").GetTargets()
-        self.assertEqual(len(targets), 1)
-        self.assertEqual(targets[0].name, _REVOLUTE_JOINT_NAME)
+        for target_names in (_REVOLUTE_JOINT_NAME, [_REVOLUTE_JOINT_NAME]):
+            with self.subTest(target_names=target_names):
+                add_actuator(
+                    _ART_ROOT,
+                    target_names=target_names,
+                    name="act",
+                    controller=PDControlConfig(kp=100.0, kd=10.0),
+                    overwrite_existing=True,
+                )
+                prim = self._get_prim("act")
+                targets = prim.GetRelationship("newton:targets").GetTargets()
+                self.assertEqual(len(targets), 1)
+                self.assertEqual(targets[0].name, _REVOLUTE_JOINT_NAME)
 
-    async def test_multiple_targets_authored(self) -> None:
-        """Verify that a list `target_names` authors all resolved paths as targets."""
-        add_actuator(
-            _ART_ROOT,
-            target_names=[_REVOLUTE_JOINT_NAME, _PRISMATIC_JOINT_NAME],
-            name="act",
-            controller=PDControlConfig(kp=100.0, kd=10.0),
-        )
-        prim = self._get_prim("act")
-        targets = prim.GetRelationship("newton:targets").GetTargets()
-        target_names = {t.name for t in targets}
-        self.assertEqual(target_names, {_REVOLUTE_JOINT_NAME, _PRISMATIC_JOINT_NAME})
+    async def test_invalid_target_count_raises(self) -> None:
+        """Verify that empty or multiple targets are rejected before authoring an actuator."""
+        for target_names in ([], [_REVOLUTE_JOINT_NAME, _PRISMATIC_JOINT_NAME]):
+            with self.subTest(target_names=target_names):
+                with self.assertRaisesRegex(ValueError, "Exactly one target name is required"):
+                    add_actuator(
+                        _ART_ROOT,
+                        target_names=target_names,
+                        name="act",
+                        controller=PDControlConfig(kp=100.0, kd=10.0),
+                    )
+                self.assertFalse(self._get_prim("act").IsValid())
 
     # ------------------------------------------------------------------
     # Error handling
@@ -487,8 +516,8 @@ class TestUsdAuthoring(omni.kit.test.AsyncTestCase):
         actuated = ArticulationActuators(_ART_ROOT)
         try:
             self.assertIsInstance(
-                actuated.actuators[0].controller,
-                DrivePID,
+                actuated.actuators[0].control,
+                ActuatorControlPID,
                 "Overwritten prim must use the new controller type",
             )
         finally:
@@ -538,7 +567,7 @@ class TestUsdAuthoring(omni.kit.test.AsyncTestCase):
         try:
             clamping_types = {type(c) for c in actuated.actuators[0].clamping}
             self.assertIn(ClampingMaxEffort, clamping_types)
-            self.assertIn(ClampingDCMotor, clamping_types)
+            self.assertIn(ClampingEffortSpeed, clamping_types)
         finally:
             actuated.close()
 

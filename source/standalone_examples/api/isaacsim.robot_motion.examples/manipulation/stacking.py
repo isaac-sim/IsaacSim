@@ -98,7 +98,7 @@ def _make_grippers(scenario: ManipulationScenario) -> tuple[mg.BaseController, m
     gripper = scenario.robot_config.gripper
     if isinstance(gripper, JointGripperConfig):
         common = {
-            "robot_joint_space": scenario.joint_space,
+            "robot_spec": scenario.robot_spec,
             "joint_names": gripper.joint_names,
             "open_positions": gripper.open_positions,
             "closed_positions": gripper.closed_positions,
@@ -113,8 +113,8 @@ def _make_grippers(scenario: ManipulationScenario) -> tuple[mg.BaseController, m
     if isinstance(gripper, SurfaceGripperConfig):
         path = f"{scenario.robot_prim_path}/{gripper.relative_path}"
         return (
-            SurfaceGripperController(gripper_path=path, command=GripperCommand.OPEN),
-            SurfaceGripperController(gripper_path=path, command=GripperCommand.CLOSE),
+            SurfaceGripperController(robot_spec=scenario.robot_spec, gripper_path=path, command=GripperCommand.OPEN),
+            SurfaceGripperController(robot_spec=scenario.robot_spec, gripper_path=path, command=GripperCommand.CLOSE),
         )
     raise TypeError(f"Unsupported gripper configuration: {type(gripper).__name__}")
 
@@ -137,8 +137,7 @@ def _make_controller(scenario: ManipulationScenario) -> PickPlaceController:
     arm = RmpFlowController(
         cumotion_robot=robot,
         cumotion_world_interface=scenario.world_interface,
-        robot_joint_space=scenario.joint_space,
-        robot_site_space=scenario.site_space,
+        robot_spec=scenario.robot_spec,
         tool_frame=tool_frame,
     )
     open_gripper, close_gripper = _make_grippers(scenario)
@@ -146,22 +145,11 @@ def _make_controller(scenario: ManipulationScenario) -> PickPlaceController:
         arm_controller=arm,
         gripper_open_controller=open_gripper,
         gripper_close_controller=close_gripper,
-        robot_site_space=scenario.site_space,
         tool_frame=tool_frame,
         controller_to_grasp_position=scenario.robot_config.tool.controller_to_grasp_position,
         controller_to_grasp_orientation=scenario.robot_config.tool.controller_to_grasp_orientation,
         grasp_orientation=scenario.robot_config.grasp_orientation,
         approach_height=0.30 if isinstance(scenario.robot_config.gripper, SurfaceGripperConfig) else 0.20,
-    )
-
-
-def _goal(pick: tuple[float, float, float], place: tuple[float, float, float]) -> mg.RobotState:
-    names = [PickPlaceController.PICK_SITE, PickPlaceController.PLACE_SITE]
-    return mg.RobotState(
-        sites=mg.SpatialState.from_name(
-            spatial_space=names,
-            positions=(names, wp.array([pick, place], dtype=wp.float32, device="cpu")),
-        )
     )
 
 
@@ -234,12 +222,17 @@ def main() -> None:
         if args.test and step_cap is None:
             step_cap = args.test_steps or _default_test_steps(controller)
         grasp_height = 0.025 if isinstance(scenario.robot_config.gripper, SurfaceGripperConfig) else 0.0
-        goal = _goal(
-            (pick[0], pick[1], pick[2] + grasp_height),
-            (place[0], place[1], place[2] + grasp_height),
+        goal = scenario.robot_spec.spatial_state(
+            names=[PickPlaceController.PICK_SITE, PickPlaceController.PLACE_SITE],
+            positions=wp.array(
+                [(pick[0], pick[1], pick[2] + grasp_height), (place[0], place[1], place[2] + grasp_height)],
+                dtype=wp.float32,
+                device="cpu",
+            ),
+            as_robot_state=True,
         )
         controller_time = 0.0
-        if not controller.reset(scenario.read_robot_state(), goal, t=controller_time):
+        if not controller.reset(estimated_state=scenario.read_robot_state(), setpoint_state=goal, t=controller_time):
             raise RuntimeError(controller.failure_reason or f"Cube {index} controller reset failed.")
         maximum_height = pick[2]
         obstacle_disabled = surface_gripper
@@ -250,7 +243,7 @@ def main() -> None:
                     controller_time += _PHYSICS_DT
                     scenario.sync_world()
                     previous_phase = controller.phase
-                    desired = controller.forward(scenario.read_robot_state(), goal, controller_time)
+                    desired = controller.forward(estimated_state=scenario.read_robot_state(), t=controller_time)
                     if desired is None:
                         raise RuntimeError(controller.failure_reason or f"Cube {index} controller returned no command.")
                     scenario.apply_robot_state(desired)

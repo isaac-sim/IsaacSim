@@ -40,6 +40,7 @@ from isaacsim.replicator.teleop import (
     TeleopPose,
 )
 from isaacsim.replicator.teleop.xr_anchor_manager import KitXrRuntimeState
+from pxr import Gf
 
 
 @dataclass
@@ -90,11 +91,7 @@ class _ControllerSnapshot:
 class _HeadSnapshot:
     pose: _Pose | None = None
     is_valid: bool = True
-
-
-@dataclass
-class _Tracked:
-    data: object | None
+    is_tracked: bool = True
 
 
 def _pose(x: float, y: float, z: float, qx: float, qy: float, qz: float, qw: float) -> _TrackedPose:
@@ -120,16 +117,16 @@ class _FakeSession:
 
 
 class _FakeControllerTracker:
-    def get_left_controller(self, session: _FakeSession) -> _Tracked:
-        return _Tracked(session.left)
+    def get_left_controller(self, session: _FakeSession) -> object | None:
+        return session.left
 
-    def get_right_controller(self, session: _FakeSession) -> _Tracked:
-        return _Tracked(session.right)
+    def get_right_controller(self, session: _FakeSession) -> object | None:
+        return session.right
 
 
 class _FakeHeadTracker:
-    def get_head(self, session: _FakeSession) -> _Tracked:
-        return _Tracked(session.head)
+    def get_head(self, session: _FakeSession) -> object | None:
+        return session.head
 
 
 class _FakeOpenXRSession:
@@ -233,6 +230,7 @@ class TestTeleopInputProviders(omni.kit.test.AsyncTestCase):
         self.assertIs(result.frame.head.snapshot, head)
         self.assertEqual(result.frame.left.source_aim_pose.position, (1.0, 2.0, 3.0))
         self.assertEqual(result.frame.right.source_aim_pose.orientation_xyzw, (0.1, 0.2, 0.3, 0.9))
+        self.assertEqual(result.frame.head.source_pose.position, (7.0, 8.0, 9.0))
         self.assertEqual(session.update_count, 1)
         self.assertEqual(len(bindings.required_trackers or []), 2)
         self.assertEqual(bindings.live_run_args[1], "handles")
@@ -299,7 +297,7 @@ class TestTeleopInputProviders(omni.kit.test.AsyncTestCase):
         """Raise an actionable error when a caller bypasses TeleopManager capability checks."""
         capabilities = SimpleNamespace(
             live_input=False,
-            native_input_unavailable_reason="Isaac Teleop unavailable; use Debug Mode instead",
+            native_input_unavailable_reason="Isaac Capture unavailable; use Debug Mode instead",
         )
         with patch("isaacsim.replicator.teleop.teleop_input.get_teleop_capabilities", return_value=capabilities):
             with self.assertRaisesRegex(TeleopInputUnavailableError, "Debug Mode"):
@@ -339,6 +337,46 @@ class TestTeleopInputProviders(omni.kit.test.AsyncTestCase):
             [name for _, name in bindings.replay_configs[0].tracker_names],
             ["controllers", "head"],
         )
+
+    async def test_mcap_provider_reads_direct_tracker_payloads(self) -> None:
+        """Read controller and head payloads directly from replay trackers."""
+        left = _ControllerSnapshot(aim_pose=_pose(1, 2, 3, 0, 0, 0, 1))
+        right = _ControllerSnapshot(aim_pose=_pose(4, 5, 6, 0.1, 0.2, 0.3, 0.9))
+        head = _HeadSnapshot(pose=_Pose(_Vec3(7, 8, 9), _Quat(0.2, 0.3, 0.4, 0.8)))
+        bindings = _FakeDeviceIOBindings([_FakeSession(left, right, head)])
+
+        with TemporaryDirectory() as tmp_dir:
+            replay_path = Path(tmp_dir) / "input.mcap"
+            replay_path.touch()
+            with patch("isaacsim.replicator.teleop.teleop_input._load_deviceio", return_value=bindings.api):
+                with McapTeleopFrameProvider(replay_path) as provider:
+                    result = provider.poll()
+
+        assert result.frame is not None
+        self.assertIs(result.frame.left.snapshot, left)
+        self.assertIs(result.frame.right.snapshot, right)
+        self.assertIs(result.frame.head.snapshot, head)
+        self.assertEqual(result.frame.left.source_aim_pose.position, (1.0, 2.0, 3.0))
+        self.assertEqual(result.frame.head.source_pose.position, (7.0, 8.0, 9.0))
+
+    async def test_untracked_head_pose_is_not_exposed_as_valid(self) -> None:
+        """Keep an untracked head payload while suppressing its control pose."""
+        head = _HeadSnapshot(
+            pose=_Pose(_Vec3(7, 8, 9), _Quat(0.2, 0.3, 0.4, 0.8)),
+            is_tracked=False,
+        )
+        bindings = _FakeDeviceIOBindings([_FakeSession(None, None, head)])
+
+        with TemporaryDirectory() as tmp_dir:
+            replay_path = Path(tmp_dir) / "input.mcap"
+            replay_path.touch()
+            with patch("isaacsim.replicator.teleop.teleop_input._load_deviceio", return_value=bindings.api):
+                with McapTeleopFrameProvider(replay_path) as provider:
+                    result = provider.poll()
+
+        assert result.frame is not None
+        self.assertIs(result.frame.head.snapshot, head)
+        self.assertFalse(result.frame.head.source_pose.is_valid)
 
     async def test_mcap_rewind_recreates_replay_session(self) -> None:
         """Rewind closes and recreates the native replay session."""
@@ -420,10 +458,13 @@ class _FakeIKController:
     def __init__(self) -> None:
         self.updates: list[tuple] = []
 
-    def update_targets(self, *args) -> None:  # noqa: ANN002
+    def update_targets(self, *args, dt: float = 1.0 / 60.0) -> None:  # noqa: ANN002
         self.updates.append(args)
 
     def set_coordinate_system(self, _coordinate_system: object) -> None:
+        return None
+
+    def stop_motion(self) -> None:
         return None
 
     def is_configured(self, _side: str) -> bool:
@@ -451,7 +492,7 @@ class TestTeleopManagerInputRouting(omni.kit.test.AsyncTestCase):
             timeline.commit.assert_not_called()
 
             timeline.reset_mock()
-            timeline.is_playing.return_value = True
+            timeline.is_stopped.return_value = False
             self.assertEqual(manager._cmd_stop(), (True, "Timeline stopped"))
             timeline.stop.assert_called_once_with()
             timeline.commit.assert_not_called()
@@ -466,8 +507,8 @@ class TestTeleopManagerInputRouting(omni.kit.test.AsyncTestCase):
         with (
             patch.object(manager, "_subscribe_xr_command_bus"),
             patch(
-                "isaacsim.replicator.teleop.teleop_manager.app_utils.is_playing",
-                return_value=True,
+                "isaacsim.replicator.teleop.teleop_manager.app_utils.is_stopped",
+                return_value=False,
             ),
             patch("isaacsim.replicator.teleop.teleop_manager.app_utils.stop") as stop,
         ):
@@ -482,11 +523,11 @@ class TestTeleopManagerInputRouting(omni.kit.test.AsyncTestCase):
         self.assertEqual(provider.close_count, 1)
 
     async def test_connect_rejects_unavailable_live_input_before_cloudxr(self) -> None:
-        """Keep live connection attempts deterministic when Isaac Teleop is absent."""
+        """Keep live connection attempts deterministic when Isaac Capture is absent."""
         capabilities = SimpleNamespace(
             live_input=False,
             mcap_replay=False,
-            native_input_unavailable_reason="Isaac Teleop native input is unavailable; use Debug Mode instead",
+            native_input_unavailable_reason="Isaac Capture native input is unavailable; use Debug Mode instead",
         )
         statuses: list[str] = []
         manager = TeleopManager()
@@ -501,11 +542,11 @@ class TestTeleopManagerInputRouting(omni.kit.test.AsyncTestCase):
         manager.destroy()
 
     async def test_connect_rejects_unavailable_mcap_before_provider_creation(self) -> None:
-        """Report that MCAP needs Isaac Teleop instead of opening a native provider."""
+        """Report that MCAP needs Isaac Capture instead of opening a native provider."""
         capabilities = SimpleNamespace(
             live_input=False,
             mcap_replay=False,
-            native_input_unavailable_reason="Isaac Teleop native input is unavailable; use Debug Mode instead",
+            native_input_unavailable_reason="Isaac Capture native input is unavailable; use Debug Mode instead",
         )
         statuses: list[str] = []
         manager = TeleopManager()
@@ -518,7 +559,7 @@ class TestTeleopManagerInputRouting(omni.kit.test.AsyncTestCase):
             )
 
         provider_type.assert_not_called()
-        self.assertIn("Isaac Teleop", statuses[0])
+        self.assertIn("Isaac Capture", statuses[0])
         manager.destroy()
 
     async def test_live_provider_frame_routes_to_legacy_and_typed_observers(self) -> None:
@@ -566,11 +607,31 @@ class TestTeleopManagerInputRouting(omni.kit.test.AsyncTestCase):
         self.assertEqual(typed_frames[0].left.local_aim_pose.position, (1, 2, 3))
         self.assertEqual(typed_frames[0].left.world_aim_pose.position, (1, 2, 3))
         self.assertEqual(manager.get_input_world_position("right"), (4, 5, 6))
+        self.assertEqual(ik.updates, [], "Polling input must not apply robot commands")
+        with patch("isaacsim.replicator.teleop.teleop_manager.app_utils.is_playing", return_value=True):
+            manager._on_physics_step(1.0 / 120.0, None)
         self.assertEqual(ik.updates[0][0], (1, 2, 3))
         self.assertEqual(ik.updates[0][2], (4, 5, 6))
 
         manager.destroy()
         self.assertEqual(provider.close_count, 1)
+
+    async def test_live_frame_synchronizes_xr_anchor_once(self) -> None:
+        """Resolve the canonical anchor once after input-side locomotion."""
+        frame = TeleopFrame(sequence_id=1, monotonic_time_ns=10, input_mode=TeleopInputMode.LIVE)
+        provider = _SequenceProvider(frame)
+        manager = TeleopManager()
+        manager._xr_anchor = MagicMock()  # noqa: SLF001
+        transform = (Gf.Vec3d(), Gf.Rotation(), Gf.Quatd(1.0))
+        with (
+            patch.object(manager, "_subscribe_xr_command_bus"),
+            patch.object(manager, "_sync_canonical_anchor", return_value=transform) as sync_anchor,
+        ):
+            self.assertTrue(manager.connect_provider(provider))
+            manager._on_update(None)  # noqa: SLF001
+
+        sync_anchor.assert_called_once_with()
+        manager.destroy()
 
     async def test_mcap_provider_does_not_advance_while_timeline_is_stopped(self) -> None:
         """Do not consume caller-paced MCAP frames while physics is paused."""

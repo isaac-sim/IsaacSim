@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from unittest.mock import patch
 
 import carb
@@ -76,7 +77,8 @@ class TestRecorderWriterInit(omni.kit.test.AsyncTestCase):
     """Test writer initialize kwargs and failed-start behavior."""
 
     async def setUp(self) -> None:
-        """Create a clean stage before each test."""
+        """Create a clean stage and a temporary output directory before each test."""
+        self._tmp_dir = tempfile.TemporaryDirectory(prefix="sdrec_writer_init_")
         await app_utils.update_app_async()
         await stage_utils.create_new_stage_async()
         await app_utils.update_app_async()
@@ -84,11 +86,12 @@ class TestRecorderWriterInit(omni.kit.test.AsyncTestCase):
         SyntheticRecorderTestInitializeNoBackendWriter.initialized = False
 
     async def tearDown(self) -> None:
-        """Close the test stage and wait for assets to finish loading."""
+        """Close the test stage, wait for assets to finish loading, and remove the output directory."""
         stage_utils.close_stage()
         await app_utils.update_app_async()
         while stage_utils.is_stage_loading():
             await app_utils.update_app_async()
+        self._tmp_dir.cleanup()
 
     async def test_start_stop_async_fails_closed_for_unknown_writer(self) -> None:
         """Failed start returns False and does not report a finished write."""
@@ -96,7 +99,7 @@ class TestRecorderWriterInit(omni.kit.test.AsyncTestCase):
         recorder.verbose = True
         recorder.writer_name = "NotARegisteredWriter"
         recorder.backend_type = "DiskBackend"
-        recorder.backend_params = {"output_dir": os.path.join(os.getcwd(), "_out_sdrec_missing_writer")}
+        recorder.backend_params = {"output_dir": os.path.join(self._tmp_dir.name, "_out_sdrec_missing_writer")}
         recorder.rp_data = [["/OmniverseKit_Persp", 64, 64, ""]]
 
         with patch("isaacsim.replicator.synthetic_recorder.synthetic_recorder.print") as mock_print:
@@ -139,7 +142,9 @@ class TestRecorderWriterInit(omni.kit.test.AsyncTestCase):
             recorder.verbose = True
             recorder.writer_name = writer_name
             recorder.backend_type = "DiskBackend"
-            recorder.backend_params = {"output_dir": os.path.join(os.getcwd(), f"_out_sdrec_legacy_{writer_name}")}
+            recorder.backend_params = {
+                "output_dir": os.path.join(self._tmp_dir.name, f"_out_sdrec_legacy_{writer_name}")
+            }
             recorder.rp_data = [["/OmniverseKit_Persp", 64, 64, ""]]
             try:
                 with patch("isaacsim.replicator.synthetic_recorder.synthetic_recorder.print") as mock_print:

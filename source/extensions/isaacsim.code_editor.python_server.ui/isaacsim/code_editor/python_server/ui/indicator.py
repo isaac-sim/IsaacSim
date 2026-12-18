@@ -127,7 +127,7 @@ class PythonServerDelegate(ui.MenuDelegate):
             with ui.HStack(content_clipping=1, width=0):
                 with ui.VStack(width=0):
                     ui.Spacer(height=2)
-                    with ui.ZStack(width=94, height=20):
+                    with ui.ZStack(width=94):
                         self._background = ui.Rectangle(
                             name="python_server_indicator_background",
                             style={"background_color": cl("#333333"), "border_radius": 3},
@@ -145,7 +145,6 @@ class PythonServerDelegate(ui.MenuDelegate):
                             self._label = ui.Label("PY Server", width=64, alignment=ui.Alignment.CENTER)
                         self._button = ui.InvisibleButton(
                             width=94,
-                            height=20,
                             identifier="python_server_indicator",
                             clicked_fn=self._show_popup,
                         )

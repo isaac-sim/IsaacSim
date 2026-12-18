@@ -19,6 +19,8 @@ Covers articulation publishers, joint state sensors, default and explicit joint
 names, subscriber commands, and joint-name overrides.
 """
 
+import carb
+import isaacsim.core.experimental.utils.app as app_utils
 import omni.graph.core as og
 
 # Import extension python module we are testing with absolute import path, as if we are external user (other extension)
@@ -42,6 +44,8 @@ from .common import (
     get_qos_profile,
     set_joint_drive_parameters,
 )
+
+SIMULATION_TIME_ORIGIN_SETTING = "/exts/isaacsim.core.simulation_manager/simulation_time_origin"
 
 
 class TestRos2JointStatePublisher(ROS2TestCase):
@@ -284,6 +288,56 @@ class TestRos2JointStatePublisherFromSensor(ROS2TestCase):
         self.assertAlmostEqual(received_position[2], default_position[2], delta=1e-3)
 
         self._timeline.stop()
+        spin()
+        node.destroy_subscription(js_sub)
+        node.destroy_node()
+
+    async def tearDown(self) -> None:
+        """Restore the default simulation time origin."""
+        await self._reset_time_origin()
+        await super().tearDown()
+
+    async def _reset_time_origin(self) -> None:
+        """Stop the timeline and restore the default simulation time origin, which can only change while stopped."""
+        app_utils.stop()
+        await app_utils.update_app_async(steps=3)
+        SimulationManager.set_simulation_time_origin(0.0)
+
+    async def test_joint_state_stamp_includes_time_origin(self) -> None:
+        """Verify sensor-fed joint states are stamped with the simulation time origin, matching /clock."""
+        import rclpy
+        from sensor_msgs.msg import JointState
+
+        origin = 1_786_968_000.0
+        carb.settings.get_settings().set_string(SIMULATION_TIME_ORIGIN_SETTING, str(origin))
+        self.assertEqual(SimulationManager.get_simulation_time_origin(), origin)
+        # Leave timeStamp unconnected so a stamp can only come from the sensor time path.
+        og.Controller.disconnect(
+            "/ActionGraph/ReadSimTime.outputs:simulationTime", "/ActionGraph/PublishJointState.inputs:timeStamp"
+        )
+
+        self._stamp_sec = 0.0
+
+        def js_callback(data: JointState) -> None:
+            self._stamp_sec = data.header.stamp.sec + data.header.stamp.nanosec / 1.0e9
+
+        node = self.create_node("isaac_sim_test_joint_state_stamp_origin")
+        js_sub = self.create_subscription(node, JointState, "joint_states", js_callback, get_qos_profile())
+
+        def spin() -> None:
+            rclpy.spin_once(node, timeout_sec=0.01)
+
+        app_utils.play()
+        await app_utils.update_app_async()
+        await self.wait_for_publishers_on_topic(node, "joint_states", timeout_sec=10.0, per_frame_callback=spin)
+        condition_met = await self.simulate_until_condition(
+            lambda: self._stamp_sec > 0.0, max_frames=120, per_frame_callback=spin
+        )
+        self.assertTrue(condition_met, "Timed out waiting for a joint_states message")
+        self.assertGreater(self._stamp_sec, origin)
+        self.assertLess(self._stamp_sec, origin + 10.0)
+
+        app_utils.stop()
         spin()
         node.destroy_subscription(js_sub)
         node.destroy_node()

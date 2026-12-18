@@ -131,7 +131,7 @@ class TestRtxCamera(omni.kit.test.AsyncTestCase):
         cam.camera.set_focal_lengths(24.0)
         fl = cam.camera.get_focal_lengths()
         self.assertEqual(fl.shape[0], 3)
-        self.assertAlmostEqual(float(fl.numpy()[0]), 24.0)
+        self.assertAlmostEqual(fl.numpy()[0].item(), 24.0)
 
     async def test_wrap_multiple_prims_validates_types_before_applying_schemas(self) -> None:
         """Reject a mixed-type batch without modifying the valid camera prims."""
@@ -172,7 +172,7 @@ class TestRtxCamera(omni.kit.test.AsyncTestCase):
         # Verify Camera methods are accessible
         camera.set_focal_lengths(24.0)
         fl = camera.get_focal_lengths()
-        self.assertAlmostEqual(float(fl.numpy()[0]), 24.0)
+        self.assertAlmostEqual(fl.numpy()[0].item(), 24.0)
 
     # -- schemas --
 

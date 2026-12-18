@@ -27,14 +27,14 @@ class TestSessionPanelCapabilities(omni.kit.test.AsyncTestCase):
     """Keep debug controls usable when native teleop input is unavailable."""
 
     async def test_unavailable_live_input_disables_only_connect(self) -> None:
-        """Disable live Connect while leaving Debug Mode enabled."""
+        """Disable live Connect while leaving UI input enabled."""
         capabilities = TeleopCapabilities(
             debug_input=True,
             scripted_motion=True,
             live_input=False,
             mcap_replay=False,
             pink_ik=False,
-            native_input_unavailable_reason="Isaac Teleop unavailable; use Debug Mode instead",
+            native_input_unavailable_reason="Isaac Capture unavailable; use UI input instead",
             pink_ik_unavailable_reason="PINK unavailable",
         )
         manager = MagicMock()
@@ -47,12 +47,12 @@ class TestSessionPanelCapabilities(omni.kit.test.AsyncTestCase):
         self.addCleanup(panel.destroy)
 
         panel._connect_btn = SimpleNamespace(enabled=True)
-        panel._debug_tracking_cb = SimpleNamespace(enabled=False)
+        panel._manual_enable_btn = SimpleNamespace(enabled=False)
         panel._status_label = SimpleNamespace(text="", style={})
         panel._sync_ui()
 
         self.assertFalse(panel._connect_btn.enabled)
-        self.assertTrue(panel._debug_tracking_cb.enabled)
+        self.assertTrue(panel._manual_enable_btn.enabled)
         panel._on_connect()
         manager.connect.assert_not_called()
-        self.assertIn("Debug Mode", panel._status_label.text)
+        self.assertIn("UI input", panel._status_label.text)

@@ -21,8 +21,10 @@ from __future__ import annotations
 
 import numpy as np
 import omni.kit.test
-from isaacsim.robot_setup.sysid.trajectory_csv import TrajectoryDataset
-from isaacsim.robot_setup.sysid.trajectory_segments import (
+
+from ..contracts.trajectory import TrajectoryDataset
+from ..host.controller import build_segmented_chunks
+from ..ingest.trajectory_segments import (
     TELEMETRY_CHUNK_ROLE_TRAIN,
     TELEMETRY_CHUNK_ROLE_VALIDATION,
     TelemetryChunkRunSpec,
@@ -30,6 +32,7 @@ from isaacsim.robot_setup.sysid.trajectory_segments import (
     build_trajectory_chunks,
     resolve_chunk_specs,
 )
+from ..run_spec import SysIdRunSpec
 
 
 def _trajectory(num_samples: int = 200, dt: float = 0.02) -> TrajectoryDataset:
@@ -163,10 +166,24 @@ class ResolveChunkSpecsTests(omni.kit.test.AsyncTestCase):
         self.assertEqual(specs[1].role, TELEMETRY_CHUNK_ROLE_VALIDATION)
         self.assertLessEqual(specs[-1].end, 2.0 + 1e-9)
 
-    async def test_no_auto_split_falls_back_to_default_train_chunk(self) -> None:
-        trajectory = _trajectory()
-        specs = resolve_chunk_specs(trajectory, [], auto_split=False, window=(0.5, 1.5))
-        self.assertEqual(len(specs), 1)
-        self.assertEqual(specs[0].role, TELEMETRY_CHUNK_ROLE_TRAIN)
-        self.assertAlmostEqual(specs[0].start, 0.5)
-        self.assertAlmostEqual(specs[0].end, 1.5)
+    async def test_a_run_spec_time_window_is_split_automatically(self) -> None:
+        """A window narrows what is split; it does not replace the split with one training chunk."""
+        spec = SysIdRunSpec.from_dict(
+            {
+                "telemetry": {
+                    "auto_split": True,
+                    "auto_split_min_chunk_seconds": 0.2,
+                    "time_window": {"start": 0.0, "end": 2.0},
+                }
+            }
+        )
+        self.assertEqual(spec.telemetry.chunks, [])
+
+        train, validation = build_segmented_chunks(spec, _trajectory())  # 0.0 .. 3.98 s
+
+        self.assertEqual((len(train), len(validation)), (1, 1))
+        self.assertLessEqual(float(validation[0].trajectory.times[-1]), 2.0 + 1e-9)
+
+        # Without the split, the window is one training chunk.
+        spec = SysIdRunSpec.from_dict({"telemetry": {"time_window": {"start": 0.0, "end": 2.0}}})
+        self.assertEqual([chunk.name for chunk in spec.telemetry.chunks], ["Train 1"])

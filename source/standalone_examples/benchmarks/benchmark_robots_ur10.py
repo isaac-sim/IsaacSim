@@ -53,13 +53,18 @@ import omni.physics.core
 import omni.timeline
 from isaacsim.core.api import PhysicsContext, World
 from isaacsim.core.deprecation_manager import import_module
-from isaacsim.core.experimental.prims import Articulation
+from isaacsim.core.experimental.prims import Articulation, XformPrim
 from isaacsim.core.utils.extensions import enable_extension
 from isaacsim.storage.native import get_assets_root_path
 from omni.kit.viewport.utility import get_active_viewport
 
 enable_extension("isaacsim.benchmark.services")
+from benchmark_workloads.robots import check_controller_steps, check_robot_inventory, measured_physics_steps
 from isaacsim.benchmark.services import BaseIsaacBenchmark
+from isaacsim.benchmark.services.fixed_step_start import initialize_simulation
+from isaacsim.benchmark.services.validation_capture import collect_articulation_endpoints
+from isaacsim.benchmark.services.validation_report import ValidationReport, finish_validation
+from isaacsim.benchmark.services.workload_setup import set_articulation_defaults, viewport_products
 
 torch = import_module("torch")
 
@@ -78,9 +83,8 @@ benchmark = BaseIsaacBenchmark(
 
 # Something about this being in an array makes it work as a global variable inside the physics sub
 timestep = [0]
-
-observed_positions, observed_velocities = [], []
-commanded_positions, commanded_velocities = [], []
+# Number of physics steps on which the controller set new targets.
+controller_steps = [0]
 
 # v_max is the maximum velocity that each joint will hit in its range of motion
 v_max = torch.tensor([2.09, 2.09, 3.14, 3.14, 3.14, 3.14])
@@ -126,8 +130,9 @@ def get_joint_commands(
 
     Args:
         articulation_view: UR10 articulation view whose limits bound the position commands.
-        v_max: Peak velocity for each commanded joint in radians per second.
-        T: Half-period of the sinusoidal trajectory in seconds.
+        v_max: Peak velocity for each commanded joint in radians per second. Reduced where the resulting
+            amplitude would exceed half the clipped joint range.
+        T: Full period of the sinusoidal trajectory in seconds.
         joint_indices: Degree-of-freedom indices to command.
 
     Returns:
@@ -142,9 +147,11 @@ def get_joint_commands(
     upper_joint_limits = upper_joint_limits[:, joint_indices_np]
 
     p_0 = lower_joint_limits + (upper_joint_limits - lower_joint_limits) / 2
+    omega = 2 * torch.pi / T
+    amplitude = torch.minimum((upper_joint_limits - lower_joint_limits) / 2, v_max / omega)
 
-    position = lambda t: p_0 - v_max * T / torch.pi * torch.cos(torch.pi * t / T)
-    velocity = lambda t: v_max * torch.sin(torch.pi * t / T)
+    position = lambda t: p_0 - amplitude * torch.cos(omega * t)
+    velocity = lambda t: amplitude * omega * torch.sin(omega * t)
 
     return position, velocity
 
@@ -159,7 +166,7 @@ def on_physics_step(
     """Apply joint position and velocity commands on each physics step.
 
     Args:
-        articulation_view: UR10 articulation view to observe and command.
+        articulation_view: UR10 articulation view to command.
         position_commands: Function that evaluates desired joint positions for elapsed time, or ``None`` to skip.
         velocity_commands: Function that evaluates desired joint velocities for elapsed time.
         step: Duration of the current physics step in seconds.
@@ -167,18 +174,10 @@ def on_physics_step(
     """
     if position_commands is None:
         return
+    # The sinusoid is periodic and bounded, so the controller drives the arms for the whole measured phase.
     timestep[0] += step
-    if timestep[0] > 5:
-        return
 
     dof_indices_np = joint_indices.cpu().numpy() if torch.is_tensor(joint_indices) else joint_indices
-
-    # convert to numpy
-    dof_positions = articulation_view.get_dof_positions(dof_indices=dof_indices_np).numpy()
-    dof_velocities = articulation_view.get_dof_velocities(dof_indices=dof_indices_np).numpy()
-
-    observed_positions.append(dof_positions)
-    observed_velocities.append(dof_velocities)
 
     position_command = position_commands(timestep[0])
     velocity_command = velocity_commands(timestep[0])
@@ -186,8 +185,7 @@ def on_physics_step(
     position_command_np = position_command.cpu().numpy() if torch.is_tensor(position_command) else position_command
     velocity_command_np = velocity_command.cpu().numpy() if torch.is_tensor(velocity_command) else velocity_command
 
-    commanded_positions.append(position_command_np)
-    commanded_velocities.append(velocity_command_np)
+    controller_steps[0] += 1
 
     articulation_view.set_dof_position_targets(positions=position_command_np, dof_indices=dof_indices_np)
     articulation_view.set_dof_velocity_targets(velocities=velocity_command_np, dof_indices=dof_indices_np)
@@ -216,16 +214,16 @@ for i in range(n_robot):
 omni.kit.app.get_app().update()
 my_world.scene.add_default_ground_plane(z_position=-1)
 
-robot_view = Articulation(robot_prim_paths, positions=positions, reset_xform_op_properties=True)
+# Articulation resolves to the root joint prim, so place the robot prims directly.
+XformPrim(robot_prim_paths, positions=positions, reset_xform_op_properties=True)
+robot_view = Articulation(robot_prim_paths)
 
 timeline = omni.timeline.get_timeline_interface()
-timeline.play()
-omni.kit.app.get_app().update()
+# Physics views without playback: the arms cannot move until the fixed warmup.
+initialize_simulation()
 
 position_commands, velocity_commands = get_joint_commands(robot_view, v_max, T, joint_indices)
-physics_subscription = omni.physics.core.get_physics_simulation_interface().subscribe_physics_on_step_events(
-    pre_step=False, order=0, on_update=partial(on_physics_step, robot_view, position_commands, velocity_commands)
-)
+physics_subscription = None
 
 position_command = position_commands(0)
 velocity_command = velocity_commands(0)
@@ -235,24 +233,56 @@ velocity_command_np = velocity_command.cpu().numpy() if torch.is_tensor(velocity
 dof_indices_np = joint_indices.cpu().numpy() if torch.is_tensor(joint_indices) else joint_indices
 
 robot_view.set_dof_positions(positions=position_command_np, dof_indices=dof_indices_np)
-
-commanded_positions.append(position_command_np)
-commanded_velocities.append(velocity_command_np)
+set_articulation_defaults(robot_view, positions)
+# Hold the start of the sinusoid through readiness and the fixed warmup.
+robot_view.reset_to_default_state(warn_on_non_default_state=True)
+robot_view.set_dof_position_targets(positions=position_command_np, dof_indices=dof_indices_np)
+robot_view.set_dof_velocity_targets(velocities=0.0, dof_indices=dof_indices_np)
 
 omni.kit.app.get_app().update()
 omni.kit.app.get_app().update()
 
-benchmark.store_measurements()
-# perform benchmark
-benchmark.set_phase("benchmark", warmup_frames=15)
 
-for _ in range(0, n_frames):
-    omni.kit.app.get_app().update()
+def start_commands() -> None:
+    """Begin the sinusoid controller on the first measured physics step."""
+    global physics_subscription
+    robot_view.set_dof_velocity_targets(velocities=velocity_command_np, dof_indices=dof_indices_np)
+    physics_subscription = omni.physics.core.get_physics_simulation_interface().subscribe_physics_on_step_events(
+        pre_step=False, order=0, on_update=partial(on_physics_step, robot_view, position_commands, velocity_commands)
+    )
 
-benchmark.store_measurements()
-benchmark.stop()
 
-physics_subscription = None
+def collect_validation(report: ValidationReport) -> None:
+    """Record the arm end states and check that the controller ran on every measured physics step.
 
-timeline.stop()
-simulation_app.close()
+    Args:
+        report: Validation report.
+    """
+    collect_articulation_endpoints(report, robot_view, n_robot)
+    check_controller_steps(report, controller_steps[0], measured_physics_steps(benchmark))
+    check_robot_inventory(report, omni.usd.get_context().get_stage(), "/Robots", robot_prim_paths)
+
+
+exit_code = 1
+try:
+    benchmark.finish_loading(viewport_products(visual), before_benchmark=start_commands)
+
+    for _ in range(0, n_frames):
+        omni.kit.app.get_app().update()
+
+    finish_validation(
+        benchmark,
+        {
+            "robot": "/Isaac/Robots_Multiphysics/UniversalRobots/ur10/ur10.usda",
+            "num_robots": n_robot,
+            "num_frames": n_frames,
+            "device": device,
+        },
+        collect_validation,
+    )
+    exit_code = 0
+finally:
+    physics_subscription = None
+
+    timeline.stop()
+    simulation_app.close(exit_code=exit_code)

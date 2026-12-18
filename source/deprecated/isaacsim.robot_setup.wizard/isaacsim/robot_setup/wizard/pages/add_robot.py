@@ -21,6 +21,7 @@ from typing import Any
 
 import omni.kit.app
 import omni.ui as ui
+from isaacsim.gui.components.menu import open_content_browser_to_path
 from omni.usd import Sdf
 
 from ..builders.robot_templates import *
@@ -569,7 +570,7 @@ class AddRobot:
                 )  # external drop
 
     def _inspect_isaac_sim_robot(self) -> None:
-        """Adds the Isaac Sim robot inspection frame with an asset explorer button and next step control."""
+        """Add the robot inspection frame with a Content Browser button and next step control."""
         _inspect_isaac_robot_frame = ui.CollapsableFrame(
             "Inspect an Isaac Sim Robot", build_header_fn=custom_header, visible=False
         )
@@ -578,14 +579,12 @@ class AddRobot:
             with ui.ScrollingFrame():
                 with ui.VStack(spacing=5, name="margin_vstack"):
                     separator("Inspect Isaac Sim Robot")
-                    open_button = ButtonWithIcon(
-                        "Open Isaac Sim Asset Explorer", name="browse", height=44, image_width=18
-                    )
+                    open_button = ButtonWithIcon("Open Content Browser", name="browse", height=44, image_width=18)
                     ui.Spacer(height=5)
                     next_step_button = self.__next_step()
 
                     def isaac_robot_explorer() -> None:
-                        print("opening up isaac sim robot asset browser")
+                        open_content_browser_to_path("/Isaac/Robots")
                         next_step_button.enabled = True
 
                     open_button.set_clicked_fn(isaac_robot_explorer)

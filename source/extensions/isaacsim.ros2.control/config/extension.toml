@@ -1,5 +1,5 @@
 [package]
-version = "0.1.6"
+version = "0.2.6"
 category = "Simulation"
 title = "Isaac Sim ROS 2 Control"
 description = "Hosts ros2_control's ControllerManager in-process and exposes Isaac Sim articulations as a hardware_interface::SystemInterface plugin."
@@ -54,6 +54,7 @@ args = [
     "--/app/asyncRenderingLowLatency=0",
     "--/app/fastShutdown=1",
     "--/app/file/ignoreUnsavedStage=1",
+    "--/app/gatherRenderResultsDelayedBatch=true",
     "--/app/hydraEngine/waitIdle=0",
     "--/app/player/useFixedTimeStepping=false",
     "--/app/renderer/skipWhileMinimized=0",
@@ -67,7 +68,7 @@ args = [
     "--/app/viewport/createCameraModelRep=0",
     "--/crashreporter/skipOldDumpUpload=1",
     "--/exts/omni.usd/locking/onClose=0",
-    "--/omni/kit/plugin/syncUsdLoads=1",
+    "--/omni.kit.plugin/syncUsdLoads=1",
     "--/omni/replicator/asyncRendering=0",
     "--/omnihydra/parallelHydraSprimSync=1",
     '--/persistent/app/stage/upAxis="Z"',
@@ -81,6 +82,7 @@ args = [
     "--/persistent/simulation/minFrameRate=15",
     "--/renderer/multiGpu/autoEnable=0",
     "--/renderer/multiGpu/enabled=0",
+    "--/rendergraph/asyncEndFrameSubmit=true",
     "--/rtx-transient/dlssg/enabled=0",
     "--/rtx-transient/resourcemanager/enableTextureStreaming=1",
     "--/rtx/descriptorSets=360000",
@@ -118,6 +120,7 @@ args = [
     "--/app/asyncRenderingLowLatency=0",
     "--/app/fastShutdown=1",
     "--/app/file/ignoreUnsavedStage=1",
+    "--/app/gatherRenderResultsDelayedBatch=true",
     "--/app/hydraEngine/waitIdle=0",
     "--/app/player/useFixedTimeStepping=false",
     "--/app/renderer/skipWhileMinimized=0",
@@ -131,7 +134,7 @@ args = [
     "--/app/viewport/createCameraModelRep=0",
     "--/crashreporter/skipOldDumpUpload=1",
     "--/exts/omni.usd/locking/onClose=0",
-    "--/omni/kit/plugin/syncUsdLoads=1",
+    "--/omni.kit.plugin/syncUsdLoads=1",
     "--/omni/replicator/asyncRendering=0",
     "--/omnihydra/parallelHydraSprimSync=1",
     '--/persistent/app/stage/upAxis="Z"',
@@ -145,6 +148,7 @@ args = [
     "--/persistent/simulation/minFrameRate=15",
     "--/renderer/multiGpu/autoEnable=0",
     "--/renderer/multiGpu/enabled=0",
+    "--/rendergraph/asyncEndFrameSubmit=true",
     "--/rtx-transient/dlssg/enabled=0",
     "--/rtx-transient/resourcemanager/enableTextureStreaming=1",
     "--/rtx/descriptorSets=360000",
@@ -166,6 +170,8 @@ pythonTests.include = [
     "isaacsim.ros2.control.tests.test_integration.TestRos2ControlFullRun.test_joint_state_broadcaster_publishes_states",
     "isaacsim.ros2.control.tests.test_integration.TestRos2ControlFullRun.test_position_command_drives_joint",
     "isaacsim.ros2.control.tests.test_integration.TestRos2ControlFullRun.test_follow_joint_trajectory_action_reaches_target",
+    "isaacsim.ros2.control.tests.test_integration.TestRos2ControlFullRun.test_live_teardown_clears_only_manager_effort",
+    "isaacsim.ros2.control.tests.test_integration.TestRos2ControlFullRun.test_released_effort_joint_accepts_external_effort",
     "isaacsim.ros2.control.tests.test_integration.TestRos2ControlFullRun.test_bridge_clock_advances_and_stop_allows_resetup",
     "isaacsim.ros2.control.tests.test_integration.TestRos2ControlFullRun.test_update_rate_decimates_against_physics_and_tracks_sim_time",
     "isaacsim.ros2.control.tests.test_integration.TestRos2ControlFullRun.test_command_mode_switch_position_to_velocity_and_back",
@@ -188,6 +194,7 @@ args = [
     "--/app/asyncRenderingLowLatency=0",
     "--/app/fastShutdown=1",
     "--/app/file/ignoreUnsavedStage=1",
+    "--/app/gatherRenderResultsDelayedBatch=true",
     "--/app/hydraEngine/waitIdle=0",
     "--/app/player/useFixedTimeStepping=false",
     "--/app/renderer/skipWhileMinimized=0",
@@ -201,7 +208,7 @@ args = [
     "--/app/viewport/createCameraModelRep=0",
     "--/crashreporter/skipOldDumpUpload=1",
     "--/exts/omni.usd/locking/onClose=0",
-    "--/omni/kit/plugin/syncUsdLoads=1",
+    "--/omni.kit.plugin/syncUsdLoads=1",
     "--/omni/replicator/asyncRendering=0",
     "--/omnihydra/parallelHydraSprimSync=1",
     '--/persistent/app/stage/upAxis="Z"',
@@ -215,6 +222,7 @@ args = [
     "--/persistent/simulation/minFrameRate=15",
     "--/renderer/multiGpu/autoEnable=0",
     "--/renderer/multiGpu/enabled=0",
+    "--/rendergraph/asyncEndFrameSubmit=true",
     "--/rtx-transient/dlssg/enabled=0",
     "--/rtx-transient/resourcemanager/enableTextureStreaming=1",
     "--/rtx/descriptorSets=360000",
@@ -225,6 +233,13 @@ args = [
     "--/rtx/newDenoiser/enabled=1",
     "--/rtx/rendering/perSensorTickTlas=true",
     "--/rtx/reservedDescriptors=900000",
+]
+
+# Packaging/layout checks have their own isolated test process above. Running
+# them again here observes paths after the ROS bridge dependency has completed
+# its startup and makes the result depend on extension startup order.
+pythonTests.exclude = [
+    "isaacsim.ros2.control.tests.test_distro_packaging.*",
 ]
 
 stdoutFailPatterns.exclude = [
@@ -239,6 +254,7 @@ stdoutFailPatterns.exclude = [
     # fails when the requested link is absent.
     "*force-torque sensor 'ft_sensor' link 'missing_link' has no matching link*",
     "*Failed to 'configure' hardware 'Arm'*",
+    "*Failed to set the initial state of the component : 'Arm' to 'active'*",
     "*hardware component Arm for /World/Arm is in state '*'*",
     "*ResourceManager init failed for /World/Arm*",
     "*ControllerManager resource manager failed to initialize for /World/Arm*",

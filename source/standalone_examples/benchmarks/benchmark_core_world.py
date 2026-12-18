@@ -91,18 +91,22 @@ def define_environment() -> None:
 
     asset_path = assets_root_path + "/Isaac/Robots_Multiphysics/FrankaRobotics/FrankaPanda/franka/franka.usda"
     robot1 = add_reference_to_stage(usd_path=asset_path, path="/World/env_0/Franka_1")
-    robot1.GetVariantSet("Gripper").SetVariantSelection("AlternateFinger")
-    robot1.GetVariantSet("Mesh").SetVariantSelection("Quality")
     robot2 = add_reference_to_stage(usd_path=asset_path, path="/World/env_0/Franka_2")
-    robot2.GetVariantSet("Gripper").SetVariantSelection("AlternateFinger")
-    robot2.GetVariantSet("Mesh").SetVariantSelection("Quality")
+    # Variant names are case-sensitive; selecting a name the asset does not author is silently ignored.
+    for robot in (robot1, robot2):
+        for variant_set_name, selection in (("Gripper", "alternatefinger"), ("Mesh", "quality")):
+            variant_set = robot.GetVariantSet(variant_set_name)
+            if selection not in variant_set.GetVariantNames():
+                raise RuntimeError(f"Franka asset does not provide {variant_set_name} variant {selection!r}")
+            variant_set.SetVariantSelection(selection)
     XformPrim("/World/env_0/Franka_1", positions=np.array([[0.0, 2.0, 0.0]]), reset_xform_op_properties=True)
     XformPrim("/World/env_0/Franka_2", positions=np.array([[0.0, -2.0, 0.0]]), reset_xform_op_properties=True)
 
 
 def clone_environments() -> None:
     """Clone the base environment using GridCloner."""
-    cloner = GridCloner(spacing=1)
+    # Each environment spans about 6 m (Frankas at y = +/-2 m plus their reach); keep clones from overlapping.
+    cloner = GridCloner(spacing=6.0)
     cloner.define_base_env("/World")
     prim_paths = cloner.generate_paths("/World/env", n_envs)
     cloner.clone(source_prim_path="/World/env_0", prim_paths=prim_paths, replicate_physics=True, copy_from_source=False)
@@ -162,15 +166,23 @@ benchmark.set_phase("world_resetting", start_recording_frametime=False, start_re
 my_world.reset()
 benchmark.store_measurements()
 
+# Command reproducible joint targets inside the authored limits (revolute joints in rad, fingers in m).
+COMMAND_SEED = 0
+lower_limits, upper_limits = (limits.numpy() for limits in articulation_view_1.get_dof_limits())
+if not (np.isfinite(lower_limits).all() and np.isfinite(upper_limits).all()):
+    raise RuntimeError("Core world benchmark requires finite Franka joint limits")
+
 benchmark.set_phase("world_step_w_render", start_recording_frametime=True, start_recording_runtime=False)
+rng = np.random.default_rng(COMMAND_SEED)
 for i in range(100):
-    articulation_view_1.set_dof_position_targets(positions=np.random.randn(n_envs, 9))
+    articulation_view_1.set_dof_position_targets(positions=rng.uniform(lower_limits, upper_limits))
     my_world.step(render=True)
 benchmark.store_measurements()
 
 benchmark.set_phase("world_step_no_render", start_recording_frametime=True, start_recording_runtime=False)
+rng = np.random.default_rng(COMMAND_SEED)
 for i in range(100):
-    articulation_view_1.set_dof_position_targets(positions=np.random.randn(n_envs, 9))
+    articulation_view_1.set_dof_position_targets(positions=rng.uniform(lower_limits, upper_limits))
     my_world.step(render=False)
 benchmark.store_measurements()
 

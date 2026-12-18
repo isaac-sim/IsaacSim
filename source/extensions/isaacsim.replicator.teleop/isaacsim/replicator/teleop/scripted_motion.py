@@ -24,19 +24,52 @@ from __future__ import annotations
 
 import math
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Protocol, TypedDict, cast
 
 import numpy as np
 
+if TYPE_CHECKING:
+    from isaacsim.core.experimental.prims import XformPrim
+
+    from .markers_manager import MarkersManager
+
 Pose = tuple[tuple[float, float, float], tuple[float, float, float, float]]
 PoseMap = Mapping[str, Pose]
-MotionResult = dict[str, bool | int | float]
+
+
+class MotionResult(TypedDict):
+    """Measured convergence and step counts for a scripted pose trajectory."""
+
+    reached: bool
+    completed_samples: int
+    total_steps: int
+    position_error: float
+    orientation_error: float
+
+
+class RunningController(Protocol):
+    """Controller state needed while waiting for scripted setup."""
+
+    def is_running(self, side: str) -> bool:
+        """Return whether the configured side is running."""
+        ...
+
+
+class DebugTriggerReceiver(Protocol):
+    """Trigger input needed by the scripted grasp helper."""
+
+    def set_debug_trigger(self, side: str, value: float) -> None:
+        """Set the input trigger for one side."""
+        ...
+
+
 ApplyTargetsCallback = Callable[[PoseMap], None]
 ReadPosesCallback = Callable[[], PoseMap]
 UpdateCallback = Callable[[], Awaitable[None]]
 
 
 async def wait_for_controllers_running_async(
-    controllers: Mapping[str, object],
+    controllers: Mapping[str, RunningController],
     update_async: UpdateCallback,
     *,
     max_steps: int = 30,
@@ -55,7 +88,7 @@ async def wait_for_controllers_running_async(
         raise ValueError("max_steps must be nonnegative")
 
     def all_running() -> bool:
-        return all(bool(getattr(controller, "is_running")(side)) for side, controller in controllers.items())
+        return all(bool(controller.is_running(side)) for side, controller in controllers.items())
 
     if all_running():
         return True
@@ -67,7 +100,7 @@ async def wait_for_controllers_running_async(
 
 
 async def set_debug_grasp_async(
-    teleop_manager: object,
+    teleop_manager: DebugTriggerReceiver,
     sides: Sequence[str],
     close: bool,
     update_async: UpdateCallback,
@@ -87,7 +120,7 @@ async def set_debug_grasp_async(
         raise ValueError("settle_steps must be nonnegative")
     trigger = 1.0 if close else 0.0
     for side in dict.fromkeys(sides):
-        getattr(teleop_manager, "set_debug_trigger")(side, trigger)
+        teleop_manager.set_debug_trigger(side, trigger)
     for _ in range(settle_steps):
         await update_async()
 
@@ -114,13 +147,16 @@ def make_pose(
     norm = float(np.linalg.norm(orientation_array))
     if norm <= np.finfo(np.float64).eps:
         raise ValueError("Orientation quaternion must have nonzero length")
-    return (
-        tuple(float(value) for value in position_array),
-        tuple(float(value) for value in orientation_array / norm),
+    return cast(
+        Pose,
+        (
+            tuple(float(value) for value in position_array),
+            tuple(float(value) for value in orientation_array / norm),
+        ),
     )
 
 
-def set_debug_markers_world_poses(markers_manager: object, targets: PoseMap) -> None:
+def set_debug_markers_world_poses(markers_manager: MarkersManager, targets: PoseMap) -> None:
     """Set teleop debug markers from world-space target poses.
 
     The marker manager authors controller markers relative to its tracking-origin
@@ -141,19 +177,23 @@ def set_debug_markers_world_poses(markers_manager: object, targets: PoseMap) -> 
     origin_positions, origin_orientations = XformPrim(existing_paths[0]).get_world_poses()
     origin_position = np.asarray(origin_positions.numpy(), dtype=np.float64).reshape(-1, 3)[0]
     origin_orientation = np.asarray(origin_orientations.numpy(), dtype=np.float64).reshape(-1, 4)[0]
-    inverse_origin_orientation = transform_utils.quaternion_conjugate(origin_orientation)
+    inverse_origin_orientation = transform_utils.quaternion_conjugate(origin_orientation, device="cpu")
 
     for name, target in targets.items():
         position, orientation = make_pose(*target)
-        local_position = transform_utils.transform_world_to_local(position, origin_position, origin_orientation).numpy()
-        local_orientation = transform_utils.quaternion_multiplication(inverse_origin_orientation, orientation).numpy()
+        local_position = transform_utils.transform_world_to_local(
+            position, origin_position, origin_orientation, device="cpu"
+        ).numpy()
+        local_orientation = transform_utils.quaternion_multiplication(
+            inverse_origin_orientation, orientation, device="cpu"
+        ).numpy()
         w, x, y, z = local_orientation
         markers_manager.update_marker_transform(name, tuple(local_position.tolist()), (x, y, z, w))
 
 
 async def move_debug_markers_to_world_targets_async(
-    markers_manager: object,
-    controlled_prims: Mapping[str, object],
+    markers_manager: MarkersManager,
+    controlled_prims: Mapping[str, XformPrim],
     targets: PoseMap,
     update_async: UpdateCallback,
     *,

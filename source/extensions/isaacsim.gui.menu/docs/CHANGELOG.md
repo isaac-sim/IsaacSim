@@ -1,5 +1,62 @@
 # Changelog
 
+## [2.14.2] - 2026-12-07
+
+### Fixed
+- Show the documentation URL in a warning when a Linux Help link cannot find xdg-open.
+
+## [2.14.1] - 2026-12-02
+
+### Fixed
+- Keep the Visual Scripting layout entry from matching graph editor submenus when the layout action is unavailable.
+
+## [2.14.0] - 2026-11-20
+
+### Added
+- Group the Motion Generation Controller preset with the other OmniGraph Controllers.
+
+## [2.13.1] - 2026-11-20
+
+### Fixed
+- Show ROS Layer Setup in the Robotics tools menu when its extension is enabled.
+
+## [2.13.0] - 2026-11-16
+
+### Removed
+- Remove retired asset-browser menu entries; use Content and Materials.
+
+## [2.12.1] - 2026-11-14
+### Changed
+- Replace the Nova Carter Create action with the Clearpath DD100 sensor-equipped robot.
+
+## [2.12.0] - 2026-11-06
+
+### Added
+- Add compact Play Controls when Replicator is enabled, backed by Kit actions.
+
+### Changed
+- Group example windows in Browsers and flatten Robotics tool sections.
+
+### Fixed
+- Keep menu widths stable after refresh and window checks synchronized.
+- Use native Kit menu titles and consistent separator spacing.
+
+## [2.11.0] - 2026-11-02
+
+### Added
+- Allow asynchronous post-save completion work before continuing reviewed stage transitions.
+
+## [2.10.14] - 2026-10-24
+### Added
+
+- Added a lifecycle-managed Save handler shared by File Save, Ctrl+S, and Kit's save confirmations before stage replacement or shutdown, with native fallback and independent Save As/options actions.
+- Complete an already-reviewed lifecycle save through Kit's layer-save API without prompting for confirmation again.
+
+## [2.10.13] - 2026-10-13
+### Fixed
+
+- File menu: replace its items on every stage close instead of re-adding them, so repeated stage creation no longer slows down.
+
 ## [2.10.12] - 2026-08-27
 ### Fixed
 

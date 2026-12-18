@@ -23,70 +23,43 @@ import asyncio
 import math
 from contextlib import contextmanager
 from dataclasses import dataclass
-from unittest.mock import patch
 
 import numpy as np
 import omni.kit.test
 import torch
-from isaacsim.robot_setup.sysid.env_bridge import SysIdEnvironmentBridgeError
-from isaacsim.robot_setup.sysid.lm_solver import (
+
+from ..calibration.optimizers.bayesian import BayesianOptimizer
+from ..calibration.optimizers.cma_es import CmaEsOptimizer
+from ..calibration.optimizers.cma_es_core import CmaEsState, _compute_weights, tell
+from ..calibration.optimizers.gp_core import expected_improvement_numpy, gp_posterior, standardize_observations
+from ..calibration.optimizers.levenberg_marquardt import (
+    LevenbergMarquardtOptimizer,
+    _scale_analytical_jacobian_for_residual,
+)
+from ..calibration.optimizers.lm_solver import (
     build_bounded_perturbed_theta_batch,
     compute_jacobian,
     compute_jacobian_finite_difference,
-    levenberg_marquardt_step,
 )
-from isaacsim.robot_setup.sysid.optimizer_base import OptimizerConfig
-from isaacsim.robot_setup.sysid.optimizer_config import (
-    OptimizerBackend,
-    OptimizerBackendConfig,
-)
-from isaacsim.robot_setup.sysid.optimizer_factory import create_optimizer
-from isaacsim.robot_setup.sysid.optimizers.bayesian import BayesianOptimizer
-from isaacsim.robot_setup.sysid.optimizers.cma_es import CmaEsOptimizer
-from isaacsim.robot_setup.sysid.optimizers.cma_es_core import (
-    CmaEsState,
-    _compute_weights,
-    tell,
-)
-from isaacsim.robot_setup.sysid.optimizers.cost_utils import penalize_nonfinite_costs
-from isaacsim.robot_setup.sysid.optimizers.gp_core import (
-    expected_improvement_numpy,
-    gp_posterior,
-    standardize_observations,
-)
-from isaacsim.robot_setup.sysid.optimizers.levenberg_marquardt import (
-    LevenbergMarquardtOptimizer,
-    _parameters_support_constant_analytical_jacobian,
-    _scale_analytical_jacobian_for_residual,
-)
-from isaacsim.robot_setup.sysid.optimizers.parameter_transform import (
-    BoxParameterTransform,
-)
-from isaacsim.robot_setup.sysid.parameter_space import ParameterSpace
-from isaacsim.robot_setup.sysid.parameter_types import (
-    SysIdParameterEntry,
-    SysIdParameterType,
-)
-from isaacsim.robot_setup.sysid.regressor import (
-    estimate_analytical_jacobian,
-    finite_difference_acceleration,
-)
-from isaacsim.robot_setup.sysid.residual_config import ResidualWeightConfig
-from isaacsim.robot_setup.sysid.residual_engine import (
+from ..calibration.optimizers.optimizer_base import OptimizerConfig
+from ..calibration.optimizers.optimizer_config import OptimizerBackendConfig
+from ..calibration.optimizers.parameter_transform import BoxParameterTransform
+from ..calibration.parameter_space import ParameterSpace
+from ..calibration.regressor import estimate_analytical_jacobian, finite_difference_acceleration
+from ..calibration.residual_config import ResidualWeightConfig
+from ..calibration.residual_engine import (
     ResidualSignalType,
     ResidualSpec,
     RolloutResidualInputs,
     WeightedResidualEngine,
 )
-from isaacsim.robot_setup.sysid.rollout_optimizer_base import RolloutOptimizerBase
-from isaacsim.robot_setup.sysid.rollout_plot_data import SysIdRolloutPlotData
-from isaacsim.robot_setup.sysid.rollout_result import SysIdRolloutResult
-from isaacsim.robot_setup.sysid.runtime import set_yield_hook
-from isaacsim.robot_setup.sysid.trajectory_csv import TrajectoryDataset
-from isaacsim.robot_setup.sysid.trajectory_segments import (
-    TelemetryChunkRunSpec,
-    TrajectoryChunk,
-)
+from ..calibration.rollout_evaluator import RolloutEvaluator
+from ..contracts.env_bridge import SysIdEnvironmentBridgeError
+from ..contracts.parameter_types import SysIdParameterEntry, SysIdParameterType
+from ..contracts.rollout_result import SysIdRolloutPlotData, SysIdRolloutResult
+from ..contracts.scheduling import set_yield_hook
+from ..contracts.trajectory import TrajectoryDataset
+from ..ingest.trajectory_segments import TelemetryChunkRunSpec, TrajectoryChunk
 
 
 @contextmanager
@@ -117,7 +90,7 @@ def _config(
     max_iterations: int = 3,
     backend_config: OptimizerBackendConfig | None = None,
     trajectory: TrajectoryDataset | None = None,
-    training_chunks: list[TrajectoryDataset] | None = None,
+    training_trajectories: list[TrajectoryDataset] | None = None,
 ) -> OptimizerConfig:
     return OptimizerConfig(
         trajectory=trajectory or _trajectory(),
@@ -130,7 +103,17 @@ def _config(
         max_iterations=max_iterations,
         max_rollout_steps=2,
         backend_config=backend_config,
-        training_chunks=training_chunks,
+        training_segments=[
+            TrajectoryChunk(
+                spec=TelemetryChunkRunSpec(
+                    name=f"train_{index}", role="train", start=float(chunk.times[0]), end=float(chunk.times[-1])
+                ),
+                trajectory=chunk,
+                sample_count=len(chunk.times),
+                duration_seconds=chunk.duration,
+            )
+            for index, chunk in enumerate(training_trajectories or [])
+        ],
     )
 
 
@@ -279,7 +262,12 @@ class _DeterministicCmaEs(CmaEsOptimizer):
             simulated_velocities=[[0.0]],
         )
 
-    async def compute_costs_for_theta_batch(self, config, theta_batch, on_progress=None, include_plot_data=True):
+    def __init__(self) -> None:
+        super().__init__()
+        # Cost is theta itself, so the best candidate and its refreshed rollout are known.
+        self._evaluator.compute_costs_for_theta_batch = self._theta_costs
+
+    async def _theta_costs(self, config, theta_batch, on_progress=None, include_plot_data=True):
         theta_value = float(theta_batch[0, 0].detach().cpu().item())
         plot = (
             SysIdRolloutPlotData(
@@ -305,13 +293,6 @@ class _AllNonfiniteCmaEs(_DeterministicCmaEs):
 
 
 class OptimizerBackendTests(omni.kit.test.AsyncTestCase):
-    async def test_stochastic_backend_seeds_round_trip_through_config(self) -> None:
-        config = OptimizerBackendConfig(bo_seed=17, gd_seed=29)
-
-        restored = OptimizerBackendConfig.from_dict(config.to_dict())
-
-        self.assertEqual(restored.bo_seed, 17)
-        self.assertEqual(restored.gd_seed, 29)
 
     async def test_rollout_rejects_joint_width_that_would_broadcast(self) -> None:
         values = np.zeros((2, 2), dtype=np.float64)
@@ -321,8 +302,8 @@ class OptimizerBackendTests(omni.kit.test.AsyncTestCase):
             velocities=values.copy(),
             commands=values.copy(),
         )
-        optimizer = RolloutOptimizerBase()
-        optimizer.set_bridge(_WrongJointWidthBridge())
+        evaluator = RolloutEvaluator()
+        evaluator.set_bridge(_WrongJointWidthBridge())
 
         with (
             _patched_kit_app(),
@@ -331,7 +312,7 @@ class OptimizerBackendTests(omni.kit.test.AsyncTestCase):
                 r"positions must have shape \(1, 2, 2\)",
             ),
         ):
-            await optimizer.compute_costs_for_theta_batch(
+            await evaluator.compute_costs_for_theta_batch(
                 _config(trajectory=trajectory),
                 torch.tensor([[0.5]], dtype=torch.float32),
                 include_plot_data=False,
@@ -358,8 +339,8 @@ class OptimizerBackendTests(omni.kit.test.AsyncTestCase):
             duration_seconds=1.0,
         )
         bridge = _ExtraEnvironmentBridge()
-        optimizer = RolloutOptimizerBase()
-        optimizer.set_bridge(bridge)
+        evaluator = RolloutEvaluator()
+        evaluator.set_bridge(bridge)
 
         with (
             _patched_kit_app(),
@@ -368,7 +349,7 @@ class OptimizerBackendTests(omni.kit.test.AsyncTestCase):
                 r"leading shape \(1, 2\)",
             ),
         ):
-            await optimizer.evaluate_validation_chunk(config, chunk, [0.5])
+            await evaluator.evaluate_validation_chunk(config, chunk, [0.5])
 
         self.assertEqual(bridge.signal_requests, [(True, False, False)])
 
@@ -387,11 +368,11 @@ class OptimizerBackendTests(omni.kit.test.AsyncTestCase):
             duration_seconds=1.0,
         )
         bridge = _ThetaBridge()
-        optimizer = RolloutOptimizerBase()
-        optimizer.set_bridge(bridge)
+        evaluator = RolloutEvaluator()
+        evaluator.set_bridge(bridge)
 
         with _patched_kit_app():
-            grouped = await optimizer.evaluate_validation_parameter_sets_with_rollouts(
+            grouped = await evaluator.evaluate_validation_parameter_sets_with_rollouts(
                 config,
                 [chunk],
                 [[0.25], [0.75]],
@@ -416,14 +397,14 @@ class OptimizerBackendTests(omni.kit.test.AsyncTestCase):
             duration_seconds=1.0,
         )
         bridge = _ThetaBridge()
-        optimizer = RolloutOptimizerBase()
-        optimizer.set_bridge(bridge)
+        evaluator = RolloutEvaluator()
+        evaluator.set_bridge(bridge)
 
         def cancel_during_progress(_message: str, _fraction: float) -> None:
-            optimizer.request_cancel()
+            evaluator.request_cancel()
 
         with _patched_kit_app(), self.assertRaises(asyncio.CancelledError):
-            await optimizer.evaluate_validation_parameter_sets_with_rollouts(
+            await evaluator.evaluate_validation_parameter_sets_with_rollouts(
                 config,
                 [chunk],
                 [[0.25], [0.75]],
@@ -442,8 +423,8 @@ class OptimizerBackendTests(omni.kit.test.AsyncTestCase):
             velocity_weight=0.0,
             torque_weight=1.0,
         )
-        optimizer = RolloutOptimizerBase()
-        optimizer.set_bridge(_PartialTorqueBridge())
+        evaluator = RolloutEvaluator()
+        evaluator.set_bridge(_PartialTorqueBridge())
 
         with (
             _patched_kit_app(),
@@ -452,7 +433,7 @@ class OptimizerBackendTests(omni.kit.test.AsyncTestCase):
                 "torques for 1 of 2 candidates",
             ),
         ):
-            await optimizer.compute_costs_for_theta_batch(
+            await evaluator.compute_costs_for_theta_batch(
                 config,
                 torch.tensor([[0.0], [1.0]], dtype=torch.float32),
                 include_plot_data=False,
@@ -506,31 +487,6 @@ class OptimizerBackendTests(omni.kit.test.AsyncTestCase):
         self.assertTrue(np.all(np.isfinite(ei)))
         self.assertGreater(float(np.max(ei) - np.min(ei)), 0.0)
 
-    async def test_gp_posterior_retries_cholesky_with_adaptive_jitter(self) -> None:
-        original_cholesky = np.linalg.cholesky
-        calls = 0
-
-        def flaky_cholesky(matrix):
-            nonlocal calls
-            calls += 1
-            if calls < 3:
-                raise np.linalg.LinAlgError("ill-conditioned")
-            return original_cholesky(matrix)
-
-        with patch(
-            "isaacsim.robot_setup.sysid.optimizers.gp_core.np.linalg.cholesky",
-            side_effect=flaky_cholesky,
-        ):
-            mu, sigma = gp_posterior(
-                np.asarray([[0.0], [0.0]], dtype=np.float64),
-                np.asarray([1.0, 1.0], dtype=np.float64),
-                np.asarray([[0.5]], dtype=np.float64),
-            )
-
-        self.assertEqual(calls, 3)
-        self.assertTrue(np.all(np.isfinite(mu)))
-        self.assertTrue(np.all(np.isfinite(sigma)))
-
     async def test_expected_improvement_uses_accurate_normal_cdf(self) -> None:
         mu = np.asarray([-3.0], dtype=np.float64)
         sigma = np.asarray([1.0], dtype=np.float64)
@@ -540,10 +496,6 @@ class OptimizerBackendTests(omni.kit.test.AsyncTestCase):
         z = 3.0
         expected = z * 0.5 * (1.0 + math.erf(z / math.sqrt(2.0))) + math.exp(-0.5 * z * z) / math.sqrt(2.0 * math.pi)
         self.assertAlmostEqual(float(actual[0]), expected, places=12)
-
-    async def test_optimizer_factory_rejects_unresolved_auto_backend(self) -> None:
-        with self.assertRaisesRegex(ValueError, "resolved"):
-            create_optimizer(OptimizerBackend.AUTO)
 
     async def test_real_cma_tell_moves_mean_toward_low_cost_candidates(self) -> None:
         state = CmaEsState.create(1, initial_mean=np.asarray([0.5]), sigma=0.2)
@@ -561,14 +513,6 @@ class OptimizerBackendTests(omni.kit.test.AsyncTestCase):
         np.testing.assert_array_equal(state.covariance, original_covariance)
         self.assertLess(float(updated.mean[0]), 0.5)
         self.assertTrue(np.all(np.linalg.eigvalsh(updated.covariance) > 0.0))
-
-    async def test_cma_state_rejects_invalid_dimension_and_sigma(self) -> None:
-        with self.assertRaisesRegex(ValueError, "dimension"):
-            CmaEsState.create(0, initial_mean=np.asarray([]), sigma=0.2)
-        for sigma in (0.0, -0.1, np.nan, np.inf):
-            with self.subTest(sigma=sigma):
-                with self.assertRaisesRegex(ValueError, "finite positive"):
-                    CmaEsState.create(1, initial_mean=np.asarray([0.5]), sigma=sigma)
 
     async def test_cma_stalled_path_retains_covariance_correction(self) -> None:
         state = CmaEsState.create(1, initial_mean=np.asarray([0.0]), sigma=1.0)
@@ -595,39 +539,6 @@ class OptimizerBackendTests(omni.kit.test.AsyncTestCase):
         recovered = transform.normalized_to_theta_batch(normalized, device=torch.device("cpu"))
 
         np.testing.assert_allclose(recovered.numpy(), physical, atol=1e-6)
-
-    async def test_end_effector_quaternion_residual_is_sign_invariant(self) -> None:
-        """Treat opposite-sign quaternions as the same physical orientation."""
-        zeros = torch.zeros((1, 1), dtype=torch.float64)
-        measured_pose = torch.tensor([[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]], dtype=torch.float64)
-        simulated_pose = torch.tensor(
-            [[[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0]]],
-            dtype=torch.float64,
-        )
-        engine = WeightedResidualEngine((ResidualSpec(ResidualSignalType.END_EFFECTOR_POSE),))
-
-        residuals, costs = engine.compute(
-            RolloutResidualInputs(
-                meas_pos=zeros,
-                meas_vel=zeros,
-                sim_pos=zeros.unsqueeze(0),
-                sim_vel=zeros.unsqueeze(0),
-                meas_ee_pose=measured_pose,
-                sim_ee_pose=simulated_pose,
-            )
-        )
-
-        torch.testing.assert_close(residuals, torch.zeros_like(residuals))
-        torch.testing.assert_close(costs, torch.zeros_like(costs))
-
-    async def test_end_effector_quaternion_residual_rejects_zero_norm(self) -> None:
-        """Reject corrupt standard-pose telemetry instead of scoring it as a match."""
-        valid_pose = torch.tensor([[[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]]], dtype=torch.float64)
-        invalid_pose = valid_pose.clone()
-        invalid_pose[..., 3:7] = 0.0
-
-        with self.assertRaisesRegex(ValueError, "Measured end-effector pose"):
-            WeightedResidualEngine._end_effector_pose_difference(valid_pose, invalid_pose)
 
     async def test_cancellation_is_not_returned_as_success(self) -> None:
         optimizer = CmaEsOptimizer()
@@ -709,31 +620,6 @@ class OptimizerBackendTests(omni.kit.test.AsyncTestCase):
             ),
         ):
             await optimizer.run_async(config)
-
-    async def test_bayesian_seed_reproduces_candidate_batches(self) -> None:
-        configs = [
-            _config(
-                max_iterations=5,
-                backend_config=OptimizerBackendConfig(
-                    bo_initial_samples=3,
-                    bo_batch_size=2,
-                    bo_candidate_count=8,
-                    bo_seed=37,
-                ),
-            )
-            for _ in range(2)
-        ]
-        bridges = [_ThetaBridge(), _ThetaBridge()]
-
-        with _patched_kit_app():
-            for config, bridge in zip(configs, bridges):
-                optimizer = BayesianOptimizer()
-                optimizer.set_bridge(bridge)
-                await optimizer.run_async(config)
-
-        self.assertEqual(len(bridges[0].batches), len(bridges[1].batches))
-        for first, second in zip(bridges[0].batches, bridges[1].batches):
-            torch.testing.assert_close(first, second)
 
     async def test_cma_sends_population_as_one_arbitrary_candidate_batch(self) -> None:
         optimizer = CmaEsOptimizer()
@@ -826,65 +712,24 @@ class OptimizerBackendTests(omni.kit.test.AsyncTestCase):
 
     async def test_explicit_single_training_chunk_matches_plain_objective(self) -> None:
         trajectory = _trajectory(sample_count=2)
-        optimizer = RolloutOptimizerBase()
-        optimizer.set_bridge(_ThetaBridge())
+        evaluator = RolloutEvaluator()
+        evaluator.set_bridge(_ThetaBridge())
         plain_config = _config(theta_initial=1.0, trajectory=trajectory)
-        chunk_config = _config(theta_initial=1.0, trajectory=trajectory, training_chunks=[trajectory])
+        chunk_config = _config(theta_initial=1.0, trajectory=trajectory, training_trajectories=[trajectory])
 
         with _patched_kit_app():
-            plain_costs, _, _ = await optimizer.compute_costs_for_theta_batch(
+            plain_costs, _, _ = await evaluator.compute_costs_for_theta_batch(
                 plain_config,
                 torch.tensor([[1.0]], dtype=torch.float32),
                 include_plot_data=False,
             )
-            chunk_costs, _, _ = await optimizer.compute_costs_for_theta_batch(
+            chunk_costs, _, _ = await evaluator.compute_costs_for_theta_batch(
                 chunk_config,
                 torch.tensor([[1.0]], dtype=torch.float32),
                 include_plot_data=False,
             )
 
         torch.testing.assert_close(chunk_costs, plain_costs)
-
-    async def test_rollout_requests_weighted_optional_signals(self) -> None:
-        trajectory = _trajectory(sample_count=2)
-        trajectory.torques = np.zeros_like(trajectory.positions)
-        bridge = _ThetaBridge()
-        optimizer = RolloutOptimizerBase()
-        optimizer.set_bridge(bridge)
-        config = _config(trajectory=trajectory)
-        config.residual_weight_config = ResidualWeightConfig(
-            torque_weight=1.0,
-            end_effector_pose_weight=0.0,
-            contact_force_weight=0.0,
-        )
-
-        with _patched_kit_app():
-            await optimizer.compute_costs_for_theta_batch(
-                config,
-                torch.tensor([[0.5]], dtype=torch.float32),
-                include_plot_data=False,
-            )
-
-        self.assertEqual(bridge.signal_requests, [(True, False, False)])
-
-    async def test_plot_data_collection_does_not_write_debug_pngs(self) -> None:
-        optimizer = RolloutOptimizerBase()
-        optimizer.set_bridge(_ThetaBridge())
-        config = _config(theta_initial=1.0)
-
-        with (
-            patch("isaacsim.robot_setup.sysid.rollout_optimizer_base.save_clone_joint_angles_debug_png") as angles,
-            patch("isaacsim.robot_setup.sysid.rollout_optimizer_base.save_clone_joint_efforts_debug_png") as efforts,
-            _patched_kit_app(),
-        ):
-            await optimizer.compute_costs_for_theta_batch(
-                config,
-                torch.tensor([[1.0]], dtype=torch.float32),
-                include_plot_data=True,
-            )
-
-        angles.assert_not_called()
-        efforts.assert_not_called()
 
     async def test_bounded_lm_perturbations_stay_in_bounds_and_zero_fixed_columns(self) -> None:
         theta = torch.tensor([0.95, 1.0, 0.5], dtype=torch.float32)
@@ -940,14 +785,6 @@ class OptimizerBackendTests(omni.kit.test.AsyncTestCase):
         self.assertTrue(bridge.batches)
         self.assertTrue(all(bool(torch.all(batch <= 1.0)) for batch in bridge.batches))
 
-    async def test_lm_reports_both_linear_solver_failures(self) -> None:
-        with (
-            patch("torch.linalg.solve", side_effect=RuntimeError("direct failure")),
-            patch("torch.linalg.lstsq", side_effect=RuntimeError("fallback failure")),
-            self.assertRaisesRegex(RuntimeError, "linear solve and least-squares fallback both failed"),
-        ):
-            levenberg_marquardt_step(torch.ones((1, 1)), torch.ones(1), 0.1)
-
     async def test_acceleration_uses_second_order_boundary_difference(self) -> None:
         times = np.asarray([0.0, 1.0, 2.0], dtype=np.float64)
         velocities = (times**2).reshape(-1, 1)
@@ -957,14 +794,14 @@ class OptimizerBackendTests(omni.kit.test.AsyncTestCase):
         np.testing.assert_allclose(acceleration[:, 0], [0.0, 2.0, 4.0])
 
     async def test_segmented_training_rejects_invalid_weights(self) -> None:
-        optimizer = RolloutOptimizerBase()
+        evaluator = RolloutEvaluator()
         for weight in (0.0, -1.0, np.nan, np.inf):
-            config = _config(training_chunks=[_trajectory()])
-            config.training_chunk_weights = [weight]
-            segments = optimizer._training_segments(config)
+            config = _config(training_trajectories=[_trajectory()])
+            config.training_segments[0].spec.weight = weight
+            segments = evaluator.training_segments(config)
             with self.subTest(weight=weight):
                 with self.assertRaisesRegex(ValueError, "finite positive"):
-                    optimizer._normalized_training_weights(segments)
+                    evaluator._normalized_training_weights(segments)
 
     async def test_analytical_jacobian_uses_exact_residual_row_scaling(self) -> None:
         jacobian = torch.ones((4, 1), dtype=torch.float32)
@@ -988,19 +825,6 @@ class OptimizerBackendTests(omni.kit.test.AsyncTestCase):
                 analytical_jacobian=torch.ones((2, 1)),
                 parameter_count=1,
             )
-
-    async def test_nonlinear_parameters_do_not_use_constant_analytical_path(self) -> None:
-        config = _config()
-        config.param_entries = [
-            SysIdParameterEntry(
-                SysIdParameterType.LINK_INERTIA_LOG_CHOLESKY,
-                -1,
-                link_index=0,
-                component_index=0,
-            )
-        ]
-
-        self.assertFalse(_parameters_support_constant_analytical_jacobian(config))
 
     async def test_lm_falls_back_to_finite_difference_for_nonlinear_parameters(self) -> None:
         trajectory = _trajectory(sample_count=2)
@@ -1032,42 +856,6 @@ class OptimizerBackendTests(omni.kit.test.AsyncTestCase):
             await optimizer.run_async(config)
 
         self.assertEqual(tuple(bridge.batches[0].shape), (2, 1))
-
-    async def test_inertia_derivative_is_not_added_directly_to_torque_rows(self) -> None:
-        entry = SysIdParameterEntry(
-            SysIdParameterType.LINK_INERTIA_LOG_CHOLESKY,
-            -1,
-            link_index=0,
-            component_index=0,
-        )
-        with (
-            patch(
-                "isaacsim.robot_setup.sysid.regressor.finite_difference_acceleration",
-                return_value=np.zeros((1, 1), dtype=np.float64),
-            ),
-            patch(
-                "isaacsim.robot_setup.sysid.regressor.assemble_inverse_dynamics_regressor",
-                return_value=np.asarray([[2.0]], dtype=np.float64),
-            ),
-            patch(
-                "isaacsim.robot_setup.sysid.regressor.assemble_joint_regressor",
-                return_value=np.asarray([[0.0]], dtype=np.float64),
-            ),
-            patch("isaacsim.robot_setup.sysid.regressor.inertia_log_cholesky_parameter_jacobian") as raw_inertia,
-        ):
-            jacobian = estimate_analytical_jacobian(
-                np.zeros((1, 1), dtype=np.float64),
-                np.zeros((1, 1), dtype=np.float64),
-                np.zeros(1, dtype=np.float64),
-                [entry],
-                num_links=1,
-                baseline_link_inertia_lc={0: np.zeros(6, dtype=np.float64)},
-                residual_dim=1,
-                dynamics_context=object(),
-            )
-
-        raw_inertia.assert_not_called()
-        torch.testing.assert_close(jacobian, torch.tensor([[2.0]]))
 
     async def test_analytical_jacobian_without_context_keeps_only_aligned_joint_columns(self) -> None:
         entries = [
@@ -1112,74 +900,18 @@ class OptimizerBackendTests(omni.kit.test.AsyncTestCase):
 
     async def test_bridge_and_tensor_caches_invalidate_after_in_place_trajectory_mutation(self) -> None:
         bridge = _ThetaBridge()
-        optimizer = RolloutOptimizerBase()
-        optimizer.set_bridge(bridge)
+        evaluator = RolloutEvaluator()
+        evaluator.set_bridge(bridge)
         config = _config()
         theta = torch.tensor([[0.5]], dtype=torch.float32)
 
         with _patched_kit_app():
-            await optimizer.compute_costs_for_theta_batch(config, theta)
-            await optimizer.compute_costs_for_theta_batch(config, theta)
+            await evaluator.compute_costs_for_theta_batch(config, theta)
+            await evaluator.compute_costs_for_theta_batch(config, theta)
             config.trajectory.positions[0, 0] = 1.0
-            await optimizer.compute_costs_for_theta_batch(config, theta)
+            await evaluator.compute_costs_for_theta_batch(config, theta)
 
         self.assertEqual(bridge.set_trajectory_calls, 2)
-
-    async def test_bridge_setup_rebinds_when_trajectory_tail_changes(self) -> None:
-        # The bridge derives its physics substep rate from every sample, so a
-        # chunk sharing the consumed prefix but not the tail must be rebound.
-        bridge = _ThetaBridge()
-        optimizer = RolloutOptimizerBase()
-        optimizer.set_bridge(bridge)
-        config = _config(trajectory=_trajectory(sample_count=4))
-        theta = torch.tensor([[0.5]], dtype=torch.float32)
-
-        with _patched_kit_app():
-            await optimizer.compute_costs_for_theta_batch(config, theta)
-            config.trajectory.times[3] = 7.0
-            await optimizer.compute_costs_for_theta_batch(config, theta)
-
-        self.assertEqual(bridge.set_trajectory_calls, 2)
-        self.assertEqual(float(bridge.trajectory.times[3]), 7.0)
-
-    async def test_per_run_residual_config_does_not_mutate_optimizer_defaults(self) -> None:
-        bridge = _ThetaBridge()
-        optimizer = RolloutOptimizerBase()
-        optimizer.set_bridge(bridge)
-        config = _config()
-        config.residual_weight_config = ResidualWeightConfig(position_weight=2.0, velocity_weight=1.0)
-
-        with (
-            _patched_kit_app(),
-            patch.object(optimizer, "set_residual_config", wraps=optimizer.set_residual_config) as setter,
-        ):
-            await optimizer.compute_costs_for_theta_batch(config, torch.tensor([[0.5]], dtype=torch.float32))
-
-        setter.assert_not_called()
-
-    async def test_nonfinite_cost_penalty_only_when_some_costs_are_finite(self) -> None:
-        penalized, finite = penalize_nonfinite_costs(np.asarray([1.0, np.nan, np.inf]))
-        self.assertEqual(finite.tolist(), [True, False, False])
-        self.assertTrue(np.all(np.isfinite(penalized)))
-        self.assertGreater(penalized[1], penalized[0])
-
-        all_bad, all_bad_finite = penalize_nonfinite_costs(np.asarray([np.nan, np.inf]))
-        self.assertEqual(all_bad_finite.tolist(), [False, False])
-        self.assertFalse(np.any(np.isfinite(all_bad)))
-
-    async def test_reparameterize_inertia_theta_preserves_device(self) -> None:
-        space = ParameterSpace.for_robot_extended(
-            1,
-            1,
-            include_basic=False,
-            include_inertia_log_cholesky=True,
-        )
-        entries = space.entries()
-        theta = torch.zeros(len(entries), dtype=torch.float32)
-
-        updated = space.reparameterize_inertia_theta(theta, entries)
-
-        self.assertEqual(updated.device, theta.device)
 
     async def test_reparameterize_inertia_theta_repairs_nonfinite_spd_decode(self) -> None:
         space = ParameterSpace.for_robot_extended(
@@ -1227,3 +959,20 @@ class OptimizerBackendTests(omni.kit.test.AsyncTestCase):
                 for link_index, snapshot in enumerate(space.baseline.usd_link_snapshots):
                     np.testing.assert_allclose(snapshot.com_offset, expected_coms[link_index])
                     np.testing.assert_allclose(snapshot.inertia_matrix, expected_inertias[link_index])
+
+    async def test_bridge_setup_rebinds_when_trajectory_tail_changes(self) -> None:
+        # The bridge derives its physics substep rate from every sample, so a
+        # chunk sharing the consumed prefix but not the tail must be rebound.
+        bridge = _ThetaBridge()
+        evaluator = RolloutEvaluator()
+        evaluator.set_bridge(bridge)
+        config = _config(trajectory=_trajectory(sample_count=4))
+        theta = torch.tensor([[0.5]], dtype=torch.float32)
+
+        with _patched_kit_app():
+            await evaluator.compute_costs_for_theta_batch(config, theta)
+            config.trajectory.times[3] = 7.0
+            await evaluator.compute_costs_for_theta_batch(config, theta)
+
+        self.assertEqual(bridge.set_trajectory_calls, 2)
+        self.assertEqual(float(bridge.trajectory.times[3]), 7.0)

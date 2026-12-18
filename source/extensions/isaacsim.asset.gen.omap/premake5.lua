@@ -56,6 +56,9 @@ libdirs {
     "%{root}/_build/target-deps/octomap/%{cfg.buildcfg}/lib64",
     "%{root}/_build/target-deps/octomap/%{cfg.buildcfg}/lib",
 }
+-- The static octomap libraries are built with OpenMP; link its runtime explicitly
+-- instead of relying on another library having loaded libgomp into the process.
+links { "gomp" }
 filter {}
 
 filter { "system:windows" }

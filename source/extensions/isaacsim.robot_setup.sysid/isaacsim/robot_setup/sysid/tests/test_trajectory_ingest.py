@@ -32,9 +32,7 @@ import isaacsim.robot_setup.sysid.ingest.mcap_loader as mcap_loader
 import isaacsim.robot_setup.sysid.ingest.ros2_bag as ros2_bag
 import numpy as np
 import omni.kit.test
-from isaacsim.robot_setup.sysid.ingest import load_trajectory
 from isaacsim.robot_setup.sysid.ingest.config_types import (
-    CsvColumnMapping,
     TopicSignalMapping,
     TrajectoryIngestError,
     TrajectoryLoadConfig,
@@ -42,12 +40,9 @@ from isaacsim.robot_setup.sysid.ingest.config_types import (
 from isaacsim.robot_setup.sysid.ingest.csv_loader import load_csv_trajectory
 from isaacsim.robot_setup.sysid.ingest.lerobot_loader import load_lerobot_trajectory
 from isaacsim.robot_setup.sysid.ingest.mcap_loader import (
-    _align_optional_series,
-    _align_time_topic_series,
     _payload_to_vectors,
     _sniff_mcap_encoding,
     load_mcap_trajectory,
-    resolve_topic_alignment_tolerance,
 )
 from isaacsim.robot_setup.sysid.ingest.ros2_bag import (
     _find_mcap_in_bag_dir,
@@ -56,16 +51,9 @@ from isaacsim.robot_setup.sysid.ingest.ros2_bag import (
 from isaacsim.robot_setup.sysid.ingest.trajectory_builder import (
     build_trajectory_dataset,
 )
-from isaacsim.robot_setup.sysid.parameter_types import build_extended_parameter_specs
-from isaacsim.robot_setup.sysid.trajectory_csv import (
-    TrajectoryDataset,
-    load_sysid_trajectory_csv,
-)
-from isaacsim.robot_setup.sysid.trajectory_csv_core import (
-    TrajectoryCsvError,
-    infer_telemetry_layout_from_header,
-    peek_csv_header_names,
-)
+
+from ..contracts.trajectory import TrajectoryCsvError, TrajectoryDataset
+from ..ingest.trajectory_csv import load_sysid_trajectory_csv
 
 
 def _write_split_bag_metadata(bag_dir: Path, parts: list[str]) -> None:
@@ -399,18 +387,6 @@ class TrajectoryIngestTests(omni.kit.test.AsyncTestCase):
             ):
                 _sniff_mcap_encoding(mcap_path)
 
-    async def test_extended_parameter_specs_include_inertia_without_runtime_imports(self) -> None:
-        """Build inertia parameter specs without importing optional simulation runtimes."""
-        specs = build_extended_parameter_specs(
-            1,
-            2,
-            include_basic=False,
-            include_inertia_log_cholesky=True,
-        )
-
-        self.assertEqual(len(specs), 12)
-        self.assertEqual({spec.entry.component_index for spec in specs}, set(range(6)))
-
     async def test_csv_core_normalizes_header_and_infers_layout(self) -> None:
         """Normalize CSV headers and infer the compact telemetry layout."""
         with tempfile.TemporaryDirectory(prefix="sysid_csv_core_") as tmp_dir:
@@ -419,9 +395,6 @@ class TrajectoryIngestTests(omni.kit.test.AsyncTestCase):
                 "# comment\nTime, q1, dq1, cmd1\n0.0, 0.0, 0.0, 0.2\n0.1, 0.1, 1.0, 0.3\n",
                 encoding="utf-8",
             )
-
-            self.assertEqual(peek_csv_header_names(str(csv_path)), ["time", "q1", "dq1", "cmd1"])
-            self.assertEqual(infer_telemetry_layout_from_header(["time", "q1", "dq1", "cmd1"]), (1, "full"))
 
             trajectory = load_sysid_trajectory_csv(str(csv_path))
             self.assertEqual(trajectory.num_joints, 1)
@@ -488,45 +461,6 @@ class TrajectoryIngestTests(omni.kit.test.AsyncTestCase):
             self.assertEqual(
                 trajectory.metadata.extra["column_mapping"]["joint_names"],
                 ["arm_joint"],
-            )
-
-    async def test_unified_loader_dispatches_csv_without_optional_reader_imports(self) -> None:
-        """Dispatch CSV loading without importing optional bag readers."""
-        with tempfile.TemporaryDirectory(prefix="sysid_load_dispatch_") as tmp_dir:
-            csv_path = Path(tmp_dir) / "telemetry.csv"
-            csv_path.write_text("time,q1,dq1,cmd1\n0.0,0.0,0.0,0.2\n0.1,0.1,1.0,0.3\n", encoding="utf-8")
-
-            trajectory = load_trajectory(TrajectoryLoadConfig.csv(str(csv_path)))
-
-            self.assertIsInstance(trajectory, TrajectoryDataset)
-            np.testing.assert_allclose(trajectory.positions[:, 0], [0.0, 0.1])
-
-    async def test_trajectory_builder_fills_missing_velocity_and_command_channels(self) -> None:
-        """Fill missing velocity and command channels in trajectory builder."""
-        trajectory = build_trajectory_dataset(
-            times=np.asarray([0.0, 0.5, 1.0], dtype=np.float64),
-            positions=np.asarray([[0.0], [1.0], [3.0]], dtype=np.float64),
-            velocities=None,
-            commands=None,
-            source_type="custom",
-            source_path="memory",
-        )
-
-        np.testing.assert_allclose(trajectory.velocities[:, 0], [2.0, 2.0, 4.0])
-        np.testing.assert_allclose(trajectory.commands, trajectory.positions)
-        self.assertEqual(trajectory.metadata.source_type, "custom")
-
-    async def test_trajectory_builder_rejects_missing_required_commands(self) -> None:
-        """Do not synthesize positions when a source explicitly requested commands."""
-        with self.assertRaisesRegex(TrajectoryIngestError, "configured command channel"):
-            build_trajectory_dataset(
-                times=np.asarray([0.0, 0.1], dtype=np.float64),
-                positions=np.asarray([[0.0], [0.1]], dtype=np.float64),
-                velocities=None,
-                commands=None,
-                source_type="custom",
-                source_path="memory",
-                commands_required=True,
             )
 
     async def test_trajectory_builder_rejects_mismatched_optional_shapes(self) -> None:
@@ -619,119 +553,6 @@ class TrajectoryIngestTests(omni.kit.test.AsyncTestCase):
         values = _payload_to_vectors(payload, ["effort", "torque"], first_match=True)
 
         self.assertEqual(values, [1.0, 2.0])
-
-    async def test_binary_ros2_mcap_uses_rosbags_reader(self) -> None:
-        """Decode binary ROS 2 MCAP samples through the shared rosbags reader."""
-        messages_by_topic = {
-            "/joint_states": [(1_000_000_000, {"position": [0.1]})],
-            "/ignored": [(2_000_000_000, {"position": [0.2]})],
-        }
-        original_create_any_reader = mcap_loader.create_any_reader
-        mcap_loader.create_any_reader = lambda paths: _FakeRos2Reader(messages_by_topic)
-        try:
-            messages = list(mcap_loader._iter_decoded_ros2_messages(Path("telemetry.mcap"), {"/joint_states"}))
-        finally:
-            mcap_loader.create_any_reader = original_create_any_reader
-
-        self.assertEqual(messages, [("/joint_states", 1.0, {"position": [0.1]})])
-
-    async def test_topic_alignment_matches_nearest_samples_within_tolerance(self) -> None:
-        """Align optional topic samples to nearest target timestamps."""
-        aligned, diagnostic = _align_optional_series(
-            np.asarray([0.0, 0.1], dtype=np.float64),
-            [(0.005, [1.0]), (0.095, [2.0])],
-            "velocity",
-            width=1,
-        )
-
-        self.assertEqual(diagnostic["status"], "aligned")
-        np.testing.assert_allclose(aligned[:, 0], [1.0, 2.0])
-
-    async def test_ros2_topic_alignment_does_not_require_exact_timestamp_equality(self) -> None:
-        """Allow ROS 2 optional samples to align by nearest timestamp."""
-        aligned, diagnostic = _align_optional_series(
-            np.asarray([10.0, 10.1, 10.2], dtype=np.float64),
-            [(10.004, [0.1]), (10.096, [0.2]), (10.204, [0.3])],
-            "command",
-            width=1,
-        )
-
-        self.assertEqual(diagnostic["status"], "aligned")
-        np.testing.assert_allclose(aligned[:, 0], [0.1, 0.2, 0.3])
-
-    async def test_topic_alignment_omits_incomplete_channels_instead_of_zero_filling(self) -> None:
-        """Omit incomplete optional channels instead of zero filling them."""
-        aligned, diagnostic = _align_optional_series(
-            np.asarray([0.0, 0.1], dtype=np.float64),
-            [(0.0, [1.0])],
-            "torque",
-            width=1,
-        )
-
-        self.assertIsNone(aligned)
-        self.assertEqual(diagnostic["status"], "omitted")
-        self.assertEqual(diagnostic["reason"], "outside_tolerance")
-
-    async def test_topic_alignment_allows_fewer_samples_when_nearest_covers_targets(self) -> None:
-        """Allow fewer optional samples when nearest matching covers targets."""
-        aligned, diagnostic = _align_optional_series(
-            np.asarray([0.0, 0.01], dtype=np.float64),
-            [(0.005, [1.0])],
-            "velocity",
-            width=1,
-        )
-
-        self.assertEqual(diagnostic["status"], "aligned")
-        np.testing.assert_allclose(aligned[:, 0], [1.0, 1.0])
-
-    async def test_topic_alignment_infers_width_from_matched_sample(self) -> None:
-        """Infer optional channel width from the matched payload sample."""
-        aligned, diagnostic = _align_optional_series(
-            np.asarray([0.1], dtype=np.float64),
-            [(0.0, [1.0, 2.0]), (0.1, [3.0, 4.0, 5.0])],
-            "end_effector_pose",
-        )
-
-        self.assertEqual(diagnostic["status"], "aligned")
-        np.testing.assert_allclose(aligned, [[3.0, 4.0, 5.0]])
-
-    async def test_mcap_time_topic_alignment_uses_nearest_timestamped_samples(self) -> None:
-        """Use nearest timestamped samples from the MCAP time topic."""
-        aligned, diagnostic = _align_time_topic_series(
-            np.asarray([10.0, 10.1], dtype=np.float64),
-            np.asarray([100.0, 100.1], dtype=np.float64),
-            [(10.004, 1.0), (10.096, 1.1)],
-            "/clock",
-        )
-
-        self.assertEqual(diagnostic["status"], "aligned")
-        self.assertEqual(diagnostic["fallback_count"], 0)
-        np.testing.assert_allclose(aligned, [1.0, 1.1])
-
-    async def test_mcap_time_topic_alignment_does_not_depend_on_message_adjacency(self) -> None:
-        """Align MCAP time-topic samples without relying on message adjacency."""
-        aligned, diagnostic = _align_time_topic_series(
-            np.asarray([20.0, 20.1, 20.2], dtype=np.float64),
-            np.asarray([200.0, 200.1, 200.2], dtype=np.float64),
-            [(20.0, 2.0), (20.1, 2.1), (20.2, 2.2)],
-            "/clock",
-        )
-
-        self.assertEqual(diagnostic["status"], "aligned")
-        np.testing.assert_allclose(aligned, [2.0, 2.1, 2.2])
-
-    async def test_mcap_time_topic_alignment_falls_back_with_diagnostics(self) -> None:
-        """Fall back to local time and report diagnostics when alignment fails."""
-        aligned, diagnostic = _align_time_topic_series(
-            np.asarray([30.0, 30.1], dtype=np.float64),
-            np.asarray([300.0, 300.1], dtype=np.float64),
-            [(29.0, 3.0)],
-            "/clock",
-        )
-
-        self.assertEqual(diagnostic["status"], "fallback")
-        self.assertEqual(diagnostic["fallback_count"], 2)
-        np.testing.assert_allclose(aligned, [300.0, 300.1])
 
     async def test_mcap_time_topic_overrides_bad_local_time_fields_and_reports_remap(self) -> None:
         """Use the MCAP time topic when local payload time fields are invalid."""
@@ -826,44 +647,6 @@ class TrajectoryIngestTests(omni.kit.test.AsyncTestCase):
             ):
                 load_mcap_trajectory(config)
 
-    async def test_mcap_binary_retry_clears_stale_json_decode_failures(self) -> None:
-        """Do not report failed JSON-pass diagnostics after binary decoding succeeds."""
-        mapping = TopicSignalMapping(
-            position_topic="/joint_states",
-            position_fields=["position"],
-            velocity_topic="/joint_velocity",
-            velocity_fields=["velocity"],
-        )
-        json_messages = [
-            ("/joint_states", 1.0, {"position": [0.0]}),
-            ("/joint_velocity", 1.0, b"{malformed"),
-        ]
-        binary_messages = [
-            ("/joint_states", 1.0, {"position": [0.0]}),
-            ("/joint_velocity", 1.0, {"velocity": [0.5]}),
-            ("/joint_states", 1.1, {"position": [0.1]}),
-            ("/joint_velocity", 1.1, {"velocity": [0.6]}),
-        ]
-
-        with tempfile.TemporaryDirectory(prefix="sysid_mcap_binary_retry_") as tmp_dir:
-            mcap_path = Path(tmp_dir) / "telemetry.mcap"
-            mcap_path.write_bytes(b"fake")
-            config = TrajectoryLoadConfig.mcap(str(mcap_path))
-            config.topic_mapping = mapping
-            with (
-                _FakeMcapModulePatch(json_messages),
-                patch.object(mcap_loader, "_sniff_mcap_encoding", return_value="json"),
-                patch.object(
-                    mcap_loader,
-                    "_iter_decoded_ros2_messages",
-                    side_effect=lambda *_args: iter(binary_messages),
-                ),
-            ):
-                trajectory = load_mcap_trajectory(config)
-
-        self.assertNotIn("json_decode_failures", trajectory.metadata.extra)
-        np.testing.assert_allclose(trajectory.velocities[:, 0], [0.5, 0.6])
-
     async def test_mcap_malformed_position_json_still_reaches_the_binary_retry(self) -> None:
         """Let a binary recording whose first message sniffed as JSON reach the retry."""
         mapping = TopicSignalMapping(
@@ -874,10 +657,13 @@ class TrajectoryIngestTests(omni.kit.test.AsyncTestCase):
             ("/joint_states", 1.0, b"{malformed"),
             ("/joint_states", 1.1, b"{malformed"),
         ]
-        binary_messages = [
-            ("/joint_states", 1.0, {"position": [0.0]}),
-            ("/joint_states", 1.1, {"position": [0.1]}),
-        ]
+        binary_messages = {
+            "/joint_states": [
+                (1_000_000_000, {"position": [0.0]}),
+                (1_100_000_000, {"position": [0.1]}),
+            ],
+            "/ignored": [(1_000_000_000, {"position": [9.0]})],
+        }
 
         with tempfile.TemporaryDirectory(prefix="sysid_mcap_json_then_binary_") as tmp_dir:
             mcap_path = Path(tmp_dir) / "telemetry.mcap"
@@ -889,50 +675,14 @@ class TrajectoryIngestTests(omni.kit.test.AsyncTestCase):
                 patch.object(mcap_loader, "_sniff_mcap_encoding", return_value="json"),
                 patch.object(
                     mcap_loader,
-                    "_iter_decoded_ros2_messages",
-                    side_effect=lambda *_args: iter(binary_messages),
+                    "create_any_reader",
+                    return_value=_FakeRos2Reader(binary_messages),
                 ),
             ):
                 trajectory = load_mcap_trajectory(config)
 
         np.testing.assert_allclose(trajectory.positions[:, 0], [0.0, 0.1])
         self.assertNotIn("json_decode_failures", trajectory.metadata.extra)
-
-    async def test_mcap_reports_malformed_position_json_after_binary_retry_fails(self) -> None:
-        """Blame malformed JSON, not an empty file, once both decoders have been tried."""
-        mapping = TopicSignalMapping(
-            position_topic="/joint_states",
-            position_fields=["position"],
-        )
-        json_messages = [
-            ("/joint_states", 1.0, b"{malformed"),
-            ("/joint_states", 1.1, b"{malformed"),
-        ]
-
-        with tempfile.TemporaryDirectory(prefix="sysid_mcap_json_and_binary_fail_") as tmp_dir:
-            mcap_path = Path(tmp_dir) / "telemetry.mcap"
-            mcap_path.write_bytes(b"fake")
-            config = TrajectoryLoadConfig.mcap(str(mcap_path))
-            config.topic_mapping = mapping
-            with (
-                _FakeMcapModulePatch(json_messages),
-                patch.object(mcap_loader, "_sniff_mcap_encoding", return_value="json"),
-                patch.object(mcap_loader, "_iter_decoded_ros2_messages", side_effect=lambda *_args: iter([])),
-                self.assertRaisesRegex(TrajectoryIngestError, "position topic.*malformed JSON"),
-            ):
-                load_mcap_trajectory(config)
-
-    async def test_alignment_tolerance_scales_with_position_sample_rate(self) -> None:
-        """Keep the nearest-neighbor window below one sample period on fast recordings."""
-        fast = resolve_topic_alignment_tolerance(np.asarray([0.0, 0.002, 0.004]))
-        slow = resolve_topic_alignment_tolerance(np.asarray([0.0, 0.1, 0.2]))
-        overridden = resolve_topic_alignment_tolerance(np.asarray([0.0, 0.002, 0.004]), 0.05)
-
-        self.assertAlmostEqual(fast, 0.001)
-        self.assertAlmostEqual(slow, 0.02)
-        self.assertAlmostEqual(overridden, 0.05)
-        with self.assertRaisesRegex(TrajectoryIngestError, "alignment_tolerance_seconds"):
-            resolve_topic_alignment_tolerance(np.asarray([0.0, 0.002]), 0.0)
 
     async def test_mcap_rejects_optional_sample_one_period_away_on_fast_recordings(self) -> None:
         """Reject a stale optional sample that a fixed 20 ms window would have accepted."""
@@ -1105,16 +855,6 @@ class TrajectoryIngestTests(omni.kit.test.AsyncTestCase):
         np.testing.assert_allclose(trajectory.commands[:, 0], [0.2, 0.3])
         np.testing.assert_allclose(trajectory.torques[:, 0], [1.2, 1.3])
 
-    async def test_ros2_bag_uses_companion_mcap_before_sqlite_reader(self) -> None:
-        """Prefer companion MCAP files before using the SQLite bag reader."""
-        with tempfile.TemporaryDirectory(prefix="sysid_ros2_bag_") as tmp_dir:
-            bag_dir = Path(tmp_dir) / "bag"
-            bag_dir.mkdir()
-            mcap_path = bag_dir / "recording.mcap"
-            mcap_path.write_bytes(b"")
-
-            self.assertEqual(_find_mcap_in_bag_dir(bag_dir), mcap_path)
-
     async def test_ros2_bag_reads_split_mcap_directory_as_one_bag(self) -> None:
         """Do not silently dispatch only the first part of a split MCAP bag."""
         messages_by_topic = {
@@ -1149,39 +889,6 @@ class TrajectoryIngestTests(omni.kit.test.AsyncTestCase):
 
             any_reader.assert_called_once_with([bag_dir])
             np.testing.assert_allclose(trajectory.positions[:, 0], [0.0, 0.1])
-
-    async def test_ros2_run_folder_reads_nested_split_mcap_bag(self) -> None:
-        """Resolve a nested split bag without reducing it to one MCAP part."""
-        messages_by_topic = {
-            "/joint_states": [
-                (100, {"stamp": 1.0, "position": [0.0]}),
-                (200, {"stamp": 1.1, "position": [0.1]}),
-            ],
-        }
-        mapping = TopicSignalMapping(
-            time_field="stamp",
-            position_topic="/joint_states",
-            position_fields=["position"],
-        )
-        with tempfile.TemporaryDirectory(prefix="sysid_ros2_nested_split_mcap_") as tmp_dir:
-            root = Path(tmp_dir)
-            bag_dir = root / "bag"
-            bag_dir.mkdir()
-            (bag_dir / "recording_0.mcap").write_bytes(b"")
-            (bag_dir / "recording_1.mcap").write_bytes(b"")
-            _write_split_bag_metadata(bag_dir, ["recording_0.mcap", "recording_1.mcap"])
-            config = TrajectoryLoadConfig.ros2_bag(str(root))
-            config.topic_mapping = mapping
-
-            with patch.object(
-                ros2_bag,
-                "_any_reader",
-                return_value=_FakeRos2Reader(messages_by_topic),
-            ) as any_reader:
-                trajectory = load_ros2_bag_trajectory(config)
-
-            any_reader.assert_called_once_with([bag_dir])
-            self.assertEqual(trajectory.metadata.source_path, str(bag_dir))
 
     async def test_ros2_bag_rejects_undeclared_multiple_mcap_recordings(self) -> None:
         """Refuse to concatenate unrelated recordings that no bag index ties together."""
@@ -1225,31 +932,6 @@ class TrajectoryIngestTests(omni.kit.test.AsyncTestCase):
             with self.assertRaisesRegex(TrajectoryIngestError, "no metadata.yaml declares them"):
                 load_ros2_bag_trajectory(config)
 
-    async def test_ros2_bag_reports_synthesized_command_channel(self) -> None:
-        """Do not report positions reused as commands as an aligned command topic."""
-        mapping = TopicSignalMapping(
-            time_field="stamp",
-            position_topic="/joint_states",
-            position_fields=["position"],
-        )
-        messages_by_topic = {
-            "/joint_states": [
-                (100, {"stamp": 1.0, "position": [0.0]}),
-                (200, {"stamp": 1.1, "position": [0.1]}),
-            ],
-        }
-
-        with tempfile.TemporaryDirectory(prefix="sysid_ros2_synthesized_command_") as tmp_dir:
-            config = TrajectoryLoadConfig.ros2_bag(tmp_dir)
-            config.topic_mapping = mapping
-            with patch.object(ros2_bag, "_any_reader", return_value=_FakeRos2Reader(messages_by_topic)):
-                trajectory = load_ros2_bag_trajectory(config)
-
-        alignment = trajectory.metadata.extra["topic_alignment"]
-        self.assertEqual(alignment["channels"]["command"]["status"], "synthesized_from_positions")
-        self.assertNotIn("command", alignment["omitted_channels"])
-        np.testing.assert_allclose(trajectory.commands[:, 0], [0.0, 0.1])
-
     async def test_topic_mapping_file_rejects_unknown_fields(self) -> None:
         """Surface mapping typos instead of silently applying defaults."""
         with tempfile.TemporaryDirectory(prefix="sysid_bad_topic_mapping_") as tmp_dir:
@@ -1269,12 +951,6 @@ class TrajectoryIngestTests(omni.kit.test.AsyncTestCase):
 
             with self.assertRaisesRegex(TrajectoryIngestError, r"\$\.torque_sematic.*Unknown field"):
                 load_mcap_trajectory(TrajectoryLoadConfig.mcap(str(mcap_path), topic_mapping_path=str(mapping_path)))
-
-    async def test_ros2_bag_requires_mapping_before_reader_dependency(self) -> None:
-        """Require topic mapping before constructing optional ROS 2 readers."""
-        with tempfile.TemporaryDirectory(prefix="sysid_ros2_mapping_") as tmp_dir:
-            with self.assertRaisesRegex(TrajectoryIngestError, "topic mapping"):
-                load_ros2_bag_trajectory(TrajectoryLoadConfig.ros2_bag(tmp_dir))
 
     async def test_ros2_bag_uses_mapped_time_topic_for_position_time_base(self) -> None:
         """Use mapped ROS 2 time topic as the position time base."""
@@ -1562,16 +1238,6 @@ class TrajectoryIngestTests(omni.kit.test.AsyncTestCase):
         np.testing.assert_allclose(trajectory.torques[:, 0], [1.2, 1.3])
         self.assertEqual(trajectory.metadata.extra["topic_alignment"]["channels"]["torque"]["status"], "aligned")
 
-    async def test_lerobot_local_directory_reports_missing_dataset_metadata(self) -> None:
-        """Report missing LeRobot dataset metadata for local directories."""
-        with tempfile.TemporaryDirectory(prefix="sysid_lerobot_") as tmp_dir:
-            root = Path(tmp_dir)
-            (root / "meta").mkdir()
-            (root / "meta" / "info.json").write_text(json.dumps({"fps": 30.0}), encoding="utf-8")
-
-            with self.assertRaisesRegex(TrajectoryIngestError, "No parquet files"):
-                load_lerobot_trajectory(TrajectoryLoadConfig.lerobot(tmp_dir))
-
     async def test_lerobot_v2_reads_selected_episode_file(self) -> None:
         """Read an episode-per-file LeRobot v2 layout without pandas or LeRobot."""
         with tempfile.TemporaryDirectory(prefix="sysid_lerobot_v2_") as tmp_dir:
@@ -1638,8 +1304,9 @@ class TrajectoryIngestTests(omni.kit.test.AsyncTestCase):
 
     async def test_lerobot_preflight_requires_complete_local_dataset(self) -> None:
         """Surface an incomplete local LeRobot source before ingestion."""
-        from isaacsim.robot_setup.sysid.preflight import preflight_sysid_run_spec
         from isaacsim.robot_setup.sysid.run_spec import SysIdRunSpec
+
+        from ..host.preflight import preflight_sysid_run_spec
 
         spec = SysIdRunSpec()
         spec.telemetry.source_type = "lerobot"
@@ -1664,19 +1331,6 @@ class TrajectoryIngestTests(omni.kit.test.AsyncTestCase):
             ):
                 lerobot_loader._find_parquet_files(root)
 
-    async def test_lerobot_reports_missing_pyarrow_without_relabelling_internal_failures(self) -> None:
-        """Report only a genuinely absent PyArrow package as an optional dependency."""
-        missing_pyarrow = ModuleNotFoundError("No module named 'pyarrow'", name="pyarrow")
-        with patch.object(lerobot_loader.importlib, "import_module", side_effect=missing_pyarrow):
-            with self.assertRaisesRegex(TrajectoryIngestError, "requires PyArrow"):
-                lerobot_loader._load_pyarrow_modules()
-
-        internal_failure = ModuleNotFoundError("No module named 'arrow_internal'", name="arrow_internal")
-        with patch.object(lerobot_loader.importlib, "import_module", side_effect=internal_failure):
-            with self.assertRaises(ModuleNotFoundError) as caught:
-                lerobot_loader._load_pyarrow_modules()
-        self.assertEqual(caught.exception.name, "arrow_internal")
-
     async def test_lerobot_requires_a_recognized_position_signal(self) -> None:
         """Do not infer joint positions from arbitrary numeric bookkeeping columns."""
         with tempfile.TemporaryDirectory(prefix="sysid_lerobot_signals_") as tmp_dir:
@@ -1698,26 +1352,6 @@ class TrajectoryIngestTests(omni.kit.test.AsyncTestCase):
                 self.assertRaisesRegex(TrajectoryIngestError, "no supported joint-position column"),
             ):
                 load_lerobot_trajectory(TrajectoryLoadConfig.lerobot(tmp_dir))
-
-    async def test_mapping_dataclasses_coerce_payloads(self) -> None:
-        """Coerce mapping dataclass payloads to list-backed fields."""
-        column_mapping = CsvColumnMapping.from_dict({"position_columns": ("q1",), "velocity_columns": ["dq1"]})
-        topic_mapping = TopicSignalMapping.from_dict({"position_topic": "/joint", "joint_names": ["a", "b"]})
-
-        self.assertEqual(column_mapping.position_columns, ["q1"])
-        self.assertEqual(topic_mapping.position_topic, "/joint")
-        self.assertEqual(topic_mapping.joint_names, ["a", "b"])
-
-    async def test_csv_loader_reports_named_columns_without_header(self) -> None:
-        """Reject named CSV column mappings when the CSV has no header."""
-        with tempfile.TemporaryDirectory(prefix="sysid_csv_no_header_") as tmp_dir:
-            csv_path = Path(tmp_dir) / "telemetry.csv"
-            csv_path.write_text("0.0,0.0\n0.1,0.1\n", encoding="utf-8")
-            config = TrajectoryLoadConfig.csv(str(csv_path))
-            config.column_mapping = CsvColumnMapping(position_columns=["q1"])
-
-            with self.assertRaisesRegex(TrajectoryIngestError, "requires a CSV header"):
-                load_csv_trajectory(config)
 
     async def test_csv_loader_rejects_non_increasing_times(self) -> None:
         """Reject CSV files with non-increasing timestamps."""

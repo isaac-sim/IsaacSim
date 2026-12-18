@@ -18,7 +18,7 @@
 :func:`read_robot_state` snapshots selected articulation fields into a motion-generation
 ``RobotState`` (all root and joint fields by default). :func:`apply_robot_state` applies desired
 joint fields as sparse DOF-indexed writes after checking the articulation's joint-name space;
-root, link, and site commands are rejected because this bridge does not apply them.
+site commands are rejected because this bridge does not apply them.
 """
 
 from __future__ import annotations
@@ -77,6 +77,7 @@ _FULL_STATE_READ = RobotStateReadSpec(
 
 def read_robot_state(
     articulation: Articulation,
+    robot_spec: mg.RobotSpec,
     read_spec: RobotStateReadSpec | None = None,
 ) -> mg.RobotState:
     """Read the articulation state needed by a consumer.
@@ -87,15 +88,21 @@ def read_robot_state(
 
     Args:
         articulation: Deployed robot articulation.
+        robot_spec: Shared joint and site layouts; the articulation root is the "base" site.
         read_spec: Which state fields to read; None reads the full state.
 
     Returns:
         The resulting mg.RobotState.
+
+    Raises:
+        ValueError: If the spec does not match the articulation joint layout or lacks a requested base site.
     """
+    if robot_spec.joint_space != list(articulation.dof_names):
+        raise ValueError("RobotSpec joint space must match the articulation DOF names.")
     if read_spec is None:
         read_spec = _FULL_STATE_READ
     if not read_spec.has_any:
-        return mg.RobotState(joints=None, root=None)
+        return mg.RobotState(robot_spec=robot_spec)
 
     joints = None
     if read_spec.has_joints:
@@ -104,23 +111,23 @@ def read_robot_state(
         velocities = (dof_names, articulation.get_dof_velocities()) if read_spec.joint_velocities else None
         joints = mg.JointState.from_name(dof_names, positions=positions, velocities=velocities)
 
-    root_fields = {}
+    site_fields = {}
     if read_spec.root_position or read_spec.root_orientation:
         root_position, root_orientation = articulation.get_world_poses()
-        root_fields.update(
-            position=root_position.reshape([-1]),
-            orientation=root_orientation.reshape([-1]),
+        site_fields.update(
+            positions=(["base"], root_position),
+            orientations=(["base"], root_orientation),
         )
 
     if read_spec.root_linear_velocity or read_spec.root_angular_velocity:
         linear_velocity, angular_velocity = articulation.get_velocities()
-        root_fields.update(
-            linear_velocity=linear_velocity.reshape([-1]),
-            angular_velocity=angular_velocity.reshape([-1]),
+        site_fields.update(
+            linear_velocities=(["base"], linear_velocity),
+            angular_velocities=(["base"], angular_velocity),
         )
 
-    root = mg.RootState(**root_fields) if root_fields else None
-    return mg.RobotState(joints=joints, root=root)
+    sites = mg.SpatialState.from_name(robot_spec.site_space, **site_fields) if site_fields else None
+    return mg.RobotState(robot_spec=robot_spec, joints=joints, sites=sites)
 
 
 # -- write side ------------------------------------------------------------------------------
@@ -129,15 +136,15 @@ def read_robot_state(
 def apply_robot_state(articulation: Articulation, desired: mg.RobotState) -> None:
     """Apply desired joint fields as sparse, name-resolved DOF-indexed writes.
 
-    Unrelated DOFs are untouched, and undeclared root/link/site output is rejected (no teleport).
+    Unrelated DOFs are untouched, and site output is rejected (no teleport).
 
     Args:
         articulation: Deployed robot articulation.
         desired: Partial named desired state to apply.
     """
-    if desired.root is not None or desired.links is not None or desired.sites is not None:
+    if desired.sites is not None:
         raise ValueError(
-            "apply_robot_state only applies joint fields; desired root/link/site state is never "
+            "apply_robot_state only applies joint fields; desired site state is never "
             "written to the articulation. Remove non-joint components from the desired state."
         )
 

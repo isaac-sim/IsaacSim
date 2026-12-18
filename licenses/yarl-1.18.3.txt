@@ -4,7 +4,7 @@ Ecosystem: pypi
 License: Apache-2.0
 Homepage: https://github.com/aio-libs/yarl
 
---- Installed file: yarl-1.18.3.dist-info/LICENSE ---
+--- Exact-version artifact: yarl-1.18.3/LICENSE ---
 
 Apache License
                            Version 2.0, January 2004
@@ -209,7 +209,7 @@ Apache License
    limitations under the License.
 
 
---- Installed file: yarl-1.18.3.dist-info/NOTICE ---
+--- Exact-version artifact: yarl-1.18.3/NOTICE ---
 
 Copyright 2016-2021, Andrew Svetlov and aio-libs team
 

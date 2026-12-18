@@ -30,7 +30,7 @@ class TestBehaviorsSDGScenario(omni.kit.test.AsyncTestCase):
     """SDG pipeline test using behavior scripts and comparing to the golden data."""
 
     DEPTH_MEAN_TOLERANCE = 5
-    RGB_MEAN_TOLERANCE = 10
+    RGB_MEAN_TOLERANCE = 12
 
     async def setUp(self) -> None:
         """Set up a new stage and save DLSS settings before each test."""

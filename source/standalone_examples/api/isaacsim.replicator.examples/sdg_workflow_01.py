@@ -193,9 +193,9 @@ def run_workflow(*, physics_only: bool, num_captures: int) -> None:
     rep.functional.create.xform(name="SDG")
     rep.functional.create.scope(name="Lights", parent="/SDG")
     dome_texture_urls = [
-        assets_root_path + "/NVIDIA/Assets/Skies/Indoor/autoshop_01_4k.hdr",
-        assets_root_path + "/NVIDIA/Assets/Skies/Indoor/carpentry_shop_01_4k.hdr",
-        assets_root_path + "/NVIDIA/Assets/Skies/Indoor/wooden_lounge_4k.hdr",
+        assets_root_path + "/Isaac/Environments/Skies/Indoor/autoshop_01_4k.hdr",
+        assets_root_path + "/Isaac/Environments/Skies/Indoor/carpentry_shop_01_4k.hdr",
+        assets_root_path + "/Isaac/Environments/Skies/Indoor/wooden_lounge_4k.hdr",
     ]
     dome_light = rep.functional.create.dome_light(
         texture=dome_texture_urls[0],

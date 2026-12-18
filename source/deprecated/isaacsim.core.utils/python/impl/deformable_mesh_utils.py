@@ -16,7 +16,6 @@
 """Deprecated deformable mesh utility functions."""
 
 import os
-import re
 
 import carb
 import numpy
@@ -46,23 +45,23 @@ def loadTetFile(path: str) -> tuple:  # noqa: N802
     kit_folder = carb.tokens.get_tokens_interface().resolve("${kit}")
     full_path = os.path.normpath(kit_folder + path)
 
-    lines = []
-    with open(full_path) as reader:
-        lines = reader.readlines()
-
-    flt_grp = r"([-+]?\d*\.\d+|\d+)"
-    v_pat = re.compile(r"^\s*[vV]\s*" + flt_grp + r"\s*" + flt_grp + r"\s*" + flt_grp + r"\s*$")
-    t_pat = re.compile(r"^\s*[tT]\s*(\d*)\s*(\d*)\s*(\d*)\s*(\d*)\s*$")
-
-    for line in lines:
-        m = v_pat.match(line)
-        if m:
-            point = [float(x) for x in m.groups()]
-            points.append(Gf.Vec3f(point[0], point[1], point[2]) * 500)
-        m = t_pat.match(line)
-        if m:
-            tet = [int(x) for x in m.groups()]
-            indices.extend([tet[0], tet[1], tet[2], tet[3]])
+    with open(full_path, encoding="utf-8") as reader:
+        for line in reader:
+            fields = line.split()
+            if not fields:
+                continue
+            if fields[0].lower() == "v" and len(fields) == 4:
+                try:
+                    point = [float(value) for value in fields[1:]]
+                except ValueError:
+                    continue
+                points.append(Gf.Vec3f(point[0], point[1], point[2]) * 500)
+            elif fields[0].lower() == "t" and len(fields) == 5:
+                try:
+                    tet = [int(value) for value in fields[1:]]
+                except ValueError:
+                    continue
+                indices.extend(tet)
 
     return (points, indices)
 

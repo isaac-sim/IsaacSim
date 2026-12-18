@@ -1040,24 +1040,96 @@ def generate_robot_hierarchy_stage(
             stage.UnmuteLayer(masking_layer_id)
 
 
-def generate_robot_hierarchy_stage_in_background(
+@Trace.TraceFunction
+def build_robot_hierarchy_snapshot(
     root_layer_identifier: str,
+    robot_root_path: str,
+    masking_layer_id: str | None = None,
+) -> Sdf.Layer | None:
+    """Return a private robot snapshot that a worker thread can safely read.
+
+    Call on the main thread. The snapshot includes the robot's hierarchy
+    dependencies and shares no layers with the context stage. The context
+    stage and its masking state remain unchanged.
+
+    Args:
+        root_layer_identifier: Identifier of the context stage's root layer.
+        robot_root_path: Path string of the robot root.
+        masking_layer_id: Masking layer id to mute, or None.
+
+    Returns:
+        An anonymous layer holding the composed robot, its ancestors, and every
+        prim needed by its hierarchy relationships, or None if the stage
+        could not be opened.
+
+    Example:
+
+    .. code-block:: python
+
+        snapshot = build_robot_hierarchy_snapshot(stage.GetRootLayer().identifier, "/World/Robot")
+    """
+    # A stage opened on the live root layer shares its SdfLayers. Reading or
+    # releasing that stage on a worker can race main-thread layer changes and
+    # destroy it during UsdStage::_ProcessPendingChanges (bugs 6535199, 6535187).
+    # Compose and flatten on the main thread before handing the private layer
+    # to the worker.
+    try:
+        stage = Usd.Stage.OpenMasked(root_layer_identifier, Usd.StagePopulationMask([robot_root_path]))
+    except Exception:
+        return None
+    if not stage:
+        return None
+    if (
+        masking_layer_id
+        and not stage.IsLayerMuted(masking_layer_id)
+        and any(layer.identifier == masking_layer_id for layer in stage.GetLayerStack())
+    ):
+        stage.MuteLayer(masking_layer_id)
+    # Hierarchy generation follows robotLinks/robotJoints, joint bodies and named poses,
+    # which may target prims outside the robot subtree. Other relationships (such as
+    # collision filters and material bindings) and attribute connections can pull in
+    # unrelated scene subtrees, making main-thread snapshot cost grow with the scene.
+    hierarchy_relationships = {
+        robot_schema.Relations.ROBOT_LINKS.name,
+        robot_schema.Relations.ROBOT_JOINTS.name,
+        robot_schema.Relations.NAMED_POSES.name,
+        robot_schema.Relations.POSE_START_LINK.name,
+        robot_schema.Relations.POSE_END_LINK.name,
+        robot_schema.Relations.POSE_JOINTS.name,
+        UsdPhysics.Tokens.physicsBody0,
+        UsdPhysics.Tokens.physicsBody1,
+    }
+    stage.ExpandPopulationMask(
+        lambda relationship: relationship.GetName() in hierarchy_relationships,
+        lambda _attribute: False,
+    )
+    return stage.Flatten()
+
+
+def generate_robot_hierarchy_stage_in_background(
+    source_layer: str | Sdf.Layer,
     masking_layer_id: str | None,
     mode: HierarchyMode,
     robot_root_path: str,
 ) -> dict[str, Any] | None:
     """Run hierarchy generation in a background thread; returns serializable result.
 
-    Opens a stage from root_layer_identifier, mutes the masking layer, runs
-    hierarchy generation for the given robot, and returns a dict that can
-    be passed to deserialize_hierarchy_result on the main thread to rebuild
-    the hierarchy stage and path map and to build ConnectionItems from path
-    data.
+    Opens a stage from source_layer, mutes the masking layer, runs hierarchy
+    generation for the given robot, and returns a dict that can be passed to
+    deserialize_hierarchy_result on the main thread to rebuild the hierarchy
+    stage and path map and to build ConnectionItems from path data.
+
+    .. warning::
+        When called off the main thread, ``source_layer`` must be a layer from
+        :func:`build_robot_hierarchy_snapshot`, never the context stage's root
+        layer: a stage on the live root layer shares layers with the context
+        stage and is not safe to read or release on a worker thread.
 
     Args:
-        root_layer_identifier: Identifier of the root layer (e.g. from
-            context stage's GetRootLayer().identifier).
-        masking_layer_id: Masking layer id to mute, or None.
+        source_layer: Snapshot layer from build_robot_hierarchy_snapshot, or a
+            layer identifier when called on the main thread.
+        masking_layer_id: Masking layer id to mute, or None. A snapshot already
+            has the masking layer muted, so pass None with one.
         mode: Hierarchy display mode.
         robot_root_path: Path string of the robot root to generate. Required.
 
@@ -1066,7 +1138,7 @@ def generate_robot_hierarchy_stage_in_background(
         None if generation failed or the path does not resolve to a robot.
     """
     try:
-        stage = Usd.Stage.Open(root_layer_identifier)
+        stage = Usd.Stage.Open(source_layer)
     except Exception:
         return None
     if not stage:

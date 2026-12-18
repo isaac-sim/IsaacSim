@@ -21,29 +21,27 @@ import json
 from dataclasses import asdict, dataclass, field
 from typing import Any, TypeVar
 
-from .actuator_compatibility import (
+from .calibration.optimizers.optimizer_config import OptimizerBackend, OptimizerBackendConfig
+from .calibration.residual_config import ResidualWeightConfig
+from .contracts.actuator_compatibility import (
     ACTUATOR_RUNTIME_AUTO,
     EXPLICIT_ACTUATOR_POLICY_AUTHORED_ONLY,
+    NEWTON_SOLVER_MUJOCO,
     PHYSICS_BACKEND_AUTO,
+    SIMULATION_ENGINE_ISAAC_SIM,
 )
-from .ingest.config_types import TrajectoryLoadConfig, TrajectorySourceType
-from .optimizer_config import OptimizerBackend, OptimizerBackendConfig
-from .parameter_types import (
+from .contracts.parameter_types import (
     GLOBAL_DOF_INDEX,
     GLOBAL_LINK_INDEX,
     ParameterCategory,
     SysIdParameterEntry,
     SysIdParameterType,
 )
-from .residual_config import ResidualWeightConfig
-from .trajectory_resampling import SamplingConfig
-from .trajectory_segments import TelemetryChunkRunSpec
+from .ingest.config_types import TrajectoryLoadConfig, TrajectorySourceType
+from .ingest.trajectory_resampling import SamplingConfig
+from .ingest.trajectory_segments import TelemetryChunkRunSpec
 
 SYSID_RUN_SPEC_SCHEMA_VERSION = 2
-SIMULATION_ENGINE_ISAAC_SIM = "isaac_sim"
-SIMULATION_ENGINE_NEWTON = "newton"
-NEWTON_SOLVER_MUJOCO = "mujoco"
-NEWTON_SOLVER_FEATHERSTONE_DIFF = "featherstone_diff"
 
 _DataclassT = TypeVar("_DataclassT")
 
@@ -166,15 +164,16 @@ class SimulationRunSpec:
     env_paths_root: str = "/World/envs/env"
     parallel_clones: bool = True
     co_locate_clones: bool = True
+    clone_spacing: float = 2.0
     fabric_clones: bool = False
     # Advance physics directly without rendering or pumping full Kit frames.
     # Set this to false to retain timeline-driven stepping for interactive debugging.
     offline_stepping: bool = True
     # Orthogonal execution axes. ``auto`` selects PhysX for Isaac Sim and
-    # Newton for the standalone ``engine='newton'`` route.
+    # Newton for the direct ``engine='newton'`` route.
     physics_backend: str = PHYSICS_BACKEND_AUTO
     # ``implicit_drive``, ``newton_explicit``, or ``mixed``. ``auto`` maps the
-    # Isaac Sim runtime to implicit drives and standalone MuJoCo to mixed
+    # Isaac Sim runtime to implicit drives and direct MuJoCo to mixed
     # per-DOF ownership.
     actuator_runtime: str = ACTUATOR_RUNTIME_AUTO
     # Missing explicit actuators can be rejected or temporarily promoted.
@@ -284,6 +283,9 @@ class SolverRunSpec:
     gd_learning_rate: float = 0.05
     gd_num_restarts: int = 1
     gd_seed: int = 0
+    # Solve even when the pre-solve Check decision reports blockers
+    # (telemetry errors or non-identifiable parameters).
+    ignore_check_blockers: bool = False
 
     def to_backend_config(self) -> OptimizerBackendConfig:
         """Convert solver fields into the optimizer backend configuration.
@@ -291,22 +293,7 @@ class SolverRunSpec:
         Returns:
             Optimizer configuration populated from solver fields.
         """
-        return OptimizerBackendConfig(
-            backend=OptimizerBackend(self.optimizer),
-            cma_population_size=self.cma_population_size,
-            cma_sigma=float(self.cma_sigma),
-            cma_batch_size=self.cma_batch_size,
-            cma_seed=int(self.cma_seed),
-            bo_initial_samples=int(self.bo_initial_samples),
-            bo_candidate_count=int(self.bo_candidate_count),
-            bo_batch_size=int(self.bo_batch_size),
-            bo_seed=int(self.bo_seed),
-            gd_learning_rate=float(self.gd_learning_rate),
-            gd_num_restarts=int(self.gd_num_restarts),
-            gd_seed=int(self.gd_seed),
-            use_analytical_jacobian=bool(self.use_analytical_jacobian),
-            use_analytical_presolve=bool(self.use_analytical_presolve),
-        )
+        return OptimizerBackendConfig.from_dict({**asdict(self), "backend": self.optimizer})
 
 
 @dataclass
@@ -392,10 +379,6 @@ class OutputsRunSpec:
     export_provenance_sidecar: bool = True
     provenance_path: str = ""
     remove_clones_after_run: bool = True
-    render_validation_animation: bool = False
-    validation_animation_path: str = ""
-    validation_animation_fps: int = 24
-    validation_animation_max_frames: int = 240
     validation_relative_change_threshold: float = 0.01
     validation_absolute_change_threshold: float = 1.0e-12
     # Post-solve per-parameter sensitivity ("value ± range where cost rises 10%").
@@ -444,7 +427,8 @@ class SysIdRunSpec:
         telemetry.time_window = _dataclass_from_dict(TimeWindowRunSpec, tw)
         chunks_payload = telemetry_payload.get("chunks", None)
         if chunks_payload is None:
-            if telemetry.time_window.end > telemetry.time_window.start:
+            # An automatic split of the window is built when the run is prepared.
+            if telemetry.time_window.end > telemetry.time_window.start and not telemetry.auto_split:
                 telemetry.chunks = [
                     TelemetryChunkRunSpec(
                         name="Train 1",
@@ -514,6 +498,18 @@ class SysIdRunSpec:
 
 
 def _dataclass_from_dict(cls: type[_DataclassT], payload: dict[str, Any] | None) -> _DataclassT:
+    """Build a dataclass instance from a mapping, ignoring keys that are not fields of the dataclass.
+
+    Args:
+        cls: Dataclass type to instantiate.
+        payload: Field values. None is treated as an empty mapping.
+
+    Returns:
+        The dataclass instance.
+
+    Raises:
+        ValueError: If the payload is not a mapping.
+    """
     if payload is None:
         payload = {}
     if not isinstance(payload, dict):
@@ -524,6 +520,7 @@ def _dataclass_from_dict(cls: type[_DataclassT], payload: dict[str, Any] | None)
 
 
 def _mapping_field(payload: dict[str, Any], key: str) -> dict[str, Any]:
+    """Return the mapping stored under a key, or an empty mapping when absent; raise ValueError for any other type."""
     value = payload.get(key, {})
     if not isinstance(value, dict):
         raise ValueError(f"{key} must be a mapping when provided.")
@@ -531,6 +528,7 @@ def _mapping_field(payload: dict[str, Any], key: str) -> dict[str, Any]:
 
 
 def _simulation_from_dict(payload: dict[str, Any] | None) -> SimulationRunSpec:
+    """Build a SimulationRunSpec from a mapping, including its nested "newton" section."""
     if payload is None:
         payload = {}
     if not isinstance(payload, dict):

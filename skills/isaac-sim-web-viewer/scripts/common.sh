@@ -108,6 +108,19 @@ require_isaacsim_bind_host() {
   fi
 }
 
+is_loopback_isaacsim_host() {
+  python3 - "${1:-}" <<'PY'
+import ipaddress
+import sys
+
+try:
+    address = ipaddress.IPv4Address(sys.argv[1])
+except ValueError:
+    raise SystemExit(1)
+raise SystemExit(0 if address.is_loopback else 1)
+PY
+}
+
 assert_safe_skill_mount() {
   python3 "${_ISAAC_SIM_WEB_VIEWER_SCRIPTS}/skill_mounts.py" assert-safe "${1:?}"
 }
@@ -244,7 +257,7 @@ EOF
 
 NGC_ISAAC_SIM_TAGS_URL="${NGC_ISAAC_SIM_TAGS_URL:-https://catalog.ngc.nvidia.com/orgs/nvidia/-/containers/isaac-sim/-/tags}"
 
-# Do not give the operator the HTTP URL until isaac-sim logs this line.
+# Do not give the operator the configured URL until isaac-sim logs this line.
 ISAAC_SIM_STREAMING_APP_LOADED="${ISAAC_SIM_STREAMING_APP_LOADED:-Isaac Sim Full Streaming App is loaded}"
 
 isaac_sim_compose_logs() {
@@ -455,16 +468,11 @@ normalize_isaacsim_host() {
 print_host_url_hint() {
   local host="${1:?}"
   local port="${2:?}"
-  if [[ "${host}" == "127.0.0.1" || "${host}" == "localhost" ]]; then
-    cat >&2 <<EOF
-Open http://${host}:${port} in Chromium on THIS machine only.
-A browser on another computer must not use 127.0.0.1 — relaunch with --host auto (or the reachable IP) and rebuild.
-EOF
-  else
-    cat >&2 <<EOF
-Open http://${host}:${port} in Chromium (same URL on this machine or another computer that can reach ${host}).
-Do not open http://127.0.0.1:${port} for this session — the stream host is baked as ${host}.
-Only one browser tab can hold the stream.
-EOF
+  if ! is_loopback_isaacsim_host "${host}"; then
+    echo "FAIL: plaintext web-viewer URL is permitted only on loopback." >&2
+    return 1
   fi
+  cat >&2 <<EOF
+Open http://${host}:${port} in Chromium on THIS machine only.
+EOF
 }

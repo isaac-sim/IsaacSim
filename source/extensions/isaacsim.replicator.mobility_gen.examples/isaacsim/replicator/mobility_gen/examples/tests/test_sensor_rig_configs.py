@@ -19,10 +19,14 @@ A `sensor_prim_path` that resolves to nothing is only logged and skipped, so a w
 yields a robot that records no images without ever failing.
 """
 
+from unittest.mock import patch
+
 import omni.kit.test
 from isaacsim.replicator.experimental.mobility_gen import ROBOTS
+from isaacsim.replicator.mobility_gen.examples import robots
 from isaacsim.replicator.mobility_gen.examples.misc import HawkCamera
 from isaacsim.replicator.mobility_gen.examples.robots import PolicyMultiSensorRobot
+from pxr import Usd
 
 # Robots whose cameras are mounted by the class rather than shipped in the asset.
 _MOUNTED_CAMERA_ROBOTS = ("H1MultiSensorRobot", "SpotMultiSensorRobot")
@@ -30,6 +34,20 @@ _MOUNTED_CAMERA_ROBOTS = ("H1MultiSensorRobot", "SpotMultiSensorRobot")
 
 class TestSensorRigConfigs(omni.kit.test.AsyncTestCase):
     """The shipped robot YAMLs must name camera prims that exist once the robot is built."""
+
+    async def test_h1_camera_parent_follows_the_authored_mount(self) -> None:
+        """Use the torso mount when authored and preserve camera creation for other H1 assets."""
+        stage = Usd.Stage.CreateInMemory()
+        robot_path = "/World/Robots/H1"
+        torso_path = f"{robot_path}/torso_link"
+        stage.DefinePrim(torso_path, "Xform")
+        with patch.object(robots, "get_current_stage", return_value=stage):
+            self.assertEqual(robots._get_h1_camera_parent(robot_path), robot_path)
+            stage.DefinePrim(f"{robot_path}/d435_left_imager_link", "Xform")
+            self.assertEqual(robots._get_h1_camera_parent(robot_path), robot_path)
+            stage.RemovePrim(f"{robot_path}/d435_left_imager_link")
+            stage.DefinePrim(f"{torso_path}/d435_left_imager_link", "Xform")
+            self.assertEqual(robots._get_h1_camera_parent(robot_path), torso_path)
 
     async def test_mounted_paths_match_the_declared_mount(self) -> None:
         """Every policy-robot sensor path must sit under the camera its class mounts."""

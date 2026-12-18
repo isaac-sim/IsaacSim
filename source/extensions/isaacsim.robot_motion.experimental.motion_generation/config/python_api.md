@@ -3,26 +3,30 @@
 ## Classes
 
 - class BaseController(ABC)
-  - def forward(self, estimated_state: RobotState, setpoint_state: Optional[RobotState], t: float, **kwargs: object) -> Optional[RobotState]
-  - def reset(self, estimated_state: RobotState, setpoint_state: Optional[RobotState], t: float, **kwargs: object) -> bool
+  - [abstract property] def robot_spec(self) -> RobotSpec
+  - def forward(self, *, estimated_state: RobotState | None=None, setpoint_state: RobotState | None=None, t: float, **kwargs: object) -> RobotState | None
+  - def reset(self, *, estimated_state: RobotState | None=None, setpoint_state: RobotState | None=None, t: float, **kwargs: object) -> bool
 
 - class SelectableController(BaseController)
-  - def __init__(self, controller_options: dict[Enum, BaseController], initial_controller_selection: Enum)
-  - def reset(self, estimated_state: RobotState, setpoint_state: Optional[RobotState], t: float, **kwargs: object) -> bool
-  - def forward(self, estimated_state: RobotState, setpoint_state: Optional[RobotState], t: float, **kwargs: object) -> Optional[RobotState]
+  - [property] def robot_spec(self) -> RobotSpec
+  - def __init__(self, controller_options: dict[Enum | int, BaseController], initial_controller_selection: Enum | int, *, selection_signal: SignalKey | None = None)
+  - def reset(self, *, estimated_state: RobotState | None=None, setpoint_state: RobotState | None=None, t: float, **kwargs: object) -> bool
+  - def forward(self, *, estimated_state: RobotState | None=None, setpoint_state: RobotState | None=None, t: float, **kwargs: object) -> RobotState | None
   - def set_next_controller(self, next_controller_selection: Enum)
-  - def get_active_controller_enum(self) -> Enum
-  - def get_controller(self, controller_selection: Enum) -> BaseController
+  - def get_active_controller_enum(self) -> Enum | int
+  - def get_controller(self, controller_selection: Enum | int) -> BaseController
 
 - class CombinedController(BaseController)
+  - [property] def robot_spec(self) -> RobotSpec
   - def __init__(self, controllers: list[BaseController])
-  - def reset(self, estimated_state: RobotState, setpoint_state: Optional[RobotState], t: float, **kwargs: object) -> bool
-  - def forward(self, estimated_state: RobotState, setpoint_state: Optional[RobotState], t: float, **kwargs: object) -> Optional[RobotState]
+  - def reset(self, *, estimated_state: RobotState | None=None, setpoint_state: RobotState | None=None, t: float, **kwargs: object) -> bool
+  - def forward(self, *, estimated_state: RobotState | None=None, setpoint_state: RobotState | None=None, t: float, **kwargs: object) -> RobotState | None
 
 - class ChainedController(BaseController)
+  - [property] def robot_spec(self) -> RobotSpec
   - def __init__(self, controllers: list[BaseController])
-  - def reset(self, estimated_state: RobotState, setpoint_state: Optional[RobotState], t: float, **kwargs: object) -> bool
-  - def forward(self, estimated_state: RobotState, setpoint_state: Optional[RobotState], t: float, **kwargs: object) -> Optional[RobotState]
+  - def reset(self, *, estimated_state: RobotState | None=None, setpoint_state: RobotState | None=None, t: float, **kwargs: object) -> bool
+  - def forward(self, *, estimated_state: RobotState | None=None, setpoint_state: RobotState | None=None, t: float, **kwargs: object) -> RobotState | None
 
 - class ObstacleConfiguration
   - def __init__(self, representation: ObstacleRepresentation | str, safety_tolerance: float)
@@ -50,7 +54,7 @@
   - def get_waypoints(self) -> wp.array
   - def get_waypoints_count(self) -> int
   - def get_waypoint_by_index(self, index: int) -> np.ndarray
-  - def to_minimal_time_joint_trajectory(self, max_velocities: list | np.ndarray | wp.array, max_accelerations: list | np.ndarray | wp.array, robot_joint_space: list[str], active_joints: list[str], waypoint_relative_difference_tolerance: float = 1e-06, waypoint_absolute_difference_tolerance: float = 1e-10) -> Trajectory
+  - def to_minimal_time_joint_trajectory(self, max_velocities: list | np.ndarray | wp.array, max_accelerations: list | np.ndarray | wp.array, robot_spec: RobotSpec, active_joints: list[str], waypoint_relative_difference_tolerance: float = 1e-06, waypoint_absolute_difference_tolerance: float = 1e-10) -> Trajectory
 
 - class SceneQuery
   - def __init__(self)
@@ -63,15 +67,16 @@
   - MOTION_GENERATION_COLLISION: str
 
 - class Trajectory(ABC)
+  - [property] def robot_spec(self) -> RobotSpec
   - [property] def duration(self) -> float
   - def get_target_state(self, time: float) -> Optional[RobotState]
 
 - class TrajectoryFollower(BaseController)
-  - def __init__(self)
-  - def reset(self, estimated_state: RobotState, setpoint_state: Optional[RobotState], t: float, **kwargs: object) -> bool
-  - def forward(self, estimated_state: RobotState, setpoint_state: Optional[RobotState], t: float, **kwargs: object) -> Optional[RobotState]
+  - [property] def robot_spec(self) -> RobotSpec
+  - def __init__(self, robot_spec: RobotSpec, *, completion_signal: SignalKey)
+  - def reset(self, *, estimated_state: RobotState | None=None, setpoint_state: RobotState | None=None, t: float, **kwargs: object) -> bool
+  - def forward(self, *, estimated_state: RobotState | None=None, setpoint_state: RobotState | None=None, t: float, **kwargs: object) -> RobotState | None
   - def set_trajectory(self, trajectory: Trajectory)
-  - def has_trajectory(self) -> bool
 
 - class JointState
   - def __init__(self, robot_joint_space: list[str], data_array: wp.array, valid_array: wp.array)
@@ -90,24 +95,32 @@
   - [property] def data_array(self) -> wp.array
   - [property] def valid_array(self) -> wp.array
 
-- class RobotState
-  - def __init__(self, joints: JointState | None = None, root: RootState | None = None, links: SpatialState | None = None, sites: SpatialState | None = None)
-  - [property] def joints(self) -> JointState | None
-  - [property] def root(self) -> RootState | None
-  - [property] def links(self) -> SpatialState | None
-  - [property] def sites(self) -> SpatialState | None
+- class SignalKey
+  - def __init__(self, name: str, dtype: type, shape: tuple[int, ...] = ())
+  - name: str
+  - dtype: type
+  - shape: tuple[int, ...]
 
-- class RootState
-  - def __init__(self, position: wp.array | None = None, orientation: wp.array | None = None, linear_velocity: wp.array | None = None, angular_velocity: wp.array | None = None)
-  - [property] def position(self) -> wp.array | None
-  - [property] def orientation(self) -> wp.array | None
-  - [property] def linear_velocity(self) -> wp.array | None
-  - [property] def angular_velocity(self) -> wp.array | None
+- class RobotSpec
+  - def __init__(self, *, joint_space: list[str] | None = None, site_space: list[str] | None = None, signals: list[SignalKey] | None = None)
+  - [property] def joint_space(self) -> list[str]
+  - [property] def site_space(self) -> list[str]
+  - [property] def signals(self) -> dict[str, SignalKey]
+  - def joint_state(self, *, names: list[str] | None = None, positions: wp.array | tuple[list[str], wp.array] | None = None, velocities: wp.array | tuple[list[str], wp.array] | None = None, efforts: wp.array | tuple[list[str], wp.array] | None = None, as_robot_state: bool = False) -> JointState | RobotState
+  - def spatial_state(self, *, names: list[str] | None = None, positions: wp.array | tuple[list[str], wp.array] | None = None, orientations: wp.array | tuple[list[str], wp.array] | None = None, linear_velocities: wp.array | tuple[list[str], wp.array] | None = None, angular_velocities: wp.array | tuple[list[str], wp.array] | None = None, forces: wp.array | tuple[list[str], wp.array] | None = None, moments: wp.array | tuple[list[str], wp.array] | None = None, force_positions: wp.array | tuple[list[str], wp.array] | None = None, as_robot_state: bool = False) -> SpatialState | RobotState
+  - def state(self, *, joints: JointState | None = None, sites: SpatialState | None = None, signals: dict[str | SignalKey, wp.array] | None = None, **signal_values: wp.array) -> RobotState
+
+- class RobotState
+  - def __init__(self, robot_spec: RobotSpec, joints: JointState | None = None, sites: SpatialState | None = None, signals: dict[SignalKey, wp.array] | None = None)
+  - [property] def robot_spec(self) -> RobotSpec
+  - [property] def joints(self) -> JointState | None
+  - [property] def sites(self) -> SpatialState | None
+  - [property] def signals(self) -> dict[SignalKey, wp.array]
 
 - class SpatialState
-  - def __init__(self, spatial_space: list[str], position_data: wp.array, linear_velocity_data: wp.array, orientation_data: wp.array, angular_velocity_data: wp.array, valid_array: wp.array)
-  - class def from_name(cls, spatial_space: list[str], positions: tuple[list[str], wp.array] | None = None, orientations: tuple[list[str], wp.array] | None = None, linear_velocities: tuple[list[str], wp.array] | None = None, angular_velocities: tuple[list[str], wp.array] | None = None) -> SpatialState
-  - class def from_index(cls, spatial_space: list[str], positions: tuple[wp.array, wp.array] | None = None, orientations: tuple[wp.array, wp.array] | None = None, linear_velocities: tuple[wp.array, wp.array] | None = None, angular_velocities: tuple[wp.array, wp.array] | None = None) -> SpatialState
+  - def __init__(self, spatial_space: list[str], position_data: wp.array, linear_velocity_data: wp.array, orientation_data: wp.array, angular_velocity_data: wp.array, force_data: wp.array, moment_data: wp.array, force_position_data: wp.array, valid_array: wp.array)
+  - class def from_name(cls, spatial_space: list[str], positions: tuple[list[str], wp.array] | None = None, orientations: tuple[list[str], wp.array] | None = None, linear_velocities: tuple[list[str], wp.array] | None = None, angular_velocities: tuple[list[str], wp.array] | None = None, forces: tuple[list[str], wp.array] | None = None, moments: tuple[list[str], wp.array] | None = None, force_positions: tuple[list[str], wp.array] | None = None) -> SpatialState
+  - class def from_index(cls, spatial_space: list[str], positions: tuple[wp.array, wp.array] | None = None, orientations: tuple[wp.array, wp.array] | None = None, linear_velocities: tuple[wp.array, wp.array] | None = None, angular_velocities: tuple[wp.array, wp.array] | None = None, forces: tuple[wp.array, wp.array] | None = None, moments: tuple[wp.array, wp.array] | None = None, force_positions: tuple[wp.array, wp.array] | None = None) -> SpatialState
   - [property] def spatial_space(self) -> list[str]
   - [property] def position_names(self) -> list[str]
   - [property] def position_indices(self) -> wp.array
@@ -121,6 +134,18 @@
   - [property] def angular_velocity_names(self) -> list[str]
   - [property] def angular_velocity_indices(self) -> wp.array
   - [property] def angular_velocities(self) -> wp.array | None
+  - [property] def force_names(self) -> list[str]
+  - [property] def force_indices(self) -> wp.array
+  - [property] def forces(self) -> wp.array | None
+  - [property] def force_data(self) -> wp.array
+  - [property] def moment_names(self) -> list[str]
+  - [property] def moment_indices(self) -> wp.array
+  - [property] def moments(self) -> wp.array | None
+  - [property] def moment_data(self) -> wp.array
+  - [property] def force_position_names(self) -> list[str]
+  - [property] def force_position_indices(self) -> wp.array
+  - [property] def force_positions(self) -> wp.array | None
+  - [property] def force_position_data(self) -> wp.array
   - [property] def position_data(self) -> wp.array
   - [property] def orientation_data(self) -> wp.array
   - [property] def linear_velocity_data(self) -> wp.array
@@ -160,3 +185,5 @@
 ## Functions
 
 - def combine_robot_states(robot_state_1: RobotState | None, robot_state_2: RobotState | None) -> RobotState | None
+
+- def check_robot_state_specs(robot_spec: RobotSpec, estimated_state: RobotState | None, setpoint_state: RobotState | None) -> bool

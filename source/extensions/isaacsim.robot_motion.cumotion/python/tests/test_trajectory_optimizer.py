@@ -64,7 +64,7 @@ class TestTrajectoryOptimizerFranka(omni.kit.test.AsyncTestCase):
         """Test that TrajectoryOptimizer initializes correctly."""
         trajectory_optimizer = cu_mg.TrajectoryOptimizer(
             cumotion_robot=self.cumotion_robot,
-            robot_joint_space=self.cumotion_robot.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=self.cumotion_robot.controlled_joint_names),
             cumotion_world_interface=self.world_binding.get_world_interface(),
         )
 
@@ -79,7 +79,7 @@ class TestTrajectoryOptimizerFranka(omni.kit.test.AsyncTestCase):
 
         trajectory_optimizer = cu_mg.TrajectoryOptimizer(
             cumotion_robot=self.cumotion_robot,
-            robot_joint_space=self.cumotion_robot.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=self.cumotion_robot.controlled_joint_names),
             cumotion_world_interface=self.world_binding.get_world_interface(),
             tool_frame=tool_frames[0],
         )
@@ -90,7 +90,7 @@ class TestTrajectoryOptimizerFranka(omni.kit.test.AsyncTestCase):
         """Test initialization with default tool frame (None specified)."""
         trajectory_optimizer = cu_mg.TrajectoryOptimizer(
             cumotion_robot=self.cumotion_robot,
-            robot_joint_space=self.cumotion_robot.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=self.cumotion_robot.controlled_joint_names),
             cumotion_world_interface=self.world_binding.get_world_interface(),
             tool_frame=None,
         )
@@ -105,7 +105,7 @@ class TestTrajectoryOptimizerFranka(omni.kit.test.AsyncTestCase):
         with self.assertRaises(ValueError):
             cu_mg.TrajectoryOptimizer(
                 cumotion_robot=self.cumotion_robot,
-                robot_joint_space=invalid_joint_space,
+                robot_spec=mg.RobotSpec(joint_space=invalid_joint_space),
                 cumotion_world_interface=self.world_binding.get_world_interface(),
             )
 
@@ -169,7 +169,7 @@ class TestTrajectoryOptimizerFranka(omni.kit.test.AsyncTestCase):
         """Test planning to a configuration space target."""
         trajectory_optimizer = cu_mg.TrajectoryOptimizer(
             cumotion_robot=self.cumotion_robot,
-            robot_joint_space=self.cumotion_robot.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=self.cumotion_robot.controlled_joint_names),
             cumotion_world_interface=self.world_binding.get_world_interface(),
         )
 
@@ -198,7 +198,7 @@ class TestTrajectoryOptimizerFranka(omni.kit.test.AsyncTestCase):
         """Test planning with numpy array input."""
         trajectory_optimizer = cu_mg.TrajectoryOptimizer(
             cumotion_robot=self.cumotion_robot,
-            robot_joint_space=self.cumotion_robot.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=self.cumotion_robot.controlled_joint_names),
             cumotion_world_interface=self.world_binding.get_world_interface(),
         )
 
@@ -223,7 +223,7 @@ class TestTrajectoryOptimizerFranka(omni.kit.test.AsyncTestCase):
         """Test planning with warp array input."""
         trajectory_optimizer = cu_mg.TrajectoryOptimizer(
             cumotion_robot=self.cumotion_robot,
-            robot_joint_space=self.cumotion_robot.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=self.cumotion_robot.controlled_joint_names),
             cumotion_world_interface=self.world_binding.get_world_interface(),
         )
 
@@ -249,7 +249,7 @@ class TestTrajectoryOptimizerFranka(omni.kit.test.AsyncTestCase):
         """Test planning with list input."""
         trajectory_optimizer = cu_mg.TrajectoryOptimizer(
             cumotion_robot=self.cumotion_robot,
-            robot_joint_space=self.cumotion_robot.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=self.cumotion_robot.controlled_joint_names),
             cumotion_world_interface=self.world_binding.get_world_interface(),
         )
 
@@ -280,7 +280,7 @@ class TestTrajectoryOptimizerFranka(omni.kit.test.AsyncTestCase):
         """Test planning to a task space target."""
         trajectory_optimizer = cu_mg.TrajectoryOptimizer(
             cumotion_robot=self.cumotion_robot,
-            robot_joint_space=self.cumotion_robot.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=self.cumotion_robot.controlled_joint_names),
             cumotion_world_interface=self.world_binding.get_world_interface(),
         )
 
@@ -319,7 +319,7 @@ class TestTrajectoryOptimizerFranka(omni.kit.test.AsyncTestCase):
         """Test planning to a task space target with orientation constraint."""
         trajectory_optimizer = cu_mg.TrajectoryOptimizer(
             cumotion_robot=self.cumotion_robot,
-            robot_joint_space=self.cumotion_robot.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=self.cumotion_robot.controlled_joint_names),
             cumotion_world_interface=self.world_binding.get_world_interface(),
         )
 
@@ -348,7 +348,7 @@ class TestTrajectoryOptimizerFranka(omni.kit.test.AsyncTestCase):
         """Test planning with linear translation path constraint."""
         trajectory_optimizer = cu_mg.TrajectoryOptimizer(
             cumotion_robot=self.cumotion_robot,
-            robot_joint_space=self.cumotion_robot.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=self.cumotion_robot.controlled_joint_names),
             cumotion_world_interface=self.world_binding.get_world_interface(),
         )
 
@@ -380,7 +380,7 @@ class TestTrajectoryOptimizerFranka(omni.kit.test.AsyncTestCase):
         """Test planning to a task space goalset."""
         trajectory_optimizer = cu_mg.TrajectoryOptimizer(
             cumotion_robot=self.cumotion_robot,
-            robot_joint_space=self.cumotion_robot.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=self.cumotion_robot.controlled_joint_names),
             cumotion_world_interface=self.world_binding.get_world_interface(),
         )
 
@@ -416,7 +416,7 @@ class TestTrajectoryOptimizerFranka(omni.kit.test.AsyncTestCase):
         """Test that invalid goal type raises ValueError."""
         trajectory_optimizer = cu_mg.TrajectoryOptimizer(
             cumotion_robot=self.cumotion_robot,
-            robot_joint_space=self.cumotion_robot.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=self.cumotion_robot.controlled_joint_names),
             cumotion_world_interface=self.world_binding.get_world_interface(),
         )
 
@@ -432,7 +432,7 @@ class TestTrajectoryOptimizerFranka(omni.kit.test.AsyncTestCase):
         """Test that invalid initial position dimensions raise RuntimeError."""
         trajectory_optimizer = cu_mg.TrajectoryOptimizer(
             cumotion_robot=self.cumotion_robot,
-            robot_joint_space=self.cumotion_robot.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=self.cumotion_robot.controlled_joint_names),
             cumotion_world_interface=self.world_binding.get_world_interface(),
         )
 
@@ -454,7 +454,7 @@ class TestTrajectoryOptimizerFranka(omni.kit.test.AsyncTestCase):
         """Test that planning failures return None instead of raising exceptions."""
         trajectory_optimizer = cu_mg.TrajectoryOptimizer(
             cumotion_robot=self.cumotion_robot,
-            robot_joint_space=self.cumotion_robot.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=self.cumotion_robot.controlled_joint_names),
             cumotion_world_interface=self.world_binding.get_world_interface(),
         )
 
@@ -480,7 +480,7 @@ class TestTrajectoryOptimizerFranka(omni.kit.test.AsyncTestCase):
         """Test getting the robot configuration."""
         trajectory_optimizer = cu_mg.TrajectoryOptimizer(
             cumotion_robot=self.cumotion_robot,
-            robot_joint_space=self.cumotion_robot.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=self.cumotion_robot.controlled_joint_names),
             cumotion_world_interface=self.world_binding.get_world_interface(),
         )
 
@@ -492,7 +492,7 @@ class TestTrajectoryOptimizerFranka(omni.kit.test.AsyncTestCase):
         """Test getting the trajectory optimizer configuration."""
         trajectory_optimizer = cu_mg.TrajectoryOptimizer(
             cumotion_robot=self.cumotion_robot,
-            robot_joint_space=self.cumotion_robot.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=self.cumotion_robot.controlled_joint_names),
             cumotion_world_interface=self.world_binding.get_world_interface(),
         )
 
@@ -504,7 +504,7 @@ class TestTrajectoryOptimizerFranka(omni.kit.test.AsyncTestCase):
         """Test modifying trajectory optimizer configuration parameters."""
         trajectory_optimizer = cu_mg.TrajectoryOptimizer(
             cumotion_robot=self.cumotion_robot,
-            robot_joint_space=self.cumotion_robot.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=self.cumotion_robot.controlled_joint_names),
             cumotion_world_interface=self.world_binding.get_world_interface(),
         )
 
@@ -542,7 +542,7 @@ class TestTrajectoryOptimizerFranka(omni.kit.test.AsyncTestCase):
 
         trajectory_optimizer = cu_mg.TrajectoryOptimizer(
             cumotion_robot=self.cumotion_robot,
-            robot_joint_space=self.cumotion_robot.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=self.cumotion_robot.controlled_joint_names),
             cumotion_world_interface=world_binding.get_world_interface(),
         )
 
@@ -571,7 +571,7 @@ class TestTrajectoryOptimizerFranka(omni.kit.test.AsyncTestCase):
         """Test planning when start and target are the same."""
         trajectory_optimizer = cu_mg.TrajectoryOptimizer(
             cumotion_robot=self.cumotion_robot,
-            robot_joint_space=self.cumotion_robot.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=self.cumotion_robot.controlled_joint_names),
             cumotion_world_interface=self.world_binding.get_world_interface(),
         )
 
@@ -595,7 +595,7 @@ class TestTrajectoryOptimizerFranka(omni.kit.test.AsyncTestCase):
         """Test that generated trajectory has valid properties."""
         trajectory_optimizer = cu_mg.TrajectoryOptimizer(
             cumotion_robot=self.cumotion_robot,
-            robot_joint_space=self.cumotion_robot.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=self.cumotion_robot.controlled_joint_names),
             cumotion_world_interface=self.world_binding.get_world_interface(),
         )
 
@@ -638,7 +638,7 @@ class TestTrajectoryOptimizerFranka(omni.kit.test.AsyncTestCase):
         """Test planning with CSpaceTarget that has path constraints."""
         trajectory_optimizer = cu_mg.TrajectoryOptimizer(
             cumotion_robot=self.cumotion_robot,
-            robot_joint_space=self.cumotion_robot.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=self.cumotion_robot.controlled_joint_names),
             cumotion_world_interface=self.world_binding.get_world_interface(),
         )
 
@@ -663,7 +663,7 @@ class TestTrajectoryOptimizerFranka(omni.kit.test.AsyncTestCase):
         """Test planning with orientation axis constraint."""
         trajectory_optimizer = cu_mg.TrajectoryOptimizer(
             cumotion_robot=self.cumotion_robot,
-            robot_joint_space=self.cumotion_robot.controlled_joint_names,
+            robot_spec=mg.RobotSpec(joint_space=self.cumotion_robot.controlled_joint_names),
             cumotion_world_interface=self.world_binding.get_world_interface(),
         )
 

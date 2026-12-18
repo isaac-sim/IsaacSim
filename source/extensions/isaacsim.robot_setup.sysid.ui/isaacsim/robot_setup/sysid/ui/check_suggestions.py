@@ -1,24 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-# http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 """Actionable suggestions extracted from a pre-solve check report.
 
-Pure Python (no omni.ui dependency, like :mod:`pipeline_state`) so the
-detect-and-apply logic is testable headless. The Check panel renders each
-suggestion as a row with an Apply button; the UI builder routes the applied
-value to the owning panel (feedforward -> Simulation, delay -> Data).
+Pure Python (no omni.ui dependency) so the detect-and-apply logic is testable
+headless. The Solve step renders each suggestion as a finding with an Apply
+button; the UI builder routes the applied value to the owning step
+(feedforward -> Robot, delay -> Motion Data).
 """
 
 from __future__ import annotations
@@ -26,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..telemetry_quality import COMMAND_LAG_WARN_SAMPLES
+from isaacsim.robot_setup.sysid.calibration.telemetry_quality import COMMAND_LAG_WARN_SAMPLES
 
 SUGGESTION_KIND_FEEDFORWARD = "feedforward"
 SUGGESTION_KIND_COMMAND_ALIGNMENT = "command_alignment"
@@ -74,7 +62,7 @@ def extract_check_suggestions(report: Any) -> list[CheckSuggestion]:
         detail = (
             f"Measured torque vs candidate feedforward, residual RMS: {' / '.join(parts)} Nm. "
             f"Configured '{configured}'; '{recommended}' best explains the controller. "
-            "Applying sets the Controller feedforward on the Robot panel."
+            "Applying sets the Controller feedforward on the Robot step."
         )
         suggestions.append(
             CheckSuggestion(
@@ -102,7 +90,7 @@ def extract_check_suggestions(report: Any) -> list[CheckSuggestion]:
         )
         detail = (
             f"Commands lead the measured response by a common-mode {float(common_samples):.1f} samples "
-            f"(~{lag_ms:.0f} ms){spread_text}. Applying adds {suggested:+.4f} s to the Data panel's command "
+            f"(~{lag_ms:.0f} ms){spread_text}. Applying adds {suggested:+.4f} s to the Motion Data step's command "
             "alignment and reloads the telemetry; uncorrected, the solve mis-attributes the delay to drive "
             "gains, damping, and friction."
         )

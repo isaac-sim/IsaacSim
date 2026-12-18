@@ -30,6 +30,34 @@ from .occupancy_map import OccupancyMap
 
 _SENTINEL = object()
 
+_PNG_MAX_SEGMENTATION_ID = np.iinfo(np.uint16).max
+
+
+def _to_png_segmentation(value: np.ndarray, name: str) -> np.ndarray:
+    """Convert a segmentation frame to a dtype that PIL can save as PNG.
+
+    PIL cannot write 32-bit integer images as PNG, so single-channel integer ID frames are
+    stored as 16-bit. Other frames are returned unchanged.
+
+    Args:
+        value: The segmentation frame.
+        name: The camera name, used in the error message.
+
+    Returns:
+        The frame, converted to ``uint16`` when it holds wider integer IDs.
+
+    Raises:
+        ValueError: If the frame contains IDs outside the 16-bit PNG range.
+    """
+    if value.ndim != 2 or value.dtype.kind not in "iu" or value.dtype.itemsize <= 2:
+        return value
+    if value.size and (value.min() < 0 or value.max() > _PNG_MAX_SEGMENTATION_ID):
+        raise ValueError(
+            f"MobilityGen: segmentation frame `{name}` has IDs outside [0, {_PNG_MAX_SEGMENTATION_ID}] "
+            "and cannot be stored as a 16-bit PNG"
+        )
+    return value.astype(np.uint16)
+
 
 def _is_url_asset_path(asset_path: str) -> bool:
     # A `://` substring distinguishes URL schemes from Windows drive letters (`C:/`).
@@ -252,9 +280,14 @@ class MobilityGenWriter:
     def write_state_dict_segmentation(self, state_segmentation: dict, step: int) -> None:
         """Write segmentation image frames to disk.
 
+        Semantic ID frames are written as lossless 16-bit PNG images.
+
         Args:
             state_segmentation: A dict mapping camera name to segmentation numpy array.
             step: The current step index used as the filename.
+
+        Raises:
+            ValueError: If a semantic ID frame contains IDs outside the 16-bit PNG range.
         """
         for name, value in state_segmentation.items():
             if value is not None:
@@ -262,7 +295,7 @@ class MobilityGenWriter:
                 if not os.path.exists(image_folder):
                     os.makedirs(image_folder)
                 image_path = os.path.join(image_folder, f"{step:08d}.png")
-                image = PIL.Image.fromarray(value)
+                image = PIL.Image.fromarray(_to_png_segmentation(value, name))
                 image.save(image_path)
 
     def write_state_dict_instance_id_segmentation(self, state_instance_id_segmentation: dict, step: int) -> None:
@@ -311,7 +344,7 @@ class MobilityGenWriter:
                 # Inverse depth 16bit
                 inverse_depth = 1.0 / (1.0 + value)
                 inverse_depth = (65535 * inverse_depth).astype(np.uint16)
-                image = PIL.Image.fromarray(inverse_depth, "I;16")
+                image = PIL.Image.fromarray(inverse_depth)
 
                 output_path = os.path.join(output_folder, f"{step:08d}.png")
 

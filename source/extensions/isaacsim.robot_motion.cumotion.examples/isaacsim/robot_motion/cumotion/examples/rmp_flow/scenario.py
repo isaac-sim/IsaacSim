@@ -152,11 +152,11 @@ class FrankaRmpFlowExample:
         self._robot_site_space = robot_config.robot_description.tool_frame_names()
         self._tool_frame = self._robot_site_space[0]
 
+        self._robot_spec = mg.RobotSpec(joint_space=self._robot_joint_space, site_space=self._robot_site_space)
         self._controller = RmpFlowController(
             cumotion_robot=robot_config,
             cumotion_world_interface=self._world_binding.get_world_interface(),
-            robot_joint_space=self._robot_joint_space,
-            robot_site_space=self._robot_site_space,
+            robot_spec=self._robot_spec,
             tool_frame=self._tool_frame,
         )
         self._controlled_joint_names = robot_config.controlled_joint_names
@@ -199,12 +199,8 @@ class FrankaRmpFlowExample:
             return
 
         target_positions, target_orientations = self._target.get_world_poses()
-        setpoint_state = mg.RobotState(
-            sites=mg.SpatialState.from_name(
-                spatial_space=self._robot_site_space,
-                positions=([self._tool_frame], target_positions),
-                orientations=([self._tool_frame], target_orientations),
-            ),
+        setpoint_state = self._robot_spec.spatial_state(
+            names=[self._tool_frame], positions=target_positions, orientations=target_orientations, as_robot_state=True
         )
 
         if not self._controller_reset:
@@ -212,22 +208,17 @@ class FrankaRmpFlowExample:
             self._world_binding.get_world_interface().update_world_to_robot_root_transforms(
                 self._articulation.get_world_poses()
             )
-            estimated_state = mg.RobotState(
-                joints=mg.JointState.from_name(
-                    robot_joint_space=self._robot_joint_space,
-                    positions=(self._robot_joint_space, self._articulation.get_dof_positions()),
-                    velocities=(self._robot_joint_space, self._articulation.get_dof_velocities()),
-                )
+            estimated_state = self._robot_spec.joint_state(
+                positions=self._articulation.get_dof_positions(),
+                as_robot_state=True,
             )
-        else:
-            estimated_state = None
 
         self._world_binding.synchronize_transforms()
 
         if not self._controller_reset:
-            self._controller_reset = self._controller.reset(estimated_state, setpoint_state, self._sim_time)
+            self._controller_reset = self._controller.reset(estimated_state=estimated_state, t=self._sim_time)
 
-        desired_state = self._controller.forward(estimated_state, setpoint_state, self._sim_time)
+        desired_state = self._controller.forward(setpoint_state=setpoint_state, t=self._sim_time)
         if desired_state is not None and desired_state.joints.positions is not None:
             self._articulation.set_dof_position_targets(
                 positions=desired_state.joints.positions,

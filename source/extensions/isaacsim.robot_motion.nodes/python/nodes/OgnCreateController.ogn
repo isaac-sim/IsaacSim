@@ -1,0 +1,49 @@
+{
+    "CreateController": {
+        "version": 1,
+        "language": "Python",
+        "description": "Construct any registered BaseController factory. Built-ins: differential_drive, holonomic, ackermann, combined. The combined factory constructs child factory/parameters recipes from a controllers list. Each child or standalone controller factory receives robot_spec and JSON keyword parameters. Custom factories may capture non-JSON dependencies. Reconstruct when configuration changes.",
+        "categories": {
+            "isaacSim": "Robot motion controller graph adapters"
+        },
+        "metadata": {
+            "uiName": "Create Controller"
+        },
+        "inputs": {
+            "execIn": {
+                "type": "execution",
+                "description": "Execute this node after all upstream state producers for this tick."
+            },
+            "robotSpec": {
+                "type": "uint64",
+                "description": "Shared RobotSpec. Process-local managed handle; never persist a nonzero value.",
+                "default": 0
+            },
+            "factory": {
+                "type": "token",
+                "description": "Registered factory name. Leave empty while configuring the graph."
+            },
+            "parameters": {
+                "type": "string",
+                "description": "JSON object of construction keyword arguments; combined accepts a controllers list of factory/parameters objects. robot_spec comes from the dedicated input.",
+                "default": "{}"
+            }
+        },
+        "outputs": {
+            "execOut": {
+                "type": "execution",
+                "description": "Enabled only when the current invocation succeeds."
+            },
+            "controller": {
+                "type": "uint64",
+                "description": "Constructed BaseController. Process-local managed handle; never persist a nonzero value.",
+                "default": 0
+            },
+            "robotSpec": {
+                "type": "uint64",
+                "description": "Shared RobotSpec. Process-local managed handle; never persist a nonzero value.",
+                "default": 0
+            }
+        }
+    }
+}

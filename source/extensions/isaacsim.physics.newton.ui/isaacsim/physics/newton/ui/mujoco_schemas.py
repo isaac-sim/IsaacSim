@@ -346,7 +346,8 @@ class MujocoUiDefinitions:
             # property_builders first (sorted by displayName)
             "mjc:flag:gravity",  # Gravity Toggle
             "mjc:option:iterations",  # Solver Iterations
-            "mjc:option:timestep",  # Timestep
+            # mjc:option:timestep is deprecated, we should always use the newton:timeStepsPerSecond"
+            # "mjc:option:timestep",  # Timestep
             "mjc:compiler:useThread",  # Use Thread
             # rest sorted by displayName
             "mjc:flag:actuation",  # Actuation Forces Toggle

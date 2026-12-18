@@ -16,10 +16,10 @@
 """USD authoring for the pre-play policy robot spawn.
 
 :func:`spawn_policy_robot` is the entry point: it authors the robot prim and its env-config
-spawn metadata in the ordered, load-bearing pre-``Articulation`` sequence. The property
+spawn metadata before ``Articulation`` construction. The property
 helpers below it (:func:`ensure_joint_drives_exist`, :func:`apply_rigid_body_props`,
-:func:`apply_articulation_root_props`) are its stages. Authoring order and the exact USD API
-calls are behavior — verbatim 6.x code, do not reorder.
+:func:`apply_articulation_root_props`) are its stages. Variant selections and physics properties
+must be authored before articulation construction so the physics importer sees the configured values.
 """
 
 from __future__ import annotations
@@ -67,11 +67,13 @@ def spawn_policy_robot(
 
     The order is define/reference prim, Physics variant (+ PhysX articulation API walk),
     rigid-body props, placeholder joint drives, then articulation-root props, all before
-    Articulation construction.
+    Articulation construction. As in Isaac Lab, missing variant sets are skipped with a
+    warning; invalid selections within an existing set are rejected.
 
     Args:
-        prim_path: Stage path to author the robot at; an existing valid prim is reused as-is.
+        prim_path: Stage path to author the robot at.
         usd_path: Robot USD referenced onto the prim when it does not already exist.
+            An empty path attaches to an existing robot without imposing exported asset variants.
         spawn: Env-config spawn block carrying the rigid-body/joint-drive/articulation props.
         newton_shape_defaults: Exported ``sim.physics.default_shape_cfg`` values.
     """
@@ -81,6 +83,19 @@ def spawn_policy_robot(
         prim.GetReferences().AddReference(usd_path)
 
     # Variant and spawn props must be authored before Articulation construction.
+    if usd_path:
+        for name, value in spawn.variants.items():
+            # The active engine owns the physics representation, even for cross-engine policies.
+            if name == "Physics":
+                continue
+            variant_sets = prim.GetVariantSets()
+            if not variant_sets.HasVariantSet(name):
+                carb.log_warn(f"Robot {prim_path} ({usd_path}) does not provide variant set {name!r}; skipping it.")
+                continue
+            variant = variant_sets.GetVariantSet(name)
+            if value not in variant.GetVariantNames():
+                raise ValueError(f"Robot {prim_path} ({usd_path}) does not provide variant {name}={value!r}.")
+            variant.SetVariantSelection(value)
     set_physics_variant(prim_path)
     stage = omni.usd.get_context().get_stage()
     _apply_newton_import_defaults(stage, prim.GetPath(), newton_shape_defaults)
@@ -88,7 +103,9 @@ def spawn_policy_robot(
     joint_drive_props = spawn.joint_drive_props or {}
     if joint_drive_props.get("ensure_drives_exist"):
         ensure_joint_drives_exist(stage, prim.GetPath())
-    apply_articulation_root_props(stage, prim.GetPath(), spawn.articulation_props or {})
+    properties = spawn.articulation_props
+    for props in properties if isinstance(properties, list) else [properties]:
+        apply_articulation_root_props(stage, prim.GetPath(), props or {})
 
 
 # -- joint-drive authoring -------------------------------------------------------------------
@@ -268,6 +285,7 @@ def apply_startup_material_events(
     """
     root_paths = root_paths or {}
     applied_entities = set()
+    is_newton = SimulationManager.get_active_physics_engine() == "newton"
     for event in env_config.startup_material_events:
         entity = scene_entities.get(event.entity_name)
         if entity is None:
@@ -300,13 +318,16 @@ def apply_startup_material_events(
                 )
 
         material_path = Sdf.Path(str(material_scope_path)).AppendChild(event.name)
+        # Isaac Lab's Newton event samples the static range. Newton's USD importer
+        # reads its single sliding friction coefficient from dynamicFriction.
+        dynamic_friction = event.static_friction if is_newton else event.dynamic_friction
         for target_path in target_paths:
             _bind_physics_material(
                 stage,
                 target_path,
                 material_path,
                 event.static_friction,
-                event.dynamic_friction,
+                dynamic_friction,
                 event.restitution,
             )
         applied_entities.add(event.entity_name)
@@ -666,7 +687,7 @@ def apply_rigid_body_props(stage: Usd.Stage, prim_path: str | Sdf.Path, props: d
         "rigid_body_enabled": "physics:rigidBodyEnabled",
         "kinematic_enabled": "physics:kinematicEnabled",
     }
-    skipped_fields = set(common_fields) | {"_usd_namespace", "_usd_applied_schema", "_usd_field_exceptions"}
+    skipped_fields = set(common_fields) | {"func", "_usd_namespace", "_usd_applied_schema", "_usd_field_exceptions"}
     namespace = props.get("_usd_namespace") or "physxRigidBody"
     solver_fields = {k: v for k, v in props.items() if k not in skipped_fields and not _should_skip_config_value(v)}
 
@@ -720,7 +741,7 @@ def apply_articulation_root_props(stage: Usd.Stage, prim_path: str | Sdf.Path, p
     base_fields = {
         k: v
         for k, v in props.items()
-        if not k.startswith("_") and k != "fix_root_link" and not _should_skip_config_value(v)
+        if not k.startswith("_") and k not in ("fix_root_link", "func") and not _should_skip_config_value(v)
     }
     if not base_fields:
         return

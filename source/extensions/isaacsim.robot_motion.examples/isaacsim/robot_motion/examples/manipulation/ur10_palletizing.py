@@ -22,6 +22,7 @@ from dataclasses import dataclass, replace
 from enum import Enum, auto
 from typing import Any
 
+import carb
 import isaacsim.core.experimental.utils.stage as stage_utils
 import isaacsim.robot_motion.experimental.motion_generation as mg
 import numpy as np
@@ -296,6 +297,9 @@ class ToolSpaceRmpFlowController(mg.BaseController):
         reset_position_delta: float,
         reset_rotation_delta: float,
     ) -> None:
+        self._robot_spec: mg.RobotSpec = rmp_flow.robot_spec
+        if not isinstance(self._robot_spec, mg.RobotSpec):
+            raise ValueError("robot_spec must be a RobotSpec.")
         self._rmp_flow = rmp_flow
         self._world_binding = world_binding
         self._articulation = articulation
@@ -306,6 +310,22 @@ class ToolSpaceRmpFlowController(mg.BaseController):
         self._last_setpoint_p: np.ndarray | None = None
         self._last_setpoint_R: np.ndarray | None = None
 
+    @property
+    def robot_spec(self) -> mg.RobotSpec:
+        """Return the shared robot interface.
+
+        Returns:
+            The spec supplied when constructing this controller.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> controller.robot_spec is spec
+                True
+        """
+        return self._robot_spec
+
     def request_reset(self) -> None:
         self._reset_needed = True
 
@@ -313,10 +333,17 @@ class ToolSpaceRmpFlowController(mg.BaseController):
         return self._reset_needed or self._target_discontinuous(setpoint_state)
 
     def reset(
-        self, estimated_state: mg.RobotState, setpoint_state: mg.RobotState | None, t: float, **kwargs: object
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: object,
     ) -> bool:
+        if not mg.check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return False
         self._sync_world_binding()
-        if not self._rmp_flow.reset(estimated_state, setpoint_state, t, **kwargs):
+        if not self._rmp_flow.reset(estimated_state=estimated_state, t=t, **kwargs):
             self._reset_needed = True
             return False
         self._reset_needed = False
@@ -324,16 +351,27 @@ class ToolSpaceRmpFlowController(mg.BaseController):
         return True
 
     def forward(
-        self, estimated_state: mg.RobotState, setpoint_state: mg.RobotState | None, t: float, **kwargs: object
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: object,
     ) -> mg.RobotState | None:
+        if not mg.check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return None
         if self._target_discontinuous(setpoint_state):
             self._reset_needed = True
-        if self._reset_needed and not self.reset(estimated_state, setpoint_state, t, **kwargs):
+        if self._reset_needed and estimated_state is None:
+            return None
+        if self._reset_needed and not self.reset(
+            estimated_state=estimated_state, setpoint_state=setpoint_state, t=t, **kwargs
+        ):
             raise RuntimeError("RmpFlowController reset failed.")
 
         self._sync_world_binding()
         self._remember_setpoint(setpoint_state)
-        return self._rmp_flow.forward(estimated_state, setpoint_state, t, **kwargs)
+        return self._rmp_flow.forward(setpoint_state=setpoint_state, t=t, **kwargs)
 
     def _sync_world_binding(self) -> None:
         self._world_binding.get_world_interface().update_world_to_robot_root_transforms(
@@ -374,21 +412,75 @@ class ToolSpaceRmpFlowController(mg.BaseController):
 
 
 class DirectJointTargetController(mg.BaseController):
-    """Joint-space controller that advances arm targets by a clipped delta."""
+    """Joint-space controller that advances arm targets by a clipped delta.
 
-    def __init__(self, robot_joint_space: list[str], controlled_joint_names: list[str], delta_q_max: float) -> None:
-        self._robot_joint_space = robot_joint_space
+    Args:
+        robot_spec: Shared robot interface.
+        controlled_joint_names: Ordered arm joints to command.
+        delta_q_max: Maximum absolute joint-position change per control step.
+
+    Raises:
+        ValueError: If robot_spec is not a RobotSpec.
+
+    Example:
+
+        .. code-block:: python
+
+            >>> controller = DirectJointTargetController(spec, ["joint1"], delta_q_max=0.1)
+    """
+
+    def __init__(self, robot_spec: mg.RobotSpec, controlled_joint_names: list[str], delta_q_max: float) -> None:
+        self._robot_spec: mg.RobotSpec = robot_spec
+        if not isinstance(self._robot_spec, mg.RobotSpec):
+            raise ValueError("robot_spec must be a RobotSpec.")
+        self._robot_joint_space = robot_spec.joint_space
         self._controlled_joint_names = controlled_joint_names
         self._delta_q_max = delta_q_max
 
+    @property
+    def robot_spec(self) -> mg.RobotSpec:
+        """Return the shared robot interface.
+
+        Returns:
+            The spec supplied when constructing this controller.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> controller.robot_spec is spec
+                True
+        """
+        return self._robot_spec
+
     def reset(
-        self, estimated_state: mg.RobotState, setpoint_state: mg.RobotState | None, t: float, **kwargs: object
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: object,
     ) -> bool:
+        if estimated_state is None:
+            carb.log_warn("DirectJointTargetController.reset requires an estimated state.")
+            return False
+        if not mg.check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return False
         return self._positions_for_names(estimated_state.joints, self._controlled_joint_names) is not None
 
     def forward(
-        self, estimated_state: mg.RobotState, setpoint_state: mg.RobotState | None, t: float, **kwargs: object
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: object,
     ) -> mg.RobotState | None:
+        if estimated_state is None:
+            carb.log_warn("DirectJointTargetController.forward requires an estimated state.")
+            return None
+        if not mg.check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return None
         if setpoint_state is None:
             return None
 
@@ -399,12 +491,11 @@ class DirectJointTargetController(mg.BaseController):
 
         delta_q = self._clip_delta_q(target_q - current_q)
         dt = max(float(kwargs.get("dt", _PHYSICS_DT)), 1.0e-6)
-        return mg.RobotState(
-            joints=mg.JointState.from_name(
-                robot_joint_space=self._robot_joint_space,
-                positions=(self._controlled_joint_names, wp.array((current_q + delta_q).tolist(), dtype=wp.float32)),
-                velocities=(self._controlled_joint_names, wp.array((delta_q / dt).tolist(), dtype=wp.float32)),
-            )
+        return self._robot_spec.joint_state(
+            names=self._controlled_joint_names,
+            positions=wp.array((current_q + delta_q).tolist(), dtype=wp.float32),
+            velocities=wp.array((delta_q / dt).tolist(), dtype=wp.float32),
+            as_robot_state=True,
         )
 
     def _clip_delta_q(self, delta_q: np.ndarray) -> np.ndarray:
@@ -488,14 +579,32 @@ class Ur10MotionController:
         self._capture_home_fk()
         if command is None:
             return
+        estimated = self._robot_spec.joint_state(
+            names=self._articulation.dof_names,
+            positions=self._articulation.get_dof_positions(),
+            velocities=self._articulation.get_dof_velocities(),
+            as_robot_state=True,
+        )
         if command.joint_target is not None:
             self._select_controller(_ControllerMode.JOINT_TARGET)
-            self._step_controller(self._estimated_state(), self._joint_setpoint_state(command.joint_target), dt)
+            joint_target = np.asarray(command.joint_target, dtype=np.float64)
+            setpoint = self._robot_spec.joint_state(
+                names=self._articulation.dof_names[: self._NUM_ARM_DOFS],
+                positions=wp.array(joint_target[: self._NUM_ARM_DOFS].tolist(), dtype=wp.float32),
+                as_robot_state=True,
+            )
+            self._step_controller(estimated, setpoint, dt)
             return
 
         target_p_tool, target_q_tool = self._tool_target_from_command(command)
         self._select_controller(_ControllerMode.RMPFLOW)
-        self._step_controller(self._estimated_state(), self._site_setpoint_state(target_p_tool, target_q_tool), dt)
+        setpoint = self._robot_spec.spatial_state(
+            names=[self._tool_frame],
+            positions=wp.array([target_p_tool.tolist()], dtype=wp.float32),
+            orientations=wp.array([target_q_tool.tolist()], dtype=wp.float32),
+            as_robot_state=True,
+        )
+        self._step_controller(estimated, setpoint, dt)
 
     def set_planning_obstacles_enabled(self, paths: list[str], enabled: bool) -> None:
         if self._world_binding is None:
@@ -532,7 +641,9 @@ class Ur10MotionController:
             controller_time = 0.0
             self._controller_time = 0.0
 
-        desired = self._selectable_controller.forward(estimated, setpoint, controller_time, dt=dt)
+        desired = self._selectable_controller.forward(
+            estimated_state=estimated, setpoint_state=setpoint, t=controller_time, dt=dt
+        )
         if self._selectable_controller.get_active_controller_enum() == _ControllerMode.RMPFLOW:
             self._controller_time += dt
         if desired is None or desired.joints is None:
@@ -590,11 +701,11 @@ class Ur10MotionController:
         if not self._site_space:
             raise RuntimeError("No cuMotion tool frames found for UR10.")
         self._tool_frame = self._site_space[0]
+        self._robot_spec = mg.RobotSpec(joint_space=self._articulation.dof_names, site_space=self._site_space)
         rmp_flow_controller = RmpFlowController(
             cumotion_robot=cumotion_robot,
             cumotion_world_interface=self._world_binding.get_world_interface(),
-            robot_joint_space=self._articulation.dof_names,
-            robot_site_space=self._site_space,
+            robot_spec=self._robot_spec,
             tool_frame=self._tool_frame,
         )
         rmp_flow_controller.get_rmp_flow_config().set_param("cspace_target_rmp/metric_scalar", 1.0)
@@ -607,7 +718,7 @@ class Ur10MotionController:
             reset_rotation_delta=self._RESET_ROTATION_DELTA,
         )
         direct_joint_controller = DirectJointTargetController(
-            robot_joint_space=self._articulation.dof_names,
+            robot_spec=self._robot_spec,
             controlled_joint_names=self._articulation.dof_names[: self._NUM_ARM_DOFS],
             delta_q_max=self._DELTA_Q_MAX,
         )
@@ -617,35 +728,6 @@ class Ur10MotionController:
                 _ControllerMode.JOINT_TARGET: direct_joint_controller,
             },
             initial_controller_selection=_ControllerMode.RMPFLOW,
-        )
-
-    def _estimated_state(self) -> mg.RobotState:
-        names = self._articulation.dof_names
-        return mg.RobotState(
-            joints=mg.JointState.from_name(
-                robot_joint_space=names,
-                positions=(names, self._articulation.get_dof_positions()),
-                velocities=(names, self._articulation.get_dof_velocities()),
-            )
-        )
-
-    def _site_setpoint_state(self, position: np.ndarray, orientation: np.ndarray) -> mg.RobotState:
-        return mg.RobotState(
-            sites=mg.SpatialState.from_name(
-                spatial_space=self._site_space,
-                positions=([self._tool_frame], wp.array([position.tolist()], dtype=wp.float32)),
-                orientations=([self._tool_frame], wp.array([orientation.tolist()], dtype=wp.float32)),
-            )
-        )
-
-    def _joint_setpoint_state(self, joint_target: np.ndarray) -> mg.RobotState:
-        joint_target = np.asarray(joint_target, dtype=np.float64)
-        joint_names = self._articulation.dof_names[: self._NUM_ARM_DOFS]
-        return mg.RobotState(
-            joints=mg.JointState.from_name(
-                robot_joint_space=self._articulation.dof_names,
-                positions=(joint_names, wp.array(joint_target[: self._NUM_ARM_DOFS].tolist(), dtype=wp.float32)),
-            )
         )
 
     @staticmethod

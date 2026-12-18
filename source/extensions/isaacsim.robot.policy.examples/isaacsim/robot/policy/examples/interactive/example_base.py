@@ -81,6 +81,7 @@ class PolicyExampleExtension(omni.ext.IExt):
         overview: Description text shown in the sample UI.
         sample_class: The :class:`BaseSample` subclass instantiated for the UI.
         file_path: The subclass's own module file, backing the 'Open in IDE' button.
+        ui_class: The :class:`BaseSampleUITemplate` subclass that builds the sample UI.
     """
 
     example_name: str = ""
@@ -92,6 +93,7 @@ class PolicyExampleExtension(omni.ext.IExt):
     overview: str = ""
     sample_class: type[BaseSample] = BaseSample
     file_path: str = ""
+    ui_class: type[BaseSampleUITemplate] = BaseSampleUITemplate
 
     def on_startup(self, ext_id: str) -> None:
         """Register the example without constructing its sample or accessing assets.
@@ -112,7 +114,7 @@ class PolicyExampleExtension(omni.ext.IExt):
         if self._ext_id is None:
             return
         if self._ui_handle is None:
-            self._ui_handle = BaseSampleUITemplate(
+            self._ui_handle = self.ui_class(
                 ext_id=self._ext_id,
                 file_path=self.file_path,
                 title=self.title,
@@ -141,7 +143,10 @@ class PolicySampleBase(BaseSample):
 
     Owns the configured physics-step and TIMELINE_STOP callback registration and the
     ``_physics_ready`` first-step latch; reset and stop events clear the latch so subclasses
-    reinitialize their runner on the next physics step.
+    reinitialize their runner on the next physics step. It also owns the snapshot of the global
+    physics device and Fabric state: a subclass that selects a device calls
+    :meth:`_snapshot_physics_state` at the start of ``setup_scene`` and
+    :meth:`_restore_physics_state` in ``physics_cleanup``.
     """
 
     physics_callback_event = IsaacEvents.POST_PHYSICS_STEP
@@ -153,6 +158,23 @@ class PolicySampleBase(BaseSample):
         self._policy_failed = False
         self._physics_callback_id = None
         self._timeline_stop_callback_id = None
+        self._prev_physics_sim_device: str | None = None
+        self._prev_fabric_enabled: bool | None = None
+
+    def _snapshot_physics_state(self) -> None:
+        """Capture the physics device and Fabric state the sample is about to replace.
+
+        A scene that is loaded again before it was cleared keeps the first snapshot, so cleanup
+        restores the state from before the sample and not the sample's own device.
+        """
+        if self._prev_physics_sim_device is None and self._prev_fabric_enabled is None:
+            self._prev_physics_sim_device, self._prev_fabric_enabled = snapshot_physics_simulation_state()
+
+    def _restore_physics_state(self) -> None:
+        """Restore the state captured by :meth:`_snapshot_physics_state`; a no-op without a snapshot."""
+        restore_physics_simulation_state(self._prev_physics_sim_device, self._prev_fabric_enabled)
+        self._prev_physics_sim_device = None
+        self._prev_fabric_enabled = None
 
     def _register_physics_callback(self) -> None:
         """Register the configured physics-step and timeline-stop callbacks (idempotent)."""
@@ -242,8 +264,6 @@ class LocomotionPolicySample(PolicySampleBase):
         self._sub_keyboard = None
         self._input = None
         self._keyboard = None
-        self._prev_physics_sim_device: str | None = None
-        self._prev_fabric_enabled: bool | None = None
 
     def _apply_ground_material(self, static_friction: float, dynamic_friction: float, restitution: float) -> None:
         """Apply a physics material to the ground plane.
@@ -267,7 +287,7 @@ class LocomotionPolicySample(PolicySampleBase):
     def setup_scene(self) -> None:
         """Set up the scene with the robot and the ground environment."""
         # Snapshot prior physics device/fabric state so cleanup can restore it.
-        self._prev_physics_sim_device, self._prev_fabric_enabled = snapshot_physics_simulation_state()
+        self._snapshot_physics_state()
 
         # Set device and backend BEFORE creating the robot so it uses the GPU.
         SimulationManager.set_backend(self._world_settings["backend"])
@@ -368,7 +388,4 @@ class LocomotionPolicySample(PolicySampleBase):
             self._runner.close()
         self._runner = None
         self._physics_ready = False
-
-        restore_physics_simulation_state(self._prev_physics_sim_device, self._prev_fabric_enabled)
-        self._prev_physics_sim_device = None
-        self._prev_fabric_enabled = None
+        self._restore_physics_state()

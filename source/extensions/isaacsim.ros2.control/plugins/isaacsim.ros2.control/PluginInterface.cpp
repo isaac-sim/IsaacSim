@@ -129,10 +129,8 @@ static std::optional<std::string> getControlDistro()
     const std::string distroName = distro && *distro ? distro : "jazzy";
     if (!isaacsim::ros2::core::stringToRos2Distro(distroName))
     {
-        CARB_LOG_ERROR(
-            "[ros2.control] unsupported ROS_DISTRO='%s'; supported distributions are 'humble' and 'jazzy'. "
-            "ROS 2 Control uses distribution-specific C++ libraries and cannot use the ros2.core Jazzy fallback.",
-            distroName.c_str());
+        CARB_LOG_ERROR("[ros2.control] unsupported ROS_DISTRO='%s'; supported distributions are 'jazzy' and 'lyrical'.",
+                       distroName.c_str());
         return std::nullopt;
     }
     return distroName;
@@ -276,7 +274,7 @@ static bool ensureBackendInitialized()
         CARB_LOG_ERROR("[ros2.control] omni::physics::tensors::TensorApi not available");
         return false;
     }
-    if (!g_backend->initialize(tensorApi))
+    if (!g_backend->initialize(tensorApi, carb::getFramework()))
     {
         CARB_LOG_ERROR("[ros2.control] backend init failed");
         return false;

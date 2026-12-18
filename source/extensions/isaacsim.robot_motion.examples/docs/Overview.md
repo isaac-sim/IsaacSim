@@ -27,4 +27,4 @@ injected arm controller. Callers that assemble these components directly can use
 `RmpFlowController` constructed from a compatible `CumotionRobot`. `PickPlaceTask` uses the
 packaged robot configurations.
 
-Interactive samples are registered in **Window > Examples > Robotics Examples**.
+Interactive samples are available in **Window > Browsers > Robotics Examples**.

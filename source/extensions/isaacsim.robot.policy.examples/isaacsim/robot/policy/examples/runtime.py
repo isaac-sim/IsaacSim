@@ -77,7 +77,8 @@ def initialize_articulation(
         joint_control_modes: Commanded joint name to its drive mode.
         effort_modes: Drive effort semantics written on PhysX (Newton has no drive types).
         set_gains: Write the config's stiffness/damping; False keeps the authored drive gains.
-        set_limits: Write configured effort/velocity limits (PhysX only); unset entries keep USD.
+        set_limits: Write configured effort/velocity limits; unset entries keep USD.
+            Solver enforcement is backend-dependent.
         reset_to_default_state: Also snap the articulation to its default state at the end.
     """
     dof_names = list(articulation.dof_names)
@@ -124,11 +125,17 @@ def initialize_articulation(
         dof_indices=dof_indices,
     )
     if set_gains:
-        articulation.set_dof_gains(
-            list(joint_properties.stiffness), list(joint_properties.damping), dof_indices=dof_indices
-        )
+        gains = [list(joint_properties.stiffness), list(joint_properties.damping)]
+        if any(value is None for values in gains for value in values):
+            imported_gains = articulation.get_dof_gains(dof_indices=dof_indices)
+            for values, imported in zip(gains, imported_gains):
+                authored = imported.numpy().reshape(-1)
+                for index, value in enumerate(values):
+                    if value is None:
+                        values[index] = float(authored[index])
+        articulation.set_dof_gains(*gains, dof_indices=dof_indices)
 
-    if set_limits and not is_newton:
+    if set_limits:
         effort_entries = [(index, limit) for index, limit in enumerate(effort_limits) if limit is not None]
         if effort_entries:
             effort_dof_indices = [property_dof_indices[index] for index, _ in effort_entries]
@@ -144,6 +151,44 @@ def initialize_articulation(
 
     if reset_to_default_state:
         articulation.reset_to_default_state()
+
+
+def _apply_physx_external_forces(external_forces: bool) -> None:
+    """Make the PhysX scene integrate external forces as the exported configuration requires.
+
+    Scenes that already use the exported value are left alone; a scene without an authored
+    value uses the schema default. The value is authored only when exactly one scene needs it,
+    because the caller owns the scenes and the runner cannot tell which one simulates the robot.
+
+    Args:
+        external_forces: Exported ``enable_external_forces_every_iteration`` value.
+
+    Raises:
+        ValueError: If the value has to change and the stage does not hold exactly one physics scene.
+    """
+    from pxr import PhysxSchema, Usd
+
+    name = "physxScene:enableExternalForcesEveryIteration"
+    default = Usd.SchemaRegistry().FindAppliedAPIPrimDefinition("PhysxSceneAPI").GetAttributeFallbackValue(name)
+
+    def needs_change(prim: Usd.Prim) -> bool:
+        attribute = prim.GetAttribute(name)
+        value = attribute.Get() if attribute else None
+        return (default if value is None else value) != external_forces
+
+    scenes = SimulationManager.get_physics_scenes()
+    if scenes:
+        if not any(needs_change(scene.prim) for scene in scenes):
+            return
+    elif default == external_forces:
+        return
+    if len(scenes) != 1:
+        raise ValueError(
+            f"The exported PhysX setting enable_external_forces_every_iteration={external_forces} cannot be "
+            f"applied to a stage with {len(scenes)} physics scenes. Create exactly one physics scene before "
+            f"playback, or author {name} on the scene that simulates the robot."
+        )
+    PhysxSchema.PhysxSceneAPI.Apply(scenes[0].prim).CreateEnableExternalForcesEveryIterationAttr().Set(external_forces)
 
 
 def _build_actuators(
@@ -194,7 +239,9 @@ class RobotPolicyRunner:
 
     Args:
         spec: Frozen policy spec to deploy.
-        prim_path: Stage path where the robot is spawned.
+        prim_path: Stage path of the robot.
+        articulation: Existing robot handle; None lets :meth:`spawn` create the robot.
+            Its current world pose becomes the reset pose. Do not supply spawn pose overrides with it.
         position: World-frame spawn position; None means spec default -> env config -> asset.
         orientation: World-frame WXYZ spawn orientation, or None for the same chain.
         training_engine: Engine the deployed policy was trained with (``physx``/``newton``),
@@ -208,6 +255,7 @@ class RobotPolicyRunner:
         spec: PolicySpec,
         *,
         prim_path: str,
+        articulation: Articulation | None = None,
         position: Sequence[float] | None = None,
         orientation: Sequence[float] | None = None,
         training_engine: str | None = None,
@@ -226,13 +274,15 @@ class RobotPolicyRunner:
         self._training_engine = training_engine
         self._task_state_provider = task_state_provider
 
-        # Deployment chain resolved by spawn().
+        # Deployment chain resolved from the supplied robot or by spawn().
         self._engine: str | None = None
         self._env_config: PolicyEnvConfig | None = None
         self._articulation: Articulation | None = None
 
         # Articulation I/O seams: module functions by default, replaced by fakes in the sim-free tests.
-        self._state_reader: Callable[[object, RobotStateReadSpec | None], mg.RobotState] = read_robot_state
+        self._state_reader: Callable[[object, mg.RobotSpec, RobotStateReadSpec | None], mg.RobotState] = (
+            read_robot_state
+        )
         self._state_applier: Callable[[object, mg.RobotState], None] = apply_robot_state
         self._state_read_spec: RobotStateReadSpec | None = None
 
@@ -242,38 +292,53 @@ class RobotPolicyRunner:
         self._tick = 0
         self._held_target: mg.RobotState | None = None
 
+        if articulation is not None:
+            if len(articulation.paths) != 1:
+                raise ValueError("A policy runner requires exactly one robot articulation.")
+            if position is not None or orientation is not None:
+                raise ValueError("Set an existing robot's pose before passing it to the policy runner.")
+            engine = (training_engine or SimulationManager.get_active_physics_engine() or "").lower()
+            if engine not in spec.engines:
+                raise ValueError(f"Policy {self._name()} has no artifact for engine {engine!r}.")
+            self._env_config = PolicyEnvConfig.from_file(spec.engines[engine].env_config_path)
+            positions, orientations = articulation.get_world_poses()
+            self._position = positions.numpy()[0].tolist()
+            self._orientation = orientations.numpy()[0].tolist()
+            self._engine = engine
+            self._articulation = articulation
+
     def __del__(self) -> None:
         """Release policy and actuator resources before destruction."""
         self.close()
 
     @property
     def articulation(self) -> Articulation | None:
-        """The spawned articulation, or None before :meth:`spawn`."""
+        """The supplied or spawned articulation, or None before deployment."""
         return self._articulation
 
     @property
     def engine(self) -> str | None:
-        """The engine the deployed artifact was resolved for, or None before :meth:`spawn`."""
+        """The engine the deployed artifact was resolved for, or None before a robot is supplied or spawned."""
         return self._engine
 
     @property
     def _artifact(self) -> PolicyArtifact | None:
-        """The spec artifact resolved for the deployed engine, or None before :meth:`spawn`."""
+        """The spec artifact resolved for the deployed engine, or None before a robot is supplied or spawned."""
         return self._spec.engines[self._engine] if self._engine is not None else None
 
     @property
     def physics_dt(self) -> float:
-        """The physics step size the artifact's env config was exported with (requires spawn())."""
+        """The physics step size the artifact's env config was exported with (requires a supplied articulation or spawn())."""
         return self._require_env_config().timing.physics_dt
 
     @property
     def decimation(self) -> int:
-        """Physics ticks per control tick from the artifact's env config (requires spawn())."""
+        """Physics ticks per control tick from the artifact's env config (requires a supplied articulation or spawn())."""
         return self._require_env_config().timing.decimation
 
     @property
     def env_config(self) -> PolicyEnvConfig:
-        """The parsed artifact environment config (requires :meth:`spawn`)."""
+        """The parsed artifact environment config (requires a supplied articulation or :meth:`spawn`)."""
         return self._require_env_config()
 
     # -- lifecycle --------------------------------------------------------------------------
@@ -322,18 +387,33 @@ class RobotPolicyRunner:
         return self._articulation
 
     def apply_scene_properties(self, scene_entities: Mapping[str, Articulation] | None = None) -> set[str]:
-        """Apply exported startup properties to the policy robot and task articulations, pre-play.
+        """Apply exported physics-scene settings and startup materials, pre-play.
+
+        Create the physics scene before this call. An export that changes the PhysX
+        force-integration setting of a scene requires exactly one scene; scenes that already use
+        the exported value are left alone. The caller owns the scene, its device, and its timestep.
 
         Args:
             scene_entities: Additional articulations keyed by their exported scene names.
 
         Returns:
             Names of scene entities that received startup material bindings.
+
+        Raises:
+            RuntimeError: If the runner has no articulation yet.
+            ValueError: If the exported PhysX force-integration setting has to change and the stage
+                does not hold exactly one physics scene.
         """
         if self._articulation is None:
-            raise RuntimeError("RobotPolicyRunner.apply_scene_properties requires spawn() first.")
+            raise RuntimeError(
+                "RobotPolicyRunner.apply_scene_properties requires a supplied articulation or spawn() first."
+            )
         stage = omni.usd.get_context().get_stage()
         env_config = self._require_env_config()
+        if SimulationManager.get_active_physics_engine() == "physx":
+            external_forces = env_config.physx_external_forces_every_iteration
+            if external_forces is not None:
+                _apply_physx_external_forces(external_forces)
         entities = {"robot": self._articulation}
         entities.update(scene_entities or {})
         for entity in (scene_entities or {}).values():
@@ -357,7 +437,7 @@ class RobotPolicyRunner:
         default state is the desired reset state. Raises when unspawned or rejected.
         """
         if self._articulation is None:
-            raise RuntimeError("RobotPolicyRunner.initialize requires spawn() to have authored the robot first.")
+            raise RuntimeError("RobotPolicyRunner.initialize requires a supplied articulation or spawn() first.")
         if self._controller is None:
             self._build_runtime()
         self._reset_runtime()
@@ -375,7 +455,7 @@ class RobotPolicyRunner:
         """
         if self._articulation is None:
             raise RuntimeError(
-                "RobotPolicyRunner.restart_from_default_state requires spawn() to have authored the robot first."
+                "RobotPolicyRunner.restart_from_default_state requires a supplied articulation or spawn() first."
             )
         if self._controller is None:
             self._build_runtime()
@@ -461,7 +541,18 @@ class RobotPolicyRunner:
         else:
             policy_binding = derive_binding(self._artifact.load_descriptor())
         robot_joint_space = tuple(str(name) for name in articulation.dof_names)
-        bound_policy = bind_policy(policy_binding, robot_joint_space=robot_joint_space)
+        joint_limits = None
+        if any(term.semantic == "joint_position_to_limits" for term in policy_binding.action_terms):
+            lower, upper = articulation.get_dof_limits()
+            lower, upper = lower.numpy().reshape(-1), upper.numpy().reshape(-1)
+            midpoint = (lower + upper) * 0.5
+            half_range = (upper - lower) * (0.5 * env_config.soft_joint_pos_limit_factor)
+            joint_limits = dict(zip(robot_joint_space, zip(midpoint - half_range, midpoint + half_range)))
+        bound_policy = bind_policy(
+            policy_binding,
+            robot_spec=mg.RobotSpec(joint_space=list(robot_joint_space), site_space=["base"]),
+            joint_limits=joint_limits,
+        )
         referenced_joints = {
             joint_name
             for term in policy_binding.observation_terms + policy_binding.action_terms
@@ -525,8 +616,8 @@ class RobotPolicyRunner:
             self._actuators.disable_auto_step_pre_physics()
             self._actuators.reset()
 
-        estimated_state = self._state_reader(self._articulation, self._state_read_spec)
-        accepted = self._controller.reset(estimated_state, None, 0.0)
+        estimated_state = self._state_reader(self._articulation, self._controller.robot_spec, self._state_read_spec)
+        accepted = self._controller.reset(estimated_state=estimated_state, setpoint_state=None, t=0.0)
         if not accepted:
             raise RuntimeError(
                 f"RobotPolicyRunner({self._name()}): the controller rejected the reset; see the error log."
@@ -544,9 +635,9 @@ class RobotPolicyRunner:
         setpoint = self._make_setpoint(command)
         controller_time = self._tick * self.physics_dt
         self._held_target = self._controller.forward(
-            estimated_state,
-            setpoint,
-            controller_time,
+            estimated_state=estimated_state,
+            setpoint_state=setpoint,
+            t=controller_time,
             context=task_context,
         )
         if self._actuators is not None:
@@ -558,7 +649,7 @@ class RobotPolicyRunner:
         Returns:
             The resulting tuple.
         """
-        estimated_state = self._state_reader(self._articulation, self._state_read_spec)
+        estimated_state = self._state_reader(self._articulation, self._controller.robot_spec, self._state_read_spec)
         task_context = self._task_provider.read() if self._task_provider is not None else None
         return estimated_state, task_context
 
@@ -587,11 +678,12 @@ class RobotPolicyRunner:
         linear_velocity = np.array([command[0], command[1], 0.0], dtype=np.float32)
         angular_velocity = np.array([0.0, 0.0, command[2]], dtype=np.float32)
         with wp.ScopedDevice("cpu"):
-            root = mg.RootState(
-                linear_velocity=wp.array(linear_velocity, dtype=wp.float32),
-                angular_velocity=wp.array(angular_velocity, dtype=wp.float32),
+            sites = mg.SpatialState.from_name(
+                spatial_space=self._controller.robot_spec.site_space,
+                linear_velocities=(["base"], wp.array(linear_velocity.reshape(1, 3), dtype=wp.float32)),
+                angular_velocities=(["base"], wp.array(angular_velocity.reshape(1, 3), dtype=wp.float32)),
             )
-        return mg.RobotState(root=root)
+        return mg.RobotState(robot_spec=self._controller.robot_spec, sites=sites)
 
     def _resolve_spawn_pose(self, env_config: PolicyEnvConfig) -> tuple[list[float] | None, list[float] | None]:
         spec = self._spec
@@ -620,5 +712,7 @@ class RobotPolicyRunner:
 
     def _require_env_config(self) -> PolicyEnvConfig:
         if self._env_config is None:
-            raise RuntimeError("RobotPolicyRunner: call spawn() first; the env config is resolved from the artifact.")
+            raise RuntimeError(
+                "RobotPolicyRunner: supply an articulation or call spawn() first; the env config is resolved from the artifact."
+            )
         return self._env_config

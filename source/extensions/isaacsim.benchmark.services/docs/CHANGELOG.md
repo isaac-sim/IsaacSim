@@ -1,5 +1,73 @@
 # Changelog
 
+## [4.4.7] - 2026-12-04
+### Fixed
+- Loading readiness waits, up to 120 s or half its timeout, for the asynchronously initialized RTX renderer to attach and for the material library to finish its MDL cache, including when no render product is declared, then continues with a warning. This work no longer lands in the fixed warmup or in measurement.
+- The boundary streaming drain no longer fails after 300 s when no declared product renders while paused (tick-rate sensors only): it waits up to 10 s, then records the unsettled boundary with a warning.
+
+## [4.4.6] - 2026-11-23
+### Fixed
+- Keep texture streaming active while rendered benchmarks wait for loading with physics paused.
+
+## [4.4.5] - 2026-11-20
+### Changed
+- Loading readiness defers the renderer streaming drain to the boundary after the fixed warmup when no declared product renders while paused (only RTX lidar and radar), as it already did for tick-rate cameras. Such products render nothing at a held time, so their streaming could not drain while paused. Sets with a camera or viewport product keep the paused drain.
+
+### Removed
+- `validation.Validator` and `validation.CoordinateValidator` (golden-image and historical-coordinate comparison), whose only user was the removed `benchmark_robots_nova_carter_ros2_validation.py` script. Benchmarks validate through `finish_validation` and the references that ship with them: robot end-state poses and joints, RTX lidar range statistics, and golden RGB only for the camera and scene-loading benchmarks.
+
+### Fixed
+- `capture_point_clouds` no longer waits for a render on each paused update. RTX lidar products render no frame while time is held, so without another rendering product, such as a viewport, the capture hit Replicator's 300 s render-wait limit and logged an error.
+
+## [4.4.4] - 2026-11-20
+### Fixed
+- `validation_references`: artifact paths read from a validation report, and the reference and golden image paths a comparison opens, must resolve inside their run or reference directory; a `..` component, an absolute path, or a link that leads elsewhere is refused (`contained_path`). The reference update tool no longer copies files from outside a run into the repository.
+- `tools/isaac/update_benchmark_references.py` writes each reference through an exclusively created temporary file and removes it if the write fails.
+
+## [4.4.3] - 2026-11-20
+### Fixed
+- Overview now says that earlier versions started measuring after a short, unverified warmup, or none.
+
+## [4.4.2] - 2026-11-18
+### Changed
+- `data/benchmark_profiles.json`: canonical `default` variants for `benchmark_sim_stability_nova_carter`, `benchmark_workflow_manipulation_vision_cumotion`, `benchmark_workflow_sdg_cosmos_writer`, and `benchmark_workflow_sdg_physics_randomization`, matching their new CI benchmark tests.
+- `validation_report.RUNNER_FLAGS`: `--keep-data` (keeps a workflow benchmark's written data) no longer makes a run non-canonical.
+
+## [4.4.0] - 2026-11-18
+### Added
+- `validation_report`: `finish_validation` and `run_validation` check each benchmark after measurement and write `validation.json`. Only the status scalars are uploaded as KPIs; arrays and images are artifacts.
+- `validation_capture`: paused end-state capture of robot endpoints, PhysX raycasts, camera RGB, depth, and instance coverage, and RTX lidar and radar scans pinned to the measurement end.
+- `validation_references`: hardware-agnostic comparison with the references that ship with the benchmarks (`standalone_examples/benchmarks/references/<benchmark>/<variant>/`), and calibration with per-metric limit floors and CPU-model and GPU-architecture groups. References are versioned with the scripts; to change them, regenerate and commit. A canonical variant fails without a matching reference; custom configurations report "configuration not referenced".
+- `begin_validation` on the benchmark classes, and `validation_checks`, named canonical `variants`, `reference_parts`, and `render_sharing_split` in `data/benchmark_profiles.json`. `render_sharing_split` is the one documented exception to hardware-agnostic references: benchmark_camera keeps separate `alone` and `shared` goldens for camera 0, selected from the recorded per-product device masks, because the RTX Real-Time 2.0 radiance cache darkens indirect light for a render product that shares its GPU with another, until RTX fixes it.
+- `capture_images(..., reference_products=...)`: reference artifacts for a fixed subset of cameras; benchmark_camera keeps a golden image only for camera 0.
+- `tools/isaac/update_benchmark_references.py`: regenerates the references from CI pipelines or local runs and prints the changes and source runs.
+
+### Changed
+- Loading readiness hides the viewport overlays that RTX draws into every render product (grid, selection outline, light and camera gizmos, physics colliders), as Replicator does for a capture, and records them in the loading audit (`viewport_overlays`). Render products and validation captures show only scene content; the camera and scene_loading golden images no longer contain the grid.
+- Timeline play, pause, and state queries use `isaacsim.core.experimental.utils.app` (new dependency) instead of `omni.timeline`; behavior is unchanged.
+
+## [4.3.0] - 2026-11-17
+### Added
+- `finish_loading` (sync and async): paused loading readiness followed by a fixed, verified warmup, so every machine starts measurement in the same simulation state. Writes a per-run loading audit and fails on loading errors or physics stepping while paused.
+- `fixed_step_start`: `initialize_simulation`, `play_fixed_updates`, and the start policy and verification helpers.
+- `data/benchmark_profiles.json`: per-benchmark `start_mode` and `warmup_updates`.
+- `workload_setup`: `viewport_products`, `set_articulation_defaults`, `read_graph_render_products`, `sequence_drive_graph`, and `prime_twist_command` setup helpers.
+
+### Changed
+- Standalone benchmarks start through `finish_loading`. Warmup that ran inside the measured phase now runs in loading, so benchmark-phase frame times drop (sharply for sensor benchmarks in short runs) and loading times rise; re-baseline KPI series.
+- Benchmarks require synchronous rendering and the fixed-timestep run loop at the measurement boundary. Renderer streaming still busy after the warmup finishes with the timeline paused and physics held.
+- `fully_load_stage` waits for USD loading to report idle instead of a frame-time heuristic.
+
+### Removed
+- The `benchmark_robots_nova_carter_ros2_async` and `benchmark_async_handshake_validation` tests and the `--async-render-handshake` benchmark option; async rendering during playback is unsupported.
+
+### Fixed
+- `PhysicsFrametimeRecorder`: exclude physics steps buffered before a phase (such as warmup steps) from its first measured sample.
+
+## [4.2.6] - 2026-11-17
+### Fixed
+- `set_sync_mode`: set Kit's `/omni.kit.plugin/syncUsdLoads` setting again; the `/omni/kit/plugin/syncUsdLoads` path used since 4.2.2 is not read by Kit.
+
 ## [4.2.5] - 2026-09-22
 ### Fixed
 - `BaseIsaacBenchmark.fully_load_stage`: raise `RuntimeError` instead of continuing silently when the stage fails to open.

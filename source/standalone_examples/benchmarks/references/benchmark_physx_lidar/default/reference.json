@@ -1,0 +1,147 @@
+{
+  "benchmark_id": "benchmark_physx_lidar",
+  "expectations": {
+    "sensor_0_hit_count": {
+      "expected": 7200.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.001
+      }
+    },
+    "sensor_0_range_q05_m": {
+      "expected": 2.06266856,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "sensor_0_range_q25_m": {
+      "expected": 2.87460667,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "sensor_0_range_q50_m": {
+      "expected": 7.32971764,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "sensor_0_range_q75_m": {
+      "expected": 10.9152679,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "sensor_1_hit_count": {
+      "expected": 7200.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.001
+      }
+    },
+    "sensor_1_range_q05_m": {
+      "expected": 1.99672999,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "sensor_1_range_q25_m": {
+      "expected": 2.14698935,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "sensor_1_range_q50_m": {
+      "expected": 2.52609468,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "sensor_1_range_q75_m": {
+      "expected": 6.81793261,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "sensor_2_hit_count": {
+      "expected": 7200.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.001
+      }
+    },
+    "sensor_2_range_q05_m": {
+      "expected": 2.06266856,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "sensor_2_range_q25_m": {
+      "expected": 2.87460667,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "sensor_2_range_q50_m": {
+      "expected": 7.32971764,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "sensor_2_range_q75_m": {
+      "expected": 10.9152679,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "sensor_3_hit_count": {
+      "expected": 7200.0,
+      "kind": "count",
+      "limits": {
+        "relative_error": 0.001
+      }
+    },
+    "sensor_3_range_q05_m": {
+      "expected": 1.99672998,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "sensor_3_range_q25_m": {
+      "expected": 2.14698935,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "sensor_3_range_q50_m": {
+      "expected": 2.52609468,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    },
+    "sensor_3_range_q75_m": {
+      "expected": 6.81793261,
+      "kind": "scalar",
+      "limits": {
+        "abs_error": 0.1
+      }
+    }
+  },
+  "schema_version": 2,
+  "variant": "default"
+}

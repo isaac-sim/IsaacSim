@@ -69,8 +69,6 @@ class TestControllerInstantiation(omni.kit.test.AsyncTestCase):
         """Verify LocomotionController can be created without a stage."""
         ctrl = LocomotionController()
         self.assertIsNotNone(ctrl)
-        self.assertAlmostEqual(ctrl.linear_step, LocomotionController.DEFAULT_LINEAR_STEP)
-        self.assertAlmostEqual(ctrl.angular_step, LocomotionController.DEFAULT_ANGULAR_STEP)
         self.assertAlmostEqual(ctrl.linear_speed, LocomotionController.DEFAULT_LINEAR_SPEED)
         self.assertAlmostEqual(ctrl.angular_speed, LocomotionController.DEFAULT_ANGULAR_SPEED)
         self.assertEqual(ctrl.drive_mode, LocomotionDriveMode.AUTO)
@@ -259,13 +257,13 @@ class TestFloatingRigidBodySchema(omni.kit.test.AsyncTestCase):
         self.assertTrue(prim.HasAPI(PhysxSchema.PhysxRigidBodyAPI))
 
     def test_floating_rigid_body_schema_query(self) -> None:
-        """Validation rejects non-rigid targets and warns for articulation-root handles."""
+        """Validation rejects non-rigid targets and accepts explicitly rooted handles quietly."""
         non_rigid_path = "/World/NotRigid"
         stage_utils.define_prim(non_rigid_path, "Xform")
         self._controller.set_prim_path("left", non_rigid_path)
         valid, message = self._controller.validate("left")
         self.assertFalse(valid)
-        self.assertIn("must already have RigidBodyAPI", message)
+        self.assertIn("not a rigid body", message)
 
         rigid_path = "/World/FloatingBody"
         prim = stage_utils.get_current_stage().GetPrimAtPath(rigid_path)
@@ -273,10 +271,10 @@ class TestFloatingRigidBodySchema(omni.kit.test.AsyncTestCase):
         self._controller.set_prim_path("left", rigid_path)
         valid, message = self._controller.validate("left")
         self.assertTrue(valid)
-        self.assertIn("selected rigid body is also an articulation root", message)
+        self.assertNotIn("articulation", message.lower())
 
     def test_articulation_root_schema_query_fallback(self) -> None:
-        """The shared helper walks ancestors when the experimental lookup is unavailable."""
+        """The shared helper resolves ancestors without consulting native articulation lookup."""
         root_path = "/World/Robot"
         child_path = f"{root_path}/Tool"
         root = stage_utils.define_prim(root_path, "Xform")

@@ -1,14 +1,13 @@
 [package]
 description = "Base Isaac Sim App"
 title = "Isaac Sim Base"
-version = "6.2.0"
+version = "6.3.0"
 keywords = ["experience", "app", "usd"] # That makes it browsable in UI with "experience" filter
 
 
 [dependencies]
 # Isaac Sim extensions
 "isaacsim.app.about" = {}
-"isaacsim.common" = { order = -100 }
 "isaacsim.core.api" = {}
 "isaacsim.core.cloner" = {}
 "isaacsim.core.deprecation_manager" = { order = -100 }
@@ -27,6 +26,7 @@ keywords = ["experience", "app", "usd"] # That makes it browsable in UI with "ex
 "isaacsim.gui.menu" = {}
 "isaacsim.gui.property" = {}
 "isaacsim.gui.sensors.icon" = {}
+"isaacsim.gui.stage_variables" = {}
 "isaacsim.replicator.behavior" = {}
 "isaacsim.replicator.domain_randomization" = {}
 "isaacsim.replicator.experimental.domain_randomization" = {}
@@ -144,11 +144,16 @@ exts."omni.kit.viewport.window".windowMenu.entryCount = 2 # Allow user to create
 exts."omni.kit.viewport.window".windowMenu.label = "" # Put Viewport menuitem under Window menu
 exts."omni.kit.widget.graph".raster_nodes = true # Improve UI rendering performance
 exts."omni.rtx.window.settings".window_menu = "Window" # Where to put the render settings menuitem
-exts."omni.simready.content.browser".usd_search_endpoint = "http://search.simready.omniverse.nvidia.com"
-exts."omni.simready.content.browser".wscache_root_urls = [
-    "https://omniverse-content-production.s3.amazonaws.com/Assets/Isaac/6.2/Isaac/SimReady",
-    "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.2/Isaac/SimReady",
-]
+# USD search endpoint
+exts."omni.simready.content.browser".usd_search_endpoint = "https://search.simready.omniverse.nvidia.com/"
+# Folder inside the index bucket that acts as the tree root in the
+# natural-language (USD search) mode. The bucket is the S3 storage backend the
+# endpoint reports, so this is bucket-relative and holds for every endpoint.
+exts."omni.simready.content.browser".usd_search_tree_root_subpath = "Assets/Isaac/6.3/Isaac"
+# Optional full URL of the query-parsing (LLM) endpoint, used verbatim. Empty
+# means the USD search service's own ``/llm_parse/query``. The service
+# credentials are sent to it, wherever it is hosted.
+exts."omni.simready.content.browser".usd_search_llm_endpoint = ""
 exts."omni.ui".raster.default_rasterpolicy_enabled = true # Improve UI rendering performance
 exts."omni.usd".locking.onClose = false # reduce time it takes to close/create stage
 exts."semantics_schema_editor".hideWindowOnStartup = true
@@ -157,6 +162,7 @@ omni.replicator.asyncRendering = false # Async rendering must be disabled for SD
 physics.autoPopupSimulationOutputWindow = false
 renderer.asyncInit = true # Don't block while renderer inits
 renderer.gpuEnumeration.glInterop.enabled = false # Improves startup speed.
+rendergraph.asyncEndFrameSubmit = true # Asynchronous end-of-frame submission (ISIM-5366)
 rtx-transient.dlssg.enabled = false # DLSSG frame generation is not compatible with synthetic data generation
 rtx.hydra.mdlMaterialWarmup = true # start loading the MDL shaders needed before any delegate is actually created.
 rtx.hydra.supportMultiTickRate = true # enable multi-tick rendering so each sensor can render at its own tick rate
@@ -173,12 +179,9 @@ isaac.startup.ros_bridge_extension = ""
 # menu styling
 [settings.exts."omni.kit.menu.utils"]
 logDeprecated = false
-margin_size = [18, 3]
-tick_spacing = [10, 6]
 margin_size_posttick = [0, 3]
 separator_size = [14, 10]
 root_spacing = 3
-post_label_spaces = 6
 color_tick_enabled = 0xFFFAC434
 color_separator = 0xFF7E7E7E
 color_label_enabled = 0xFFEEEEEE
@@ -192,7 +195,7 @@ show_menu_titles = true
 
 [settings.app]
 name = "Isaac-Sim Base"
-version = "6.2.0"
+version = "6.3.0"
 versionFile = "${app}/../VERSION"
 content.emptyStageOnStart = true
 fastShutdown = true
@@ -200,6 +203,7 @@ file.ignoreUnsavedStage = true
 font.file = "${fonts}/OpenSans-SemiBold.ttf"
 font.size = 16
 gatherRenderResults = true # True to prevent artifacts in multiple viewport configurations, can be set to false for better performance in some cases
+gatherRenderResultsDelayedBatch = true # Delayed batched gathering of render results (ISIM-5366)
 hangDetector.enabled = true
 hangDetector.timeout = 120
 settings.fabricDefaultStageFrameHistoryCount = 3 # needed for omni.syntheticdata TODO105 still true?

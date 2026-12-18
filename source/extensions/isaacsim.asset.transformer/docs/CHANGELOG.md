@@ -1,5 +1,23 @@
 # Changelog
 
+## [6.3.1] - 2026-12-10
+### Fixed
+- `AuthoringBaseline.capture_live` captures the stage's used layers and already loaded declared destinations instead of every loaded layer in the process.
+
+## [6.3.0] - 2026-12-08
+### Changed
+- Ship the implementation in this extension instead of loading it from the published `isaacsim-asset` wheel.
+- Log through `carb.log_*` instead of Isaac Sim common logging. Records keep their module source names; per-channel `/log/channels/<name>` thresholds no longer apply to them.
+- Profile with `carb.profiler.profile`. Zones are recorded only when Kit's profiler is enabled before the extension loads.
+
+### Removed
+- Remove the `isaacsim.common` dependency. `ValueEditError`, `EditConflictError` and `SaveConflictError` keep their names and their `ValueError` or `RuntimeError` base but no longer derive from `IsaacSimException`.
+
+## [6.2.2] - 2026-11-16
+### Changed
+
+- Route asset-library diagnostics through Isaac Sim common logging.
+
 ## [6.2.1] - 2026-10-05
 ### Changed
 - Align manager regressions with isolated publication for all exports, including empty destinations.

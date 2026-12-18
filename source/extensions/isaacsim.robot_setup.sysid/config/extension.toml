@@ -1,5 +1,5 @@
 [package]
-version = "3.2.0"
+version = "5.0.3"
 category = "Simulation"
 title = "System Identification Backend (Beta)"
 description = "Beta: headless system identification runtime and optimizers for robot simulation parameters. Run contracts and APIs may change in future releases."
@@ -37,7 +37,6 @@ name = "isaacsim.robot_setup.sysid.tests"
 [[test]]
 timeout = 900
 dependencies = [
-    "isaacsim.test.utils", # Used to suppress NumPy coverage errors
     "omni.isaac.ml_archive", # tests import torch directly
 ]
 

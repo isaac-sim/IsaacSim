@@ -1,8 +1,43 @@
 # Changelog
 
+## [1.9.3] - 2026-12-08
+### Changed
+- Check PhysX-to-MJC conversion warnings through Carbonite log records.
+
+## [1.9.2] - 2026-11-16
+### Changed
+
+- Route asset-library diagnostics through Isaac Sim common logging.
+
+## [1.9.1] - 2026-11-12
+### Fixed
+- Resolve and collect `ovstorage://` asset dependencies without corrupting remote URLs.
+
+## [1.9.0] - 2026-11-05
+### Added
+- Derive missing Newton and PhysX mimic follower limits and disable conflicting angular drives, including inactive variant payloads.
+
+### Fixed
+- Preserve schema removals and existing destination APIs when repeatedly routing schemas or whole prims.
+- Remove empty override scaffolding while preserving authored payload opinions and default prim anchors.
+
+## [1.8.1] - 2026-10-24
+### Changed
+- Share regex and applied API property matching with the Kit-independent asset authoring library, so profile-guided routing uses the same predicates as batch transformation.
+
+### Fixed
+- Registered API schemas route only their declared properties; namespace fallback remains for schemas without registry properties, so excluding PhysicsCollisionAPI no longer lets PhysicsMassAPI claim collision fields.
+
+## [1.8.0] - 2026-10-06
+### Added
+- `DecimateMeshRule`: simplify meshes within a configurable maximum mean error in millimeters.
+
 ## [1.7.25] - 2026-10-02
 ### Added
 - Regression coverage for replacing packages containing stale Physics payloads and interface variants, including the default-profile UR10e reproduction from NVBug 6380931.
+
+### Fixed
+- Refresh cached output layers when Windows represents one file with short and long path aliases.
 
 ## [1.7.24] - 2026-10-01
 ### Fixed

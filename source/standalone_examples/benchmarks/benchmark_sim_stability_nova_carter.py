@@ -15,12 +15,15 @@
 
 """Benchmark Nova Carter ROS rig for simulation RTF stability (windowed sim vs wall clock).
 
-Uses the same Nova_Carter_ROS sensor setup as benchmark_robots_nova_carter_ros2.py but
-drives the robot with wheel articulation. RTF is measured by isaacsim.benchmark.services
-``rtf_stability`` / ``app_frametime`` recorders.
+Uses the same Nova_Carter_ROS sensor setup and ROS drive as benchmark_robots_nova_carter_ros2.py: each
+robot's drive graph consumes one Twist on a run-scoped topic, chosen so its differential controller commands
+the left and right wheels at 0 and 5 rad/s (an arc). RTF is measured by
+isaacsim.benchmark.services ``rtf_stability`` / ``app_frametime`` recorders.
 """
 
 import argparse
+import traceback
+import uuid
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--num-robots", type=int, default=1, help="Number of robots")
@@ -51,9 +54,6 @@ parser.add_argument(
     default="OmniPerfKPIFile",
     choices=["LocalLogMetrics", "JSONFileMetrics", "OsmoKPIFile", "OmniPerfKPIFile"],
     help="Benchmarking backend, defaults",
-)
-parser.add_argument(
-    "--async-render-handshake", action="store_true", help="Run with async rendering and handshake enabled"
 )
 parser.add_argument(
     "--tick-rate",
@@ -90,22 +90,12 @@ n_frames = args.num_frames
 gpu_frametime = args.gpu_frametime
 headless = args.non_headless
 viewport_updates = args.viewport_updates
-async_render_handshake = args.async_render_handshake
 tick_rate = args.tick_rate
 rtf_window_ms = args.rtf_window_ms
 rtf_export_samples = args.rtf_export_samples
 physics_dt = args.physics_dt
 if physics_dt <= 0.0:
     raise SystemExit("--physics-dt must be positive")
-
-extra_args = []
-if async_render_handshake:
-    async_render_handshake_args = [
-        "--/app/asyncRendering=true",
-        "--/app/omni.usd/asyncHandshake=true",
-        "--/omni/replicator/asyncRendering=true",
-    ]
-    extra_args.extend(async_render_handshake_args)
 
 import numpy as np
 from isaacsim import SimulationApp
@@ -115,7 +105,6 @@ simulation_app = SimulationApp(
         "headless": headless,
         "max_gpu_count": n_gpu,
         "disable_viewport_updates": viewport_updates,
-        "extra_args": extra_args,
     }
 )
 
@@ -127,7 +116,6 @@ from isaacsim.core.experimental.utils.stage import get_current_stage
 from isaacsim.core.rendering_manager import RenderingManager
 from isaacsim.core.simulation_manager import SimulationManager
 from isaacsim.core.utils.extensions import enable_extension
-from isaacsim.core.utils.types import ArticulationAction
 from isaacsim.core.utils.viewports import set_camera_view
 from isaacsim.robot.wheeled_robots.robots import WheeledRobot
 from pxr import Usd, UsdGeom
@@ -141,7 +129,17 @@ carb.settings.get_settings().set_bool(
 
 enable_extension("isaacsim.benchmark.services")
 
+from benchmark_workloads.robots import check_robot_inventory, measured_physics_steps
 from isaacsim.benchmark.services import DEFAULT_RECORDERS, BaseIsaacBenchmark
+from isaacsim.benchmark.services.fixed_step_start import play_fixed_updates
+from isaacsim.benchmark.services.validation_capture import check_products, collect_robot_endpoints, describe_product
+from isaacsim.benchmark.services.validation_report import ValidationReport, finish_validation
+from isaacsim.benchmark.services.workload_setup import (
+    prime_twist_command,
+    read_graph_render_products,
+    sequence_drive_graph,
+    viewport_products,
+)
 
 recorders = list(DEFAULT_RECORDERS) + ["rtf_stability", "physics_step_interval"]
 if gpu_frametime:
@@ -169,8 +167,19 @@ benchmark = BaseIsaacBenchmark(
 benchmark.set_phase("loading", start_recording_frametime=False, start_recording_runtime=True)
 
 enable_extension("isaacsim.ros2.bridge")
+import rclpy
+from geometry_msgs.msg import Twist
 
 omni.kit.app.get_app().update()
+
+# The command publisher is created at the measurement boundary (prime_twist_command).
+rclpy.init()
+node = rclpy.create_node("cmd_vel_publisher")
+cmd_vel_pub = None
+# A run-scoped command topic isolates the drive graphs from other publishers, including CI jobs sharing a ROS domain.
+command_topic = "benchmark_" + uuid.uuid4().hex + "/cmd_vel"
+# Wheel speeds (left, right) in rad/s the drive command maps to: one wheel turning, so the robots drive small arcs.
+WHEEL_TARGETS_RADPS = (0.0, 5.0)
 
 robot_path = "/Isaac/Samples/ROS2/Robots/Nova_Carter_ROS.usd"
 scene_path = "/Isaac/Environments/Simple_Warehouse/full_warehouse.usd"
@@ -227,6 +236,9 @@ UNUSED_RENDER_PRODUCT_NODES = [
 ]
 
 robots = []
+positions = []
+robot_paths = []
+sensor_nodes = []
 for robot_idx in range(n_robot):
     robot_prim_path = "/Robots/Robot_" + str(robot_idx)
     robot_usd_path = benchmark.assets_root_path + robot_path
@@ -243,26 +255,42 @@ for robot_idx in range(n_robot):
     omni.kit.app.get_app().update()
     omni.kit.app.get_app().update()
 
+    # Each tick the drive graph subscribes, computes wheel targets, and writes them; it owns the wheels.
+    drive_graph = robot_prim_path + "/differential_drive"
+    og.Controller.attribute(drive_graph + "/ros2_subscribe_twist.inputs:topicName").set(command_topic)
+    og.Controller.attribute(drive_graph + "/node_namespace.inputs:value").set("/")
+    sequence_drive_graph(
+        drive_graph, ("ros2_subscribe_twist", "differential_controller_01", "articulation_controller_01")
+    )
+
     for lidar_idx, render_product_node in enumerate(LIDAR_2D_RENDER_PRODUCT_NODES):
         og.Controller.attribute(f"{robot_prim_path}{render_product_node}.inputs:enabled").set(
             lidar_idx < enable_2d_lidar
         )
+        if lidar_idx < enable_2d_lidar:
+            sensor_nodes.append(robot_prim_path + render_product_node)
 
     for lidar_idx, render_product_node in enumerate(LIDAR_3D_RENDER_PRODUCT_NODES):
         og.Controller.attribute(f"{robot_prim_path}{render_product_node}.inputs:enabled").set(
             lidar_idx < enable_3d_lidar
         )
+        if lidar_idx < enable_3d_lidar:
+            sensor_nodes.append(robot_prim_path + render_product_node)
 
     for hawk_idx, hawk_render_product_nodes in enumerate(HAWK_RENDER_PRODUCT_NODES):
         for render_product_node in hawk_render_product_nodes:
             og.Controller.attribute(f"{robot_prim_path}{render_product_node}.inputs:enabled").set(
                 hawk_idx < enable_hawks
             )
+            if hawk_idx < enable_hawks:
+                sensor_nodes.append(robot_prim_path + render_product_node)
 
     for render_product_node in UNUSED_RENDER_PRODUCT_NODES:
         og.Controller.attribute(f"{robot_prim_path}{render_product_node}.inputs:enabled").set(False)
 
     robots.append(current_robot)
+    positions.append(robot_position)
+    robot_paths.append(robot_prim_path)
 
 if tick_rate > 0:
     for robot_idx in range(n_robot):
@@ -276,27 +304,145 @@ if tick_rate > 0:
 carb.settings.get_settings().set_bool("/exts/isaacsim.ros2.bridge/publish_without_verification", True)
 
 timeline = omni.timeline.get_timeline_interface()
-timeline.play()
+# Rig graphs create their render products on playback ticks. Play an exact number of
+# setup updates, then keep physics paused while loading drains.
+play_fixed_updates(2)
+
+for robot, position in zip(robots, positions):
+    robot.initialize()
+    robot.set_default_state(position=position)
+    robot.set_joints_default_state(
+        positions=robot.get_joint_positions(), velocities=np.zeros(robot.num_dof), efforts=np.zeros(robot.num_dof)
+    )
+    # Hold the robots at rest through readiness and the fixed warmup.
+    robot.post_reset()
+    robot.set_linear_velocity(np.zeros(3))
+    robot.set_angular_velocity(np.zeros(3))
+
+omni.kit.app.get_app().update()
 omni.kit.app.get_app().update()
 
-for robot in robots:
-    robot.initialize()
-    robot.apply_wheel_actions(
-        ArticulationAction(joint_positions=None, joint_efforts=None, joint_velocities=5 * np.array([0, 1]))
+
+def drive_command(controller_node: str) -> tuple[list[float], list[float]]:
+    """Return the Twist whose differential-drive inverse is ``WHEEL_TARGETS_RADPS``.
+
+    Args:
+        controller_node: Differential controller node of the rig, whose wheel geometry is used.
+
+    Returns:
+        Linear and angular velocity of the Twist.
+
+    Raises:
+        RuntimeError: If the controller has no wheel geometry.
+    """
+    radius = og.Controller.attribute(controller_node + ".inputs:wheelRadius").get()
+    distance = og.Controller.attribute(controller_node + ".inputs:wheelDistance").get()
+    if not (radius > 0 and distance > 0):
+        raise RuntimeError(f"Drive controller has no wheel geometry: radius {radius}, distance {distance}")
+    left, right = WHEEL_TARGETS_RADPS
+    return [radius * (left + right) / 2.0, 0.0, 0.0], [0.0, 0.0, radius * (right - left) / distance]
+
+
+start_wheel_positions = []
+
+
+def start_commands() -> None:
+    """Record the wheel angles, then queue the drive command for the first measured tick."""
+    global cmd_vel_pub
+    start_wheel_positions[:] = [np.asarray(robot.get_wheel_positions(), dtype=np.float64) for robot in robots]
+    command = Twist()
+    command.linear.x, command.linear.y, command.linear.z = COMMAND_LINEAR
+    command.angular.x, command.angular.y, command.angular.z = COMMAND_ANGULAR
+    cmd_vel_pub, _ = prime_twist_command(
+        node, [path + "/differential_drive/ros2_subscribe_twist" for path in robot_paths], command, topic=command_topic
     )
 
-omni.kit.app.get_app().update()
-omni.kit.app.get_app().update()
+
+def collect_validation(report: ValidationReport) -> None:
+    """Record robot end states, check that every robot drove, then that the rig sensors kept their mounting.
+
+    Args:
+        report: Validation report.
+    """
+    collect_robot_endpoints(report, robots, len(robots), wheel_targets=list(WHEEL_TARGETS_RADPS))
+    for index, (path, robot, start) in enumerate(zip(robot_paths, robots, start_wheel_positions, strict=True)):
+        # The drive graph consumed the Twist and its controller commands the right wheel forward.
+        subscriber = path + "/differential_drive/ros2_subscribe_twist"
+        consumed = np.allclose(
+            og.Controller.attribute(subscriber + ".outputs:linearVelocity").get(), COMMAND_LINEAR
+        ) and np.allclose(og.Controller.attribute(subscriber + ".outputs:angularVelocity").get(), COMMAND_ANGULAR)
+        command = np.asarray(
+            og.Controller.attribute(
+                path + "/differential_drive/differential_controller_01.outputs:velocityCommand"
+            ).get(),
+            dtype=np.float64,
+        )
+        driving = command.shape == (2,) and bool(np.isfinite(command).all()) and command[1] > abs(command[0])
+        report.check(
+            f"robot_{index}_ros_driven",
+            bool(consumed and driving),
+            f"Twist consumed: {consumed}; wheel command: {command}",
+        )
+        # The right wheel must have turned during measurement.
+        turned = np.asarray(robot.get_wheel_positions(), dtype=np.float64) - start
+        for side, value in zip(("left", "right"), turned):
+            report.metrics[f"robot_{index}_{side}_wheel_rotation_rad"] = float(value)
+        report.check(
+            f"robot_{index}_wheels_turned",
+            bool(turned.shape == (2,) and np.isfinite(turned).all() and turned[1] > 0.1),
+            f"Wheel rotation during measurement: {turned}",
+        )
+    steps = measured_physics_steps(benchmark)
+    report.metrics["measured_physics_steps"] = steps
+    report.check("physics_executed", steps > 0, "No physics step during measurement")
+    check_robot_inventory(report, stage, "/Robots", [f"/Robots/Robot_{index}" for index in range(len(robots))])
+    check_products(report, stage, rig_products)
 
 
-benchmark.store_measurements()
-benchmark.set_phase("benchmark", warmup_frames=15)
+exit_code = 1
+try:
+    COMMAND_LINEAR, COMMAND_ANGULAR = drive_command(robot_paths[0] + "/differential_drive/differential_controller_01")
+    stage = omni.usd.get_context().get_stage()
+    rig_paths = read_graph_render_products(sensor_nodes)
+    rig_products = [
+        describe_product(stage, path, node.split("/chassis_link/")[0] + "/chassis_link")
+        for node, path in zip(sensor_nodes, rig_paths)
+    ]
+    expected_products = rig_paths + viewport_products(not (headless and viewport_updates))
+    benchmark.finish_loading(expected_products, before_benchmark=start_commands)
 
-for _ in range(1, n_frames):
-    omni.kit.app.get_app().update()
+    for _ in range(1, n_frames):
+        omni.kit.app.get_app().update()
 
-benchmark.store_measurements()
-benchmark.stop()
+    finish_validation(
+        benchmark,
+        {
+            "scene": scene_path,
+            "robot": robot_path,
+            "num_robots": len(robots),
+            "num_frames": n_frames,
+            "num_3d_lidars": enable_3d_lidar,
+            "num_2d_lidars": enable_2d_lidar,
+            "num_hawks": enable_hawks,
+            "physics_dt_s": physics_dt,
+            "products": rig_products,
+        },
+        collect_validation,
+    )
+    exit_code = 0
+except Exception:
+    # The app exits with the failure code on close, before an exception could print.
+    traceback.print_exc()
+    raise
+finally:
+    node.destroy_node()
+    rclpy.shutdown()
 
-timeline.stop()
-simulation_app.close()
+    # Close the stage before stopping the timeline. A stop rebuilds every camera view and renders it once more while
+    # the previous views are still allocated, about 200 MiB per Hawk camera: with 2 robots this runs a 16 GB GPU out
+    # of memory. Metrics and validation are written by now.
+    context = omni.usd.get_context()
+    if context.can_close_stage():
+        context.close_stage()
+    timeline.stop()
+    simulation_app.close(exit_code=exit_code)

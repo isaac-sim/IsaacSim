@@ -21,15 +21,52 @@ import shutil
 import tempfile
 import threading
 import time
+from unittest import mock
 
 import omni.kit.actions.core
+import omni.kit.test
 import omni.kit.ui_test as ui_test
 import omni.usd
+from isaacsim.asset.importer.urdf import URDFImporterConfig
 from isaacsim.core.experimental.utils import stage as stage_utils
 from isaacsim.ros2.core.impl.ros2_test_case import ROS2TestCase
 from isaacsim.ros2.urdf.robot_definition_reader import RobotDefinitionReader
+from isaacsim.ros2.urdf.robot_description import RobotDescription
 from isaacsim.test.utils import find_widget_with_retry
 from pxr import Sdf
+
+
+class TestRobotDescriptionStagePreservation(omni.kit.test.AsyncTestCase):
+    """Test stage preservation without requiring a live ROS 2 graph."""
+
+    async def test_failed_conversion_preserves_current_stage(self) -> None:
+        """Keep the current stage open when URDF conversion fails."""
+        temp_dir = tempfile.mkdtemp(prefix="ros2_urdf_failure_test_")
+        try:
+            stage_utils.create_new_stage()
+            stage_utils.define_prim("/World/UnsavedEdit", type_name="Xform")
+            stage_id = omni.usd.get_context().get_stage_id()
+
+            urdf_path = os.path.join(temp_dir, "malformed.urdf")
+            with open(urdf_path, "w", encoding="utf-8") as urdf_file:
+                urdf_file.write("<robot>")
+
+            robot_description = RobotDescription.__new__(RobotDescription)
+            robot_description._models = {}
+            robot_description._config = URDFImporterConfig()
+            robot_description._last_urdf_path = urdf_path
+            robot_description.urdf_importer = mock.Mock()
+            robot_description.urdf_importer.import_urdf.return_value = None
+
+            with mock.patch("carb.log_error") as log_error:
+                robot_description._on_import_clicked()
+
+            log_error.assert_called_once()
+            self.assertEqual(omni.usd.get_context().get_stage_id(), stage_id)
+            self.assertTrue(stage_utils.get_current_stage().GetPrimAtPath("/World/UnsavedEdit").IsValid())
+            self.assertTrue(os.path.isfile(urdf_path))
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 class TestRos2UrdfNodeImporter(ROS2TestCase):
@@ -123,6 +160,16 @@ class TestRos2UrdfNodeImporter(ROS2TestCase):
         omni.kit.actions.core.execute_action(self._ros2_urdf_ext_id, "import_from_ros2_urdf")
         await omni.kit.app.get_app().next_update_async()
 
+        add_reference_checkbox = await find_widget_with_retry(
+            "Import from ROS2 URDF Node//Frame/**/CheckBox[*].identifier=='urdf_add_reference_to_stage'"
+        )
+        self.assertFalse(add_reference_checkbox.model.get_value_as_bool())
+
+        decimate_meshes_checkbox = await find_widget_with_retry(
+            "Import from ROS2 URDF Node//Frame/**/CheckBox[*].identifier=='urdf_decimate_meshes'"
+        )
+        self.assertFalse(decimate_meshes_checkbox.model.get_value_as_bool())
+
         string_field = await find_widget_with_retry(
             "Import from ROS2 URDF Node//Frame/**/StringField[*].identifier=='ros2_urdf_node_name'"
         )
@@ -147,6 +194,7 @@ class TestRos2UrdfNodeImporter(ROS2TestCase):
             import_button.widget.enabled,
             "Import button was found but did not become enabled after fetching the ROS 2 robot_description.",
         )
+        self.assertTrue(rclpy.ok(), "Robot-description retrieval shut down the shared default ROS 2 context")
 
         # Invoke the button's registered UI callback directly because pointer-based
         # clicks depend on layout geometry that headless extension tests do not have.

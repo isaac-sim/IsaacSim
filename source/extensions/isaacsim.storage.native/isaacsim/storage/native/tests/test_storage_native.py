@@ -20,6 +20,8 @@ import os
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock, call, patch
 
 import carb
@@ -29,7 +31,11 @@ import omni.kit.test
 # import omni.kit.usd
 from isaacsim.storage.native import (
     Version,
+    count_asset_references,
+    find_absolute_paths_in_usds,
+    find_external_references,
     find_filtered_files_async,
+    find_missing_references,
     get_assets_root_path,
     get_assets_root_path_async,
     is_local_path,
@@ -138,6 +144,11 @@ class TestPathJoin(omni.kit.test.AsyncTestCase):
 class TestIsLocalPath(omni.kit.test.AsyncTestCase):
     """Tests for is_local_path covering all URL schemes and local paths."""
 
+    def test_storage_urls_are_remote(self) -> None:
+        """Storage sources must retain their URI and be excluded from offline discovery."""
+        self.assertFalse(is_local_path("ovstorage://storage.example.com/Worlds"))
+        self.assertFalse(is_local_path("  ovstorage://storage.example.com/Worlds  "))
+
     def test_url_schemes_are_not_local(self) -> None:
         """Every URL scheme must return False."""
         for scheme in _URL_SCHEMES:
@@ -152,6 +163,66 @@ class TestIsLocalPath(omni.kit.test.AsyncTestCase):
     def test_empty_path_is_local(self) -> None:
         """Empty string is treated as local."""
         self.assertTrue(is_local_path(""))
+
+
+class TestAssetReferenceAudit(omni.kit.test.AsyncTestCase):
+    """Check that the asset reference audits traverse a single directory."""
+
+    async def test_empty_directory(self) -> None:
+        with TemporaryDirectory() as directory:
+            for audit in (count_asset_references, find_absolute_paths_in_usds, find_external_references):
+                with self.subTest(audit=audit.__name__):
+                    self.assertEqual(await audit(directory), {})
+
+    async def test_counts_authored_relative_references(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            shared = root / "shared.usda"
+            shared.write_text('#usda 1.0\ndef Xform "Shared" {}\n', encoding="utf-8")
+            texture = root / "texture.png"
+            texture.touch()
+            scene = root / "nested" / "scene.usda"
+            scene.parent.mkdir()
+            scene.write_text(
+                '#usda 1.0\ndef Xform "Scene" (prepend references = @../shared.usda@</Shared>) {\n'
+                "    asset texture = @../texture.png@\n}\n",
+                encoding="utf-8",
+            )
+
+            self.assertEqual(await count_asset_references(str(root)), {str(scene): 0, str(shared): 1, str(texture): 1})
+
+    async def test_nested_asset_references(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            scene = root / "nested" / "scene.usda"
+            shared = root / "shared.usda"
+            texture = root / "texture.png"
+            scene.parent.mkdir()
+            for asset in (scene, shared):
+                asset.write_text("#usda 1.0\n", encoding="utf-8")
+            texture.touch()
+            external = str(root.parent / "outside" / "asset.usda")
+
+            def get_references(path: str, resolve_relatives: bool = True) -> list[str]:
+                self.assertIn(Path(path), (scene, shared))
+                if Path(path) != scene:
+                    return []
+                if resolve_relatives:
+                    return ["../shared.usda", "../texture.png", external]
+                return [str(shared), str(texture), external]
+
+            with patch("isaacsim.storage.native.impl.file_utils.get_stage_references", side_effect=get_references):
+                self.assertEqual(
+                    await count_asset_references(str(root)), {str(scene): 0, str(shared): 1, str(texture): 1}
+                )
+                self.assertEqual(await find_absolute_paths_in_usds(str(root)), {str(scene): [external]})
+                self.assertEqual(await find_external_references(str(root)), {str(scene): [external]})
+
+            with patch.object(
+                UsdUtils, "ComputeAllDependencies", wraps=UsdUtils.ComputeAllDependencies
+            ) as dependencies:
+                find_missing_references(str(root))
+                self.assertCountEqual(dependencies.call_args_list, [call(str(scene)), call(str(shared))])
 
 
 class TestAssetRegionProfile(omni.kit.test.AsyncTestCase):
@@ -266,7 +337,6 @@ class TestAssetRegionProfileAvailability(omni.kit.test.AsyncTestCase):
         "Isaac/Environments/Simple_Room/simple_room.usd",
         "Isaac/Robots_Multiphysics/FrankaRobotics/FrankaPanda/franka/franka.usda",
         "Isaac/Robots/NVIDIA/NovaCarter/nova_carter.usd",
-        "NVIDIA/Materials/Base/Wood/Oak/Oak_BaseColor.png",
     )
     _DEPENDENCY_CANARY = "Isaac/Environments/Hospital/Props/Cube.usd"
     _MIN_DEPENDENCY_LAYERS = 1

@@ -21,103 +21,27 @@ import os
 import re
 
 from isaacsim.asset.transformer import RuleConfigurationParam, RuleInterface
+from isaacsim.asset.transformer.authoring.layer_cleanup import remove_empty_overrides
+from isaacsim.asset.transformer.authoring.schema_list_ops import (
+    set_schema_list_op,
+    strip_schema_tokens,
+    update_schema_list_op,
+)
+from isaacsim.asset.transformer.authoring.schema_matching import (
+    get_schema_property_namespace,
+    props_from_applied_api_token,
+)
 from pxr import Sdf, Usd
 
 from .. import utils
 
 
-def get_schema_property_namespace(schema_token: object) -> str | None:
-    """Get the property namespace prefix for an applied API schema.
-
-    For single-apply schemas like 'PhysxJointAPI', returns 'physxJoint:'.
-    For multi-apply schemas like 'PhysicsDriveAPI:angular', returns 'drive:angular:'.
-
-    Args:
-        schema_token: The API schema token to query.
-
-    Returns:
-        The property namespace prefix, or None if not determinable.
-
-    Example:
-
-    .. code-block:: python
-
-        namespace = get_schema_property_namespace("PhysxJointAPI")
-
-    """
-    schema_str = str(schema_token)
-
-    # Try to get namespace from schema registry first
-    reg = Usd.SchemaRegistry()
-    prim_def = reg.FindAppliedAPIPrimDefinition(schema_token)
-    if prim_def:
-        prop_names = prim_def.GetPropertyNames()
-        if prop_names:
-            # Extract common prefix from property names
-            first_prop = str(prop_names[0])
-            if ":" in first_prop:
-                # Return the namespace prefix (everything up to and including the last colon before the property name)
-                parts = first_prop.rsplit(":", 1)
-                if parts[0]:
-                    return parts[0] + ":"
-
-    # Fallback: derive namespace from schema name
-    # Handle multi-apply schemas like "PhysicsDriveAPI:angular"
-    if ":" in schema_str:
-        base_schema, instance = schema_str.split(":", 1)
-        # Remove "API" suffix and convert to namespace format
-        if base_schema.endswith("API"):
-            base_name = base_schema[:-3]
-            # Convert CamelCase to namespace (e.g., PhysicsDrive -> drive)
-            # For Physics schemas, the namespace is typically the last word lowercased
-            if base_name.startswith("Physics"):
-                namespace = base_name[7:].lower()  # Remove "Physics" prefix
-            elif base_name.startswith("Physx"):
-                namespace = "physx" + base_name[5:]
-            else:
-                namespace = base_name[0].lower() + base_name[1:]
-            return f"{namespace}:{instance}:"
-    else:
-        # Single-apply schema like "PhysxJointAPI"
-        if schema_str.endswith("API"):
-            base_name = schema_str[:-3]
-            if base_name.startswith("Physx"):
-                # PhysxJointAPI -> physxJoint:
-                return base_name[0].lower() + base_name[1:] + ":"
-            elif base_name.startswith("Physics"):
-                # PhysicsRigidBodyAPI -> physics:
-                return "physics:"
-
-    return None
-
-
-def props_from_applied_api_token(schema_token: object) -> set[str]:
-    """Get property names defined by an applied API schema.
-
-    Args:
-        schema_token: The API schema token to query.
-
-    Returns:
-        Set of property names defined by the schema, or empty set if not found.
-
-    Example:
-
-    .. code-block:: python
-
-        props = props_from_applied_api_token("PhysicsDriveAPI:angular")
-
-    """
-    reg = Usd.SchemaRegistry()
-    primDef = reg.FindAppliedAPIPrimDefinition(schema_token)
-    return set(primDef.GetPropertyNames()) if primDef else set()
-
-
 def move_applied_api_schemas(src_spec: Sdf.PrimSpec, dst_spec: Sdf.PrimSpec, schema_tokens: list[object]) -> None:
     """Move multiple applied API schemas from source spec to destination spec.
 
-    Removes the schemas from the source prim spec and adds them to the destination
-    prim spec in a single operation. Removes from all lists in source and adds to
-    prepended in destination. Preserves any other schemas that remain in the source.
+    Transfers selected applications and removals to the destination in one change
+    block. Removing a destination-owned application clears it; other removals
+    retain their delete opinion. Unselected source opinions are preserved.
 
     Args:
         src_spec: Source prim spec containing the schemas.
@@ -131,62 +55,25 @@ def move_applied_api_schemas(src_spec: Sdf.PrimSpec, dst_spec: Sdf.PrimSpec, sch
         move_applied_api_schemas(src_spec, dst_spec, schema_tokens)
 
     """
-    if not schema_tokens:
+    if not schema_tokens or src_spec == dst_spec:
         return
-
-    schemas_to_move = {str(t) for t in schema_tokens}
-
-    # Get apiSchemas TokenListOp from source
-    src_api_schemas = src_spec.GetInfo("apiSchemas")
-    if not isinstance(src_api_schemas, Sdf.TokenListOp):
+    source = src_spec.GetInfo("apiSchemas")
+    if not isinstance(source, Sdf.TokenListOp):
         return
-
-    # Collect all items from source (convert to strings for consistent comparison)
-    src_explicit = [str(t) for t in src_api_schemas.explicitItems]
-    src_prepended = [str(t) for t in src_api_schemas.prependedItems]
-    src_appended = [str(t) for t in src_api_schemas.appendedItems]
-
-    # Find which schemas are actually present in source
-    all_src_items = set(src_explicit + src_prepended + src_appended)
-    matched_in_src = schemas_to_move & all_src_items
-    if not matched_in_src:
+    selected = {str(token) for token in schema_tokens}
+    applied = [token for token in source.GetAddedOrExplicitItems() if token in selected]
+    deleted = [token for token in source.deletedItems if token in selected]
+    if not applied and not deleted:
         return
-
-    # Get apiSchemas TokenListOp from destination (convert to strings)
-    dst_api_schemas = dst_spec.GetInfo("apiSchemas")
-    dst_explicit = (
-        [str(t) for t in dst_api_schemas.explicitItems] if isinstance(dst_api_schemas, Sdf.TokenListOp) else []
-    )
-    dst_prepended = (
-        [str(t) for t in dst_api_schemas.prependedItems] if isinstance(dst_api_schemas, Sdf.TokenListOp) else []
-    )
-    dst_appended = (
-        [str(t) for t in dst_api_schemas.appendedItems] if isinstance(dst_api_schemas, Sdf.TokenListOp) else []
-    )
-
-    # Filter out schemas to move from source lists
-    new_src_explicit = [s for s in src_explicit if s not in schemas_to_move]
-    new_src_prepended = [s for s in src_prepended if s not in schemas_to_move]
-    new_src_appended = [s for s in src_appended if s not in schemas_to_move]
-
-    # Add matched schemas to destination (preserve order from source)
-    schemas_to_add = [s for s in (src_explicit + src_prepended + src_appended) if s in matched_in_src]
-    for schema_str in schemas_to_add:
-        if schema_str not in dst_prepended:
-            dst_prepended.append(schema_str)
-    # Write destination using prepend
-    dst_schemas = dst_prepended + dst_explicit + dst_appended
-    if dst_schemas:
-        new_dst = Sdf.TokenListOp.Create(prependedItems=dst_schemas)
-        dst_spec.SetInfo("apiSchemas", new_dst)
-
-    # Write back source using prepend
-    remaining_schemas = new_src_explicit + new_src_prepended + new_src_appended
-    if remaining_schemas:
-        new_src = Sdf.TokenListOp.Create(prependedItems=remaining_schemas)
-        src_spec.SetInfo("apiSchemas", new_src)
-    else:
-        src_spec.ClearInfo("apiSchemas")
+    destination = update_schema_list_op(dst_spec.GetInfo("apiSchemas"), apply=applied, remove=deleted)
+    remaining = strip_schema_tokens(source, selected)
+    if remaining.isExplicit:
+        # Routed applications now live in a different layer. Keep the established
+        # batch-routing behavior of allowing them to compose through the source.
+        remaining = Sdf.TokenListOp.Create(prependedItems=list(remaining.explicitItems))
+    with Sdf.ChangeBlock():
+        set_schema_list_op(dst_spec, destination)
+        set_schema_list_op(src_spec, remaining)
 
 
 def move_applied_apis_and_props(
@@ -217,7 +104,12 @@ def move_applied_apis_and_props(
 
     """
     prim_path = src_prim.GetPath()
-    applied = src_prim.GetAppliedSchemas()
+    source = src_layer.GetPrimAtPath(prim_path)
+    authored = source.GetInfo("apiSchemas") if source else None
+    applied = list(src_prim.GetAppliedSchemas())
+    active_schemas = set(applied)
+    if authored is not None:
+        applied = list(dict.fromkeys([*applied, *authored.deletedItems]))
     ignore_schemas = ignore_schemas or []
 
     # Find schemas matching the patterns (to be moved)
@@ -241,39 +133,29 @@ def move_applied_apis_and_props(
     # Move all matched schema tokens in a single operation
     move_applied_api_schemas(src_spec, dst_prim_spec, matched)
 
-    # Collect property namespaces for matched schemas
-    schema_namespaces = []
+    # Registry ownership takes precedence over namespace fallback. Collect the
+    # union first so overlapping schemas cannot copy/remove a property twice.
+    registry_properties: set[str] = set()
+    fallback_namespaces: list[str] = []
     for schema_token in matched:
-        namespace = get_schema_property_namespace(schema_token)
-        if namespace:
-            schema_namespaces.append(namespace)
-        # Also get properties from schema registry as fallback
-        registry_props = props_from_applied_api_token(schema_token)
-        for prop_name in registry_props:
-            prop_path = prim_path.AppendProperty(prop_name)
-            src_prop_spec = src_layer.GetPropertyAtPath(prop_path)
-            if src_prop_spec:
-                Sdf.CopySpec(src_layer, prop_path, dst_layer, prop_path)
-                if prop_name in src_spec.properties:
-                    del src_spec.properties[prop_name]
+        if schema_token not in active_schemas:
+            continue
+        properties = props_from_applied_api_token(schema_token)
+        if properties:
+            registry_properties.update(properties)
+        else:
+            namespace = get_schema_property_namespace(schema_token)
+            if namespace:
+                fallback_namespaces.append(namespace)
 
-    # Also move properties by namespace matching (for schemas not in registry)
-    if schema_namespaces:
-        props_to_move = []
-        for prop_name in src_spec.properties.keys():  # noqa: SIM118
-            prop_str = str(prop_name)
-            for namespace in schema_namespaces:
-                if prop_str.startswith(namespace):
-                    props_to_move.append(prop_str)
-                    break
-
-        for prop_name in props_to_move:
-            prop_path = prim_path.AppendProperty(prop_name)
-            src_prop_spec = src_layer.GetPropertyAtPath(prop_path)
-            if src_prop_spec:
-                Sdf.CopySpec(src_layer, prop_path, dst_layer, prop_path)
-                if prop_name in src_spec.properties:
-                    del src_spec.properties[prop_name]
+    for prop_name in list(src_spec.properties.keys()):
+        if prop_name not in registry_properties and not any(
+            prop_name.startswith(namespace) for namespace in fallback_namespaces
+        ):
+            continue
+        prop_path = prim_path.AppendProperty(prop_name)
+        Sdf.CopySpec(src_layer, prop_path, dst_layer, prop_path)
+        del src_spec.properties[prop_name]
 
 
 class SchemaRoutingRule(RuleInterface):
@@ -314,6 +196,13 @@ class SchemaRoutingRule(RuleInterface):
                 description="List of regex patterns for schemas to ignore, overrides schemas matches",
                 default_value=None,
             ),
+            RuleConfigurationParam(
+                name="create_if_empty",
+                display_name="Create If Empty",
+                param_type=bool,
+                description="Create the destination layer even when no matching schemas are found",
+                default_value=False,
+            ),
             utils.make_stage_name_param("schemas.usda", "Name of the output USD file for the schemas"),
             utils.make_prim_names_param(),
             utils.make_ignore_prim_names_param(),
@@ -338,6 +227,7 @@ class SchemaRoutingRule(RuleInterface):
         params = self.args.get("params", {}) or {}
         schemas = params.get("schemas") or []
         ignore_schemas = params.get("ignore_schemas") or []
+        create_if_empty = bool(params.get("create_if_empty", False))
 
         if not schemas:
             self.log_operation("No schemas specified, skipping")
@@ -377,7 +267,11 @@ class SchemaRoutingRule(RuleInterface):
             if not utils.matches_prim_filter(prim.GetName(), prim_names, ignore_prim_names):
                 continue
 
-            applied = prim.GetAppliedSchemas()
+            applied = list(prim.GetAppliedSchemas())
+            source = self.source_stage.GetRootLayer().GetPrimAtPath(prim.GetPath())
+            authored = source.GetInfo("apiSchemas") if source else None
+            if authored is not None:
+                applied = list(dict.fromkeys([*applied, *authored.deletedItems]))
             matched = []
             for t in applied:
                 schema_str = str(t)
@@ -387,11 +281,14 @@ class SchemaRoutingRule(RuleInterface):
             if matched:
                 matching_items.append((prim, matched))
 
-        if not matching_items:
+        if not matching_items and not create_if_empty:
             self.log_operation("No matching schemas found, skipping output file creation")
             return None
+        if not matching_items:
+            self.log_operation("No matching schemas found, creating empty destination layer")
 
-        # Open or create schemas layer only if we have matches
+        # Open or create the schemas layer after matching, unless the configuration
+        # explicitly requests an empty layer for downstream composition.
         schemas_layer = utils.find_or_create_layer(schemas_output_path, self.source_stage)
         if not schemas_layer:
             self.log_operation(f"Failed to create schemas layer: {schemas_output_path}")
@@ -417,8 +314,16 @@ class SchemaRoutingRule(RuleInterface):
         default_prim = self.source_stage.GetDefaultPrim()
         if default_prim and default_prim.IsValid():
             schemas_layer.defaultPrim = default_prim.GetName()
+            if not matching_items:
+                utils.ensure_prim_spec_in_layer(
+                    schemas_layer,
+                    default_prim.GetPath(),
+                    specifier=Sdf.SpecifierDef,
+                )
 
         # Save the schemas layer
+        remove_empty_overrides(schemas_layer)
+        remove_empty_overrides(self.source_stage.GetRootLayer())
         schemas_layer.Save()
         self.log_operation(f"Processed {prims_processed} prim(s), moved {schemas_moved} schema instance(s)")
 

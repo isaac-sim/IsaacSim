@@ -54,7 +54,7 @@ public:
      * @details
      * Loads the distribution-specific library, creates a tf2 factory and buffer.
      *
-     * @param[in] rosDistro The ROS 2 distribution to use (e.g., "humble", "foxy").
+     * @param[in] rosDistro The ROS 2 distribution to use (e.g., "jazzy", "lyrical").
      * @return True if initialization was successful, false otherwise.
      */
     bool initialize(const std::string& rosDistro) override
@@ -105,16 +105,10 @@ public:
      */
     void finalize() override
     {
-        if (m_subscriberTf)
-        {
-            m_subscriberTf.reset();
-            m_subscriberTf = nullptr;
-        }
-        if (m_messageTfStatic)
-        {
-            m_messageTfStatic.reset();
-            m_messageTfStatic = nullptr;
-        }
+        m_subscriberTf.reset();
+        m_subscriberTfStatic.reset();
+        m_messageTf.reset();
+        m_messageTfStatic.reset();
         Ros2Node::reset();
     }
 

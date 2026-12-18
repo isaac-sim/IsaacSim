@@ -25,6 +25,12 @@ parser.add_argument(
 )
 
 parser.add_argument("--num-frames", type=int, default=600, help="Number of frames to run benchmark for")
+parser.add_argument("--non-headless", action="store_false", help="Run with GUI - nonheadless mode")
+parser.add_argument(
+    "--debug-draw",
+    action="store_true",
+    help="Draw each lidar's point cloud (RtxLidarDebugDrawPointCloudBuffer); visible only with --non-headless",
+)
 parser.add_argument(
     "--backend-type",
     default="OmniPerfKPIFile",
@@ -38,10 +44,13 @@ args, unknown = parser.parse_known_args()
 n_sensor = args.num_sensors
 n_gpu = args.num_gpus
 n_frames = args.num_frames
+headless = args.non_headless
+debug_draw = args.debug_draw
 
 from isaacsim import SimulationApp
 
-simulation_app = SimulationApp({"headless": True, "max_gpu_count": n_gpu})
+# The viewport is not part of the lidar workload: it does not render when headless.
+simulation_app = SimulationApp({"headless": headless, "max_gpu_count": n_gpu, "disable_viewport_updates": True})
 
 import carb
 import omni
@@ -52,6 +61,14 @@ from pxr import Gf
 
 enable_extension("isaacsim.benchmark.services")
 from isaacsim.benchmark.services import BaseIsaacBenchmark
+from isaacsim.benchmark.services.validation_capture import (
+    CaptureSession,
+    capture_point_clouds,
+    check_products,
+    describe_product,
+)
+from isaacsim.benchmark.services.validation_report import ValidationReport, finish_validation
+from isaacsim.benchmark.services.workload_setup import viewport_products
 
 # Create the benchmark
 benchmark = BaseIsaacBenchmark(
@@ -59,6 +76,12 @@ benchmark = BaseIsaacBenchmark(
     workflow_metadata={
         "metadata": [
             {"name": "num_3d_lidars", "data": n_sensor},
+            {"name": "lidar_type", "data": args.lidar_type},
+            {"name": "debug_draw", "data": debug_draw},
+            {
+                "name": "lidar_consumer",
+                "data": "RtxLidarDebugDrawPointCloudBuffer" if debug_draw else "GenericModelOutput",
+            },
             {"name": "num_gpus", "data": carb.settings.get_settings().get("/renderer/multiGpu/currentGpuCount")},
         ]
     },
@@ -70,7 +93,9 @@ scene_path = "/Isaac/Environments/Simple_Warehouse/full_warehouse.usd"
 benchmark.fully_load_stage(benchmark.assets_root_path + scene_path)
 timeline = omni.timeline.get_timeline_interface()
 hydra_textures = []
-writers = []
+# Each lidar's scan consumer: the `GenericModelOutput` annotator, or with `--debug-draw` the debug-draw writer.
+# A lidar product with no consumer produces no scan.
+consumers = []
 sensors = []
 lidar_type = args.lidar_type
 for i in range(n_sensor):
@@ -91,35 +116,57 @@ for i in range(n_sensor):
 
     hydra_texture = rep.create.render_product(sensor.GetPath(), [1, 1], name="Isaac")
     hydra_textures.append(hydra_texture)
-    # Create the post process graph that publishes the render var
-    writer = rep.writers.get("RtxLidarDebugDrawPointCloudBuffer")
-    writer.initialize()
-    writer.attach([hydra_texture])
-    writers.append(writer)
+    if debug_draw:
+        # Accumulate full scans and draw them; the drawing is visible only in the viewport.
+        consumer = rep.writers.get("RtxLidarDebugDrawPointCloudBuffer")
+        consumer.initialize()
+    else:
+        # The sensor's scan output, which the deprecated `IsaacCreateRTXLidarScanBuffer` recommends in its place.
+        consumer = rep.AnnotatorRegistry.get_annotator("GenericModelOutput")
+    consumer.attach([hydra_texture])
+    consumers.append(consumer)
 
     omni.kit.app.get_app().update()
 
-benchmark.store_measurements()
+stage = omni.usd.get_context().get_stage()
+products = [describe_product(stage, texture.path) for texture in hydra_textures]
 
-benchmark.set_phase("benchmark", warmup_frames=15)
-timeline.play()
 
-for _ in range(1, n_frames):
+def collect_validation(report: ValidationReport) -> None:
+    """Record the last scan each lidar completes at the measurement end.
+
+    Args:
+        report: Validation report.
+    """
+    check_products(report, stage, products)
+    with CaptureSession(report) as session:
+        capture_point_clouds(report, session, products)
+
+
+exit_code = 1
+try:
+    # Lidar products are verified after the fixed warmup; finish_loading starts playback.
+    benchmark.finish_loading([product["path"] for product in products] + viewport_products(not headless))
+    for _ in range(1, n_frames):
+        omni.kit.app.get_app().update()
+
+    finish_validation(
+        benchmark,
+        {"scene": scene_path, "lidar_type": lidar_type, "num_frames": n_frames, "products": products},
+        collect_validation,
+    )
+    exit_code = 0
+finally:
+    timeline.stop()
+
+    for consumer in consumers:
+        consumer.detach()
     omni.kit.app.get_app().update()
 
-benchmark.store_measurements()
-benchmark.stop()
-
-timeline.stop()
-
-for writer in writers:
-    writer.detach()
-omni.kit.app.get_app().update()
-
-for texture in hydra_textures:
+    for texture in hydra_textures:
+        omni.kit.app.get_app().update()
+        texture.destroy()
+        texture = None
     omni.kit.app.get_app().update()
-    texture.destroy()
-    texture = None
-omni.kit.app.get_app().update()
 
-simulation_app.close()
+    simulation_app.close(exit_code=exit_code)

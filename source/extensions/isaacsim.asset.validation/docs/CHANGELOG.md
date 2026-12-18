@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.3.2] - 2026-12-02
+### Fixed
+- Validate collisions on instanced rigid bodies and recognize adjacent links connected by standard USD joints.
+
+## [2.3.1] - 2026-11-10
+### Fixed
+- Restore SimReady tier and authored sensor rules after Asset Validator initializes its registry without duplicating rules on extension reload.
+- Allow ordinary joint and actuator definitions under the RobotCore NoOverrides rule; authored attribute overrides still fail.
+
+### Changed
+- Update the SimReady core and Isaac tier rules; require Asset Validator 1.23.0 or newer.
+
 ## [2.3.0] - 2026-10-01
 ### Added
 - Add SimReady feature and capability definitions for authored RTX camera, depth, lens calibration, ISP, SPG, Lidar, and Radar sensor assets.

@@ -4,7 +4,7 @@ reloadable = false
 order = -100
 
 [package]
-version = "7.0.2"
+version = "7.1.0"
 category = "Simulation"
 title = "Isaac USD schema"
 description = "Extension used to host all USD schemas made for robots. Provides the generated schema USDA. and a few utility functions used for informal schemas."
@@ -19,10 +19,13 @@ writeTarget.kit = true
 "omni.usd.libs" = {}
 
 [[python.module]]
-path = "pip_prebundle"
+name = "usd.schema.isaac"
 
 [[python.module]]
-name = "usd.schema.isaac"
+name = "omni.isaac.IsaacSensorSchema"
+
+[[python.module]]
+name = "omni.isaac.RangeSensorSchema"
 
 [[python.module]]
 name = "isaacsim.robot.schema.tests"

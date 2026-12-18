@@ -22,7 +22,9 @@
 #include <carb/Framework.h>
 #include <carb/logging/Log.h>
 
+#include <isaacsim/core/includes/Buffer.hpp>
 #include <isaacsim/core/includes/PhysicsEngine.hpp>
+#include <isaacsim/core/simulation_manager/ISimulationManager.hpp>
 #include <isaacsim/ros2/core/Ros2Node.hpp>
 #include <omni/fabric/FabricUSD.h>
 #include <omni/physics/tensors/IArticulationView.h>
@@ -113,7 +115,7 @@ public:
             {
                 return false;
             }
-            return state.publishJointStates(db, context);
+            return state.publishJointStates(db);
         }
 
         db.logError("Specify targetPrim or connect Isaac Read Joint State node outputs (jointNames, positions, etc.).");
@@ -227,6 +229,7 @@ public:
             return false;
         }
         const char* primPath = omni::fabric::toSdfPath(prim[0]).GetText();
+        state.m_stage = stage;
         state.m_unitScale = UsdGeomGetStageMetersPerUnit(stage);
         if (!state.m_simView)
         {
@@ -287,26 +290,96 @@ public:
         {
             return false;
         }
-        const double timeStamp =
-            (db.inputs.sensorTime() > 0.0f) ? static_cast<double>(db.inputs.sensorTime()) : db.inputs.timeStamp();
+        double timeStamp = db.inputs.timeStamp();
+        if (db.inputs.sensorTime() > 0.0f)
+        {
+            // sensorTime is the zero-based sensor clock (float). Add the simulation time origin in double so the
+            // joint state stamps agree with /clock and the other publishers, which read the origin-shifted node time.
+            using SimulationManagerInterface = isaacsim::core::simulation_manager::ISimulationManager;
+            auto* simulationManager = carb::getCachedInterface<SimulationManagerInterface>();
+            timeStamp = static_cast<double>(db.inputs.sensorTime()) +
+                        (simulationManager ? simulationManager->getSimulationTimeOrigin() : 0.0);
+        }
         state.m_message->writeData(timeStamp, jointNames, positions, velocities, efforts, dofTypes, stageMetersPerUnit);
         state.m_publisher.get()->publish(state.m_message->getPtr());
         return true;
     }
 
-    bool publishJointStates(OgnROS2PublishJointStateDatabase& db, const GraphContextObj& context)
+    bool publishJointStates(OgnROS2PublishJointStateDatabase& db)
     {
-        auto& state = db.perInstanceState<OgnROS2PublishJointState>();
-        if (!m_publishWithoutVerification && !state.m_publisher.get()->getSubscriptionCount())
+        if (!m_publishWithoutVerification && !m_publisher->getSubscriptionCount())
         {
             return false;
         }
-        const double stageUnits = 1.0 / m_unitScale;
-        long stageId = context.iContext->getStageId(context);
-        m_stage = pxr::UsdUtilsStageCache::Get().Find(pxr::UsdStageCache::Id::FromLongInt(stageId));
-        state.m_message->writeData(db.inputs.timeStamp(), m_articulation, m_stage, m_jointPositions, m_jointVelocities,
-                                   m_jointEfforts, m_dofTypes, stageUnits);
-        state.m_publisher.get()->publish(state.m_message->getPtr());
+
+        using namespace omni::physics::tensors;
+        const size_t count = m_articulation->getMaxDofs();
+        if (!count || !m_stage)
+        {
+            return false;
+        }
+
+        const int device = m_simView->getDeviceOrdinal();
+        isaacsim::core::includes::ScopedDevice scopedDevice(device);
+        // Pack the three state tensors together so GPU physics needs only one host copy per message.
+        m_hostStates.resize(3 * count);
+        float* states = m_hostStates.data();
+        if (device >= 0)
+        {
+            m_deviceStates.setDevice(device);
+            m_deviceStates.resize(m_hostStates.size());
+            states = m_deviceStates.data();
+            if (!states)
+            {
+                db.logError("Could not allocate joint state buffers on CUDA device %d", device);
+                return false;
+            }
+        }
+
+        const int numDofs = static_cast<int>(count);
+        TensorDesc stateTensor{ device, TensorDataType::eFloat32, 1, { numDofs }, states };
+        const bool hasPositions = m_articulation->getDofPositions(&stateTensor);
+        const size_t velocityOffset = hasPositions ? count : 0;
+        stateTensor.data = states + velocityOffset;
+        const bool hasVelocities = m_articulation->getDofVelocities(&stateTensor);
+        const size_t effortOffset = velocityOffset + (hasVelocities ? count : 0);
+        stateTensor.data = states + effortOffset;
+        const bool hasEfforts = m_articulation->getDofProjectedJointForces(&stateTensor);
+
+        m_dofTypes.resize(count);
+        TensorDesc typeTensor{ -1, TensorDataType::eUint8, 1, { numDofs }, m_dofTypes.data() };
+        if ((!hasPositions && !hasVelocities) || !m_articulation->getDofTypes(&typeTensor))
+        {
+            db.logError("Could not read articulation joint states or DOF types");
+            return false;
+        }
+        if (device >= 0)
+        {
+            const size_t numValues = effortOffset + (hasEfforts ? count : 0);
+            const auto result =
+                cudaMemcpy(m_hostStates.data(), states, numValues * sizeof(float), cudaMemcpyDeviceToHost);
+            if (result != cudaSuccess)
+            {
+                db.logError("Could not copy joint states to the host: %s", cudaGetErrorString(result));
+                return false;
+            }
+        }
+
+        m_jointNames.resize(count);
+        m_jointPositions.resize(count);
+        m_jointVelocities.resize(count);
+        m_jointEfforts.resize(count);
+        for (size_t i = 0; i < count; ++i)
+        {
+            const char* path = m_articulation->getUsdDofPath(0, i);
+            m_jointNames[i] = path ? isaacsim::core::includes::getName(m_stage->GetPrimAtPath(pxr::SdfPath(path))) : "";
+            m_jointPositions[i] = hasPositions ? m_hostStates[i] : 0.0;
+            m_jointVelocities[i] = hasVelocities ? m_hostStates[velocityOffset + i] : 0.0;
+            m_jointEfforts[i] = hasEfforts ? m_hostStates[effortOffset + i] : 0.0;
+        }
+        m_message->writeData(db.inputs.timeStamp(), m_jointNames, m_jointPositions, m_jointVelocities, m_jointEfforts,
+                             m_dofTypes, m_unitScale);
+        m_publisher->publish(m_message->getPtr());
         return true;
     }
 
@@ -330,6 +403,9 @@ public:
         }
 
         m_stage = nullptr;
+        m_deviceStates.clear();
+        m_hostStates.clear();
+        m_jointNames.clear();
         m_jointPositions.clear();
         m_jointVelocities.clear();
         m_jointEfforts.clear();
@@ -346,9 +422,12 @@ private:
     omni::physics::tensors::TensorApi* m_tensorInterface = nullptr;
     omni::physics::tensors::ISimulationView* m_simView = nullptr;
     omni::physics::tensors::IArticulationView* m_articulation = nullptr;
-    std::vector<float> m_jointPositions;
-    std::vector<float> m_jointVelocities;
-    std::vector<float> m_jointEfforts;
+    isaacsim::core::includes::GenericBufferBase<float> m_deviceStates;
+    std::vector<float> m_hostStates;
+    std::vector<std::string> m_jointNames;
+    std::vector<double> m_jointPositions;
+    std::vector<double> m_jointVelocities;
+    std::vector<double> m_jointEfforts;
     std::vector<uint8_t> m_dofTypes;
 
     double m_unitScale = 1;

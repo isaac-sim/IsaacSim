@@ -85,8 +85,9 @@ asset search, and the asset root together.
 ### 4. Use a local asset pack
 
 Download and verify every part of the complete asset pack before extraction. Confirm that
-the extracted versioned root contains both `Isaac` and `NVIDIA` directories, then set only
-the explicit root:
+the extracted versioned root contains the `Isaac` directory, then set the explicit root.
+The 6.3 catalog uses an `Isaac`-only tree; preserve any additional directories included
+in an older downloadable pack:
 
 ```bash
 export ISAACSIM_ASSET_ROOT="$HOME/isaacsim_assets/Assets/Isaac/VERSION_DIRECTORY"
@@ -98,7 +99,8 @@ set "ISAACSIM_ASSET_ROOT=C:\isaacsim_assets\Assets\Isaac\VERSION_DIRECTORY"
 isaac-sim.bat
 ```
 
-The downloadable packs are built from the default Asset Region Profile's asset set.
+Use the version of the downloaded pack in the root path. Published pack versions can
+lag behind the hosted catalog; do not rename an older pack directory to `6.3`.
 
 ### 5. Resolve paths through the public API
 

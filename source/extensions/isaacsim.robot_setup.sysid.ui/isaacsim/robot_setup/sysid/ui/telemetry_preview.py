@@ -24,22 +24,25 @@ from typing import Any
 
 import carb
 import numpy as np
-from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
-
-from ..articulation_utils import find_articulation_root
-from ..trajectory_csv import TrajectoryDataset
-from ..usd_kinematics import (
-    axis_vec,
+from isaacsim.robot_setup.sysid.contracts.trajectory import TrajectoryDataset
+from isaacsim.robot_setup.sysid.usd.articulation_utils import (
+    collect_robot_link_and_joint_paths,
+    find_articulation_root,
+    order_joint_paths_for_trajectory,
+)
+from isaacsim.robot_setup.sysid.usd.kinematics import (
+    UsdJointEdge,
     collect_usd_joint_edges,
-    usd_joint_local_transform,
     usd_joint_motion_transform,
 )
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
 
 PREVIEW_ROOT_PATH = "/World/SysIdTelemetryPreview"
 _PREVIEW_MARKER_RADIUS = 0.035
 _PREVIEW_COLOR = Gf.Vec3f(0.2, 0.85, 0.95)
 _PREVIEW_EE_COLOR = Gf.Vec3f(0.95, 0.72, 0.28)
-_HIDDEN_SOURCE_PATH_ATTR = "sysid:preview:hiddenSourcePath"
+# Parallel arrays on the preview root: each hidden prim, whether it had a visibility opinion, and that opinion.
+_HIDDEN_SOURCE_PATHS_ATTR = "sysid:preview:hiddenSourcePaths"
 _HIDDEN_SOURCE_HAD_VISIBILITY_ATTR = "sysid:preview:hiddenSourceHadVisibility"
 _HIDDEN_SOURCE_VISIBILITY_ATTR = "sysid:preview:hiddenSourceVisibility"
 
@@ -100,19 +103,9 @@ class TelemetryPreviewResult:
 
 
 @dataclass(frozen=True)
-class _FkJointEdge:
-    joint_path: str
-    joint_index: int
-    joint_type: str
-    axis: str
-    body0_path: str
-    body1_path: str
-    local0: Gf.Matrix4d
-    local1: Gf.Matrix4d
-
-
-@dataclass(frozen=True)
 class _MeshPreviewBuildResult:
+    """Pose indices previewed as mesh references, and why each remaining pose was not."""
+
     meshed_indices: set[int]
     fallback_reasons: dict[int, str]
 
@@ -141,24 +134,25 @@ def preview_gt_link_positions(
     root_path: str = PREVIEW_ROOT_PATH,
     hide_source_prim: bool = False,
 ) -> TelemetryPreviewResult:
-    """Draw GT link/world-pose preview geometry for the nearest trajectory sample.
+    """Show the robot's links where the recording has them at the sample nearest a time.
 
-    This intentionally does not pose a USD articulation or step physics. It only
-    authors transient mesh references or marker prims for link/world positions
-    recorded in telemetry. All authoring is pinned to the session layer (see
-    :func:`_preview_edit_context`) so it never lands in the saved asset and so
-    :func:`clear_gt_preview` can tear it down deterministically.
+    Recorded link poses are used when the telemetry has them. Otherwise the links are placed
+    by forward kinematics from the recorded joint positions, each joint taking the telemetry
+    column the solve binds it to. Nothing here poses the articulation or steps physics: the
+    preview is a set of transient mesh references or markers. All authoring is pinned to the
+    session layer (see :func:`_preview_edit_context`) so it never lands in the saved asset and
+    so :func:`clear_gt_preview` can tear it down deterministically.
 
     Args:
-        stage: USD stage to operate on.
-        trajectory: Trajectory value.
-        sample_time: Sample time value.
-        robot_path: Robot path value.
-        root_path: Root path value.
-        hide_source_prim: Hide source prim value.
+        stage: USD stage to author the preview on.
+        trajectory: Loaded telemetry.
+        sample_time: Time in the recording; the nearest sample is shown.
+        robot_path: Robot prim path, needed to place links from joint positions.
+        root_path: Prim path the preview is authored under.
+        hide_source_prim: Whether to hide the robot while the preview shows.
 
     Returns:
-        The resulting value.
+        Whether a preview was drawn, what it was drawn from, and a message when it was not.
     """
     if stage is None:
         return _result(False, 0, -1, 0.0, "", "Preview error: no USD stage is open.")
@@ -188,15 +182,15 @@ def _preview_gt_link_positions_impl(
     point; all USD authoring here is therefore redirected to the session layer.
 
     Args:
-        stage: USD stage to operate on.
-        trajectory: Loaded telemetry trajectory.
-        sample_time: Sample time value.
-        robot_path: Robot path value.
-        root_path: Root path value.
-        hide_source_prim: Hide source prim value.
+        stage: USD stage to author the preview on.
+        trajectory: Loaded telemetry.
+        sample_time: Time in the recording; the nearest sample is shown.
+        robot_path: Robot prim path, needed to place links from joint positions.
+        root_path: Prim path the preview is authored under.
+        hide_source_prim: Whether to hide the robot while the preview shows.
 
     Returns:
-        The resulting value.
+        Whether a preview was drawn, what it was drawn from, and a message when it was not.
     """
     _restore_hidden_preview_source(stage, root_path)
     if trajectory is None or trajectory.times.shape[0] == 0:
@@ -309,6 +303,7 @@ def _result(
     *,
     mesh_count: int = 0,
 ) -> TelemetryPreviewResult:
+    """Build a ``TelemetryPreviewResult`` from positional fields."""
     return TelemetryPreviewResult(
         previewed=previewed,
         marker_count=marker_count,
@@ -321,6 +316,7 @@ def _result(
 
 
 def _nearest_sample_index(times: np.ndarray, sample_time: float) -> int:
+    """Return the index of the sample whose time is closest to ``sample_time``, or -1 when there are no samples."""
     times = np.asarray(times, dtype=np.float64).reshape(-1)
     if times.shape[0] == 0:
         return -1
@@ -328,6 +324,11 @@ def _nearest_sample_index(times: np.ndarray, sample_time: float) -> int:
 
 
 def _extract_gt_link_poses(trajectory: TrajectoryDataset, sample_index: int) -> tuple[list[GtLinkPose], str]:
+    """Read recorded link poses for one sample and name the telemetry channel they came from.
+
+    Metadata link poses are preferred, then metadata link positions, then the end-effector pose. The list is
+    empty and the channel name blank when the telemetry carries none of them.
+    """
     extra = trajectory.metadata.extra if trajectory.metadata is not None else {}
     for key in ("link_poses", "gt_link_poses"):
         poses = _poses_from_metadata(extra.get(key), sample_index, _link_names(extra), source=key)
@@ -349,6 +350,7 @@ def _extract_gt_link_poses(trajectory: TrajectoryDataset, sample_index: int) -> 
 
 
 def _poses_need_orientation(poses: list[GtLinkPose]) -> bool:
+    """Check whether any pose lacks an orientation."""
     return any(pose.orientation is None for pose in poses)
 
 
@@ -359,6 +361,11 @@ def _merge_fk_orientations_for_position_only_poses(
     robot_path: str,
     poses: list[GtLinkPose],
 ) -> tuple[list[GtLinkPose], str]:
+    """Fill missing pose orientations and body paths from forward kinematics on the recorded joint positions.
+
+    Recorded positions are kept. The second element names the orientation source, or is empty when no
+    orientation was taken from forward kinematics.
+    """
     if not robot_path or trajectory.positions is None:
         return poses, ""
 
@@ -406,6 +413,11 @@ def _poses_from_joint_positions(
     sample_index: int,
     robot_path: str,
 ) -> tuple[list[GtLinkPose], str, str]:
+    """Compute world link poses for one sample by forward kinematics over the robot's USD joint tree.
+
+    Returns the poses, the source label, and a message explaining why no poses could be computed (empty on
+    success).
+    """
     if not robot_path:
         return (
             [],
@@ -424,7 +436,14 @@ def _poses_from_joint_positions(
     q = np.asarray(trajectory.positions[sample_index], dtype=np.float64).reshape(-1)
     if q.shape[0] == 0:
         return [], "joint_positions", "Preview unavailable: telemetry has no joint position columns."
-    edges = edges[: q.shape[0]]
+    # Telemetry column of each joint, in the order the solve binds the recording to the robot.
+    # The edges come in USD traversal order, which is not that order.
+    try:
+        _links, joint_paths = collect_robot_link_and_joint_paths(stage, robot_path)
+    except ValueError as error:
+        return [], "joint_positions", f"Preview unavailable: {error}"
+    columns = {path: column for column, path in enumerate(order_joint_paths_for_trajectory(joint_paths, trajectory))}
+    edges = [edge for edge in edges if columns.get(edge.joint_path, q.shape[0]) < q.shape[0]]
 
     cache = UsdGeom.XformCache(Usd.TimeCode.Default())
     body_order = _fk_body_order(edges)
@@ -441,16 +460,17 @@ def _poses_from_joint_positions(
 
     pending = list(edges)
     while pending:
-        next_pending: list[_FkJointEdge] = []
+        next_pending: list[UsdJointEdge] = []
         progressed = False
         for edge in pending:
             parent_world = computed.get(edge.body0_path)
-            if parent_world is None:
+            if parent_world is None and edge.body0_path not in child_paths:
+                # Only a body no joint moves keeps its authored pose; a moved parent is posed first.
                 parent_world = initial_world.get(edge.body0_path)
             if parent_world is None:
                 next_pending.append(edge)
                 continue
-            motion = _joint_motion_transform(edge, q[edge.joint_index])
+            motion = usd_joint_motion_transform(edge, q[columns[edge.joint_path]])
             computed[edge.body1_path] = edge.local1.GetInverse() * motion * edge.local0 * parent_world
             progressed = True
         if not progressed:
@@ -478,77 +498,29 @@ def _poses_from_joint_positions(
     return poses, "joint_positions_fk", ""
 
 
-def _collect_fk_joint_edges(stage: Usd.Stage, robot_path: str) -> tuple[list[_FkJointEdge], str]:
+def _collect_fk_joint_edges(stage: Usd.Stage, robot_path: str) -> tuple[list[UsdJointEdge], str]:
+    """Collect the robot's USD joint edges, prefixing any failure message with the preview-unavailable wording."""
     edges, message = collect_usd_joint_edges(stage, robot_path)
     if message:
         message = f"Preview unavailable: {message}"
     return edges, message
 
 
-def _collect_joint_edges_from_prim(root_prim: Usd.Prim, *, body_root_path: str = "") -> list[_FkJointEdge]:
-    edges: list[_FkJointEdge] = []
-    for prim in Usd.PrimRange(root_prim, Usd.TraverseInstanceProxies()):
-        joint_type = ""
-        if prim.IsA(UsdPhysics.RevoluteJoint):
-            joint_type = "revolute"
-            joint_schema = UsdPhysics.RevoluteJoint(prim)
-        elif prim.IsA(UsdPhysics.PrismaticJoint):
-            joint_type = "prismatic"
-            joint_schema = UsdPhysics.PrismaticJoint(prim)
-        else:
-            continue
-
-        base_joint = UsdPhysics.Joint(prim)
-        body0 = base_joint.GetBody0Rel().GetTargets()
-        body1 = base_joint.GetBody1Rel().GetTargets()
-        if body0 and body1:
-            body0_path = str(body0[0])
-            body1_path = str(body1[0])
-            if body_root_path and not (
-                _path_is_under(body0_path, body_root_path) and _path_is_under(body1_path, body_root_path)
-            ):
-                continue
-            axis = joint_schema.GetAxisAttr().Get() or "X"
-            edges.append(
-                _FkJointEdge(
-                    joint_path=str(prim.GetPath()),
-                    joint_index=len(edges),
-                    joint_type=joint_type,
-                    axis=str(axis).upper(),
-                    body0_path=body0_path,
-                    body1_path=body1_path,
-                    local0=_joint_local_transform(base_joint, 0),
-                    local1=_joint_local_transform(base_joint, 1),
-                )
-            )
-    return edges
-
-
 def _path_is_under(path: str, root_path: str) -> bool:
+    """Check whether ``path`` equals ``root_path`` or lies below it."""
     path = str(path).rstrip("/")
     root_path = str(root_path).rstrip("/")
     return path == root_path or path.startswith(f"{root_path}/")
 
 
-def _fk_body_order(edges: list[_FkJointEdge]) -> list[str]:
+def _fk_body_order(edges: list[UsdJointEdge]) -> list[str]:
+    """List each body path referenced by the joint edges once, in first-seen order."""
     body_order: list[str] = []
     for edge in edges:
         for path in (edge.body0_path, edge.body1_path):
             if path not in body_order:
                 body_order.append(path)
     return body_order
-
-
-def _joint_local_transform(joint: UsdPhysics.Joint, body_index: int) -> Gf.Matrix4d:
-    return usd_joint_local_transform(joint, body_index)
-
-
-def _joint_motion_transform(edge: _FkJointEdge, q_value: float) -> Gf.Matrix4d:
-    return usd_joint_motion_transform(edge, q_value)
-
-
-def _axis_vec(axis: str) -> Gf.Vec3d:
-    return axis_vec(axis)
 
 
 def _poses_from_metadata(
@@ -558,6 +530,12 @@ def _poses_from_metadata(
     *,
     source: str,
 ) -> list[GtLinkPose]:
+    """Convert one sample of a (samples, links, components) metadata array into link poses.
+
+    Components past the first three are kept as orientation only when ``source`` names a pose channel. Links
+    without an entry in ``names`` are named by index. Returns an empty list when the array is missing or has
+    an unexpected shape.
+    """
     if raw is None:
         return []
     try:
@@ -576,6 +554,7 @@ def _poses_from_metadata(
 
 
 def _link_names(extra: dict[str, Any]) -> list[str]:
+    """Return the link names stored in the telemetry metadata, or an empty list when none are stored."""
     raw = extra.get("link_names") or extra.get("gt_link_names")
     if not isinstance(raw, (list, tuple)):
         return []
@@ -583,14 +562,17 @@ def _link_names(extra: dict[str, Any]) -> list[str]:
 
 
 def _vec3(values: np.ndarray) -> tuple[float, float, float]:
+    """Return the first three values as a tuple of floats."""
     return (float(values[0]), float(values[1]), float(values[2]))
 
 
 def _path_name(path: str) -> str:
+    """Return the last element of a prim path, or ``link`` when the path has none."""
     return path.rstrip("/").split("/")[-1] or "link"
 
 
 def _preview_state(stage: Usd.Stage, root_path: str) -> tuple[str, str]:
+    """Read the preview mode and reason stored on the preview root prim; both are empty when it does not exist."""
     root_prim = stage.GetPrimAtPath(root_path)
     if not root_prim or not root_prim.IsValid():
         return "", ""
@@ -602,35 +584,39 @@ def _preview_state(stage: Usd.Stage, root_path: str) -> tuple[str, str]:
 
 
 def _set_preview_state(root_prim: Usd.Prim, mode: str, reason: str) -> None:
+    """Store the preview mode and reason on the preview root prim."""
     root_prim.CreateAttribute("sysid:preview:mode", Sdf.ValueTypeNames.String).Set(mode)
     root_prim.CreateAttribute("sysid:preview:reason", Sdf.ValueTypeNames.String).Set(reason)
 
 
 def _restore_hidden_preview_source(stage: Usd.Stage, root_path: str) -> None:
+    """Restore the visibility of the prims the preview hid and clear the bookkeeping stored on the preview root."""
     root_prim = stage.GetPrimAtPath(root_path)
     if not root_prim or not root_prim.IsValid():
         return
 
-    path_attr = root_prim.GetAttribute(_HIDDEN_SOURCE_PATH_ATTR)
-    source_path = str(path_attr.Get() or "") if path_attr else ""
-    if not source_path:
+    paths_attr = root_prim.GetAttribute(_HIDDEN_SOURCE_PATHS_ATTR)
+    hidden_paths = list(paths_attr.Get() or ()) if paths_attr else []
+    if not hidden_paths:
         return
 
-    source_prim = stage.GetPrimAtPath(source_path)
-    if source_prim and source_prim.IsValid() and source_prim.IsA(UsdGeom.Imageable):
-        imageable = UsdGeom.Imageable(source_prim)
-        visibility_attr = imageable.GetVisibilityAttr()
-        had_visibility_attr = root_prim.GetAttribute(_HIDDEN_SOURCE_HAD_VISIBILITY_ATTR)
-        visibility_value_attr = root_prim.GetAttribute(_HIDDEN_SOURCE_VISIBILITY_ATTR)
-        had_visibility = bool(had_visibility_attr.Get()) if had_visibility_attr else False
-        previous_visibility = str(visibility_value_attr.Get() or "") if visibility_value_attr else ""
-        if had_visibility:
-            visibility_attr.Set(previous_visibility or UsdGeom.Tokens.inherited)
+    had_visibility_attr = root_prim.GetAttribute(_HIDDEN_SOURCE_HAD_VISIBILITY_ATTR)
+    visibility_value_attr = root_prim.GetAttribute(_HIDDEN_SOURCE_VISIBILITY_ATTR)
+    had_visibility = list(had_visibility_attr.Get() or ()) if had_visibility_attr else []
+    previous_visibility = list(visibility_value_attr.Get() or ()) if visibility_value_attr else []
+    for index, hidden_path in enumerate(hidden_paths):
+        hidden_prim = stage.GetPrimAtPath(str(hidden_path))
+        if not hidden_prim or not hidden_prim.IsValid() or not hidden_prim.IsA(UsdGeom.Imageable):
+            continue
+        visibility_attr = UsdGeom.Imageable(hidden_prim).GetVisibilityAttr()
+        if index < len(had_visibility) and had_visibility[index]:
+            previous = str(previous_visibility[index]) if index < len(previous_visibility) else ""
+            visibility_attr.Set(previous or UsdGeom.Tokens.inherited)
         else:
             visibility_attr.Clear()
 
     for attr_name in (
-        _HIDDEN_SOURCE_PATH_ATTR,
+        _HIDDEN_SOURCE_PATHS_ATTR,
         _HIDDEN_SOURCE_HAD_VISIBILITY_ATTR,
         _HIDDEN_SOURCE_VISIBILITY_ATTR,
     ):
@@ -640,6 +626,7 @@ def _restore_hidden_preview_source(stage: Usd.Stage, root_path: str) -> None:
 
 
 def _hide_preview_source_prim(stage: Usd.Stage, root_prim: Usd.Prim, robot_path: str, root_path: str) -> None:
+    """Make the robot invisible and record the previous visibility on the preview root so it can be restored."""
     source_path = _preview_source_prim_path(stage, robot_path, root_path)
     if not source_path:
         return
@@ -648,18 +635,72 @@ def _hide_preview_source_prim(stage: Usd.Stage, root_prim: Usd.Prim, robot_path:
     if not source_prim or not source_prim.IsValid() or not source_prim.IsA(UsdGeom.Imageable):
         return
 
-    imageable = UsdGeom.Imageable(source_prim)
-    visibility_attr = imageable.GetVisibilityAttr()
-    had_visibility = bool(visibility_attr.HasAuthoredValueOpinion())
-    previous_visibility = str(visibility_attr.Get() or "") if had_visibility else ""
+    hidden_paths: list[str] = []
+    had_visibility: list[bool] = []
+    previous_visibility: list[str] = []
+    for hide_path in _preview_hide_paths(stage, source_prim):
+        visibility_attr = UsdGeom.Imageable(stage.GetPrimAtPath(hide_path)).GetVisibilityAttr()
+        had = bool(visibility_attr.HasAuthoredValueOpinion())
+        hidden_paths.append(hide_path)
+        had_visibility.append(had)
+        previous_visibility.append(str(visibility_attr.Get() or "") if had else "")
+        visibility_attr.Set(UsdGeom.Tokens.invisible)
+    if not hidden_paths:
+        return
 
-    root_prim.CreateAttribute(_HIDDEN_SOURCE_PATH_ATTR, Sdf.ValueTypeNames.String).Set(source_path)
-    root_prim.CreateAttribute(_HIDDEN_SOURCE_HAD_VISIBILITY_ATTR, Sdf.ValueTypeNames.Bool).Set(had_visibility)
-    root_prim.CreateAttribute(_HIDDEN_SOURCE_VISIBILITY_ATTR, Sdf.ValueTypeNames.String).Set(previous_visibility)
-    visibility_attr.Set(UsdGeom.Tokens.invisible)
+    root_prim.CreateAttribute(_HIDDEN_SOURCE_PATHS_ATTR, Sdf.ValueTypeNames.StringArray).Set(hidden_paths)
+    root_prim.CreateAttribute(_HIDDEN_SOURCE_HAD_VISIBILITY_ATTR, Sdf.ValueTypeNames.BoolArray).Set(had_visibility)
+    root_prim.CreateAttribute(_HIDDEN_SOURCE_VISIBILITY_ATTR, Sdf.ValueTypeNames.StringArray).Set(previous_visibility)
+
+
+def _preview_hide_paths(stage: Usd.Stage, source_prim: Usd.Prim) -> list[str]:
+    """List the prims to make invisible so that the robot at ``source_prim`` disappears.
+
+    The preview authors visibility on the session layer. A first opinion on a prim resyncs that prim, and
+    Kit's physics variant switcher drops the variant selection it keeps on the session layer for a resynced
+    prim and its descendants. A robot whose ``Physics`` variant is selected only there, such as a freshly
+    imported one, then loses its joints and articulation. Such a prim, and every prim between it and
+    ``source_prim``, is therefore left alone, and the imageable prims below them are hidden instead.
+
+    Args:
+        stage: Stage that holds the robot.
+        source_prim: Robot prim, or its articulation root, that the preview replaces.
+
+    Returns:
+        ``source_prim`` itself when no prim at or below it has a variant selection on the session layer,
+        otherwise the imageable children of the prims that must not be edited. The list is empty when those
+        children cannot be edited, as under an instance.
+    """
+    source_path = source_prim.GetPath()
+    session_spec = stage.GetSessionLayer().GetPrimAtPath(source_path)
+    pinned: set[Sdf.Path] = set()
+    pending = [session_spec] if session_spec else []
+    while pending:
+        spec = pending.pop()
+        if spec.variantSelections:
+            pinned.add(spec.path)
+        pending.extend(spec.nameChildren)
+    if not pinned:
+        return [str(source_path)]
+
+    untouched = set(pinned)
+    for path in pinned:
+        while path != source_path:
+            path = path.GetParentPath()
+            untouched.add(path)
+    hide_paths: list[str] = []
+    for path in sorted(untouched):
+        prim = stage.GetPrimAtPath(path)
+        if not prim or not prim.IsValid():
+            continue
+        for child in prim.GetChildren():
+            if child.GetPath() not in untouched and child.IsA(UsdGeom.Imageable) and not child.IsInstanceProxy():
+                hide_paths.append(str(child.GetPath()))
+    return hide_paths
 
 
 def _preview_source_prim_path(stage: Usd.Stage, robot_path: str, root_path: str) -> str:
+    """Return the robot prim or articulation root path that can be hidden for the preview, or an empty string."""
     if not robot_path:
         return ""
 
@@ -682,6 +723,7 @@ def _preview_source_prim_path(stage: Usd.Stage, robot_path: str, root_path: str)
 
 
 def _can_hide_preview_source_path(source_path: str, root_path: str) -> bool:
+    """Check that hiding ``source_path`` would not hide the preview, i.e. neither path contains the other."""
     source_path = str(source_path).rstrip("/")
     root_path = str(root_path).rstrip("/")
     if not source_path or source_path == "/":
@@ -703,6 +745,7 @@ def _log_preview_mode_change(
     mesh_count: int,
     marker_count: int,
 ) -> None:
+    """Log a change of preview mode or reason, as a warning when the preview falls back to markers or is unavailable."""
     if previous_mode == mode and previous_reason == reason:
         return
     transition = f"{previous_mode or 'none'} -> {mode}"
@@ -719,6 +762,7 @@ def _fallback_reason_summary(
     fallback_reasons: dict[int, str],
     marker_indices: list[int],
 ) -> str:
+    """Summarize why the first three marker poses have no mesh preview, with a count of any further ones."""
     if not marker_indices:
         return "no marker fallback"
     parts: list[str] = []
@@ -738,6 +782,12 @@ def _define_mesh_preview(
     poses: list[GtLinkPose],
     robot_path: str,
 ) -> _MeshPreviewBuildResult:
+    """Author or update one posed mesh prim per link pose that maps to a robot body with visible geometry.
+
+    Existing mesh prims are reused when they still reference the same body and visuals, and prims for links
+    that are no longer previewed are removed. The result lists the meshed pose indices and the reason for
+    each pose that was not meshed.
+    """
     fallback_reasons: dict[int, str] = {}
     if not robot_path:
         return _MeshPreviewBuildResult(
@@ -788,6 +838,10 @@ def _define_mesh_preview(
 
 
 def _robot_body_name_map(stage: Usd.Stage, robot_path: str) -> tuple[dict[str, str], str]:
+    """Map normalized body names and paths to the body prim paths under the robot.
+
+    The second element is a message explaining why the map is empty, or an empty string.
+    """
     root_path = find_articulation_root(stage, robot_path) or robot_path
     root_prim = stage.GetPrimAtPath(root_path)
     if not root_prim or not root_prim.IsValid():
@@ -813,6 +867,7 @@ def _robot_body_name_map(stage: Usd.Stage, robot_path: str) -> tuple[dict[str, s
 
 
 def _resolve_pose_body_path(stage: Usd.Stage, pose: GtLinkPose, body_name_map: dict[str, str]) -> str:
+    """Return the body prim path for a pose from its body path, a name that is a prim path, or the name map."""
     if pose.body_path and stage.GetPrimAtPath(pose.body_path).IsValid():
         return pose.body_path
     if pose.name and stage.GetPrimAtPath(pose.name).IsValid():
@@ -892,6 +947,7 @@ def _visual_reference_roots(stage: Usd.Stage, body_path: str) -> list[str]:
 
 
 def _sibling_visual_reference_roots(body_prim: Usd.Prim) -> list[str]:
+    """Collect visual geometry roots that sit beside a body prim and are named after it."""
     parent = body_prim.GetParent()
     if not parent or not parent.IsValid():
         return []
@@ -923,6 +979,7 @@ def _sibling_visual_reference_roots(body_prim: Usd.Prim) -> list[str]:
 
 
 def _is_visual_group(prim: Usd.Prim) -> bool:
+    """Check whether the prim's name is one conventionally used for a visual geometry scope."""
     name = _link_key(_path_name(str(prim.GetPath())))
     return name in (
         "visual",
@@ -941,6 +998,7 @@ def _is_visual_group(prim: Usd.Prim) -> bool:
 
 
 def _visual_candidate_matches_body(prim: Usd.Prim, body_name: str, body_key: str) -> bool:
+    """Check whether any element of the prim's path names the given body."""
     for token in str(prim.GetPath()).split("/"):
         if _raw_token_matches_body(token, body_name):
             return True
@@ -951,6 +1009,7 @@ def _visual_candidate_matches_body(prim: Usd.Prim, body_name: str, body_key: str
 
 
 def _raw_token_matches_body(token: str, body_name: str) -> bool:
+    """Check whether the body name occurs in a path element as a whole word, ignoring case."""
     lowered = str(token).lower()
     body = str(body_name).lower()
     if not lowered or not body:
@@ -971,6 +1030,7 @@ def _raw_token_matches_body(token: str, body_name: str) -> bool:
 
 
 def _key_matches_visual_body_name(token_key: str, body_key: str) -> bool:
+    """Check whether a normalized name is the body name alone or joined to a visual-geometry affix."""
     if not token_key or not body_key:
         return False
     if token_key == body_key:
@@ -987,6 +1047,7 @@ def _key_matches_visual_body_name(token_key: str, body_key: str) -> bool:
 
 
 def _dedupe_paths(paths: list[str]) -> list[str]:
+    """Remove repeated paths while keeping the original order."""
     deduped: list[str] = []
     seen: set[str] = set()
     for path in paths:
@@ -998,6 +1059,7 @@ def _dedupe_paths(paths: list[str]) -> list[str]:
 
 
 def _has_renderable_descendant(prim: Usd.Prim, *, root_body_prim: Usd.Prim | None = None) -> bool:
+    """Check whether the prim or a descendant is rendered geometry, without descending into nested bodies."""
     if root_body_prim is not None and prim != root_body_prim and _is_physics_body(prim):
         return False
     if _is_render_excluded(prim) or _is_collision_like(prim):
@@ -1011,6 +1073,7 @@ def _has_renderable_descendant(prim: Usd.Prim, *, root_body_prim: Usd.Prim | Non
 
 
 def _has_collision_descendant(prim: Usd.Prim, *, root_body_prim: Usd.Prim | None = None) -> bool:
+    """Check whether the prim or a descendant is collision geometry by name, without descending into nested bodies."""
     if root_body_prim is not None and prim != root_body_prim and _is_physics_body(prim):
         return False
     if _is_collision_like(prim):
@@ -1022,10 +1085,12 @@ def _has_collision_descendant(prim: Usd.Prim, *, root_body_prim: Usd.Prim | None
 
 
 def _is_renderable(prim: Usd.Prim) -> bool:
+    """Check whether the prim is a gprim or other boundable geometry."""
     return prim.IsA(UsdGeom.Gprim) or prim.IsA(UsdGeom.Boundable)
 
 
 def _is_visible(prim: Usd.Prim) -> bool:
+    """Check whether the prim's computed visibility is anything but invisible; non-imageable prims count as visible."""
     if not prim.IsA(UsdGeom.Imageable):
         return True
     imageable = UsdGeom.Imageable(prim)
@@ -1037,6 +1102,7 @@ _NON_RENDER_PURPOSES = (UsdGeom.Tokens.proxy, UsdGeom.Tokens.guide)
 
 
 def _imageable_purpose(prim: Usd.Prim) -> Any:
+    """Return the prim's computed purpose, or the default purpose when it is not imageable."""
     if not prim.IsA(UsdGeom.Imageable):
         return UsdGeom.Tokens.default_
     return UsdGeom.Imageable(prim).ComputePurpose()
@@ -1063,15 +1129,18 @@ def _is_render_excluded(prim: Usd.Prim) -> bool:
 
 
 def _is_collision_like(prim: Usd.Prim) -> bool:
+    """Check whether the prim's path contains a collision or collider scope name."""
     lowered = str(prim.GetPath()).lower()
     return any(token in lowered for token in ("/collision", "/collisions", "/collider", "/colliders"))
 
 
 def _is_physics_body(prim: Usd.Prim) -> bool:
+    """Check whether the prim has the rigid body or mass API applied."""
     return prim.HasAPI(UsdPhysics.RigidBodyAPI) or prim.HasAPI(UsdPhysics.MassAPI)
 
 
 def _mesh_link_matches(link_prim: Usd.Prim, body_path: str, visual_paths: list[str]) -> bool:
+    """Check whether an existing preview link prim already references this body and exactly these visuals."""
     if not link_prim or not link_prim.IsValid():
         return False
     body_attr = link_prim.GetAttribute("sysid:preview:bodyPath")
@@ -1090,6 +1159,7 @@ def _mesh_link_matches(link_prim: Usd.Prim, body_path: str, visual_paths: list[s
 
 
 def _define_visual_reference(stage: Usd.Stage, link_path: str, visual_index: int, visual_path: str) -> None:
+    """Author a preview prim under the link that internally references one source visual prim."""
     child_path = _visual_reference_path(link_path, visual_index, visual_path)
     prim = stage.OverridePrim(child_path)
     prim.GetReferences().AddInternalReference(Sdf.Path(visual_path))
@@ -1097,10 +1167,12 @@ def _define_visual_reference(stage: Usd.Stage, link_path: str, visual_index: int
 
 
 def _visual_reference_path(link_path: str, visual_index: int, visual_path: str) -> str:
+    """Return the preview prim path for the visual at ``visual_index`` under a preview link."""
     return f"{link_path}/visual_{visual_index:03d}_{_safe_link_prim_name(_path_name(visual_path), visual_index)}"
 
 
 def _set_link_pose(link_prim: Usd.Prim, pose: GtLinkPose) -> None:
+    """Replace the link prim's xform ops with a single transform holding the pose."""
     if not link_prim or not link_prim.IsValid():
         return
     xform = UsdGeom.Xformable(link_prim)
@@ -1109,6 +1181,7 @@ def _set_link_pose(link_prim: Usd.Prim, pose: GtLinkPose) -> None:
 
 
 def _pose_matrix(pose: GtLinkPose) -> Gf.Matrix4d:
+    """Build the transform for a pose; the rotation is identity when the pose has no usable orientation."""
     matrix = Gf.Matrix4d(1.0)
     quat = _quat_from_orientation(pose.orientation)
     if quat is not None:
@@ -1118,6 +1191,10 @@ def _pose_matrix(pose: GtLinkPose) -> Gf.Matrix4d:
 
 
 def _quat_from_orientation(orientation: tuple[float, ...] | None) -> Gf.Quatd | None:
+    """Convert the first four orientation values, ordered (w, x, y, z), to a normalized quaternion.
+
+    Returns None when fewer than four values are available.
+    """
     if orientation is None or len(orientation) < 4:
         return None
     values = [float(v) for v in orientation[:4]]
@@ -1126,10 +1203,12 @@ def _quat_from_orientation(orientation: tuple[float, ...] | None) -> Gf.Quatd | 
 
 
 def _link_key(name: str) -> str:
+    """Normalize a link name to lowercase letters and digits for name matching."""
     return re.sub(r"[^a-z0-9]+", "", str(name).lower())
 
 
 def _define_marker(stage: Any, markers_path: str, pose: GtLinkPose, index: int, source: str) -> None:
+    """Author a sphere marker at the pose position, colored by whether it shows the end effector."""
     path = f"{markers_path}/{_safe_prim_name(pose.name, index)}"
     sphere = UsdGeom.Sphere.Define(stage, path)
     sphere.CreateRadiusAttr(_PREVIEW_MARKER_RADIUS)
@@ -1143,6 +1222,7 @@ def _define_marker(stage: Any, markers_path: str, pose: GtLinkPose, index: int, 
 
 
 def _safe_prim_name(name: str, index: int) -> str:
+    """Build a valid, unique marker prim name from a link name and its index."""
     cleaned = re.sub(r"[^A-Za-z0-9_]+", "_", name.strip())
     cleaned = cleaned.strip("_") or f"link_{index}"
     if cleaned[0].isdigit():
@@ -1151,6 +1231,7 @@ def _safe_prim_name(name: str, index: int) -> str:
 
 
 def _safe_link_prim_name(name: str, index: int) -> str:
+    """Build a valid, unique preview link prim name from a link name and its index."""
     cleaned = re.sub(r"[^A-Za-z0-9_]+", "_", name.strip())
     cleaned = cleaned.strip("_") or f"link_{index}"
     if cleaned[0].isdigit():

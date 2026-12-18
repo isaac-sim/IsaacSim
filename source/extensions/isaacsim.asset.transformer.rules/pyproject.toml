@@ -15,7 +15,7 @@
 
 [project]
 name = "isaacsim-asset-transformer-rules"
-version = "1.7.24"
+version = "1.9.3"
 description = "Rule implementations for the Isaac Sim Asset Transformer"
 requires-python = ">=3.12"
 dependencies = [
@@ -30,7 +30,7 @@ authors = [
 ]
 
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
@@ -42,6 +42,8 @@ include = [
 exclude = ["isaacsim.asset.transformer.rules.tests"]
 
 [tool.standalone-wheel]
+# Exported from uv.lock for pip-based standalone wheel installation checks.
+constraints = "requirements.lock"
 symlinks = [
     {link = "isaacsim/asset/transformer/rules/data", target = "data"},
 ]

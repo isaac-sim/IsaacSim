@@ -24,12 +24,12 @@ import omni.timeline
 from isaacsim.core.experimental.actuators import ArticulationActuators
 from isaacsim.storage.native import get_assets_root_path
 from newton.actuators import (
-    ClampingDCMotor,
+    ActuatorControlPD,
+    ActuatorControlPID,
+    ClampingEffortSpeed,
     ClampingMaxEffort,
     ClampingPositionBased,
-    Delay,
-    DrivePD,
-    DrivePID,
+    CommandInterfaceDelay,
 )
 from pxr import Sdf, Usd
 
@@ -103,19 +103,19 @@ class TestActuatorComponentParsing(omni.kit.test.AsyncTestCase):
     # ------------------------------------------------------------------
 
     async def test_controller_pd_parses_and_runs(self) -> None:
-        """Verify that a `NewtonPDControlAPI` prim yields a `DrivePD` and runs without error."""
+        """Verify that a `NewtonPDControlAPI` prim yields a `ActuatorControlPD` and runs without error."""
         target = Sdf.Path(_REVOLUTE_JOINT_PATH)
         self._author_pd_prim(f"{_ART_ROOT}/Actuators/act", target)
 
         actuated = ArticulationActuators(_ART_ROOT, auto_step_pre_physics=True)
         try:
-            self.assertIsInstance(actuated.actuators[0].controller, DrivePD)
+            self.assertIsInstance(actuated.actuators[0].control, ActuatorControlPD)
             await self._run_smoke_test(actuated)
         finally:
             actuated.close()
 
     async def test_controller_pid_parses_and_runs(self) -> None:
-        """Verify that a `NewtonPIDControlAPI` prim yields a `DrivePID` and runs without error."""
+        """Verify that a `NewtonPIDControlAPI` prim yields a `ActuatorControlPID` and runs without error."""
         target = Sdf.Path(_REVOLUTE_JOINT_PATH)
         stage = stage_utils.get_current_stage(backend="usd")
         prim = stage.DefinePrim(f"{_ART_ROOT}/Actuators/act", "NewtonActuator")
@@ -127,12 +127,12 @@ class TestActuatorComponentParsing(omni.kit.test.AsyncTestCase):
 
         actuated = ArticulationActuators(_ART_ROOT, auto_step_pre_physics=True)
         try:
-            self.assertIsInstance(actuated.actuators[0].controller, DrivePID)
+            self.assertIsInstance(actuated.actuators[0].control, ActuatorControlPID)
             await self._run_smoke_test(actuated)
         finally:
             actuated.close()
 
-    # TODO: Add tests for `DriveNeuralMLP` and `DriveNeuralLSTM` once test checkpoint
+    # TODO: Add tests for `ActuatorControlNeuralMLP` and `ActuatorControlNeuralLSTM` once test checkpoint
     # files are available in the repo.  Both are parsed via `NewtonNeuralControlAPI` — the parser
     # reads `newton:modelPath` and inspects the `model_type` key in the checkpoint's metadata dict
     # to choose between the two classes.
@@ -156,7 +156,7 @@ class TestActuatorComponentParsing(omni.kit.test.AsyncTestCase):
             actuated.close()
 
     async def test_clamping_dc_motor_parses_and_runs(self) -> None:
-        """Verify that a `NewtonDCMotorClampingAPI` prim yields a `ClampingDCMotor` and runs without error."""
+        """Verify that a `NewtonDCMotorClampingAPI` prim yields a `ClampingEffortSpeed` and runs without error."""
         target = Sdf.Path(_REVOLUTE_JOINT_PATH)
         prim = self._author_pd_prim(f"{_ART_ROOT}/Actuators/act", target)
         prim.AddAppliedSchema("NewtonDCMotorClampingAPI")
@@ -166,7 +166,7 @@ class TestActuatorComponentParsing(omni.kit.test.AsyncTestCase):
 
         actuated = ArticulationActuators(_ART_ROOT, auto_step_pre_physics=True)
         try:
-            self.assertIsInstance(actuated.actuators[0].clamping[0], ClampingDCMotor)
+            self.assertIsInstance(actuated.actuators[0].clamping[0], ClampingEffortSpeed)
             await self._run_smoke_test(actuated)
         finally:
             actuated.close()
@@ -187,11 +187,11 @@ class TestActuatorComponentParsing(omni.kit.test.AsyncTestCase):
             actuated.close()
 
     # ------------------------------------------------------------------
-    # Delay
+    # CommandInterfaceDelay
     # ------------------------------------------------------------------
 
     async def test_delay_parses_and_runs(self) -> None:
-        """Verify that a `NewtonActuatorDelayAPI` prim yields a `Delay` and runs without error."""
+        """Verify that a `NewtonActuatorDelayAPI` prim yields a `CommandInterfaceDelay` and runs without error."""
         target = Sdf.Path(_REVOLUTE_JOINT_PATH)
         prim = self._author_pd_prim(f"{_ART_ROOT}/Actuators/act", target)
         prim.AddAppliedSchema("NewtonActuatorDelayAPI")
@@ -199,7 +199,7 @@ class TestActuatorComponentParsing(omni.kit.test.AsyncTestCase):
 
         actuated = ArticulationActuators(_ART_ROOT, auto_step_pre_physics=True)
         try:
-            self.assertIsInstance(actuated.actuators[0].delay, Delay)
+            self.assertIsInstance(actuated.actuators[0].command_interface, CommandInterfaceDelay)
             await self._run_smoke_test(actuated)
         finally:
             actuated.close()

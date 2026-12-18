@@ -26,6 +26,7 @@ from typing import Any, Literal
 from isaacsim.replicator.episode_recorder import (
     ArticulationRecordable,
     EpisodeRecorder,
+    Recordable,
     RigidBodyRecordable,
     SamplingConfig,
     XformRecordable,
@@ -34,6 +35,32 @@ from isaacsim.replicator.episode_recorder import (
 from .recordables import TeleopControllerRecordable, TeleopHeadRecordable
 
 PoseBackend = Literal["usd", "usdrt", "fabric"]
+
+
+def create_teleop_recordables(
+    teleop_manager: Any, *, record_aim_pose: bool = True, record_head_pose: bool = True
+) -> list[Recordable]:
+    """Create the input tracks shared by scripted recorders and UI session injection.
+
+    Args:
+        teleop_manager: Manager supplying finalized frames or legacy snapshots.
+        record_aim_pose: Include source and resolved world controller poses.
+        record_head_pose: Include available head poses and explicit validity.
+
+    Returns:
+        Unbound tracks; opening the recording session subscribes to input frames.
+    """
+    tracks: list[Recordable] = [
+        TeleopControllerRecordable(
+            group=f"teleop/{side}", side=side, record_aim_pose=record_aim_pose, teleop_manager=teleop_manager
+        )
+        for side in ("left", "right")
+    ]
+    if record_head_pose and (
+        hasattr(teleop_manager, "add_input_frame_observer") or hasattr(teleop_manager, "add_head_observer")
+    ):
+        tracks.append(TeleopHeadRecordable(group="teleop/head", teleop_manager=teleop_manager))
+    return tracks
 
 
 def build_teleop_recorder(
@@ -66,7 +93,7 @@ def build_teleop_recorder(
         articulations: ``{name: prim_path}`` articulations to record.
         xforms: ``{name: prim_path}`` xform prims to record.
         rigid_bodies: ``{name: prim_path}`` rigid-body prims to record.
-        record_aim_pose: Record OpenXR aim pose per controller.
+        record_aim_pose: Record source and world aim poses, each with explicit validity.
         record_head_pose: Record headset pose (if the manager exposes it).
         sampling: :class:`SamplingConfig`. Defaults to physics post-step, decimation 1.
         session_metadata: Extra session attrs written to the manifest.
@@ -93,16 +120,9 @@ def build_teleop_recorder(
     for name, path in (rigid_bodies or {}).items():
         recorder.add(RigidBodyRecordable(group=f"state/{name}", prim_path=path))
 
-    for side in ("left", "right"):
-        recorder.add(
-            TeleopControllerRecordable(
-                group=f"teleop/{side}",
-                side=side,
-                record_aim_pose=record_aim_pose,
-                teleop_manager=teleop_manager,
-            )
-        )
-    if record_head_pose and hasattr(teleop_manager, "add_head_observer"):
-        recorder.add(TeleopHeadRecordable(group="teleop/head", teleop_manager=teleop_manager))
+    for track in create_teleop_recordables(
+        teleop_manager, record_aim_pose=record_aim_pose, record_head_pose=record_head_pose
+    ):
+        recorder.add(track)
 
     return recorder

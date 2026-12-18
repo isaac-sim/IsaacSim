@@ -15,29 +15,27 @@
 
 """Provides common utilities for ROS 2 environment setup and configuration in Isaac Sim."""
 
+import ntpath
 import os
 import platform
 import sys
 
-import carb
 import omni
 
 # Bridge constants
 BRIDGE_NAME = "isaacsim.ros2.core"
 BRIDGE_PREFIX = "ROS2"
 
-# Supported Ubuntu to ROS distribution mapping
-SUPPORTED_ROS_DISTROS = {
-    "22": "humble",  # Ubuntu 22.04 LTS -> ROS 2 Humble
-    "24": "jazzy",  # Ubuntu 24.04 LTS -> ROS 2 Jazzy
-}
+SUPPORTED_ROS_DISTROS = ("jazzy", "lyrical")
+DEFAULT_LINUX_ROS_DISTRO = "lyrical"
 
 
 def get_ubuntu_version() -> str | None:
     """Detect Ubuntu version and return the appropriate ROS distribution.
 
     Returns:
-        'humble' for Ubuntu 22.x, 'jazzy' for Ubuntu 24.x, None for other versions.
+        ``jazzy`` for Ubuntu releases before 26, ``lyrical`` for Ubuntu 26 or newer
+        and other Linux releases, and ``None`` on non-Linux platforms.
     """
     # Check if we're on Linux using sys.platform
     if not sys.platform.startswith("linux"):
@@ -45,18 +43,19 @@ def get_ubuntu_version() -> str | None:
 
     # Get Ubuntu version using platform.freedesktop_os_release().get("VERSION_ID")
     os_release = platform.freedesktop_os_release()
+    if os_release.get("ID", "").lower() != "ubuntu":
+        return DEFAULT_LINUX_ROS_DISTRO
     version = os_release.get("VERSION_ID")
     if not version:
-        return None
-    major_version = version.split(".")[0]
+        return DEFAULT_LINUX_ROS_DISTRO
+    try:
+        major_version = int(version.split(".", maxsplit=1)[0])
+    except ValueError:
+        return DEFAULT_LINUX_ROS_DISTRO
 
-    # Use the supported distros dictionary to get the ROS distribution
-    ros_distro = SUPPORTED_ROS_DISTROS.get(major_version)
-    if ros_distro:
-        return ros_distro
-    else:
-        carb.log_error(f"Ubuntu version {version} is not supported for automatic ROS distribution selection")
-        return None
+    if major_version < 26:
+        return "jazzy"
+    return "lyrical"
 
 
 def restore_ros2_python_paths() -> None:
@@ -84,13 +83,14 @@ def setup_ros2_environment(extension_path: str, ros_distro: str) -> None:
 
     Args:
         extension_path: Path to the extension directory.
-        ros_distro: ROS distribution name (e.g., 'humble', 'jazzy').
+        ros_distro: ROS distribution name (e.g., 'jazzy', 'lyrical').
     """
-    if sys.platform == "win32":
+    if sys.platform == "win32" and extension_path:
+        lib_path = ntpath.normpath(ntpath.join(extension_path, ros_distro, "lib"))
         if os.environ.get("PATH"):
-            os.environ["PATH"] = os.environ.get("PATH") + ";" + extension_path + f"/{ros_distro}/lib"
+            os.environ["PATH"] = os.environ["PATH"] + ";" + lib_path
         else:
-            os.environ["PATH"] = extension_path + f"/{ros_distro}/lib"
+            os.environ["PATH"] = lib_path
             os.environ["RMW_IMPLEMENTATION"] = "rmw_fastrtps_cpp"
 
     # For linux, manually setting up environment variables are not necessary as they are expected to be setup already in the terminal.
@@ -101,8 +101,14 @@ def print_environment_setup_instructions(extension_path: str, ros_distro: str) -
 
     Args:
         extension_path: Path to the extension directory.
-        ros_distro: ROS distribution name (e.g., 'humble', 'jazzy').
+        ros_distro: ROS distribution name (e.g., 'jazzy', 'lyrical').
     """
+    if not extension_path:
+        omni.kit.app.get_app().print_and_log(
+            "Cannot give bundled ROS 2 setup commands because the ROS 2 core extension path is unavailable."
+        )
+        return
+
     if sys.platform == "linux":
         omni.kit.app.get_app().print_and_log(
             f"To use the internal libraries included with the extension please set the following environment variables to use with FastDDS (default) or CycloneDDS before starting Isaac Sim:\n\n"
@@ -117,14 +123,16 @@ def print_environment_setup_instructions(extension_path: str, ros_distro: str) -
             f"export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:{extension_path}/{ros_distro}/lib\n\n"
         )
     else:
+        lib_path = ntpath.normpath(ntpath.join(extension_path, ros_distro, "lib"))
+        powershell_lib_path = lib_path.replace("'", "''")
         omni.kit.app.get_app().print_and_log(
             f"To use the internal libraries included with the extension, please set the environment variables using one of the following methods before starting Isaac Sim:\n\n"
             f"Command Prompt (CMD):\n"
             f"set ROS_DISTRO={ros_distro}\n"
             f"set RMW_IMPLEMENTATION=rmw_fastrtps_cpp\n"
-            f"set PATH=%PATH%;{extension_path}/{ros_distro}/lib\n\n"
+            f'set "PATH=%PATH%;{lib_path}"\n\n'
             f"PowerShell:\n"
             f'$env:ROS_DISTRO = "{ros_distro}"\n'
             f'$env:RMW_IMPLEMENTATION = "rmw_fastrtps_cpp"\n'
-            f'$env:PATH = "$env:PATH;{extension_path}/{ros_distro}/lib"\n\n'
+            f"$env:PATH += ';{powershell_lib_path}'\n\n"
         )

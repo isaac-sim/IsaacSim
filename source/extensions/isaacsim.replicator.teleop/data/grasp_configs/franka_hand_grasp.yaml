@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Only the driven finger is mapped. panda_finger_joint2 carries
+# PhysxMimicJointAPI and no drive, so it follows panda_finger_joint1 one for one
+# and a second entry would command a joint PhysX does not take targets on.
+joints:
+  - name: "panda_finger_joint1"
+    input_range: [0.0, 1.0]
+    # Metres, and reversed: the joint's authored limits are [0.0, 0.04] and the
+    # upper bound is the open pose, measured at 79.98 mm between the finger
+    # bodies against 0.02 mm at the lower bound. A trigger at 1.0 has to close,
+    # so the closed end of the target range is the joint's lower limit.
+    target_range: [0.04, 0.0]

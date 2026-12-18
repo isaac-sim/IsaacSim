@@ -268,12 +268,22 @@ static bool openGripperImpl(const char* primPath)
 /**
  * @brief Closes a surface gripper
  * @param[in] primPath USD path of the gripper to close
+ * @param[in] deferClose Queue a close initiated outside the stage-update thread.
  * @return True if successful, false otherwise
  */
-static bool closeGripperImpl(const char* primPath)
+static bool closeGripperImpl(const char* primPath, bool deferClose)
 {
     if (g_stage && g_surfaceGripperManager)
     {
+        if (deferClose)
+        {
+            auto* gripper = g_surfaceGripperManager->getGripper(primPath);
+            if (gripper)
+            {
+                gripper->requestClose();
+            }
+            return gripper != nullptr;
+        }
         return g_surfaceGripperManager->setGripperStatus(
             primPath, isaacsim::robot::surface_gripper::GripperStatus::Closed);
     }
@@ -284,9 +294,10 @@ static bool closeGripperImpl(const char* primPath)
  * @brief Sets the action of a surface gripper
  * @param[in] primPath USD path of the gripper
  * @param[in] action Action value (-1.0 to 1.0)
+ * @param[in] deferClose Queue a close initiated outside the stage-update thread.
  * @return True if successful, false otherwise
  */
-static bool setGripperActionImpl(const char* primPath, const float action)
+static bool setGripperActionImpl(const char* primPath, const float action, bool deferClose)
 {
     if (action < -0.3f)
     {
@@ -294,7 +305,7 @@ static bool setGripperActionImpl(const char* primPath, const float action)
     }
     else if (action > 0.3f)
     {
-        return closeGripperImpl(primPath);
+        return closeGripperImpl(primPath, deferClose);
     }
     return false;
 }
@@ -372,9 +383,10 @@ std::vector<bool> CARB_ABI closeGripperBatch(const char* const* primPaths, size_
     {
         return results;
     }
-    // vector<bool> packs adjacent results into shared words; workers write separate bytes instead.
+    // A stage-thread caller holds the lifecycle guard until all batch workers join.
+    const bool deferClose = std::this_thread::get_id() != g_stageUpdateThread;
     std::vector<unsigned char> flags(count);
-    forEachGripperPath(primPaths, count, [&](size_t i) { flags[i] = closeGripperImpl(primPaths[i]); });
+    forEachGripperPath(primPaths, count, [&](size_t i) { flags[i] = closeGripperImpl(primPaths[i], deferClose); });
     for (size_t i = 0; i < count; ++i)
     {
         results[i] = flags[i] != 0;
@@ -393,9 +405,11 @@ std::vector<bool> CARB_ABI setGripperActionBatch(const char* const* primPaths, c
     {
         return results;
     }
-    // vector<bool> packs adjacent results into shared words; workers write separate bytes instead.
+    // A stage-thread caller holds the lifecycle guard until all batch workers join.
+    const bool deferClose = std::this_thread::get_id() != g_stageUpdateThread;
     std::vector<unsigned char> flags(count);
-    forEachGripperPath(primPaths, count, [&](size_t i) { flags[i] = setGripperActionImpl(primPaths[i], actions[i]); });
+    forEachGripperPath(
+        primPaths, count, [&](size_t i) { flags[i] = setGripperActionImpl(primPaths[i], actions[i], deferClose); });
     for (size_t i = 0; i < count; ++i)
     {
         results[i] = flags[i] != 0;
@@ -467,14 +481,14 @@ bool CARB_ABI openGripper(const char* primPath)
 bool CARB_ABI closeGripper(const char* primPath)
 {
     OperationScope operation;
-    return closeGripperImpl(primPath);
+    return closeGripperImpl(primPath, std::this_thread::get_id() != g_stageUpdateThread);
 }
 
 /** @brief Serialize the complete setGripperAction operation against physics and lifecycle changes. */
 bool CARB_ABI setGripperAction(const char* primPath, const float action)
 {
     OperationScope operation;
-    return setGripperActionImpl(primPath, action);
+    return setGripperActionImpl(primPath, action, std::this_thread::get_id() != g_stageUpdateThread);
 }
 
 /** @brief Serialize the complete getGrippedObjects operation against physics and lifecycle changes. */

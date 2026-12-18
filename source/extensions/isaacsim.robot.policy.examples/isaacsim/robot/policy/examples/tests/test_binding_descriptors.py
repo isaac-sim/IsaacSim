@@ -20,6 +20,7 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import isaacsim.robot_motion.experimental.motion_generation as mg
 import omni.kit.test
 import yaml
 
@@ -61,8 +62,9 @@ class TestDescriptorDerivedBinding(omni.kit.test.AsyncTestCase):
         self.assertEqual(binding.action_terms[0].scale, [0.25, 0.5])
         self.assertEqual(binding.action_terms[0].clip, [[-1.0, 1.0], [-2.0, 2.0]])
         self.assertEqual([term.history_length for term in binding.observation_terms], [1, 1])
-        bound = bind_policy(binding, robot_joint_space=("joint_a", "joint_b"))
+        bound = bind_policy(binding, robot_spec=mg.RobotSpec(joint_space=["joint_a", "joint_b"], site_space=["base"]))
         self.assertEqual(bound.observation_width, 4)
+        self.assertEqual(bound.robot_spec.joint_space, ["joint_a", "joint_b"])
 
     def test_multiple_action_terms_share_the_flat_model_output(self) -> None:
         """Ordered action terms consume adjacent slices and combine their named commands."""
@@ -84,9 +86,10 @@ class TestDescriptorDerivedBinding(omni.kit.test.AsyncTestCase):
         descriptor["actions"] = [first, second]
 
         binding = derive_binding(descriptor)
-        bound = bind_policy(binding, robot_joint_space=("joint_a", "joint_b"))
+        bound = bind_policy(binding, robot_spec=mg.RobotSpec(joint_space=["joint_a", "joint_b"], site_space=["base"]))
         desired = bound.action(np.array([2.0, 4.0], dtype=np.float32))
 
+        self.assertIs(desired.robot_spec, bound.robot_spec)
         self.assertEqual(len(binding.action_terms), 2)
         self.assertEqual(bound.action_width, 2)
         self.assertEqual(bound.joint_control_modes, {"joint_a": "position", "joint_b": "velocity"})
@@ -100,6 +103,42 @@ class TestDescriptorDerivedBinding(omni.kit.test.AsyncTestCase):
             np.asarray(desired.joints.velocities.numpy()).reshape(-1),
             np.array([3.0], dtype=np.float32),
         )
+
+    def test_joint_limit_targets_filter_and_reset_independently(self) -> None:
+        """Map saturated actions to soft limits and keep filter history per controller."""
+        import numpy as np
+        from isaacsim.robot.policy.examples.binding import PolicyBinding, Term, bind_policy
+
+        binding = PolicyBinding(
+            observation_terms=(),
+            action_terms=(
+                Term(
+                    semantic="joint_position_to_limits",
+                    width=2,
+                    joint_names=("joint_b", "joint_a"),
+                    rescale_to_limits=True,
+                    alpha=0.01,
+                ),
+            ),
+        )
+        bound = bind_policy(
+            binding,
+            robot_spec=mg.RobotSpec(joint_space=["joint_a", "joint_b"]),
+            joint_limits={"joint_a": (-2.0, 2.0), "joint_b": (0.0, 4.0)},
+        )
+        history = {0: np.array([2.0, 0.0], dtype=np.float32)}
+        independent = {0: np.array([1.0, 1.0], dtype=np.float32)}
+        raw = np.array([10.0, -10.0], dtype=np.float32)
+        first = bound.action(raw, previous_targets=history)
+        np.testing.assert_allclose(history[0], [2.02, -0.02], atol=1e-6)
+        bound.action(raw, previous_targets=history)
+        np.testing.assert_allclose(history[0], [2.0398, -0.0398], atol=1e-6)
+        bound.action(raw, previous_targets=independent)
+        np.testing.assert_allclose(independent[0], [1.03, 0.97], atol=1e-6)
+        self.assertEqual(set(first.joints.position_names), {"joint_a", "joint_b"})
+        np.testing.assert_array_equal(raw, [10.0, -10.0])
+        with self.assertRaisesRegex(ValueError, "reset"):
+            bound.action(raw)
 
     def test_binary_position_action_commands_multiple_joints(self) -> None:
         """One binary model channel selects the same closed/open target for both fingers."""
@@ -117,7 +156,9 @@ class TestDescriptorDerivedBinding(omni.kit.test.AsyncTestCase):
                 ),
             ),
         )
-        bound = bind_policy(binding, robot_joint_space=("finger_left", "finger_right"))
+        bound = bind_policy(
+            binding, robot_spec=mg.RobotSpec(joint_space=["finger_left", "finger_right"], site_space=["base"])
+        )
 
         closed = bound.action(np.array([-0.1], dtype=np.float32))
         opened = bound.action(np.array([0.0], dtype=np.float32))
@@ -142,7 +183,7 @@ class TestDescriptorDerivedBinding(omni.kit.test.AsyncTestCase):
         self.assertEqual(observation.joint_names, ("joint_a", "joint_b"))
         self.assertEqual(observation.offsets, (0.0, 0.5))
         self.assertEqual(action.joint_names, ("joint_a", "joint_c"))
-        bound = bind_policy(binding, robot_joint_space=dof)
+        bound = bind_policy(binding, robot_spec=mg.RobotSpec(joint_space=list(dof), site_space=["base"]))
         self.assertEqual(bound.observation_width, 2)
         self.assertEqual(bound.action_width, 2)
         self.assertEqual(bound.joint_control_modes, {"joint_a": "position", "joint_c": "position"})
@@ -153,7 +194,7 @@ class TestDescriptorDerivedBinding(omni.kit.test.AsyncTestCase):
 
         binding = derive_binding(_fixture("valid_minimal.yaml"))
         with self.assertRaises(ValueError):
-            bind_policy(binding, robot_joint_space=("joint_a", "joint_c"))
+            bind_policy(binding, robot_spec=mg.RobotSpec(joint_space=["joint_a", "joint_c"], site_space=["base"]))
 
     def test_history_overloads_expand_model_input_width(self) -> None:
         """History overloads expand each term while retaining its per-sample width."""
@@ -164,7 +205,7 @@ class TestDescriptorDerivedBinding(omni.kit.test.AsyncTestCase):
             observation["overloads"]["history_length"] = 5
 
         binding = derive_binding(descriptor)
-        bound = bind_policy(binding, robot_joint_space=("joint_a", "joint_b"))
+        bound = bind_policy(binding, robot_spec=mg.RobotSpec(joint_space=["joint_a", "joint_b"], site_space=["base"]))
 
         self.assertEqual([term.history_length for term in binding.observation_terms], [5, 5])
         self.assertEqual([term.width for term in binding.observation_terms], [2, 2])
@@ -187,7 +228,9 @@ class TestDescriptorDerivedBinding(omni.kit.test.AsyncTestCase):
         descriptor = _fixture("valid_minimal.yaml")
         for observation in descriptor["observations"]["policy"]:
             observation["overloads"]["history_length"] = 3
-        interface = bind_policy(derive_binding(descriptor), robot_joint_space=("joint_a", "joint_b"))
+        interface = bind_policy(
+            derive_binding(descriptor), robot_spec=mg.RobotSpec(joint_space=["joint_a", "joint_b"], site_space=["base"])
+        )
         interface.observe = MagicMock(
             side_effect=[
                 np.array([1.0, 2.0, 3.0, 4.0]),
@@ -195,15 +238,18 @@ class TestDescriptorDerivedBinding(omni.kit.test.AsyncTestCase):
                 np.array([9.0, 10.0, 11.0, 12.0]),
             ]
         )
-        interface.action = MagicMock(side_effect=lambda action: action)
+        interface.action = MagicMock(side_effect=lambda action, **kwargs: action)
         model = MagicMock(return_value=np.array([0.25, -0.5], dtype=np.float32))
         controller = IsaacLabPolicyController(model, interface)
 
-        self.assertTrue(controller.reset(None, None, 0.0))
-        controller.forward(None, None, 0.0)
-        controller.forward(None, None, 0.02)
-        self.assertTrue(controller.reset(None, None, 0.0))
-        controller.forward(None, None, 0.0)
+        self.assertTrue(controller.reset(t=0.0))
+        # Missing feedback fails before observation history or model state advances.
+        self.assertIsNone(controller.forward(t=0.0))
+        model.assert_not_called()
+        controller.forward(estimated_state=mg.RobotState(controller.robot_spec), setpoint_state=None, t=0.0)
+        controller.forward(estimated_state=mg.RobotState(controller.robot_spec), setpoint_state=None, t=0.02)
+        self.assertTrue(controller.reset(t=0.0))
+        controller.forward(estimated_state=mg.RobotState(controller.robot_spec), setpoint_state=None, t=0.0)
 
         expected = [
             [1.0, 2.0, 1.0, 2.0, 1.0, 2.0, 3.0, 4.0, 3.0, 4.0, 3.0, 4.0],
@@ -222,14 +268,68 @@ class TestDescriptorDerivedBinding(omni.kit.test.AsyncTestCase):
         descriptor = _fixture("valid_minimal.yaml")
         for observation in descriptor["observations"]["policy"]:
             observation["overloads"]["history_length"] = 3
-        interface = bind_policy(derive_binding(descriptor), robot_joint_space=("joint_a", "joint_b"))
+        interface = bind_policy(
+            derive_binding(descriptor), robot_spec=mg.RobotSpec(joint_space=["joint_a", "joint_b"], site_space=["base"])
+        )
         interface.observe = MagicMock(return_value=np.array([1.0, 2.0, 3.0], dtype=np.float32))
         model = MagicMock(return_value=np.array([0.25, -0.5], dtype=np.float32))
         controller = IsaacLabPolicyController(model, interface)
 
-        self.assertTrue(controller.reset(None, None, 0.0))
+        self.assertTrue(controller.reset(t=0.0))
         with self.assertRaises(ValueError) as error:
-            controller.forward(None, None, 0.0)
+            controller.forward(estimated_state=mg.RobotState(controller.robot_spec), setpoint_state=None, t=0.0)
 
         self.assertIn("shape (3,); expected (4,)", str(error.exception))
+        model.assert_not_called()
+
+    def test_base_site_observations_and_shared_spec(self) -> None:
+        """Preserve body-frame observations and commands through named spatial sites."""
+        import numpy as np
+        import warp as wp
+        from isaacsim.robot.policy.examples.binding import PolicyBinding, Term, bind_policy
+        from isaacsim.robot.policy.examples.controller import IsaacLabPolicyController
+        from isaacsim.robot.policy.examples.runtime import RobotPolicyRunner
+        from isaacsim.robot.policy.examples.spec import PolicySpec
+
+        spec = mg.RobotSpec(joint_space=["joint_a"], site_space=["other", "base"])
+        binding = PolicyBinding(
+            observation_terms=tuple(
+                Term(semantic=name, width=3)
+                for name in ("base_lin_vel", "base_ang_vel", "projected_gravity", "generated_commands")
+            ),
+            action_terms=(Term(semantic="joint_effort", width=1, joint_names=("joint_a",)),),
+        )
+        interface = bind_policy(binding, robot_spec=spec)
+        model = MagicMock(return_value=np.array([0.5], dtype=np.float32))
+        controller = IsaacLabPolicyController(model, interface)
+        half_angle = np.sqrt(0.5)
+        estimated = mg.RobotState(
+            robot_spec=spec,
+            sites=mg.SpatialState.from_name(
+                spatial_space=spec.site_space,
+                orientations=(
+                    ["other", "base"],
+                    wp.array([[1.0, 0.0, 0.0, 0.0], [half_angle, 0.0, 0.0, half_angle]], dtype=wp.float32),
+                ),
+                linear_velocities=(["base"], wp.array([[1.0, 0.0, 0.0]], dtype=wp.float32)),
+                angular_velocities=(["base"], wp.array([[0.0, 1.0, 0.0]], dtype=wp.float32)),
+            ),
+        )
+        runner = RobotPolicyRunner(PolicySpec(engines={}), prim_path="/World/Robot")
+        runner._controller = controller
+        setpoint = runner._make_setpoint(np.array([0.2, 0.3, 0.4], dtype=np.float32))
+        self.assertIs(setpoint.robot_spec, spec)
+        self.assertIs(controller.robot_spec, spec)
+        self.assertTrue(controller.reset(estimated_state=estimated, setpoint_state=setpoint, t=0.0))
+        desired = controller.forward(estimated_state=estimated, setpoint_state=setpoint, t=0.0)
+        self.assertIs(desired.robot_spec, spec)
+        np.testing.assert_allclose(model.call_args.args[0], [0, -1, 0, 1, 0, 0, 0, 0, -1, 0.2, 0.3, 0.4], atol=1e-6)
+        np.testing.assert_array_equal(desired.joints.efforts.numpy(), [0.5])
+
+        wrong_state = mg.RobotState(
+            mg.RobotSpec(joint_space=spec.joint_space, site_space=list(reversed(spec.site_space)))
+        )
+        model.reset_mock()
+        self.assertFalse(controller.reset(estimated_state=wrong_state, setpoint_state=setpoint, t=0.0))
+        self.assertIsNone(controller.forward(estimated_state=estimated, setpoint_state=wrong_state, t=0.0))
         model.assert_not_called()

@@ -25,35 +25,21 @@ contributed by other extensions via
 
 from __future__ import annotations
 
-import asyncio
-import glob
 import os
 import time
+from collections.abc import Callable
 from typing import Any
 
 import carb
 import carb.eventdispatcher
 import carb.settings
 import omni.kit.app
-import omni.timeline
 import omni.ui as ui
+from isaacsim.gui.components.element_wrappers import Button, CheckBox, DropDown, StringField
 from isaacsim.gui.components.ui_utils import get_style
-from isaacsim.replicator.episode_recorder import (
-    EPISODE_BINDING_EVENT,
-    ArticulationRecordable,
-    EpisodeRecorder,
-    EpisodeReplayer,
-    ReplayPolicy,
-    RigidBodyRecordable,
-    SamplingConfig,
-    TimelineDrivenEpisodeController,
-    XformRecordable,
-    apply_session_injectors,
-    dispatch_episode_command,
-    export_stage_snapshot,
-    target_discovery,
-)
+from isaacsim.replicator.episode_recorder import EPISODE_BINDING_EVENT, Recordable, export_stage_snapshot
 
+from ._session import CaptureTargets, RecorderSession, discover_targets
 from .ui_helpers import (
     CLR_DIM,
     CLR_GREEN,
@@ -91,14 +77,21 @@ _DEFAULT_POSE_BACKEND_RECORD = "usd"
 _DEFAULT_POSE_BACKEND_REPLAY = "usd"
 
 
+def _read_track_status(track: Recordable) -> str:
+    """Read a recordable's live status; a failing recordable must not stop the panel from refreshing."""
+    try:
+        return str(track.describe_recording_status() or "")
+    except Exception as exc:
+        carb.log_warn(f"[EpisodeRecorder][UI] {track.group} recording status failed: {exc}")
+        return ""
+
+
 class EpisodeRecorderPanel:
     """Standalone record / replay panel.
 
-    The panel owns a single :class:`EpisodeRecorder` / :class:`EpisodeReplayer`
-    pair at any time. Opening a session auto-subscribes to
-    :class:`SessionEvents` so UI state tracks recorder state transitions
-    regardless of whether they come from the UI buttons, the timeline
-    controller, or an external :data:`EPISODE_CMD_EVENT` dispatch.
+    Widgets present the window-scoped session owner's recording and replay state.
+    Recorder events update controls whether they originate from UI buttons,
+    timeline control, or external episode-command dispatch.
     """
 
     def __init__(self) -> None:
@@ -119,6 +112,12 @@ class EpisodeRecorderPanel:
             _REPLAY_FRAME_KEY: False,
         }
 
+        self._setup_components: list[StringField] = []
+        self._replay_file_component: StringField | None = None
+        self._record_backend_dropdown: DropDown | None = None
+        self._replay_backend_dropdown: DropDown | None = None
+        self._replay_episode_dropdown: DropDown | None = None
+        self._advanced_frame: ui.CollapsableFrame | None = None
         self._root_path_field: ui.StringField | None = None
         self._output_dir_field: ui.StringField | None = None
         self._file_prefix_field: ui.StringField | None = None
@@ -134,6 +133,15 @@ class EpisodeRecorderPanel:
         self._discover_btn: ui.Button | None = None
         self._session_label: ui.Label | None = None
         self._status_label: ui.Label | None = None
+        self._recording_state_label: ui.Label | None = None
+        self._channels_content: ui.Frame | None = None
+        self._channels_scroll: ui.ScrollingFrame | None = None
+        self._track_status_labels: list[tuple[Recordable, ui.Label]] = []
+        self._capture_summary_label: ui.Label | None = None
+        self._recording_update_sub: Any = None
+        self._last_recording_ui_update_time = 0.0
+        self._recording_channel_count = 0
+        self._recording_track_count = 0
 
         self._articulation_paths: dict[str, str] = {}
         self._rigid_body_paths: dict[str, str] = {}
@@ -142,11 +150,7 @@ class EpisodeRecorderPanel:
         self._rigid_body_checks: dict[str, ui.SimpleBoolModel] = {}
         self._xform_checks: dict[str, ui.SimpleBoolModel] = {}
 
-        self._recorder: EpisodeRecorder | None = None
-        self._timeline_controller: TimelineDrivenEpisodeController | None = None
-        self._recorder_event_subs: list = []
-        self._was_recording: bool = False
-        self._episode_count: int = 0
+        self._destroyed: bool = False
 
         self._replay_file_field: ui.StringField | None = None
         self._replay_latest_btn: ui.Button | None = None
@@ -163,12 +167,6 @@ class EpisodeRecorderPanel:
         self._replay_progress_label: ui.Label | None = None
         self._replay_warning_label: ui.Label | None = None
         self._replay_warning_row: ui.HStack | None = None
-        self._replayer: EpisodeReplayer | None = None
-        self._replay_episodes: list[str] = []
-        self._replay_frame_counts: list[int] = []
-        self._replay_attached: bool = False
-        self._replay_start_task: asyncio.Task | None = None
-        self._replay_active_episode: int | None = None
         self._last_replay_ui_update_time: float = 0.0
         self._last_replay_log_time: float = 0.0
 
@@ -181,40 +179,153 @@ class EpisodeRecorderPanel:
             order=0,
         )
 
+        self._session = RecorderSession(
+            on_change=self._on_session_changed,
+            on_recording=self._on_recording_event,
+            on_replay_started=self._on_replay_started,
+            on_replay_stopped=self._on_replay_stopped,
+            on_replay_error=self._on_replay_error,
+            on_frame=self._on_replay_frame_applied,
+        )
+
     # ------------------------------------------------------------------
     # Build
     # ------------------------------------------------------------------
 
     def build(self) -> None:
-        """Build the Episode Recorder panel UI."""
-        with ui.VStack(spacing=SECTION_SPACING):
-            self._build_targets_section()
-            self._build_session_options_section()
-            self._build_record_pose_backend_row()
-            self._build_session_control_section()
-            with ui.HStack(spacing=ROW_SPACING, height=STATUS_HEIGHT):
-                ui.Spacer(width=INDENT)
-                self._session_label = ui.Label("No session", style={"color": CLR_DIM}, word_wrap=True)
-            with ui.HStack(spacing=ROW_SPACING, height=STATUS_HEIGHT):
-                ui.Spacer(width=INDENT)
-                self._status_label = ui.Label("Idle", style={"color": CLR_DIM}, word_wrap=True)
+        """Build capture, setup, channel, replay, and advanced sections."""
+        with ui.VStack(spacing=8, style=get_style()):
+            with ui.CollapsableFrame("Recording", height=0, collapsed=False):
+                with ui.VStack(spacing=SECTION_SPACING):
+                    self._recording_state_label = ui.Label(
+                        "No session", height=24, style={"color": CLR_DIM, "font_size": 16}
+                    )
+                    self._status_label = ui.Label(
+                        "Choose targets and output below, then open a session.",
+                        height=0,
+                        style={"color": CLR_DIM},
+                        word_wrap=True,
+                    )
+                    self._session_label = ui.Label("", height=0, style={"color": CLR_DIM}, word_wrap=True)
+                    self._build_session_control_section()
+                    auto_start = CheckBox(
+                        "Start on Play",
+                        default_value=self._load_bool("auto_start_on_play", _DEFAULT_AUTO_START_ON_PLAY),
+                        tooltip="Automatically start an episode on timeline Play and end it on Stop.",
+                    )
+                    self._auto_start_check = auto_start.checkbox
+                    self._auto_start_model = self._auto_start_check.model
+                    self._auto_start_model.add_value_changed_fn(self._on_auto_start_changed)
+            with ui.CollapsableFrame("Recording setup", height=0, collapsed=False):
+                with ui.VStack(spacing=SECTION_SPACING):
+                    self._build_targets_section()
+                    self._build_session_options_section()
+            self._build_recorded_channels_section()
             self._build_replay_section()
+            self._advanced_frame = ui.CollapsableFrame("Advanced", height=0, collapsed=True)
+            with self._advanced_frame:
+                with ui.VStack(spacing=SECTION_SPACING):
+                    self._build_record_pose_backend_row()
+                    self._replay_backend_dropdown = DropDown(
+                        "Replay backend",
+                        tooltip="USD is recommended. Fabric-backed writes can lag for nested moving hierarchies. Applies on Load.",
+                    )
+                    self._replay_backend_dropdown.set_items(
+                        list(_POSE_BACKEND_OPTIONS),
+                        select_index=self._pose_backend_index(self._load_str("pose_backend_replay")),
+                    )
+                    self._replay_backend_dropdown.set_on_selection_fn(
+                        lambda value: self._save_str("pose_backend_replay", value)
+                    )
+                    self._pose_backend_replay_combo = self._replay_backend_dropdown.combobox
 
         self._sync_controls()
 
-    def _build_targets_section(self) -> None:
-        with ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT):
-            ui.Spacer(width=INDENT)
-            ui.Label("USD Root:", width=65, tooltip="Prim path to scan for recordable targets")
-            self._root_path_field = ui.StringField(width=ui.Fraction(1))
-            self._root_path_field.model.set_value(self._load_str("root_path"))
-            self._root_path_field.model.add_end_edit_fn(lambda _m: self._save_str("root_path", self._get_root_path()))
-            self._discover_btn = ui.Button(
-                "Discover",
-                width=70,
-                clicked_fn=self._on_discover_clicked,
-                tooltip="List articulations, rigid bodies, and plain xforms under the root path",
+    @staticmethod
+    def _build_action(label: str, text: str, callback: Callable[[], None], tooltip: str = "") -> ui.Button:
+        control = Button(label, text, tooltip=tooltip, on_click_fn=callback)
+        # Preserve sentence-case action names while using Isaac Sim's button layout.
+        control.button.text = text
+        control.button.tooltip = tooltip
+        return control.button
+
+    def _build_setup_field(self, label: str, key: str, tooltip: str) -> ui.StringField:
+        control = StringField(label, tooltip=tooltip, default_value=self._load_str(key))
+        control.string_field.model.add_end_edit_fn(
+            lambda model: self._save_str(key, model.get_value_as_string().strip())
+        )
+        self._setup_components.append(control)
+        return control.string_field
+
+    def _build_recorded_channels_section(self) -> None:
+        with ui.CollapsableFrame("Recorded channels", height=0, collapsed=False, style=get_style()):
+            with ui.VStack(spacing=ROW_SPACING):
+                self._capture_summary_label = ui.Label(
+                    "Open a session to review the channels being recorded.", height=0, word_wrap=True
+                )
+                self._channels_scroll = ui.ScrollingFrame(height=125, visible=False)
+                with self._channels_scroll:
+                    self._channels_content = ui.Frame()
+        self._render_recorded_channels()
+
+    def _render_recorded_channels(self) -> None:
+        self._track_status_labels.clear()
+        self._recording_channel_count = 0
+        self._recording_track_count = 0
+        if self._channels_content is None:
+            return
+        self._channels_content.clear()
+        if self._channels_scroll is not None:
+            self._channels_scroll.visible = self._session.recorder is not None
+        if self._session.recorder is None:
+            return
+        with self._channels_content:
+            with ui.VStack(spacing=ROW_SPACING):
+                for track in self._session.recorder.recordables():
+                    channels = track.describe_channels()
+                    self._recording_track_count += 1
+                    self._recording_channel_count += len(channels)
+                    detail = "\n".join(
+                        f"{name}" + (f" ({desc.space})" if desc.space else "") for name, desc in channels.items()
+                    )
+                    ui.Label(f"{track.group} - {len(channels)} channels", height=0, tooltip=detail)
+                    status = _read_track_status(track)
+                    if status:
+                        label = ui.Label(status, height=0, word_wrap=True, style={"color": CLR_DIM})
+                        self._track_status_labels.append((track, label))
+        self._refresh_recorded_channels()
+
+    def _refresh_recorded_channels(self) -> None:
+        if self._session.recorder is None:
+            if self._capture_summary_label is not None:
+                self._capture_summary_label.text = "Open a session to review the channels being recorded."
+            return
+        if self._capture_summary_label is not None:
+            state = "Recording" if self._session.recorder.is_recording else "Standby"
+            self._capture_summary_label.text = (
+                f"{state} | {self._recording_track_count} tracks, {self._recording_channel_count} channels | "
+                f"{self._session.recorder.current_episode_frames} frames in current episode"
             )
+        for track, label in self._track_status_labels:
+            label.text = _read_track_status(track)
+
+    def _on_recording_ui_update(self, _event: Any) -> None:
+        now = time.monotonic()
+        if now - self._last_recording_ui_update_time < 0.2:
+            return
+        self._last_recording_ui_update_time = now
+        self._refresh_recorded_channels()
+
+    def _build_targets_section(self) -> None:
+        self._root_path_field = self._build_setup_field(
+            "USD root", "root_path", "Prim path to scan for recordable targets"
+        )
+        self._discover_btn = self._build_action(
+            "Targets",
+            "Discover",
+            self._on_discover_clicked,
+            "Find articulations, rigid bodies, and Xforms below the USD root, then select targets to record.",
+        )
 
         targets_frame = ui.CollapsableFrame(
             "Discovered Targets",
@@ -239,123 +350,61 @@ class EpisodeRecorderPanel:
                         )
 
     def _build_session_options_section(self) -> None:
-        with ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT):
-            ui.Spacer(width=INDENT)
-            ui.Label("Output Dir:", width=75, tooltip="Directory where HDF5 recordings are written")
-            self._output_dir_field = ui.StringField(width=ui.Fraction(1))
-            self._output_dir_field.model.set_value(self._load_str("output_dir"))
-            self._output_dir_field.model.add_end_edit_fn(
-                lambda _m: self._save_str("output_dir", self._get_output_dir())
+        self._output_dir_field = self._build_setup_field(
+            "Output folder", "output_dir", "Directory where HDF5 recordings are written"
+        )
+        with ui.HStack(height=ROW_HEIGHT, spacing=ROW_SPACING):
+            self._export_snapshot_btn = self._build_action(
+                "Scene snapshot",
+                "Export Scene",
+                self._on_export_snapshot_clicked,
+                "Export stage_snapshot.usd and its sidecar beside the recordings. Sessions automatically link this snapshot.",
             )
             ui.Button(
-                f"{GLYPHS['open_folder']}",
-                width=20,
+                GLYPHS["open_folder"],
+                width=24,
+                name="Button",
+                style=get_style(),
                 clicked_fn=lambda: open_dir(self._get_output_dir()),
-                tooltip="Open the output directory in the OS file explorer",
+                tooltip="Open the output folder",
             )
-            self._export_snapshot_btn = ui.Button(
-                "Export Scene",
-                width=90,
-                clicked_fn=self._on_export_snapshot_clicked,
-                tooltip=(
-                    "Export a flattened USD of the current stage to\n"
-                    "<output_dir>/stage_snapshot.usd (+ sidecar JSON).\n"
-                    "Only needs to be run once per scene - subsequent sessions auto-link it."
-                ),
-            )
-
-        with ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT):
-            ui.Spacer(width=INDENT)
-            ui.Label("File Prefix:", width=75, tooltip="Prefix used when naming new episode files")
-            self._file_prefix_field = ui.StringField(width=ui.Fraction(1))
-            self._file_prefix_field.model.set_value(self._load_str("file_prefix"))
-            self._file_prefix_field.model.add_end_edit_fn(
-                lambda _m: self._save_str("file_prefix", self._get_file_prefix())
-            )
-
-        with ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT):
-            ui.Spacer(width=INDENT)
-            self._auto_start_model = ui.SimpleBoolModel(
-                self._load_bool("auto_start_on_play", _DEFAULT_AUTO_START_ON_PLAY)
-            )
-            self._auto_start_check = ui.CheckBox(model=self._auto_start_model, width=18)
-            ui.Label(
-                "Auto-start recording on timeline Play",
-                tooltip=(
-                    "When checked, pressing Play on the timeline automatically starts a new\n"
-                    "episode. When unchecked, recording only starts when you click 'Start' -\n"
-                    "you can start / stop recording at any time while the timeline is playing."
-                ),
-            )
-            self._auto_start_model.add_value_changed_fn(self._on_auto_start_changed)
+        self._file_prefix_field = self._build_setup_field(
+            "File prefix", "file_prefix", "Prefix used when naming new session files"
+        )
 
     def _build_record_pose_backend_row(self) -> None:
-        """Render the record-side pose-batch backend selector above Open Session.
-
-        Backend used by the per-tick ``XformPrim.get_world_poses`` batch read
-        on :class:`EpisodeRecorder`. Reads cannot trigger the nested-articulation
-        parent-lag bug (no writes happen during sampling), so FSD-backed reads
-        are safe speedups when Fabric Scene Delegate is enabled. Persisted to
-        carb settings under
-        ``/persistent/exts/isaacsim.replicator.episode_recorder.ui/`` so the
-        choice survives Kit restarts; ``"usdrt"`` / ``"fabric"`` selections fall
-        back to ``"usd"`` with a carb warning when FSD is unavailable.
-
-        The replay-side selector lives next to the Episode dropdown in
-        :meth:`_build_replay_section` so each backend sits with the controls
-        it actually drives.
-        """
-        with ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT):
-            ui.Spacer(width=INDENT)
-            ui.Label(
-                "Pose Backend:",
-                width=110,
-                tooltip=(
-                    "Backend used by the recorder's per-tick pose-batch READ.\n"
-                    "  - usd:    safe default; pure USD reads.\n"
-                    "  - usdrt:  Fabric Scene Delegate via IFabricHierarchy\n"
-                    "            (may be faster - benchmark per scene).\n"
-                    "  - fabric: Fabric Scene Delegate direct\n"
-                    "            (may be faster - benchmark per scene).\n"
-                    "Reads can never trigger the nested-articulation stutter,\n"
-                    "so FSD-backed options are usually safe during recording.\n"
-                    "Falls back to 'usd' with a warning if FSD is disabled."
-                ),
-            )
-            record_idx = self._pose_backend_index(self._load_str("pose_backend_record"))
-            self._pose_backend_record_combo = ui.ComboBox(record_idx, *_POSE_BACKEND_OPTIONS, width=ui.Fraction(1))
-            self._pose_backend_record_combo.model.add_item_changed_fn(self._on_pose_backend_record_changed)
+        self._record_backend_dropdown = DropDown(
+            "Record backend",
+            tooltip="USD is the default. USD-RT and Fabric require Fabric Scene Delegate; otherwise recording uses USD.",
+        )
+        self._record_backend_dropdown.set_items(
+            list(_POSE_BACKEND_OPTIONS),
+            select_index=self._pose_backend_index(self._load_str("pose_backend_record")),
+        )
+        self._record_backend_dropdown.set_on_selection_fn(lambda value: self._save_str("pose_backend_record", value))
+        self._pose_backend_record_combo = self._record_backend_dropdown.combobox
 
     def _build_session_control_section(self) -> None:
-        with ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT):
-            ui.Spacer(width=INDENT)
-            self._session_btn = ui.Button(
-                "Open Session",
-                width=110,
-                clicked_fn=self._on_session_toggle,
-                tooltip=(
-                    "Create the HDF5 file and subscribe to simulation events.\n"
-                    "Text flips to 'Close Session' while a session is open."
-                ),
-            )
-            self._episode_btn = ui.Button(
-                "Start",
-                width=70,
-                clicked_fn=self._on_episode_toggle,
-                tooltip=(
-                    "Start / end a recording inside the open session.\n"
-                    "Works whether the timeline is stopped or already playing;\n"
-                    "if the timeline is stopped it is played first and recording begins\n"
-                    "as soon as physics starts ticking."
-                ),
-                enabled=False,
-            )
-            self._binding_badge = ui.Label(
-                "",
-                width=0,
-                style={"color": CLR_GREEN, "font_size": 12},
-                tooltip="External inputs (e.g. VR controller buttons) currently wired to this recorder.",
-            )
+        self._session_btn = self._build_action(
+            "Session",
+            "Open Session",
+            self._on_session_toggle,
+            "Open an HDF5 file for one or more episodes. Close Session finishes and flushes the file.",
+        )
+        self._episode_btn = self._build_action(
+            "Episode",
+            "Start Recording",
+            self._on_episode_toggle,
+            "Start an episode; starts the timeline when needed. End Episode finishes capture and leaves the session open.",
+        )
+        self._episode_btn.enabled = False
+        self._binding_badge = ui.Label(
+            "",
+            height=0,
+            style={"color": CLR_GREEN},
+            word_wrap=True,
+            tooltip="External controls, such as VR controller buttons, connected to this recorder.",
+        )
         self._refresh_binding_badge()
 
     def _build_replay_section(self) -> None:
@@ -368,61 +417,33 @@ class EpisodeRecorderPanel:
         with replay_frame:
             replay_frame.set_collapsed_changed_fn(lambda c, k=_REPLAY_FRAME_KEY: self._collapsed.__setitem__(k, c))
             with ui.VStack(spacing=SECTION_SPACING):
+                self._replay_file_component = StringField("Session file", tooltip="HDF5 session to replay")
+                self._replay_file_field = self._replay_file_component.string_field
                 with ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT):
-                    ui.Spacer(width=INDENT)
-                    ui.Label("File:", width=65, tooltip="HDF5 session to replay")
-                    self._replay_file_field = ui.StringField(width=ui.Fraction(1))
-                    self._replay_latest_btn = ui.Button(
+                    self._replay_latest_btn = self._build_action(
+                        "Choose session",
                         "Latest",
-                        width=60,
-                        clicked_fn=self._on_replay_latest,
-                        tooltip="Fill with the most recent *.hdf5 in the output dir",
+                        self._on_replay_latest,
+                        "Use the newest matching HDF5 session in the output folder.",
                     )
-                    self._replay_load_btn = ui.Button(
-                        "Load",
-                        width=55,
-                        clicked_fn=self._on_replay_load,
-                        tooltip="Open the HDF5 file and populate the episode list",
-                    )
-
-                with ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT):
-                    ui.Spacer(width=INDENT)
-                    ui.Label("Episode:", width=65, tooltip="Episode to replay")
-                    self._replay_episode_combo = ui.ComboBox(0, width=ui.Fraction(1))
-                    self._replay_info_label = ui.Label(
-                        "",
-                        style={"color": CLR_DIM},
-                        width=150,
-                    )
-
-                with ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT):
-                    ui.Spacer(width=INDENT)
-                    ui.Label(
-                        "Pose Backend:",
-                        width=110,
-                        tooltip=(
-                            "Backend used by the replayer's per-tier pose-batch WRITE.\n"
-                            "  - usd:    recommended default; the ancestry-ordered tier\n"
-                            "            split + USD writes is what avoids the stutter\n"
-                            "            on articulations nested under moving xforms.\n"
-                            "  - usdrt / fabric: only for benchmarking flat scenes;\n"
-                            "            may exhibit one-frame parent-lag on nested\n"
-                            "            hierarchies even with the tier split.\n"
-                            "Falls back to 'usd' with a warning if FSD is disabled.\n"
-                            "Applied on Load."
-                        ),
-                    )
-                    replay_idx = self._pose_backend_index(self._load_str("pose_backend_replay"))
-                    self._pose_backend_replay_combo = ui.ComboBox(
-                        replay_idx, *_POSE_BACKEND_OPTIONS, width=ui.Fraction(1)
-                    )
-                    self._pose_backend_replay_combo.model.add_item_changed_fn(self._on_pose_backend_replay_changed)
+                self._replay_load_btn = self._build_action(
+                    "Replay session", "Load", self._on_replay_load, "Load the file and list its episodes."
+                )
+                self._replay_episode_dropdown = DropDown("Episode", tooltip="Episode to replay", add_flourish=False)
+                self._replay_episode_combo = self._replay_episode_dropdown.combobox
+                self._replay_episode_dropdown.set_items([])
+                self._replay_episode_dropdown.set_on_selection_fn(
+                    lambda _value: self._update_replay_info_label(self._replay_episode_dropdown.get_selection_index())
+                )
+                self._replay_info_label = ui.Label("", height=0, style={"color": CLR_DIM})
 
                 with ui.HStack(spacing=ROW_SPACING, height=ROW_HEIGHT):
                     ui.Spacer(width=INDENT)
                     self._replay_btn = ui.Button(
                         f"{GLYPHS['timeline_play']}",
-                        width=26,
+                        width=32,
+                        name="Button",
+                        style=get_style(),
                         clicked_fn=self._on_replay_toggle,
                         tooltip=(
                             "Start / stop replay of the selected episode. Each app tick applies\n"
@@ -436,7 +457,9 @@ class EpisodeRecorderPanel:
                     )
                     self._replay_pause_btn = ui.Button(
                         f"{GLYPHS['timeline_pause']}",
-                        width=26,
+                        width=32,
+                        name="Button",
+                        style=get_style(),
                         clicked_fn=self._on_replay_pause_toggle,
                         tooltip=(
                             "Pause or resume the running replay. The last applied frame stays on\n"
@@ -446,33 +469,31 @@ class EpisodeRecorderPanel:
                     )
                     self._replay_prev_btn = ui.Button(
                         f"{GLYPHS['timeline_prev']}",
-                        width=26,
+                        width=32,
+                        name="Button",
+                        style=get_style(),
                         clicked_fn=lambda: self._on_replay_step(-1),
                         tooltip="Step one frame backward (pauses replay).",
                         enabled=False,
                     )
                     self._replay_next_btn = ui.Button(
                         f"{GLYPHS['timeline_next']}",
-                        width=26,
+                        width=32,
+                        name="Button",
+                        style=get_style(),
                         clicked_fn=lambda: self._on_replay_step(1),
                         tooltip="Step one frame forward (pauses replay).",
                         enabled=False,
                     )
-                    self._replay_seek_timeline_model = ui.SimpleBoolModel(
-                        self._load_bool("replay_seek_timeline", _DEFAULT_REPLAY_SEEK_TIMELINE)
-                    )
-                    self._replay_seek_timeline_check = ui.CheckBox(model=self._replay_seek_timeline_model, width=18)
-                    ui.Label(
-                        "Seek timeline",
-                        width=0,
-                        tooltip=(
-                            "When enabled, each applied frame also seeks the Kit timeline to its\n"
-                            "recorded sim_time (without playing it) so stage-authored USD animations\n"
-                            "stay in sync. Disable to replay only the recorded prim poses and leave\n"
-                            "the timeline untouched."
-                        ),
-                    )
-                    self._replay_seek_timeline_model.add_value_changed_fn(self._on_replay_seek_timeline_changed)
+
+                seek_timeline = CheckBox(
+                    "Seek timeline",
+                    default_value=self._load_bool("replay_seek_timeline", _DEFAULT_REPLAY_SEEK_TIMELINE),
+                    tooltip="Seek the timeline to recorded simulation time without running physics during replay.",
+                )
+                self._replay_seek_timeline_check = seek_timeline.checkbox
+                self._replay_seek_timeline_model = self._replay_seek_timeline_check.model
+                self._replay_seek_timeline_model.add_value_changed_fn(self._on_replay_seek_timeline_changed)
 
                 with ui.HStack(spacing=ROW_SPACING, height=STATUS_HEIGHT):
                     ui.Spacer(width=INDENT)
@@ -498,58 +519,30 @@ class EpisodeRecorderPanel:
     def _on_discover_clicked(self) -> None:
         root = self._get_root_path()
         try:
-            arts = target_discovery.discover_articulations_under(root)
-            raw_rigids = target_discovery.discover_rigid_bodies_under(root, exclude_articulation_descendants=True)
-            raw_xforms = target_discovery.discover_xforms_under(
-                root,
-                include_articulations=False,
-                include_rigid_bodies=False,
-                exclude_articulation_descendants=True,
-            )
+            targets = discover_targets(root)
         except Exception as exc:
             set_status(self._status_label, f"Discovery failed: {exc}", CLR_RED, emit_terminal=True)
             return
-
-        used_names = set(arts.keys())
-        rigids: dict[str, str] = {}
-        for name, path in raw_rigids.items():
-            rigids[target_discovery.assign_unique_name(name, used_names)] = path
-
-        xforms: dict[str, str] = {}
-        existing_paths = set(arts.values()) | set(rigids.values())
-        for name, path in raw_xforms.items():
-            if path in existing_paths:
-                continue
-            xforms[target_discovery.assign_unique_name(name, used_names)] = path
-
-        self._articulation_paths = arts
-        self._rigid_body_paths = rigids
-        self._xform_paths = xforms
-        self._articulation_checks = {
-            name: ui.SimpleBoolModel(
-                self._articulation_checks[name].get_value_as_bool() if name in self._articulation_checks else True
+        arts, rigids, xforms = dict(targets.articulations), dict(targets.rigid_bodies), dict(targets.xforms)
+        self._articulation_paths, self._rigid_body_paths, self._xform_paths = arts, rigids, xforms
+        for paths, checks_name in (
+            (arts, "_articulation_checks"),
+            (rigids, "_rigid_body_checks"),
+            (xforms, "_xform_checks"),
+        ):
+            previous = getattr(self, checks_name)
+            setattr(
+                self,
+                checks_name,
+                {
+                    name: ui.SimpleBoolModel(previous[name].get_value_as_bool() if name in previous else True)
+                    for name in paths
+                },
             )
-            for name in arts
-        }
-        self._rigid_body_checks = {
-            name: ui.SimpleBoolModel(
-                self._rigid_body_checks[name].get_value_as_bool() if name in self._rigid_body_checks else True
-            )
-            for name in rigids
-        }
-        self._xform_checks = {
-            name: ui.SimpleBoolModel(
-                self._xform_checks[name].get_value_as_bool() if name in self._xform_checks else True
-            )
-            for name in xforms
-        }
         self._render_discovered_targets()
         set_status(
             self._status_label,
-            (
-                f"Discovered {len(arts)} articulation(s), {len(rigids)} rigid body(ies), "
-                f"{len(xforms)} xform(s) under '{root}'"
-            ),
+            f"Discovered {len(arts)} articulation(s), {len(rigids)} rigid body(ies), {len(xforms)} xform(s) under '{root}'",
             CLR_GREEN,
             emit_terminal=True,
         )
@@ -599,59 +592,43 @@ class EpisodeRecorderPanel:
     # ------------------------------------------------------------------
 
     def _on_session_toggle(self) -> None:
-        if self._recorder is None:
+        if self._session.recorder is None:
             self._open_session()
         else:
             self._close_session()
 
     def _open_session(self) -> None:
-        selected_arts = self._selected("articulation")
-        selected_rigid_bodies = self._selected("rigid_body")
-        selected_xforms = self._selected("xform")
-        if not selected_arts and not selected_rigid_bodies and not selected_xforms:
+        targets = CaptureTargets(self._selected("articulation"), self._selected("rigid_body"), self._selected("xform"))
+        if targets.empty:
             set_status(
-                self._status_label,
-                "Nothing selected - click Discover and tick at least one target.",
-                CLR_YELLOW,
+                self._status_label, "Nothing selected - click Discover and tick at least one target.", CLR_YELLOW
             )
             return
-
         try:
-            recorder = EpisodeRecorder(
+            hdf5_path = self._session.open_capture(
                 self._get_output_dir(),
                 file_prefix=self._get_file_prefix(),
-                sampling=SamplingConfig(),
+                targets=targets,
+                auto_start_on_play=self._get_auto_start_on_play(),
                 pose_backend=self._get_pose_backend_record(),
             )
-            for name, path in selected_arts.items():
-                recorder.add(ArticulationRecordable(group=f"state/{name}", prim_path=path))
-            for name, path in selected_xforms.items():
-                recorder.add(XformRecordable(group=f"state/{name}", prim_path=path))
-            for name, path in selected_rigid_bodies.items():
-                recorder.add(RigidBodyRecordable(group=f"state/{name}", prim_path=path))
-            apply_session_injectors(recorder)
-            self._recorder = recorder
-            hdf5_path = recorder.open_session()
-            self._subscribe_recorder_events(recorder)
-            self._timeline_controller = TimelineDrivenEpisodeController(
-                recorder, auto_start_on_play=self._get_auto_start_on_play()
-            )
-            self._timeline_controller.enable()
         except Exception as exc:
-            self._close_recorder_silently()
+            # `open_capture` releases what it opened; an already-open session stays untouched.
+            self._render_recorded_channels()
             set_status(self._status_label, f"open_session failed: {exc}", CLR_RED, emit_terminal=True)
             self._sync_controls()
             return
-
-        self._was_recording = False
-        self._episode_count = 0
-        set_status(self._session_label, f"File: {os.path.basename(hdf5_path)}", CLR_DIM)
+        self._render_recorded_channels()
+        self._recording_update_sub = carb.eventdispatcher.get_eventdispatcher().observe_event(
+            event_name=omni.kit.app.GLOBAL_EVENT_UPDATE,
+            on_event=self._on_recording_ui_update,
+            observer_name="isaacsim.replicator.episode_recorder.ui.input_status",
+        )
+        set_status(self._session_label, f"File: {hdf5_path}", CLR_DIM)
         set_status(
             self._status_label,
-            (
-                f"Session open - {len(selected_arts)} articulation(s), "
-                f"{len(selected_rigid_bodies)} rigid body(ies), {len(selected_xforms)} xform(s)"
-            ),
+            f"Session open - {len(targets.articulations)} articulation(s), "
+            f"{len(targets.rigid_bodies)} rigid body(ies), {len(targets.xforms)} xform(s)",
             CLR_YELLOW,
             emit_terminal=True,
         )
@@ -669,9 +646,9 @@ class EpisodeRecorderPanel:
         }
 
     def _close_session(self) -> None:
-        if self._recorder is None:
+        if self._session.recorder is None:
             return
-        episode_count = self._episode_count
+        episode_count = self._session.episode_count
         close_errors = self._close_recorder_silently()
         if close_errors:
             set_status(
@@ -687,38 +664,27 @@ class EpisodeRecorderPanel:
                 CLR_GREEN,
                 emit_terminal=True,
             )
-        set_status(self._session_label, "No session", CLR_DIM)
+        set_status(self._session_label, "", CLR_DIM)
         self._sync_controls()
 
     def _on_episode_toggle(self) -> None:
-        if self._recorder is None:
-            set_status(self._status_label, "Open a session first.", CLR_YELLOW)
+        try:
+            waiting = self._session.toggle_episode(auto_start_on_play=self._get_auto_start_on_play())
+        except Exception as exc:
+            set_status(self._status_label, str(exc), CLR_YELLOW, emit_terminal=True)
             return
-
-        session_id = self._recorder.session_id
-        if self._is_recording():
-            dispatch_episode_command("end", session_id=session_id, success=True)
-            return
-
-        timeline = omni.timeline.get_timeline_interface()
-        if not timeline.is_playing():
-            timeline.play()
-            if self._get_auto_start_on_play():
-                set_status(
-                    self._status_label,
-                    "Timeline playing - recording will start on the first physics step.",
-                    CLR_YELLOW,
-                    emit_terminal=True,
-                )
-                return
-
-        dispatch_episode_command("start", session_id=session_id)
+        if waiting:
+            set_status(
+                self._status_label,
+                "Timeline playing - recording will start on the first physics step.",
+                CLR_YELLOW,
+                emit_terminal=True,
+            )
 
     def _on_auto_start_changed(self, model: ui.SimpleBoolModel) -> None:
         value = bool(model.get_value_as_bool())
         self._save_bool("auto_start_on_play", value)
-        if self._timeline_controller is not None:
-            self._timeline_controller.set_auto_start_on_play(value)
+        self._session.set_auto_start(value)
 
     def _on_replay_seek_timeline_changed(self, model: ui.SimpleBoolModel) -> None:
         """Persist the Seek-timeline replay option; applies to the next Start Replay.
@@ -727,24 +693,6 @@ class EpisodeRecorderPanel:
             model: Checkbox model containing the new persisted state.
         """
         self._save_bool("replay_seek_timeline", bool(model.get_value_as_bool()))
-
-    def _on_pose_backend_record_changed(self, model: ui.AbstractItemModel, _item: object) -> None:
-        """Persist the recorder pose-backend selection; applies to the next Open Session.
-
-        Args:
-            model: ComboBox model containing the selected backend index.
-            _item: ComboBox item emitted by the UI callback.
-        """
-        self._save_str("pose_backend_record", self._pose_backend_from_combo_model(model))
-
-    def _on_pose_backend_replay_changed(self, model: ui.AbstractItemModel, _item: object) -> None:
-        """Persist the replayer pose-backend selection; applies to the next Load + Replay.
-
-        Args:
-            model: ComboBox model containing the selected backend index.
-            _item: ComboBox item emitted by the UI callback.
-        """
-        self._save_str("pose_backend_replay", self._pose_backend_from_combo_model(model))
 
     @staticmethod
     def _pose_backend_index(value: str) -> int:
@@ -822,248 +770,120 @@ class EpisodeRecorderPanel:
 
     def _on_replay_latest(self) -> None:
         output_dir = self._get_output_dir()
-        pattern = os.path.join(output_dir, f"{self._get_file_prefix()}_*.hdf5")
-        matches = sorted(glob.glob(pattern), key=os.path.getmtime, reverse=True)
-        if not matches:
+        path = self._session.latest_recording(output_dir, self._get_file_prefix())
+        if path is None:
+            pattern = f"{self._get_file_prefix()}_*.hdf5"
             set_status(
-                self._replay_status_label,
-                f"No '{os.path.basename(pattern)}' files in {output_dir}",
-                CLR_YELLOW,
-                emit_terminal=True,
+                self._replay_status_label, f"No '{pattern}' files in {output_dir}", CLR_YELLOW, emit_terminal=True
             )
             return
         if self._replay_file_field is not None:
-            self._replay_file_field.model.set_value(matches[0])
-        set_status(
-            self._replay_status_label,
-            f"Selected {os.path.basename(matches[0])}",
-            CLR_DIM,
-        )
+            self._replay_file_field.model.set_value(path)
+        set_status(self._replay_status_label, f"Selected {os.path.basename(path)}", CLR_DIM)
 
     def _on_replay_load(self) -> None:
         self._close_replayer_silently()
-
         path = (
             self._replay_file_field.model.get_value_as_string().strip() if self._replay_file_field is not None else ""
         )
         if not path:
             set_status(self._replay_status_label, "Pick a file first.", CLR_YELLOW)
             return
-        path = os.path.abspath(os.path.expanduser(path))
-        if not os.path.isfile(path):
-            set_status(self._replay_status_label, f"File not found: {path}", CLR_RED, emit_terminal=True)
-            return
-
         try:
-            replayer = EpisodeReplayer(
-                path,
-                policy=ReplayPolicy(strictness="best_effort"),
-                pose_backend=self._get_pose_backend_replay(),
-            )
+            self._session.load_replay(path, pose_backend=self._get_pose_backend_replay())
         except Exception as exc:
-            set_status(
-                self._replay_status_label,
-                f"Could not open session: {exc}",
-                CLR_RED,
-                emit_terminal=True,
-            )
+            set_status(self._replay_status_label, str(exc), CLR_RED, emit_terminal=True)
+            self._sync_controls()
             return
-
-        try:
-            episodes = replayer.list_episodes()
-            frame_counts = [replayer.num_frames(name) for name in episodes]
-        except Exception as exc:
-            replayer.close()
-            set_status(
-                self._replay_status_label,
-                f"Could not list episodes: {exc}",
-                CLR_RED,
-                emit_terminal=True,
-            )
-            return
-
-        if not episodes:
-            replayer.close()
-            set_status(
-                self._replay_status_label,
-                "Session has no episodes.",
-                CLR_YELLOW,
-                emit_terminal=True,
-            )
-            return
-
-        self._replayer = replayer
-        self._replay_episodes = episodes
-        self._replay_frame_counts = frame_counts
         self._populate_replay_episode_combo()
         self._sync_controls()
         set_status(
             self._replay_status_label,
-            f"Loaded {os.path.basename(path)} ({len(episodes)} episode(s))",
+            f"Loaded {os.path.basename(path)} ({len(self._session.replay_episodes)} episode(s))",
             CLR_GREEN,
             emit_terminal=True,
         )
         self._refresh_replay_stage_check()
 
     def _populate_replay_episode_combo(self) -> None:
-        if self._replay_episode_combo is None:
+        if self._replay_episode_combo is None or self._replay_episode_dropdown is None:
             return
-        model = self._replay_episode_combo.model
-        for child in model.get_item_children():
-            model.remove_item(child)
-        for name, frames in zip(self._replay_episodes, self._replay_frame_counts):
-            model.append_child_item(None, ui.SimpleStringModel(f"{name}  ({frames} frames)"))
-        if self._replay_episodes:
-            model.get_item_value_model().set_value(0)
+        labels = [
+            f"{name}  ({frames} frames)"
+            for name, frames in zip(self._session.replay_episodes, self._session.replay_frame_counts)
+        ]
+        self._replay_episode_dropdown.set_items(labels, select_index=0)
+        if self._session.replay_episodes:
             self._update_replay_info_label(0)
-            model.add_item_changed_fn(
-                lambda m, _i: self._update_replay_info_label(m.get_item_value_model().get_value_as_int())
-            )
 
     def _update_replay_info_label(self, index: int) -> None:
-        if self._replay_info_label is None or self._replayer is None:
+        if self._replay_info_label is None or self._session.replayer is None:
             return
-        if not (0 <= index < len(self._replay_episodes)):
+        if not (0 <= index < len(self._session.replay_episodes)):
             return
         try:
-            metadata = self._replayer.episode_attrs(self._replay_episodes[index])
+            metadata = self._session.replayer.episode_attrs(self._session.replay_episodes[index])
         except Exception:
             metadata = {}
         success = metadata.get("success", None)
-        bits = [f"{self._replay_frame_counts[index]} frames"]
+        bits = [f"{self._session.replay_frame_counts[index]} frames"]
         if success is not None:
             bits.append(f"success={bool(success)}")
         self._replay_info_label.text = ", ".join(bits)
 
     def _on_replay_toggle(self) -> None:
-        if self._replay_attached:
+        if self._session.replay_busy:
             self._stop_replay(reason="user")
         else:
             self._start_replay()
 
     def _on_replay_step(self, delta: int) -> None:
-        """Step the active replay by ``delta`` frames.
-
-        Args:
-            delta: Number of frames to move relative to the current replay frame.
-        """
-        replayer = self._replayer
-        if replayer is None or not self._replay_attached:
-            return
+        """Step the active replay by the requested frame offset."""
         try:
-            replayer.step_frame(delta)
+            self._session.step_replay(delta)
         except Exception as exc:
             carb.log_warn(f"[EpisodeRecorderPanel] step frame failed: {exc}")
-            return
-        self._sync_controls()
 
     def _on_replay_pause_toggle(self) -> None:
-        """Toggle pause/resume on the active replay; no-op when idle or still preparing."""
-        replayer = self._replayer
-        if replayer is None or not self._replay_attached:
-            return
+        """Toggle pause/resume on the active replay."""
         try:
-            if replayer.is_paused:
-                replayer.resume_replay()
-            else:
-                replayer.pause_replay()
+            self._session.toggle_replay_pause()
         except Exception as exc:
             carb.log_warn(f"[EpisodeRecorderPanel] pause toggle failed: {exc}")
-            return
-        self._sync_controls()
 
     def _start_replay(self) -> None:
-        if self._recorder is not None:
-            set_status(
-                self._replay_status_label,
-                "Close the recording session first.",
-                CLR_YELLOW,
-            )
-            return
-        if self._replayer is None or not self._replay_episodes:
-            set_status(self._replay_status_label, "Load a session first.", CLR_YELLOW)
-            return
         if self._replay_episode_combo is None:
             return
-        if self._replay_start_task is not None and not self._replay_start_task.done():
-            set_status(self._replay_status_label, "Replay is already being prepared.", CLR_YELLOW)
-            return
         index = self._replay_episode_combo.model.get_item_value_model().get_value_as_int()
-        if not (0 <= index < len(self._replay_episodes)):
-            set_status(self._replay_status_label, "Pick an episode.", CLR_YELLOW)
-            return
-
         try:
-            timeline = omni.timeline.get_timeline_interface()
-            if timeline.is_playing():
-                timeline.pause()
+            self._session.start_replay(index, seek_timeline=self._get_replay_seek_timeline())
         except Exception as exc:
-            carb.log_warn(f"[EpisodeRecorder][UI] timeline pause failed (continuing): {exc}")
-
-        name = self._replay_episodes[index]
-        frames = self._replay_frame_counts[index] if 0 <= index < len(self._replay_frame_counts) else 0
-        set_status(
-            self._replay_status_label,
-            f"Preparing replay (episode {name}, {frames} frames)...",
-            CLR_YELLOW,
-        )
-        self._replay_start_task = asyncio.ensure_future(self._start_replay_async(index))
-
-    async def _start_replay_async(self, episode: int) -> None:
-        """Run :meth:`EpisodeReplayer.start_replay_async` without freezing the UI.
-
-        The HDF5 prefetch happens on a worker thread; USD binding and the per-tick
-        apply loop remain on the main thread where they must be.
-
-        Args:
-            episode: Episode index selected in the replay ComboBox.
-        """
-        if self._replayer is None:
+            set_status(self._replay_status_label, str(exc), CLR_YELLOW)
             return
-        replayer = self._replayer
-        try:
-            await replayer.start_replay_async(
-                episode=episode,
-                seek_timeline=self._get_replay_seek_timeline(),
-                on_applied=self._on_replay_frame_applied,
-                on_finished=self._on_replay_finished,
-            )
-        except asyncio.CancelledError:
-            return
-        except Exception as exc:
-            if self._replayer is replayer:
-                set_status(
-                    self._replay_status_label,
-                    f"Replay start failed: {exc}",
-                    CLR_RED,
-                    emit_terminal=True,
-                )
-                self._replay_attached = False
-                self._sync_controls()
-            return
-        finally:
-            if self._replay_start_task is not None and self._replay_start_task.done():
-                self._replay_start_task = None
+        name = self._session.replay_episodes[index]
+        frames = self._session.replay_frame_counts[index]
+        set_status(self._replay_status_label, f"Preparing replay (episode {name}, {frames} frames)...", CLR_YELLOW)
 
-        if self._replayer is not replayer:
+    def _on_replay_started(self) -> None:
+        """Present replay attachment after the session owner finishes preparation."""
+        episode = self._session.replay_active_episode
+        replayer = self._session.replayer
+        if episode is None or replayer is None:
             return
-        self._replay_attached = True
-        self._replay_active_episode = episode
-        self._last_replay_ui_update_time = 0.0
-        self._last_replay_log_time = 0.0
-        name = self._replay_episodes[episode] if 0 <= episode < len(self._replay_episodes) else "?"
-        frames = self._replay_frame_counts[episode] if 0 <= episode < len(self._replay_frame_counts) else 0
+        self._last_replay_ui_update_time = self._last_replay_log_time = 0.0
+        name, frames = self._session.replay_episodes[episode], self._session.replay_frame_counts[episode]
         carb.log_info(
             f"[EpisodeRecorder][UI] Replay: starting (episode {name}, {frames} frames, "
             f"file={os.path.basename(replayer.hdf5_path)})"
         )
-        set_status(
-            self._replay_status_label,
-            f"Replaying {name} ({frames} frames)",
-            CLR_GREEN,
-        )
+        set_status(self._replay_status_label, f"Replaying {name} ({frames} frames)", CLR_GREEN)
         if self._replay_progress_label is not None:
             self._replay_progress_label.text = f"Frame 1 / {frames}"
+        self._sync_controls()
+
+    def _on_replay_error(self, message: str) -> None:
+        """Present a failed asynchronous replay start."""
+        set_status(self._replay_status_label, f"Replay start failed: {message}", CLR_RED, emit_terminal=True)
         self._sync_controls()
 
     def _on_replay_frame_applied(self, frame_index: int) -> None:
@@ -1072,11 +892,11 @@ class EpisodeRecorderPanel:
         Args:
             frame_index: Zero-based replay frame index applied by the replayer.
         """
-        if self._replay_active_episode is None:
+        if self._session.replay_active_episode is None:
             return
         total = (
-            self._replay_frame_counts[self._replay_active_episode]
-            if 0 <= self._replay_active_episode < len(self._replay_frame_counts)
+            self._session.replay_frame_counts[self._session.replay_active_episode]
+            if 0 <= self._session.replay_active_episode < len(self._session.replay_frame_counts)
             else 0
         )
         if self._replay_progress_label is not None:
@@ -1089,30 +909,19 @@ class EpisodeRecorderPanel:
                 carb.log_info(f"[EpisodeRecorder][UI] Replay: frame {frame_index + 1}/{total}")
                 self._last_replay_log_time = now
 
-    def _on_replay_finished(self) -> None:
-        """Called by the replayer when it reaches the last frame in non-loop mode."""
-        self._stop_replay(reason="finished")
-
     def _stop_replay(self, *, reason: str = "user") -> None:
-        was_attached = self._replay_attached
-        self._cancel_replay_start_task()
-        if self._replayer is not None:
-            try:
-                self._replayer.stop_replay()
-            except Exception as exc:
-                carb.log_warn(f"[EpisodeRecorder][UI] stop_replay raised: {exc}")
-        self._replay_attached = False
-        self._replay_active_episode = None
-        self._last_replay_ui_update_time = 0.0
-        self._last_replay_log_time = 0.0
+        self._session.stop_replay(reason=reason)
+
+    def _on_replay_stopped(self, reason: str, was_attached: bool) -> None:
+        """Present a completed stop while resource cleanup stays with the session owner."""
+        self._last_replay_ui_update_time = self._last_replay_log_time = 0.0
         if was_attached:
             carb.log_info(f"[EpisodeRecorder][UI] Replay: stopped (reason={reason})")
-            status_map = {
+            text, color = {
                 "user": ("Replay stopped.", CLR_DIM),
                 "finished": ("Replay finished.", CLR_GREEN),
                 "stage_closed": ("Replay stopped (stage closed).", CLR_YELLOW),
-            }
-            text, color = status_map.get(reason, ("Replay stopped.", CLR_DIM))
+            }.get(reason, ("Replay stopped.", CLR_DIM))
             set_status(self._replay_status_label, text, color, emit_terminal=reason != "user")
         else:
             set_status(self._replay_status_label, "Replay stopped.", CLR_DIM)
@@ -1120,36 +929,11 @@ class EpisodeRecorderPanel:
             self._replay_progress_label.text = ""
         self._sync_controls()
 
-    def _cancel_replay_start_task(self) -> None:
-        """Cancel an in-flight :meth:`_start_replay_async` if the user hit Stop mid-prepare."""
-        task = self._replay_start_task
-        self._replay_start_task = None
-        if task is not None and not task.done():
-            task.cancel()
-
     def _close_replayer_silently(self) -> None:
-        self._cancel_replay_start_task()
-        if self._replay_attached and self._replayer is not None:
-            try:
-                self._replayer.stop_replay()
-            except Exception:
-                pass
-        self._replay_attached = False
-        self._replay_active_episode = None
-        self._last_replay_ui_update_time = 0.0
-        self._last_replay_log_time = 0.0
-        if self._replayer is not None:
-            try:
-                self._replayer.close()
-            except Exception as exc:
-                carb.log_warn(f"[EpisodeRecorder][UI] replayer.close raised: {exc}")
-        self._replayer = None
-        self._replay_episodes = []
-        self._replay_frame_counts = []
-        if self._replay_episode_combo is not None:
-            model = self._replay_episode_combo.model
-            for child in model.get_item_children():
-                model.remove_item(child)
+        self._session.close_replay()
+        self._last_replay_ui_update_time = self._last_replay_log_time = 0.0
+        if self._replay_episode_dropdown is not None:
+            self._replay_episode_dropdown.set_items([])
         if self._replay_info_label is not None:
             self._replay_info_label.text = ""
         if self._replay_progress_label is not None:
@@ -1157,68 +941,12 @@ class EpisodeRecorderPanel:
         self._clear_replay_warning()
 
     def _refresh_replay_stage_check(self) -> None:
-        """Compare prim paths in the loaded session manifest against the current stage.
-
-        Surfaces a red warning row when one or more required prims are missing so the
-        user is not surprised by silent fall-through at replay time.
-        """
-        if self._replay_warning_label is None:
-            return
-        if self._replayer is None:
+        """Present the session owner's read-only check of recorded paths in the current stage."""
+        warning = self._session.replay_stage_warning()
+        if warning:
+            self._set_replay_warning(warning)
+        else:
             self._clear_replay_warning()
-            return
-
-        try:
-            manifest = self._replayer.manifest()
-        except Exception as exc:  # noqa: BLE001
-            carb.log_warn(f"[EpisodeRecorder][UI] manifest read failed: {exc}")
-            self._clear_replay_warning()
-            return
-
-        required_paths: list[str] = []
-        seen_paths: set[str] = set()
-        for entry in manifest.tracks:
-            if not isinstance(entry, dict):
-                continue
-            prim_path = entry.get("prim_path")
-            if prim_path:
-                key = str(prim_path)
-                if key not in seen_paths:
-                    seen_paths.add(key)
-                    required_paths.append(key)
-            for link_path in entry.get("link_paths") or ():
-                key = str(link_path)
-                if key and key not in seen_paths:
-                    seen_paths.add(key)
-                    required_paths.append(key)
-        if not required_paths:
-            self._clear_replay_warning()
-            return
-
-        try:
-            import omni.usd
-
-            stage = omni.usd.get_context().get_stage()
-        except Exception:
-            stage = None
-        if stage is None:
-            self._set_replay_warning("No stage is currently open. Replay will fail until you load the matching scene.")
-            return
-
-        missing: list[str] = []
-        for path in required_paths:
-            if not stage.GetPrimAtPath(path).IsValid():
-                missing.append(path)
-        if not missing:
-            self._clear_replay_warning()
-            return
-        preview = ", ".join(missing[:3])
-        if len(missing) > 3:
-            preview += f", \u2026 ({len(missing) - 3} more)"
-        self._set_replay_warning(
-            f"{len(missing)} recorded prim/link path(s) not found in the current stage: {preview}. "
-            "Open the matching scene before pressing Play."
-        )
 
     def _set_replay_warning(self, message: str) -> None:
         if self._replay_warning_label is not None:
@@ -1236,56 +964,34 @@ class EpisodeRecorderPanel:
     # Recorder SessionEvents observer
     # ------------------------------------------------------------------
 
-    def _subscribe_recorder_events(self, recorder: EpisodeRecorder) -> None:
-        """Bind UI refresh to :class:`SessionEvents`.
-
-        Events fire synchronously from the recorder's own state transitions, so
-        ``recorder.is_recording`` is authoritative when the handler runs.
-
-        Args:
-            recorder: Recorder whose episode lifecycle events drive the UI state.
-        """
-        self._unsubscribe_recorder_events()
-        self._recorder_event_subs = [
-            recorder.events.add_episode_started(lambda _idx: self._refresh_recording_state()),
-            recorder.events.add_episode_ended(lambda _idx, _s, _f: self._refresh_recording_state()),
-        ]
-
-    def _unsubscribe_recorder_events(self) -> None:
-        for unsub in self._recorder_event_subs:
-            try:
-                unsub()
-            except Exception:
-                pass
-        self._recorder_event_subs.clear()
-
     def _is_recording(self) -> bool:
-        return self._recorder is not None and self._recorder.is_recording
+        return self._session.recorder is not None and self._session.recorder.is_recording
 
-    def _refresh_recording_state(self) -> None:
-        def update_ui() -> None:
-            recording = self._is_recording()
-            if recording and not self._was_recording:
-                self._episode_count += 1
-                set_status(
-                    self._status_label,
-                    f"Recording episode #{self._episode_count}",
-                    CLR_GREEN,
-                    emit_terminal=True,
-                )
-            elif self._was_recording and not recording:
-                set_status(
-                    self._status_label,
-                    f"Standby - {self._episode_count} episode(s) captured",
-                    CLR_YELLOW,
-                    emit_terminal=True,
-                )
-            self._was_recording = recording
+    def _refresh_recording_state(self, started: bool) -> None:
+        """Queue a recording-state event on the session owner's application loop."""
+        self._session.notify_recording(started)
+
+    def _on_recording_event(self, started: bool, previously_recording: bool) -> None:
+        """Present an event already delivered on the owning application thread."""
+        if self._destroyed:
+            return
+        if started:
+            set_status(
+                self._status_label, f"Recording episode #{self._session.episode_count}", CLR_GREEN, emit_terminal=True
+            )
+        elif previously_recording:
+            set_status(
+                self._status_label,
+                f"Standby - {self._session.episode_count} episode(s) captured",
+                CLR_YELLOW,
+                emit_terminal=True,
+            )
+        self._sync_controls()
+
+    def _on_session_changed(self) -> None:
+        """Refresh widgets after a resource or preparation-state transition."""
+        if not self._destroyed:
             self._sync_controls()
-
-        import asyncio
-
-        asyncio.get_event_loop().call_soon_threadsafe(update_ui)
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -1294,53 +1000,52 @@ class EpisodeRecorderPanel:
     def on_stage_closed(self) -> None:
         """Close the active recorder / replayer when the stage goes away."""
         was_recording = self._is_recording()
-        active_hdf5_path = self._recorder.hdf5_path if self._recorder is not None else None
-        was_replay_attached = self._replay_attached
+        active_hdf5_path = self._session.recorder.hdf5_path if self._session.recorder is not None else None
+        was_replay_attached = self._session.replay_attached
 
-        if self._replay_attached:
+        if self._session.replay_busy:
             self._stop_replay(reason="stage_closed")
         self._close_recorder_silently()
         self._close_replayer_silently()
-        set_status(self._session_label, "No session", CLR_DIM)
+        set_status(self._session_label, "", CLR_DIM)
         set_status(self._status_label, "Session closed (stage closed)", CLR_YELLOW)
         set_status(self._replay_status_label, "Replay released (stage closed)", CLR_YELLOW)
         self._sync_controls()
 
         if was_recording and active_hdf5_path:
-            self._notify_stage_close_session(active_hdf5_path)
+            self._notify_stage_close(
+                "Stage closed while recording was in progress.\n"
+                f"Captured frames were flushed to:\n{active_hdf5_path}",
+                duration=8.0,
+            )
         elif was_replay_attached:
-            self._notify_stage_close_replay()
+            self._notify_stage_close("Stage closed while replay was active. Replay was stopped.", duration=5.0)
 
-    def _notify_stage_close_session(self, hdf5_path: str) -> None:
-        """Surface a non-blocking notification when an active recording was force-stopped.
+    def _notify_stage_close(self, message: str, duration: float) -> None:
+        """Log and surface a non-blocking notification for a session force-stopped by stage close.
 
         Args:
-            hdf5_path: Path to the HDF5 file flushed during stage close.
+            message: Text to log and display.
+            duration: Seconds the notification stays on screen.
         """
-        message = f"Stage closed while recording was in progress.\nCaptured frames were flushed to:\n{hdf5_path}"
         carb.log_warn(f"[EpisodeRecorder][UI] {message}")
         try:
             from omni.kit.notification_manager import NotificationStatus, post_notification
 
-            post_notification(message, status=NotificationStatus.WARNING, duration=8.0)
-        except Exception:
-            pass
-
-    def _notify_stage_close_replay(self) -> None:
-        """Surface a non-blocking notification when an active replay was force-stopped."""
-        message = "Stage closed while replay was active. Replay was stopped."
-        carb.log_warn(f"[EpisodeRecorder][UI] {message}")
-        try:
-            from omni.kit.notification_manager import NotificationStatus, post_notification
-
-            post_notification(message, status=NotificationStatus.WARNING, duration=5.0)
-        except Exception:
-            pass
+            post_notification(message, status=NotificationStatus.WARNING, duration=duration)
+        except Exception as exc:
+            carb.log_warn(f"[EpisodeRecorder][UI] notification failed: {exc}")
 
     def destroy(self) -> None:
-        """Close any active session / replayer. Safe to call from window teardown."""
-        self._close_recorder_silently()
-        self._close_replayer_silently()
+        """Release widgets and their session owner; safe to repeat."""
+        if self._destroyed:
+            return
+        self._destroyed = True
+        if self._recording_update_sub is not None:
+            self._recording_update_sub.reset()
+            self._recording_update_sub = None
+        self._track_status_labels.clear()
+        self._session.destroy()
         self._binding_event_sub = None
         self._bindings.clear()
 
@@ -1388,7 +1093,7 @@ class EpisodeRecorderPanel:
         Returns:
             True when the event targets the active recorder, False otherwise.
         """
-        recorder = self._recorder
+        recorder = self._session.recorder
         if recorder is None:
             return False
         try:
@@ -1425,26 +1130,13 @@ class EpisodeRecorderPanel:
         self._binding_badge.tooltip = "External inputs currently wired to this recorder:\n  " + "\n  ".join(details)
 
     def _close_recorder_silently(self) -> list[str]:
-        errors: list[str] = []
-        if self._timeline_controller is not None:
-            try:
-                self._timeline_controller.disable()
-            except Exception as exc:
-                carb.log_warn(f"[EpisodeRecorder][UI] timeline_controller.disable raised: {exc}")
-                errors.append(str(exc))
-            self._timeline_controller = None
-
-        self._unsubscribe_recorder_events()
-
-        if self._recorder is not None:
-            try:
-                self._recorder.close_session()
-            except Exception as exc:
-                carb.log_warn(f"[EpisodeRecorder][UI] close_session raised: {exc}")
-                errors.append(str(exc))
-            self._recorder = None
-
-        self._was_recording = False
+        if self._recording_update_sub is not None:
+            self._recording_update_sub.reset()
+            self._recording_update_sub = None
+        self._track_status_labels.clear()
+        errors = self._session.close_capture()
+        self._render_recorded_channels()
+        self._refresh_recorded_channels()
         return errors
 
     # ------------------------------------------------------------------
@@ -1452,20 +1144,38 @@ class EpisodeRecorderPanel:
     # ------------------------------------------------------------------
 
     def _sync_controls(self) -> None:
-        session_open = self._recorder is not None
+        self._refresh_recorded_channels()
+        session_open = self._session.recorder is not None
         recording = self._is_recording()
-        replay_loaded = self._replayer is not None
-        replay_attached = self._replay_attached
+        if self._recording_state_label is not None:
+            state, color = (
+                ("Recording", CLR_GREEN)
+                if recording
+                else (("Standby", CLR_YELLOW) if session_open else ("No session", CLR_DIM))
+            )
+            self._recording_state_label.text = state
+            self._recording_state_label.style = {"color": color, "font_size": 16}
+        replay_loaded = self._session.replayer is not None
+        replay_attached = self._session.replay_attached
+        replay_busy = self._session.replay_busy
 
         if self._session_btn is not None:
             self._session_btn.text = "Close Session" if session_open else "Open Session"
-            self._session_btn.enabled = not replay_attached
+            self._session_btn.enabled = not replay_busy
 
         if self._episode_btn is not None:
-            self._episode_btn.text = "End" if recording else "Start"
-            self._episode_btn.enabled = session_open and not replay_attached
+            self._episode_btn.text = "End Episode" if recording else "Start Recording"
+            self._episode_btn.enabled = session_open and not replay_busy
 
-        options_editable = not session_open and not replay_attached
+        options_editable = not session_open and not replay_busy
+        for component in self._setup_components:
+            component.enabled = options_editable
+        if self._record_backend_dropdown is not None:
+            self._record_backend_dropdown.enabled = options_editable
+        if self._replay_backend_dropdown is not None:
+            self._replay_backend_dropdown.enabled = not replay_busy and not session_open
+        if self._replay_file_component is not None:
+            self._replay_file_component.enabled = not replay_busy and not session_open
         for widget in (
             self._root_path_field,
             self._output_dir_field,
@@ -1476,29 +1186,35 @@ class EpisodeRecorderPanel:
             if widget is not None:
                 widget.enabled = options_editable
         if self._auto_start_check is not None:
-            self._auto_start_check.enabled = not replay_attached
+            self._auto_start_check.enabled = not replay_busy
 
         if self._replay_btn is not None:
-            self._replay_btn.text = f"{GLYPHS['timeline_stop']}" if replay_attached else f"{GLYPHS['timeline_play']}"
-            self._replay_btn.enabled = (replay_loaded and not session_open) or replay_attached
+            self._replay_btn.text = f"{GLYPHS['timeline_stop']}" if replay_busy else f"{GLYPHS['timeline_play']}"
+            self._replay_btn.enabled = (replay_loaded and not session_open) or replay_busy
         if self._replay_pause_btn is not None:
-            is_paused = bool(replay_attached and self._replayer is not None and self._replayer.is_paused)
+            is_paused = bool(
+                replay_attached and self._session.replayer is not None and self._session.replayer.is_paused
+            )
             self._replay_pause_btn.text = f"{GLYPHS['timeline_play']}" if is_paused else f"{GLYPHS['timeline_pause']}"
             self._replay_pause_btn.enabled = replay_attached
         if self._replay_prev_btn is not None or self._replay_next_btn is not None:
-            cur = self._replayer.current_frame if (replay_attached and self._replayer is not None) else 0
-            total = self._replayer.total_frames if (replay_attached and self._replayer is not None) else 0
+            cur = (
+                self._session.replayer.current_frame if (replay_attached and self._session.replayer is not None) else 0
+            )
+            total = (
+                self._session.replayer.total_frames if (replay_attached and self._session.replayer is not None) else 0
+            )
             if self._replay_prev_btn is not None:
                 self._replay_prev_btn.enabled = replay_attached and cur > 0
             if self._replay_next_btn is not None:
                 self._replay_next_btn.enabled = replay_attached and cur < max(0, total - 1)
         for widget in (self._replay_file_field, self._replay_latest_btn, self._replay_load_btn):
             if widget is not None:
-                widget.enabled = not replay_attached and not session_open
+                widget.enabled = not replay_busy and not session_open
         if self._replay_episode_combo is not None:
-            self._replay_episode_combo.enabled = replay_loaded and not replay_attached
+            self._replay_episode_combo.enabled = replay_loaded and not replay_busy
         if self._replay_seek_timeline_check is not None:
-            self._replay_seek_timeline_check.enabled = not replay_attached
+            self._replay_seek_timeline_check.enabled = not replay_busy
 
     # ------------------------------------------------------------------
     # Settings helpers

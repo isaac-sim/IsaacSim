@@ -22,6 +22,7 @@
 #include <GenericModelOutputTypes.h>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace isaacsim
 {
@@ -76,7 +77,8 @@ bool Ros2SrtxLaserScanPublisher::initialize(const std::string& topicName,
         CARB_LOG_ERROR("Ros2SrtxLaserScanPublisher: horizontalResolution must be > 0 (got %f)", m_horizontalResolution);
         return false;
     }
-    m_numOutputElements = getLaserScanOutputElementCount(m_horizontalFov, m_horizontalResolution);
+    m_numOutputElements =
+        getLaserScanOutputElementCount(m_horizontalFov, m_horizontalResolution, m_azimuthRangeStart, m_azimuthRangeEnd);
     if (m_numOutputElements == 0)
     {
         CARB_LOG_ERROR("Ros2SrtxLaserScanPublisher: Computed 0 output elements from fov=%f res=%f", m_horizontalFov,
@@ -243,7 +245,8 @@ void Ros2SrtxLaserScanPublisher::publishData(const uint8_t* data, size_t dataSiz
     std::vector<float>& rangeData = m_message->getRangeData();
     std::vector<float>& intensitiesData = m_message->getIntensitiesData();
 
-    std::fill(rangeData.begin(), rangeData.end(), -1.0f);
+    // REP 117: a beam without a return is free space up to the maximum range.
+    std::fill(rangeData.begin(), rangeData.end(), std::numeric_limits<float>::infinity());
     std::fill(intensitiesData.begin(), intensitiesData.end(), 0.0f);
 
     for (uint32_t i = 0; i < numElements; ++i)

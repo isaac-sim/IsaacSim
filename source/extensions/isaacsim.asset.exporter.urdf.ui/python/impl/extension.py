@@ -21,7 +21,7 @@ import gc
 import logging
 import os
 import re
-from typing import Any
+from typing import Any, Callable
 
 import omni
 import omni.ext
@@ -139,10 +139,11 @@ class UrdfExporterDelegate(ExportOptionsDelegate):
 
     def _do_export(self, export_dir: str, export_filename: str) -> bool:
         opts = self._option_widget
+        variant_selections = opts.variant_selections
+        stage = omni.usd.get_context().get_stage()
 
         root = opts.root_prim_path
         if not root:
-            stage = omni.usd.get_context().get_stage()
             default_prim = stage.GetDefaultPrim()
             if default_prim:
                 root = default_prim.GetPath().pathString
@@ -162,7 +163,6 @@ class UrdfExporterDelegate(ExportOptionsDelegate):
                 export_filename = _export_filename
 
         export_path = os.path.join(export_dir, f"{export_filename}.urdf")
-        stage = omni.usd.get_context().get_stage()
 
         mesh_prefix = opts.mesh_path_prefix
 
@@ -176,14 +176,28 @@ class UrdfExporterDelegate(ExportOptionsDelegate):
                 sanitized += "_pkg"
             mesh_prefix = f"package://{sanitized}/"
 
+        variant_root = opts.variant_root_prim_path
+        if variant_root is None:
+            variant_root_prim = stage.GetDefaultPrim()
+            if not variant_root_prim or not variant_root_prim.IsValid():
+                children = list(stage.GetPseudoRoot().GetChildren())
+                variant_root_prim = children[0] if children else None
+            if variant_root_prim and variant_root_prim.IsValid():
+                variant_root = variant_root_prim.GetPath().pathString
+
         inertia_layer = None
+        stage_preprocess: Callable[[Usd.Stage], None] | None = None
         session_layer = stage.GetSessionLayer()
         try:
             if opts.use_physx_inertia:
                 inertia_layer = Sdf.Layer.CreateAnonymous("inertia_temp.usda")
                 session_layer.subLayerPaths.append(inertia_layer.identifier)
-                with Usd.EditContext(stage, inertia_layer):
-                    _write_physx_inertia(stage)
+
+                def write_physx_inertia(selected_stage: Usd.Stage) -> None:
+                    with Usd.EditContext(selected_stage, inertia_layer):
+                        _write_physx_inertia(selected_stage)
+
+                stage_preprocess = write_physx_inertia
 
             converter = UsdToUrdfConverter(
                 stage=stage,
@@ -191,9 +205,12 @@ class UrdfExporterDelegate(ExportOptionsDelegate):
                 mesh_dir_name=opts.mesh_dir_name,
                 mesh_path_prefix=mesh_prefix,
                 visualize_collision_meshes=opts.visualize_collision_meshes,
+                variant_selections=variant_selections,
                 export_duplicate_ghost_links=opts.export_duplicate_ghost_links,
+                urdf_version="1.0" if opts.make_urdf_1_0_compatible else "1.2",
+                variant_root_prim_path=variant_root,
             )
-            converter.convert(export_path)
+            converter.convert(export_path, stage_preprocess=stage_preprocess)
             print(f"Converted USD to URDF: {export_path}")
             return True
         except Exception as e:

@@ -16,6 +16,7 @@
 """Verifies XformPrim runtime creation and transform-oriented property access. Covers visibility, world and local poses, local scales, default state, visual materials, and event handling."""
 
 from typing import Any, Literal
+from unittest.mock import patch
 
 import carb
 import isaacsim.core.experimental.utils.stage as stage_utils
@@ -24,7 +25,7 @@ import omni.kit.test
 import warp as wp
 from isaacsim.core.experimental.prims import XformPrim
 from isaacsim.core.experimental.utils.backend import use_backend
-from isaacsim.core.simulation_manager import IsaacEvents
+from isaacsim.core.simulation_manager import IsaacEvents, SimulationManager
 from pxr import Gf, Usd, UsdGeom, UsdPhysics
 
 from .common import (
@@ -106,6 +107,73 @@ class TestXformPrim(omni.kit.test.AsyncTestCase):
     async def tearDown(self) -> None:
         """Method called immediately after the test method has been called."""
         super().tearDown()
+
+    async def test_get_world_poses_newton_fabric(self) -> None:
+        """Read live Newton poses while respecting backend, simulation, and FSD choices."""
+        await populate_stage(2, "wrap")
+        prim = XformPrim(
+            ["/World/A_0", "/World/A_1"],
+            positions=[[1.0, 2.0, 3.0], [2.0, 3.0, 4.0]],
+            reset_xform_op_properties=True,
+        )
+        await omni.kit.app.get_app().next_update_async()
+        with use_backend("usdrt"):
+            prim.set_world_poses(positions=[4.0, 5.0, 6.0], orientations=[0.0, 0.0, 0.0, 1.0], indices=[1])
+        settings = carb.settings.get_settings()
+        fsd_enabled = settings.get_as_bool("/app/useFabricSceneDelegate")
+        try:
+            for simulating, engine, fsd, explicit, expected in [
+                (True, "newton", True, None, [4.0, 5.0, 6.0]),
+                (True, "newton", True, "usd", [2.0, 3.0, 4.0]),
+                (True, "newton", True, "usdrt", [4.0, 5.0, 6.0]),
+                (True, "newton", True, "fabric", [4.0, 5.0, 6.0]),
+                (False, "newton", True, None, [2.0, 3.0, 4.0]),
+                (True, "physx", True, None, [2.0, 3.0, 4.0]),
+                (True, "newton", False, None, [2.0, 3.0, 4.0]),
+            ]:
+                with self.subTest(simulating=simulating, engine=engine, fsd=fsd, explicit=explicit):
+                    settings.set_bool("/app/useFabricSceneDelegate", fsd)
+                    with (
+                        patch.object(SimulationManager, "is_simulating", return_value=simulating),
+                        patch.object(SimulationManager, "get_active_physics_engine", return_value=engine),
+                    ):
+                        if explicit is None:
+                            positions, orientations = prim.get_world_poses(indices=[1])
+                        else:
+                            with use_backend(explicit):
+                                positions, orientations = prim.get_world_poses(indices=[1])
+                    np.testing.assert_allclose(positions.numpy(), [expected])
+                    expected_orientation = [0.0, 0.0, 0.0, 1.0] if expected[0] == 4.0 else [1.0, 0.0, 0.0, 0.0]
+                    np.testing.assert_allclose(np.abs(orientations.numpy()), [expected_orientation], atol=1e-6)
+        finally:
+            settings.set_bool("/app/useFabricSceneDelegate", fsd_enabled)
+
+    async def test_newton_world_pose_write_and_usd_op_reset(self) -> None:
+        """Preserve authored transforms while reading and writing live Newton world poses."""
+        await populate_stage(1, "wrap")
+        prim = XformPrim("/World/A_0", positions=[1.0, 2.0, 3.0], reset_xform_op_properties=True)
+        settings = carb.settings.get_settings()
+        fsd_enabled = settings.get_as_bool("/app/useFabricSceneDelegate")
+        try:
+            settings.set_bool("/app/useFabricSceneDelegate", True)
+            with (
+                patch.object(SimulationManager, "is_simulating", return_value=True),
+                patch.object(SimulationManager, "get_active_physics_engine", return_value="newton"),
+            ):
+                np.testing.assert_allclose(prim.get_world_poses()[0].numpy(), [[1.0, 2.0, 3.0]])
+                prim.set_world_poses(orientations=[0.0, 0.0, 0.0, 1.0])
+                prim.set_world_poses(positions=[4.0, 5.0, 6.0])
+                positions, orientations = prim.get_world_poses()
+                np.testing.assert_allclose(positions.numpy(), [[4.0, 5.0, 6.0]])
+                np.testing.assert_allclose(np.abs(orientations.numpy()), [[0.0, 0.0, 0.0, 1.0]], atol=1e-6)
+
+                prim.reset_xform_op_properties()
+                with use_backend("usd"):
+                    positions, orientations = prim.get_world_poses()
+                np.testing.assert_allclose(positions.numpy(), [[1.0, 2.0, 3.0]])
+                np.testing.assert_allclose(np.abs(orientations.numpy()), [[1.0, 0.0, 0.0, 0.0]], atol=1e-6)
+        finally:
+            settings.set_bool("/app/useFabricSceneDelegate", fsd_enabled)
 
     # --------------------------------------------------------------------
 

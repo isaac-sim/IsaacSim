@@ -20,7 +20,6 @@ from isaacsim import SimulationApp
 simulation_app = SimulationApp(launch_config={"headless": False})
 
 import argparse
-import asyncio
 import os
 import sys
 import time
@@ -34,10 +33,41 @@ import numpy as np
 import omni.replicator.core as rep
 from isaacsim.core.experimental.utils.semantics import upgrade_prim_semantics_to_labels
 from isaacsim.core.simulation_manager import SimulationManager
+from isaacsim.storage.native import get_assets_root_path
 from pxr import Sdf, Usd, UsdPhysics
 
 NUM_SCENARIOS = 5
-SEED = 34
+SEED = 21
+
+# SimReady assets in the Isaac Sim asset library. Entries are relative to `SIMREADY_PATH`
+# under the asset root and include the asset version directory.
+# Browse alternatives in Window > Browsers > Content under Isaac/SimReady.
+SIMREADY_PATH = "/Isaac/SimReady"
+TABLE_PATHS = [
+    "/Residential/Furnishing/Tables/Furniture_Table_Coffee_Low_A01/2026.10.09/sm_furniture_table_coffee_low_a01_01.usd",
+    "/Residential/Kitchen/Counters/Fixture_Island_A01/2026.10.09/sm_fixture_island_a01_01.usd",
+]
+DISH_PATHS = [
+    "/Residential/Kitchen/Dishware/Dishware_Plastic_BigPlate_A01/2026.10.09/sm_dishware_plastic_bigPlate_a01_01.usd",
+    (
+        "/Residential/Kitchen/Dishware/Dishware_Plastic_SmallPlate_A01/2026.10.09/"
+        "sm_dishware_plastic_smallPlate_a01_01.usd"
+    ),
+    "/Hospital/Sterile_Containers/Dishware_Plastic_Tray_A01/2026.10.09/sm_dishware_plastic_tray_a01_01.usd",
+    "/Residential/Kitchen/Dishware/Kitchenware_Bowl_F01/2026.10.09/sm_kitchenware_bowl_f01_01.usd",
+    "/Residential/Kitchen/Dishware/Kitchenware_Bowl_H01/2026.10.09/sm_kitchenware_bowl_h01_01.usd",
+    "/Residential/Kitchen/Dishware/Kitchenware_Bowl_B01/2026.10.09/sm_kitchenware_bowl_b01_01.usd",
+]
+ITEM_PATHS = [
+    "/Residential/Kitchen/Food/Fruit/Food_Produce_Banana_A01/2026.10.09/sm_food_produce_banana_a01_01.usd",
+    "/Residential/Kitchen/Food/Fruit/Food_Produce_Apple_B01/2026.10.09/sm_food_produce_apple_b01_01.usd",
+    "/Residential/Kitchen/Food/Fruit/Food_Produce_Avocado_B01/2026.10.09/sm_food_produce_avocado_b01_01.usd",
+    "/Residential/Kitchen/Food/Fruit/Food_Produce_Lemon_A01/2026.10.09/sm_food_produce_lemon_a01_01.usd",
+    "/Residential/Kitchen/Food/Vegetables/Food_Produce_Tomato_A01/2026.10.09/sm_food_produce_tomato_a01_01.usd",
+    "/Residential/Kitchen/Food/Vegetables/Food_Produce_Potato_A01/2026.10.09/sm_food_produce_potato_a01_01.usd",
+    "/Residential/Kitchen/Food/Vegetables/Food_Produce_BellPepper_A01/2026.10.09/sm_food_produce_bellPepper_a01_01.usd",
+    "/Residential/Kitchen/Food/Vegetables/Food_Produce_Onion_A01/2026.10.09/sm_food_produce_onion_a01_01.usd",
+]
 
 parser = argparse.ArgumentParser()
 parser.add_argument(
@@ -45,18 +75,6 @@ parser.add_argument(
 )
 args, _ = parser.parse_known_args()
 num_scenarios = args.num_scenarios
-
-if not app_utils.is_extension_enabled("omni.simready.explorer"):
-    app_utils.enable_extension("omni.simready.explorer")
-import omni.simready.explorer as sre
-
-
-def enable_simready_explorer() -> None:
-    """Enable the SimReady Explorer window if not already open."""
-    if sre.get_instance().browser_model is None:
-        import omni.kit.actions.core as actions
-
-        actions.execute_action("omni.simready.explorer", "toggle_window")
 
 
 def set_prim_variants(prim: Usd.Prim, variants: dict[str, str]) -> None:
@@ -73,52 +91,13 @@ def set_prim_variants(prim: Usd.Prim, variants: dict[str, str]) -> None:
             vset.SetVariantSelection(value)
 
 
-async def search_assets_async() -> tuple[list, list, list]:
-    """Search for SimReady assets (tables, dishes, items) asynchronously.
-
-    Returns:
-        Separate table, dish, and food-item search result lists.
-    """
-    print(f"[SDG] Searching for SimReady assets...")
-    start_time = time.time()
-    tables = await sre.find_assets(["table", "furniture"])
-    print(f"[SDG]   - Found {len(tables)} tables ({time.time() - start_time:.2f}s)")
-    start_time = time.time()
-    plates = await sre.find_assets(["plate"])
-    print(f"[SDG]   - Found {len(plates)} plates ({time.time() - start_time:.2f}s)")
-    start_time = time.time()
-    bowls = await sre.find_assets(["bowl"])
-    print(f"[SDG]   - Found {len(bowls)} bowls ({time.time() - start_time:.2f}s)")
-    dishes = plates + bowls
-    start_time = time.time()
-    fruits = await sre.find_assets(["fruit"])
-    print(f"[SDG]   - Found {len(fruits)} fruits ({time.time() - start_time:.2f}s)")
-    start_time = time.time()
-    vegetables = await sre.find_assets(["vegetable"])
-    print(f"[SDG]   - Found {len(vegetables)} vegetables ({time.time() - start_time:.2f}s)")
-    items = fruits + vegetables
-    return tables, dishes, items
-
-
-def search_assets() -> tuple[list, list, list]:
-    """Run SimReady asset search while pumping the app (required in standalone SimulationApp).
-
-    Returns:
-        Separate table, dish, and food-item search result lists.
-    """
-    search_task = asyncio.ensure_future(search_assets_async())
-    while not search_task.done():
-        app_utils.update_app()
-    return search_task.result()
-
-
 def run_simready_randomization(
     stage: Usd.Stage,
     camera_prim: Usd.Prim,
     render_product: Any,
-    tables: list,
-    dishes: list,
-    items: list,
+    tables: list[str],
+    dishes: list[str],
+    items: list[str],
     rng: np.random.Generator | None = None,
 ) -> None:
     """Arrange SimReady tableware, settle it with physics, and capture an RGB frame.
@@ -127,13 +106,13 @@ def run_simready_randomization(
         stage: Stage on which to author the temporary randomized asset layer.
         camera_prim: Camera to position above the selected dish.
         render_product: Render product to enable while capturing the scenario.
-        tables: SimReady table search results from which to select one asset.
-        dishes: SimReady dish search results from which to select one asset.
-        items: SimReady food-item search results from which to select two to four assets.
-        rng: NumPy random generator used for asset and pose selection, or None to create an unseeded generator.
+        tables: Table USD paths from which to select one asset.
+        dishes: Dish USD paths from which to select one asset.
+        items: Food-item USD paths from which to select two to four assets.
+        rng: NumPy random generator used for asset and pose selection, or None to create a generator with seed 42.
     """
     if rng is None:
-        rng = np.random.default_rng()
+        rng = np.random.default_rng(42)
 
     print(f"[SDG]   Creating anonymous variation layer for the randomizations...")
     root_layer = stage.GetRootLayer()
@@ -141,19 +120,23 @@ def run_simready_randomization(
     root_layer.subLayerPaths.insert(0, variation_layer.identifier)
     stage.SetEditTarget(variation_layer)
 
-    variants = {"PhysicsVariant": "RigidBody"}
+    variants = {"PhysX": "Enabled", "Newton": "Disabled", "MuJoCo": "Disabled"}
     rep.functional.create.scope(name="Assets")
 
     print(f"[SDG]   Loading assets...")
     table_asset = tables[rng.integers(len(tables))]
     start_time = time.time()
-    table_prim = rep.functional.create.reference(usd_path=table_asset.main_url, parent="/Assets", name=table_asset.name)
+    table_prim = rep.functional.create.reference(usd_path=table_asset, parent="/Assets", name="Table")
     set_prim_variants(table_prim, variants)
     upgrade_prim_semantics_to_labels(table_prim)
-    print(f"[SDG]     - Table: '{table_asset.name}' ({time.time() - start_time:.2f}s)")
+    print(f"[SDG]     - Table: '{table_asset}' ({time.time() - start_time:.2f}s)")
     app_utils.update_app()
 
-    UsdPhysics.RigidBodyAPI(table_prim).GetRigidBodyEnabledAttr().Set(False)
+    table_bodies = [prim for prim in Usd.PrimRange(table_prim) if prim.HasAPI(UsdPhysics.RigidBodyAPI)]
+    if not table_bodies:
+        raise RuntimeError(f"Table asset has no loaded rigid bodies: {table_asset}")
+    for body in table_bodies:
+        UsdPhysics.RigidBodyAPI(body).GetRigidBodyEnabledAttr().Set(False)
 
     bbox_cache = bounds_utils.create_bbox_cache()
     table_aabb = bounds_utils.compute_aabb(table_prim, bbox_cache=bbox_cache, space="world")
@@ -161,10 +144,10 @@ def run_simready_randomization(
 
     dish_asset = dishes[rng.integers(len(dishes))]
     start_time = time.time()
-    dish_prim = rep.functional.create.reference(usd_path=dish_asset.main_url, parent="/Assets", name=dish_asset.name)
+    dish_prim = rep.functional.create.reference(usd_path=dish_asset, parent="/Assets", name="Dish")
     set_prim_variants(dish_prim, variants)
     upgrade_prim_semantics_to_labels(dish_prim)
-    print(f"[SDG]     - Dish: '{dish_asset.name}' ({time.time() - start_time:.2f}s)")
+    print(f"[SDG]     - Dish: '{dish_asset}' ({time.time() - start_time:.2f}s)")
     app_utils.update_app()
 
     dish_aabb = bounds_utils.compute_aabb(dish_prim, bbox_cache=bbox_cache, space="world")
@@ -176,7 +159,7 @@ def run_simready_randomization(
     dish_position = (
         rng.uniform(-dish_range_x, dish_range_x) if dish_range_x > 0 else 0,
         rng.uniform(-dish_range_y, dish_range_y) if dish_range_y > 0 else 0,
-        table_extent[2] + dish_extent[2] / 2,
+        table_aabb[5] - dish_aabb[2],
     )
     rep.functional.modify.pose(dish_prim, position_value=dish_position)
 
@@ -185,17 +168,15 @@ def run_simready_randomization(
     for _ in range(num_items):
         item_asset = items[rng.integers(len(items))]
         start_time = time.time()
-        item_prim = rep.functional.create.reference(
-            usd_path=item_asset.main_url, parent="/Assets", name=item_asset.name
-        )
+        item_prim = rep.functional.create.reference(usd_path=item_asset, parent="/Assets", name="Item")
         set_prim_variants(item_prim, variants)
         upgrade_prim_semantics_to_labels(item_prim)
-        print(f"[SDG]     - Item: '{item_asset.name}' ({time.time() - start_time:.2f}s)")
+        print(f"[SDG]     - Item: '{item_asset}' ({time.time() - start_time:.2f}s)")
         item_prims.append(item_prim)
         app_utils.update_app()
 
     print(f"[SDG]   Positioning assets on table...")
-    stack_height = dish_position[2]
+    stack_height = table_aabb[5] + dish_extent[2]
     item_scatter_radius = max(0, dish_extent[0] / 4)
     for item_prim in item_prims:
         item_aabb = bounds_utils.compute_aabb(item_prim, bbox_cache=bbox_cache, space="world")
@@ -205,16 +186,19 @@ def run_simready_randomization(
         item_position = (
             dish_position[0] + scatter_x,
             dish_position[1] + scatter_y,
-            stack_height + item_extent[2] / 2,
+            stack_height - item_aabb[2],
         )
         rep.functional.modify.pose(item_prim, position_value=item_position)
         stack_height += item_extent[2]
 
-    num_sim_steps = 25
+    num_sim_steps = 60
     print(f"[SDG]   Running physics simulation ({num_sim_steps} steps)...")
     SimulationManager.invalidate_physics()
     SimulationManager.initialize_physics()
     SimulationManager.step(steps=num_sim_steps)
+    # Run a few warmup render updates after the physics-only simulation steps
+    for _ in range(3):
+        app_utils.update_app()
 
     print(f"[SDG]   Setting edit target to root layer...")
     stage.SetEditTarget(root_layer)
@@ -261,9 +245,12 @@ def run_simready_randomizations(num_scenarios: int, output_dir: str | None = Non
     rep.functional.create.dome_light(intensity=500, parent="/World", name="DomeLight")
     rep.functional.create.distant_light(intensity=2500, parent="/World", name="DistantLight", rotation=(-75, 0, 0))
 
-    enable_simready_explorer()
-
-    tables, dishes, items = search_assets()
+    assets_root = get_assets_root_path()
+    if not assets_root:
+        raise RuntimeError("Could not resolve the Isaac Sim asset root")
+    tables, dishes, items = (
+        [assets_root + SIMREADY_PATH + path for path in paths] for paths in (TABLE_PATHS, DISH_PATHS, ITEM_PATHS)
+    )
 
     if output_dir is None:
         output_dir = os.path.join(os.getcwd(), "_out_simready_assets")
@@ -274,7 +261,9 @@ def run_simready_randomizations(num_scenarios: int, output_dir: str | None = Non
     writer.initialize(backend=backend, rgb=True)
 
     print(f"[SDG] Creating camera and render product...")
-    camera_prim = rep.functional.create.camera(position=(5, 5, 5), look_at=(0, 0, 0), parent="/World", name="Camera")
+    camera_prim = rep.functional.create.camera(
+        position=(5, 5, 5), look_at=(0, 0, 0), clipping_range=(0.01, 1000.0), parent="/World", name="Camera"
+    )
     rp = rep.create.render_product(camera_prim, (512, 512))
     rp.hydra_texture.set_updates_enabled(False)
     writer.attach(rp)
@@ -304,8 +293,6 @@ test_parser.add_argument(
 test_args, _ = test_parser.parse_known_args()
 
 if test_args.test:
-    import sys
-
     import omni.kit.app
     from isaacsim.core.utils.extensions import enable_extension
 
@@ -358,6 +345,7 @@ if test_args.test:
             f"Golden dir: {golden_dir}, output dir: {out_dir}"
         )
         sys.exit(1)
+
     print(f"[SDG][Test][PASS] Output validation succeeded for {out_dir}")
 # <end-simready-assets-sdg-test>
 

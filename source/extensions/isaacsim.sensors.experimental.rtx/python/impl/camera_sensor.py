@@ -154,6 +154,19 @@ class CameraSensor(SensorRuntime):
             additional information according to the requested annotator/sensor. Any information
             reported alongside an empty warm-up payload is preserved.
 
+        Notes:
+            Image data is a Warp array on the GPU by default. Call ``data.numpy()``
+            to copy it to a NumPy array on the CPU before using NumPy operations.
+            Direct ``np.asarray(data)`` conversion of a CUDA Warp array is unsupported.
+
+        Example:
+
+        .. code-block:: python
+
+            >>> data, info = camera_sensor.get_data("rgb")  # doctest: +NO_CHECK
+            >>> if data is not None:  # doctest: +NO_CHECK
+            ...     rgb_numpy = data.numpy()  # explicit GPU-to-CPU copy
+
         Raises:
             ValueError: If the specified annotator is not supported.
             ValueError: If the specified annotator is not configured.

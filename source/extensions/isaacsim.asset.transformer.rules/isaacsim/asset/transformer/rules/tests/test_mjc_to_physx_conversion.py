@@ -15,6 +15,7 @@
 
 """Tests for MjcToPhysxConversionRule."""
 
+import math
 import shutil
 import tempfile
 
@@ -59,6 +60,9 @@ def _build_mjc_stage() -> Usd.Stage:
     joint_prim.CreateAttribute("mjc:frictionloss", Sdf.ValueTypeNames.Float).Set(0.5)
     joint_prim.CreateAttribute("mjc:armature", Sdf.ValueTypeNames.Float).Set(0.01)
     joint_prim.CreateAttribute("mjc:ref", Sdf.ValueTypeNames.Float).Set(1.57)
+    joint_prim.ApplyAPI("NewtonJointAPI")
+    joint_prim.CreateAttribute("newton:friction", Sdf.ValueTypeNames.Float).Set(0.7)
+    joint_prim.CreateAttribute("newton:armature", Sdf.ValueTypeNames.Float).Set(0.02)
 
     return stage
 
@@ -107,8 +111,8 @@ class TestMjcToPhysxConversionRule(omni.kit.test.AsyncTestCase):
 
         joint = stage.GetPrimAtPath("/robot/joint1")
         drive = UsdPhysics.DriveAPI(joint, "angular")
-        self.assertAlmostEqual(drive.GetStiffnessAttr().Get(), 100.0)
-        self.assertAlmostEqual(drive.GetDampingAttr().Get(), 10.0)
+        self.assertAlmostEqual(drive.GetStiffnessAttr().Get(), math.radians(100.0))
+        self.assertAlmostEqual(drive.GetDampingAttr().Get(), math.radians(10.0))
         self._success = True
 
     async def test_max_force_set_from_actuator(self) -> None:
@@ -123,32 +127,28 @@ class TestMjcToPhysxConversionRule(omni.kit.test.AsyncTestCase):
         self.assertAlmostEqual(drive.GetMaxForceAttr().Get(), 50.0)
         self._success = True
 
-    async def test_joint_friction_converted(self) -> None:
-        """MJCF frictionloss should be converted to PhysX joint friction."""
+    async def test_joint_friction_preserved(self) -> None:
+        """Preserve Newton joint friction during conversion."""
         stage = _build_mjc_stage()
 
         rule = self._create_rule(stage)
         rule.process_rule()
 
         joint = stage.GetPrimAtPath("/robot/joint1")
-        from pxr import PhysxSchema
-
-        physx_joint = PhysxSchema.PhysxJointAPI(joint)
-        self.assertAlmostEqual(physx_joint.GetJointFrictionAttr().Get(), 0.5)
+        self.assertTrue(joint.HasAPI("NewtonJointAPI"))
+        self.assertAlmostEqual(joint.GetAttribute("newton:friction").Get(), 0.7)
         self._success = True
 
-    async def test_joint_armature_converted(self) -> None:
-        """MJCF armature should be converted to PhysX joint armature."""
+    async def test_joint_armature_preserved(self) -> None:
+        """Preserve Newton joint armature during conversion."""
         stage = _build_mjc_stage()
 
         rule = self._create_rule(stage)
         rule.process_rule()
 
         joint = stage.GetPrimAtPath("/robot/joint1")
-        from pxr import PhysxSchema
-
-        physx_joint = PhysxSchema.PhysxJointAPI(joint)
-        self.assertAlmostEqual(physx_joint.GetArmatureAttr().Get(), 0.01)
+        self.assertTrue(joint.HasAPI("NewtonJointAPI"))
+        self.assertAlmostEqual(joint.GetAttribute("newton:armature").Get(), 0.02)
         self._success = True
 
     async def test_target_position_from_ref(self) -> None:

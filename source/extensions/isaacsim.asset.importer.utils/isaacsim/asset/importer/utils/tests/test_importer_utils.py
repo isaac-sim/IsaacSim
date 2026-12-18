@@ -15,11 +15,52 @@
 
 """Verifies common importer utilities for stage cleanup, physics schema application, self-collision enablement, and robot name parsing. Covers invalid paths, hidden files, dotted names, and warning behavior."""
 
+import contextlib
+from collections.abc import Iterator
+
+import carb
 import omni.kit.test
 import omni.usd
 from isaacsim.asset.importer.utils.impl import importer_utils
 from isaacsim.asset.importer.utils.impl.physx_types import PhysxSchema
 from pxr import Usd, UsdGeom, UsdPhysics
+
+
+@contextlib.contextmanager
+def _carb_records(source: str) -> Iterator[list[tuple[int, str]]]:
+    """Collect the level and message of each Carbonite log record that ``source`` emits.
+
+    Args:
+        source: Log source to observe; Python ``carb.log_*`` calls use the calling module's name.
+
+    Yields:
+        The ``(level, message)`` records observed while the context is open.
+    """
+    records: list[tuple[int, str]] = []
+
+    def _capture(record_source: str, level: int, filename: str, line_number: int, message: str) -> None:
+        if record_source == source:
+            records.append((level, message))
+
+    kit_logging = carb.logging.acquire_logging()
+    handle = kit_logging.add_logger(_capture)
+    try:
+        yield records
+    finally:
+        kit_logging.remove_logger(handle)
+
+
+def _warned(records: list[tuple[int, str]], text: str) -> bool:
+    """Return whether a warning-level record contains ``text``.
+
+    Args:
+        records: Records collected by :func:`_carb_records`.
+        text: Substring to look for.
+
+    Returns:
+        True if a record at warning level contains ``text``.
+    """
+    return any(level == carb.logging.LEVEL_WARN and text in message for level, message in records)
 
 
 class TestImporterUtils(omni.kit.test.AsyncTestCase):
@@ -51,11 +92,9 @@ class TestImporterUtils(omni.kit.test.AsyncTestCase):
 
         importer_utils.add_joint_schemas(stage)
 
-        self.assertTrue(revolute.HasAPI(PhysxSchema.JOINT_API))
         self.assertTrue(revolute.HasAPI(UsdPhysics.DriveAPI, "angular"))
         self.assertTrue(revolute.HasAPI(PhysxSchema.JOINT_STATE_API, "angular"))
 
-        self.assertTrue(prismatic.HasAPI(PhysxSchema.JOINT_API))
         self.assertTrue(prismatic.HasAPI(UsdPhysics.DriveAPI, "linear"))
         self.assertTrue(prismatic.HasAPI(PhysxSchema.JOINT_STATE_API, "linear"))
 
@@ -128,7 +167,7 @@ class TestImporterUtils(omni.kit.test.AsyncTestCase):
 
     async def test_parse_robot_name_warns_on_dotted_stem(self) -> None:
         """A stem with embedded ``.`` characters logs a warning but still returns the stem."""
-        with self.assertLogs("isaacsim.asset.importer.utils.impl.importer_utils", level="WARNING") as cm:
+        with _carb_records("isaacsim.asset.importer.utils.impl.importer_utils") as logs:
             result = importer_utils.parse_robot_name("/tmp/franka.v2.urdf", expected_extension=".urdf")
         self.assertEqual(result, "franka.v2")
-        self.assertTrue(any("'.' characters" in msg for msg in cm.output))
+        self.assertTrue(_warned(logs, "'.' characters"), logs)

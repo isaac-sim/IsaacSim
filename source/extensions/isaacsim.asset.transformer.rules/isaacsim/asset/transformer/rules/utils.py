@@ -19,11 +19,14 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import shutil
 from collections.abc import Callable
 
 from isaacsim.asset.transformer import RuleConfigurationParam
+from isaacsim.asset.transformer.authoring.pattern_matching import compile_patterns as compile_patterns
+from isaacsim.asset.transformer.authoring.pattern_matching import matches_any_pattern as matches_any_pattern
+from isaacsim.asset.transformer.authoring.pattern_matching import matches_prim_filter as matches_prim_filter
+from isaacsim.asset.transformer.authoring.schema_list_ops import set_schema_list_op, update_schema_list_op
 from isaacsim.asset.transformer.utils import make_explicit_relative
 from pxr import Sdf, Usd
 
@@ -122,7 +125,7 @@ async def refresh_builtin_mdl_cache_async() -> bool:
         import omni.kit.material.library as material_library
     except ImportError:
         _LOGGER.warning(
-            "omni.kit.material.library is not available; " "using hardcoded built-in MDL list (%d basename(s)).",
+            "omni.kit.material.library is not available; using hardcoded built-in MDL list (%d basename(s)).",
             len(_FALLBACK_BUILTIN_MDL_BASENAMES),
         )
         return False
@@ -136,8 +139,7 @@ async def refresh_builtin_mdl_cache_async() -> bool:
         )
     except Exception:
         _LOGGER.exception(
-            "omni.kit.material.library.get_mdl_list_async failed; "
-            "using hardcoded built-in MDL list (%d basename(s)).",
+            "omni.kit.material.library.get_mdl_list_async failed; using hardcoded built-in MDL list (%d basename(s)).",
             len(_FALLBACK_BUILTIN_MDL_BASENAMES),
         )
         return False
@@ -281,13 +283,15 @@ def is_remote_path(path: str) -> bool:
     """
     if not path:
         return False
+    if path.startswith("ovstorage://"):
+        return True
     return path.startswith(("omniverse://", "http://", "https://"))
 
 
 def is_absolute_asset_path(path: str) -> bool:
     """Check if a path is absolute, including remote URLs.
 
-    Treats remote URLs (``omniverse://``, ``http(s)://``) as absolute even
+    Treats remote URLs (``omniverse://``, ``ovstorage://``, ``http(s)://``) as absolute even
     though :func:`os.path.isabs` returns ``False`` for them.
 
     Args:
@@ -752,103 +756,6 @@ def get_default_prim_path(stage: Usd.Stage, fallback: str = "/World") -> str:
     return fallback
 
 
-def compile_patterns(
-    patterns: list[str] | None,
-    logger: Callable[[str], None] | None = None,
-) -> list[re.Pattern[str]]:
-    """Compile a list of regex pattern strings into compiled pattern objects.
-
-    Invalid patterns are silently skipped (with an optional log callback).
-
-    Args:
-        patterns: List of regex pattern strings. ``None`` or empty list returns ``[]``.
-        logger: Optional callback invoked with a message when a pattern is invalid.
-
-    Returns:
-        List of compiled regex patterns.
-
-    Example:
-
-    .. code-block:: python
-
-        compiled = compile_patterns(["Physics.*", "Newton.*"])
-
-    """
-    if not patterns:
-        return []
-    compiled: list[re.Pattern[str]] = []
-    for pattern in patterns:
-        if not pattern:
-            continue
-        try:
-            compiled.append(re.compile(pattern))
-        except re.error as exc:
-            if logger:
-                logger(f"Invalid regex pattern '{pattern}': {exc}, skipping")
-    return compiled
-
-
-def matches_any_pattern(value: str, compiled_patterns: list[re.Pattern[str]]) -> bool:
-    """Check if a string fully matches any of the compiled regex patterns.
-
-    Uses ``re.fullmatch`` so the entire string must match, consistent with
-    how glob/fnmatch patterns were historically interpreted.
-
-    Args:
-        value: The string to test.
-        compiled_patterns: Compiled regex patterns from :func:`compile_patterns`.
-
-    Returns:
-        True if *value* fully matches at least one pattern.
-
-    Example:
-
-    .. code-block:: python
-
-        patterns = compile_patterns(["Physics.*"])
-        matches_any_pattern("PhysicsRigidBodyAPI", patterns)  # True
-
-    """
-    return any(p.fullmatch(value) for p in compiled_patterns)
-
-
-def matches_prim_filter(
-    prim_name: str,
-    include_patterns: list[str],
-    exclude_patterns: list[str] | None = None,
-) -> bool:
-    """Check if a prim name matches include patterns and doesn't match exclude patterns.
-
-    Args:
-        prim_name: The prim name to check.
-        include_patterns: List of regex patterns that must match (at least one).
-        exclude_patterns: Optional list of regex patterns that must not match.
-
-    Returns:
-        True if prim name passes the filter.
-
-    Example:
-
-    .. code-block:: python
-
-        matches = matches_prim_filter("Body", ["Body.*"], ["BodyIgnore.*"])
-
-    """
-    compiled_include = compile_patterns(include_patterns)
-    if not compiled_include:
-        return False
-
-    if not matches_any_pattern(prim_name, compiled_include):
-        return False
-
-    if exclude_patterns:
-        compiled_exclude = compile_patterns(exclude_patterns)
-        if matches_any_pattern(prim_name, compiled_exclude):
-            return False
-
-    return True
-
-
 def is_usd_file(path: str) -> bool:
     """Check if a path has a USD file extension.
 
@@ -1031,15 +938,15 @@ def find_ancestor_matching(
 def merge_token_list_op(existing_list_op: Sdf.TokenListOp | None, new_items: list) -> Sdf.TokenListOp:
     """Merge new items into an existing TokenListOp by prepending.
 
-    For non-delete operations, new items are prepended to existing items.
-    For delete operations, both lists are combined.
+    New items clear conflicting deletions. Existing explicit lists remain explicit;
+    unrelated applications, deletions, and ordering opinions are preserved.
 
     Args:
         existing_list_op: Existing list op from destination layer (may be None).
         new_items: New items from source prim to merge.
 
     Returns:
-        Merged TokenListOp with new items prepended and deletes combined.
+        Merged TokenListOp with new applications and no conflicting deletions.
 
     Example:
 
@@ -1054,35 +961,17 @@ def merge_token_list_op(existing_list_op: Sdf.TokenListOp | None, new_items: lis
         and not any(
             [
                 existing_list_op.prependedItems,
+                existing_list_op.addedItems,
                 existing_list_op.appendedItems,
                 existing_list_op.deletedItems,
+                existing_list_op.orderedItems,
                 existing_list_op.explicitItems,
             ]
         )
     ):
         return Sdf.TokenListOp.CreateExplicit(list(new_items))
 
-    existing_explicit = list(existing_list_op.explicitItems) if existing_list_op.isExplicit else []
-    existing_prepended = list(existing_list_op.prependedItems) if existing_list_op.prependedItems else []
-    existing_appended = list(existing_list_op.appendedItems) if existing_list_op.appendedItems else []
-    existing_deleted = list(existing_list_op.deletedItems) if existing_list_op.deletedItems else []
-
-    new_items_list = list(new_items)
-
-    if existing_explicit:
-        merged_explicit = new_items_list + [item for item in existing_explicit if item not in new_items_list]
-        return Sdf.TokenListOp.CreateExplicit(merged_explicit)
-
-    result = Sdf.TokenListOp()
-    merged_prepended = new_items_list + [item for item in existing_prepended if item not in new_items_list]
-    if merged_prepended:
-        result.prependedItems = merged_prepended
-    if existing_appended:
-        result.appendedItems = existing_appended
-    if existing_deleted:
-        result.deletedItems = existing_deleted
-
-    return result
+    return update_schema_list_op(existing_list_op, apply=new_items, prepend=True)
 
 
 def copy_prim_from_composed_stage(
@@ -1216,7 +1105,10 @@ def copy_composed_prim_to_layer(
 
     This function reads composed values from the stage and writes them to the destination
     layer. If merge_existing is True and the destination already has a spec, properties
-    and metadata are merged with source values taking precedence.
+    and metadata are merged with source values taking precedence. Nonempty explicit
+    API-schema applications merge into existing destination schema opinions; an
+    explicit empty source list resets them. Without destination schema opinions,
+    or when replacing instead of merging, source explicit lists retain their barrier.
 
     Args:
         src_prim: Source prim from the composed stage.
@@ -1265,15 +1157,36 @@ def copy_composed_prim_to_layer(
     if type_name:
         prim_spec.typeName = type_name
 
-    # Handle API schemas
-    applied_schemas = src_prim.GetAppliedSchemas()
-    if applied_schemas:
-        if merge_existing and existing_spec and existing_spec.HasInfo("apiSchemas"):
-            existing_api_schemas = existing_spec.GetInfo("apiSchemas")
-            merged_schemas = merge_token_list_op(existing_api_schemas, applied_schemas)
-            prim_spec.SetInfo("apiSchemas", merged_schemas)
-        else:
-            prim_spec.SetInfo("apiSchemas", Sdf.TokenListOp.CreateExplicit(list(applied_schemas)))
+    # GetMetadata resolves apiSchemas to an explicit list even when the authored
+    # opinions are only deletes. Inspect the prim stack to distinguish a real
+    # explicit barrier from that resolved representation and retain removals.
+    composed_schemas = src_prim.GetMetadata("apiSchemas")
+    applied_schemas = list(composed_schemas.explicitItems) if composed_schemas is not None else []
+    deleted_schemas = set()
+    explicit_schemas = False
+    for source_spec in src_prim.GetPrimStack():
+        operation = source_spec.GetInfo("apiSchemas")
+        if operation is None:
+            continue
+        if operation.isExplicit:
+            explicit_schemas = True
+            break
+        deleted_schemas.update(operation.deletedItems)
+    existing_schemas = prim_spec.GetInfo("apiSchemas") if merge_existing and prim_spec.HasInfo("apiSchemas") else None
+    # Nonempty explicit source lists contribute applications to an existing
+    # destination during a batch merge. Keep destination list edits intact;
+    # explicit empty sources still reset, and new/replacement copies retain
+    # the source barrier against weaker layers.
+    if explicit_schemas and (not applied_schemas or existing_schemas is None):
+        set_schema_list_op(prim_spec, Sdf.TokenListOp.CreateExplicit(applied_schemas))
+    elif applied_schemas or deleted_schemas:
+        merged_schemas = update_schema_list_op(
+            existing_schemas,
+            apply=applied_schemas,
+            remove=deleted_schemas - set(applied_schemas),
+            prepend=True,
+        )
+        set_schema_list_op(prim_spec, merged_schemas)
 
     # Copy attribute specs from prim stack (strongest opinions)
     for spec in src_prim.GetPrimStack():

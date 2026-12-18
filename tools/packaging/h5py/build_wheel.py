@@ -35,10 +35,10 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-H5PY_VERSION = "3.16.0+nv1"
-HDF5_VERSION = "2.2.0"
+H5PY_VERSION = "3.16.0+nv2"
+HDF5_VERSION = "2.3.0"
 SOURCES = {
-    "hdf5": ("hdf5-2.2.0", "5b8d75125ae7b4fef55d3b39e8d3dbfd238cdf63b6518afd67fa69ac80f06542"),
+    "hdf5": ("hdf5-2.3.0", "cd462ef0578927ae75f9e010a806b0dd28f19152db2abf6919cb94f9d5b9b8b0"),
     "h5py": ("h5py-3.16.0", "a0dbaad796840ccaa67a4c144a0d0c8080073c34c76d5a6941d6818678ef2738"),
 }
 
@@ -150,6 +150,7 @@ def _main() -> None:
     parser.add_argument("--h5py-source", required=True, type=Path)
     parser.add_argument("--work-dir", required=True, type=Path)
     parser.add_argument("--zlib-root", type=Path, help="Provisioned zlib prefix; required on Windows")
+    parser.add_argument("--zlib-license", type=Path, help="License for a bundled zlib build")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--unrepaired", action="store_true")
     args = parser.parse_args()
@@ -169,6 +170,8 @@ def _main() -> None:
     h5py = _extract(args.h5py_source, "h5py", root)
     _set_version(h5py)
     shutil.copyfile(hdf5 / "LICENSE", h5py / "licenses/hdf5.txt")
+    if args.zlib_license is not None:
+        shutil.copyfile(args.zlib_license, h5py / "licenses/zlib.txt")
     prefix, build = root / "prefix", root / "native-build"
     raw, repaired = root / "unrepaired", root / "repaired"
     env = os.environ.copy()

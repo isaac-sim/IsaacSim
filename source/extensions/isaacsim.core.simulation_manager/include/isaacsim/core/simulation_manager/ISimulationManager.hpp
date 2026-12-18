@@ -69,7 +69,7 @@ namespace simulation_manager
  */
 struct ISimulationManager
 {
-    CARB_PLUGIN_INTERFACE("isaacsim::core::simulation_manager::ISimulationManager", 2, 0);
+    CARB_PLUGIN_INTERFACE("isaacsim::core::simulation_manager::ISimulationManager", 2, 1);
 
     /**
      * @brief Registers a callback function to be called when a deletion event occurs.
@@ -243,6 +243,31 @@ struct ISimulationManager
      * @return Maximum number of samples that can be stored in the buffer.
      */
     DLL_EXPORT virtual size_t getBufferCapacity() = 0;
+
+    /**
+     * @brief Sets the simulation time origin applied to published timestamps.
+     * @details
+     * The origin defaults to 0.0. It does not change getSimulationTime() or getSimulationTimeMonotonic(), which stay
+     * zero-based so deltas, sensors and sample storage keep full double/float precision. Instead the Isaac Read
+     * Simulation Time nodes add it to their output, so every publisher wired to them (ROS 2 /clock, sensor stamps,
+     * synthetic data camera and CameraInfo writers) observes it consistently. It can only be set while the simulation
+     * is stopped, so stamps never jump mid-run; the call is rejected from the timeline's play until stop (paused
+     * included). It is not reset by stop or stage attach. The
+     * `/exts/isaacsim.core.simulation_manager/simulation_time_origin` setting initializes the origin when the extension
+     * starts and accepts changes while the simulation is stopped.
+     * @note Times are doubles, so an origin of about 1.7e9 s (a Unix timestamp) limits stamp resolution to ~240 ns.
+     * ROS 2 \c builtin_interfaces/Time seconds are int32, so origins of 2^31 s or more are rejected, and origin plus
+     * simulation time must stay below 2^31 s.
+     * @param[in] origin Origin in seconds. Must be finite and in [0, 2^31).
+     * @return True if applied, false if rejected (invalid value, or the timeline is playing or paused).
+     */
+    DLL_EXPORT virtual bool setSimulationTimeOrigin(double origin) = 0;
+
+    /**
+     * @brief Gets the simulation time origin.
+     * @return The origin in seconds (0.0 by default).
+     */
+    DLL_EXPORT virtual double getSimulationTimeOrigin() = 0;
 };
 
 } // namespace isaacsim

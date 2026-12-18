@@ -13,21 +13,51 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Verifies fixed-joint merging for URDF models. Covers link removal, visual and collision transform composition, downstream joint reparenting, mass and inertia accumulation, and preservation of non-fixed joints."""
+"""Verifies fixed-joint merging for URDF models. Covers frame preservation, visual and collision transform composition, downstream joint reparenting, mass and inertia accumulation, and preservation of non-fixed joints."""
 
+import contextlib
 import math
 import os
 import shutil
 import tempfile
 import textwrap
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator
 
+import carb
 import numpy as np
 import omni.kit.test
 from isaacsim.asset.importer.urdf.impl.urdf_utils import (
+    _parse_origin,
     _rewrite_relative_mesh_paths_to_absolute,
+    _rotation_matrix_to_rpy,
+    _rpy_to_rotation_matrix,
     merge_fixed_joints,
 )
+
+
+@contextlib.contextmanager
+def _carb_records(source: str) -> Iterator[list[tuple[int, str]]]:
+    """Collect the level and message of each Carbonite log record that ``source`` emits.
+
+    Args:
+        source: Log source to observe; Python ``carb.log_*`` calls use the calling module's name.
+
+    Yields:
+        The ``(level, message)`` records observed while the context is open.
+    """
+    records: list[tuple[int, str]] = []
+
+    def _capture(record_source: str, level: int, filename: str, line_number: int, message: str) -> None:
+        if record_source == source:
+            records.append((level, message))
+
+    kit_logging = carb.logging.acquire_logging()
+    handle = kit_logging.add_logger(_capture)
+    try:
+        yield records
+    finally:
+        kit_logging.remove_logger(handle)
 
 
 def _write_urdf(content: str, tmp_dir: str, name: str = "input.urdf") -> str:
@@ -74,6 +104,20 @@ def _find_link(root: ET.Element, name: str) -> ET.Element | None:
         if link.get("name") == name:
             return link
     return None
+
+
+class TestRotationMatrixToRpy(omni.kit.test.AsyncTestCase):
+    """Verify rotation-matrix to roll-pitch-yaw conversion at the pitch singularities."""
+
+    async def test_rotation_matrix_to_rpy_preserves_gimbal_lock_rotations(self) -> None:
+        """Preserve rotations at both pitch singularities, including rounded angles."""
+        for pitch in (-math.pi / 2, -1.5707963, math.pi / 2, 1.5707963):
+            for roll, yaw in ((0.0, 0.0), (0.3, -0.7), (-1.2, 0.4)):
+                with self.subTest(roll=roll, pitch=pitch, yaw=yaw):
+                    expected = _rpy_to_rotation_matrix([roll, pitch, yaw])
+                    recovered = _rotation_matrix_to_rpy(expected)
+                    actual = _rpy_to_rotation_matrix(recovered)
+                    np.testing.assert_allclose(actual, expected, rtol=0, atol=3e-8)
 
 
 class TestUrdfUtils(omni.kit.test.AsyncTestCase):
@@ -310,8 +354,57 @@ class TestUrdfUtils(omni.kit.test.AsyncTestCase):
 
     # -- single fixed joint --------------------------------------------------
 
-    async def test_single_fixed_joint_removes_child_link(self) -> None:
-        """A single fixed joint should remove the child link and the joint."""
+    async def test_merge_fixed_joints_preserves_gimbal_lock_origins(self) -> None:
+        """Preserve moved geometry and downstream joint poses at either pitch singularity."""
+        for pitch in (-math.pi / 2, -1.5707963, math.pi / 2, 1.5707963):
+            with self.subTest(pitch=pitch):
+                urdf = textwrap.dedent(f"""\
+                    <robot name="gimbal_lock">
+                      <link name="base"/>
+                      <link name="mount">
+                        <visual>
+                          <origin xyz="0.1 0.2 0.3"/>
+                          <geometry><box size="0.1 0.2 0.3"/></geometry>
+                        </visual>
+                        <collision>
+                          <origin xyz="-0.1 0.3 0.2"/>
+                          <geometry><box size="0.1 0.2 0.3"/></geometry>
+                        </collision>
+                      </link>
+                      <link name="arm"/>
+                      <joint name="mount_joint" type="fixed">
+                        <parent link="base"/><child link="mount"/>
+                        <origin xyz="0.2 0.3 0.4" rpy="0.3 {pitch} -0.7"/>
+                      </joint>
+                      <joint name="arm_joint" type="revolute">
+                        <parent link="mount"/><child link="arm"/>
+                        <origin xyz="0 0 0.05"/>
+                        <axis xyz="0 1 0"/>
+                        <limit lower="-1.5" upper="1.5" effort="10" velocity="5"/>
+                      </joint>
+                    </robot>
+                """)
+                source = ET.fromstring(urdf)
+                mount_transform = _parse_origin(source.find("joint[@name='mount_joint']/origin"))
+                paths = (
+                    ("link[@name='mount']/visual", "link[@name='base']/visual"),
+                    ("link[@name='mount']/collision", "link[@name='base']/collision"),
+                    ("joint[@name='arm_joint']", "joint[@name='arm_joint']"),
+                )
+                inp = _write_urdf(urdf, self._tmpdir)
+                merge_fixed_joints(inp, self._output_path)
+                merged = _parse_output(self._output_path)
+                self.assertEqual(merged.find("joint[@name='arm_joint']/parent").get("link"), "base")
+                for source_path, merged_path in paths:
+                    expected = mount_transform @ _parse_origin(source.find(f"{source_path}/origin"))
+                    element = merged.find(merged_path)
+                    self.assertIsNotNone(element)
+                    actual = _parse_origin(element.find("origin"))
+                    np.testing.assert_allclose(actual, expected, rtol=0, atol=3e-8)
+        self._success = True
+
+    async def test_single_fixed_joint_preserves_child_frame(self) -> None:
+        """A merged fixed child should remain empty and connected at its original pose."""
         urdf = textwrap.dedent("""\
             <robot name="test">
               <link name="base"/>
@@ -329,8 +422,9 @@ class TestUrdfUtils(omni.kit.test.AsyncTestCase):
         merge_fixed_joints(inp, self._output_path)
         root = _parse_output(self._output_path)
 
-        self.assertEqual(_link_names(root), ["base"])
-        self.assertEqual(len(root.findall("joint")), 0)
+        self.assertEqual(_link_names(root), ["base", "child"])
+        self.assertEqual(_joint_names(root), ["fixed_j"])
+        self.assertEqual(len(_find_link(root, "child")), 0)
         self._success = True
 
     async def test_visual_transferred_to_parent(self) -> None:
@@ -362,8 +456,9 @@ class TestUrdfUtils(omni.kit.test.AsyncTestCase):
     async def test_fixed_joint_merge_preserves_breadcrumb_comments(self) -> None:
         """Moved geometry and reparented joints should retain their breadcrumbs."""
         inp = self._comment_fixture("fixed_joint_merge.urdf")
-        with self.assertNoLogs("isaacsim.asset.importer.urdf.impl.urdf_utils", level="WARNING"):
+        with _carb_records("isaacsim.asset.importer.urdf.impl.urdf_utils") as logs:
             merge_fixed_joints(inp, self._output_path)
+        self.assertEqual([record for record in logs if record[0] >= carb.logging.LEVEL_WARN], [])
         root = _parse_output_with_comments(self._output_path)
 
         base = _find_link(root, "base")
@@ -494,6 +589,34 @@ class TestUrdfUtils(omni.kit.test.AsyncTestCase):
         np.testing.assert_allclose(xyz, [0.0, 1.0, 0.0], atol=1e-9)
         self._success = True
 
+    async def test_quaternion_rotation_composition(self) -> None:
+        """Compose a URDF 1.1 quaternion origin while merging fixed joints."""
+        sin_45 = math.sqrt(0.5)
+        urdf = textwrap.dedent(f"""\
+            <robot name="test" version="1.2">
+              <link name="base"/>
+              <link name="child">
+                <visual>
+                  <origin xyz="1 0 0" quat_xyzw="0 0 0 1"/>
+                  <geometry><box size="1 1 1"/></geometry>
+                </visual>
+              </link>
+              <joint name="fixed_j" type="fixed">
+                <parent link="base"/>
+                <child link="child"/>
+                <origin xyz="0 0 0" quat_xyzw="0 0 {sin_45} {sin_45}"/>
+              </joint>
+            </robot>
+        """)
+        inp = _write_urdf(urdf, self._tmpdir)
+        merge_fixed_joints(inp, self._output_path)
+        root = _parse_output(self._output_path)
+
+        visual = _find_link(root, "base").findall("visual")[0]
+        np.testing.assert_allclose(_get_origin_xyz(visual), [0.0, 1.0, 0.0], atol=1e-9)
+        self.assertIsNone(visual.find("origin").get("quat_xyzw"))
+        self._success = True
+
     # -- joint re-parenting --------------------------------------------------
 
     async def test_revolute_reparented_to_parent(self) -> None:
@@ -520,11 +643,11 @@ class TestUrdfUtils(omni.kit.test.AsyncTestCase):
         merge_fixed_joints(inp, self._output_path)
         root = _parse_output(self._output_path)
 
-        self.assertNotIn("adapter", _link_names(root))
+        self.assertIn("adapter", _link_names(root))
         self.assertIn("base", _link_names(root))
         self.assertIn("wheel", _link_names(root))
 
-        wheel_joint = root.findall("joint")[0]
+        wheel_joint = root.find("joint[@name='wheel_j']")
         self.assertEqual(wheel_joint.get("name"), "wheel_j")
         self.assertEqual(wheel_joint.find("parent").get("link"), "base")
         self.assertEqual(wheel_joint.find("child").get("link"), "wheel")
@@ -554,7 +677,7 @@ class TestUrdfUtils(omni.kit.test.AsyncTestCase):
         merge_fixed_joints(inp, self._output_path)
         root = _parse_output(self._output_path)
 
-        revolute_joint = root.findall("joint")[0]
+        revolute_joint = root.find("joint[@name='revolute_j']")
         xyz = _get_origin_xyz(revolute_joint)
         np.testing.assert_allclose(xyz, [3.0, 0.0, 0.0], atol=1e-9)
         self._success = True
@@ -590,7 +713,7 @@ class TestUrdfUtils(omni.kit.test.AsyncTestCase):
         merge_fixed_joints(inp, self._output_path)
         root = _parse_output(self._output_path)
 
-        self.assertNotIn("adapter", _link_names(root))
+        self.assertIn("adapter", _link_names(root))
         for j in root.findall("joint"):
             self.assertEqual(j.find("parent").get("link"), "base")
         self._success = True
@@ -598,7 +721,7 @@ class TestUrdfUtils(omni.kit.test.AsyncTestCase):
     # -- chains of fixed joints ----------------------------------------------
 
     async def test_chain_of_two_fixed_joints(self) -> None:
-        """Base --(fixed)--> mid --(fixed)--> tip should collapse to just base."""
+        """Merge fixed-chain geometry into base while retaining both named frames."""
         urdf = textwrap.dedent("""\
             <robot name="test">
               <link name="base"/>
@@ -624,8 +747,8 @@ class TestUrdfUtils(omni.kit.test.AsyncTestCase):
         merge_fixed_joints(inp, self._output_path)
         root = _parse_output(self._output_path)
 
-        self.assertEqual(_link_names(root), ["base"])
-        self.assertEqual(len(root.findall("joint")), 0)
+        self.assertEqual(_link_names(root), ["base", "mid", "tip"])
+        self.assertEqual(_joint_names(root), ["j1", "j2"])
 
         base = _find_link(root, "base")
         visuals = base.findall("visual")
@@ -696,8 +819,8 @@ class TestUrdfUtils(omni.kit.test.AsyncTestCase):
         merge_fixed_joints(inp, self._output_path)
         root = _parse_output(self._output_path)
 
-        self.assertEqual(sorted(_link_names(root)), ["base", "end"])
-        joints = root.findall("joint")
+        self.assertEqual(sorted(_link_names(root)), ["adapter", "base", "end", "mid"])
+        joints = root.findall("joint[@type='revolute']")
         self.assertEqual(len(joints), 1)
         self.assertEqual(joints[0].get("name"), "j3")
         self.assertEqual(joints[0].find("parent").get("link"), "base")
@@ -907,9 +1030,9 @@ class TestUrdfUtils(omni.kit.test.AsyncTestCase):
         merge_fixed_joints(inp, self._output_path)
         root = _parse_output(self._output_path)
 
-        self.assertEqual(sorted(_link_names(root)), ["A", "C", "base"])
+        self.assertEqual(sorted(_link_names(root)), ["A", "B", "C", "base"])
         types = _joint_types(root)
-        self.assertEqual(types, {"j1": "revolute", "j2": "revolute"})
+        self.assertEqual(types, {"j1": "revolute", "j_fixed": "fixed", "j2": "revolute"})
 
         j2 = [j for j in root.findall("joint") if j.get("name") == "j2"][0]
         self.assertEqual(j2.find("parent").get("link"), "A")
@@ -920,8 +1043,8 @@ class TestUrdfUtils(omni.kit.test.AsyncTestCase):
         self.assertEqual(len(link_a.findall("visual")), 1)
         self._success = True
 
-    async def test_only_fixed_joints_removed(self) -> None:
-        """Non-fixed joints should never be removed."""
+    async def test_merging_preserves_joint_types(self) -> None:
+        """Preserve fixed frame joints alongside revolute and continuous joints."""
         urdf = textwrap.dedent("""\
             <robot name="test">
               <link name="base"/>
@@ -952,8 +1075,90 @@ class TestUrdfUtils(omni.kit.test.AsyncTestCase):
         root = _parse_output(self._output_path)
 
         types = _joint_types(root)
-        self.assertNotIn("fixed", types.values())
+        self.assertEqual(types["j_fixed"], "fixed")
         self.assertIn("revolute", types.values())
         self.assertIn("continuous", types.values())
-        self.assertNotIn("C", _link_names(root))
+        self.assertIn("C", _link_names(root))
         self._success = True
+
+
+class TestMergedFrames(omni.kit.test.AsyncTestCase):
+    """Verify retained frames across joint ordering, repeated merges, and merge exclusions."""
+
+    async def test_frames_and_mass_survive_chains_in_either_order(self) -> None:
+        """Keep composed frame poses and transfer each physical element exactly once."""
+        links = """<link name="base"><inertial><mass value="1"/></inertial></link>
+          <link name="mid"><visual><geometry><box size="1 1 1"/></geometry></visual>
+            <collision><geometry><box size="1 1 1"/></geometry></collision>
+            <inertial><mass value="2"/></inertial></link>
+          <link name="tip"><visual><geometry><sphere radius="0.1"/></geometry></visual>
+            <collision><geometry><sphere radius="0.1"/></geometry></collision>
+            <inertial><mass value="3"/></inertial></link>"""
+        joints = (
+            '<joint name="j1" type="fixed"><parent link="base"/><child link="mid"/>'
+            '<origin xyz="1 0 0" rpy="0 0 1.5707963267948966"/></joint>',
+            '<joint name="j2" type="fixed"><parent link="mid"/><child link="tip"/>' '<origin xyz="0 2 0"/></joint>',
+        )
+        for ordered_joints in (joints, joints[::-1]):
+            with self.subTest(order=ordered_joints), tempfile.TemporaryDirectory() as directory:
+                source = _write_urdf(
+                    '<robot name="r">' + links + "".join(ordered_joints) + '<gazebo reference="tip"/></robot>',
+                    directory,
+                )
+                merged = os.path.join(directory, "merged.urdf")
+                merge_fixed_joints(source, merged)
+                # A second pre-processing pass must not duplicate geometry or mass.
+                again = os.path.join(directory, "again.urdf")
+                merge_fixed_joints(merged, again)
+                for output in (merged, again):
+                    root = _parse_output(output)
+                    self.assertEqual(_link_names(root), ["base", "mid", "tip"])
+                    base = _find_link(root, "base")
+                    self.assertEqual(len(base.findall("visual")), 2)
+                    self.assertEqual(len(base.findall("collision")), 2)
+                    self.assertEqual(float(base.find("inertial/mass").get("value")), 6.0)
+                    for name, xyz in (("mid", [1.0, 0.0, 0.0]), ("tip", [-1.0, 0.0, 0.0])):
+                        self.assertEqual(len(_find_link(root, name)), 0)
+                        joint = next(
+                            joint for joint in root.findall("joint") if joint.find("child").get("link") == name
+                        )
+                        self.assertEqual(joint.find("parent").get("link"), "base")
+                        np.testing.assert_allclose(_get_origin_xyz(joint), xyz, atol=1e-9)
+                    self.assertEqual(root.find("gazebo").get("reference"), "tip")
+
+    async def test_dont_collapse_preserves_selected_body(self) -> None:
+        """Honor true flags while still merging adjacent unprotected joints."""
+        for flag in ("true", "True", "1", "false", "0"):
+            with self.subTest(flag=flag), tempfile.TemporaryDirectory() as directory:
+                links = "".join(
+                    f'<link name="{name}"><inertial><mass value="{mass}"/></inertial>'
+                    '<visual><geometry><box size="1 1 1"/></geometry></visual></link>'
+                    for name, mass in (("base", 1), ("adapter", 1), ("camera", 2), ("tool", 3))
+                )
+                joints = (
+                    '<joint name="adapter_j" type="fixed"><parent link="base"/><child link="adapter"/>'
+                    '<origin xyz="1 0 0"/></joint>'
+                    f'<joint name="camera_j" type="fixed" dont_collapse="{flag}">'
+                    '<parent link="adapter"/><child link="camera"/><origin xyz="0 2 0"/></joint>'
+                    '<joint name="tool_j" type="fixed"><parent link="camera"/><child link="tool"/>'
+                    '<origin xyz="0 0 3"/></joint>'
+                )
+                source = _write_urdf('<robot name="r">' + links + joints + "</robot>", directory)
+                output = os.path.join(directory, "merged.urdf")
+                merge_fixed_joints(source, output)
+                root = _parse_output(output)
+                base = _find_link(root, "base")
+                camera = _find_link(root, "camera")
+                protected = flag.lower() in ("true", "1")
+                self.assertEqual(float(base.find("inertial/mass").get("value")), 2.0 if protected else 7.0)
+                if protected:
+                    self.assertEqual(float(camera.find("inertial/mass").get("value")), 5.0)
+                    self.assertEqual(len(camera.findall("visual")), 2)
+                else:
+                    self.assertEqual(len(camera), 0)
+                camera_joint = root.find("joint[@name='camera_j']")
+                self.assertEqual(camera_joint.find("parent").get("link"), "base")
+                np.testing.assert_allclose(_get_origin_xyz(camera_joint), [1, 2, 0])
+                tool_joint = root.find("joint[@name='tool_j']")
+                self.assertEqual(tool_joint.find("parent").get("link"), "camera" if protected else "base")
+                np.testing.assert_allclose(_get_origin_xyz(tool_joint), [0, 0, 3] if protected else [1, 2, 3])

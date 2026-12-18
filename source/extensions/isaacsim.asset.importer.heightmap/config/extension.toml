@@ -1,5 +1,5 @@
 [package]
-version = "2.4.0"
+version = "2.5.2"
 category = "Simulation"
 title = "Heightmap extension for Isaac Sim Occupancy Map"
 description = "The Heightmap extension converts heightmap images into 3D terrain environments"
@@ -17,6 +17,7 @@ writeTarget.kit = true
 "isaacsim.gui.components" = {}
 "omni.kit.uiapp" = {}
 "omni.kit.viewport.window" = {}
+"omni.pip.compute" = {}
 
 [[python.module]]
 name = "isaacsim.asset.importer.heightmap"

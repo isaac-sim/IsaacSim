@@ -87,7 +87,7 @@ def register_scalar_colored_point_cloud_writer(
 
     # Idempotent: drop any previous registration so re-running in the same process is clean.
     if writer_name in WriterRegistry.get_writers():
-        WriterRegistry.unregister_writer(writer_name)
+        WriterRegistry.unregister(writer_name)
     if annotator_name in AnnotatorRegistry.get_registered_annotators():
         AnnotatorRegistry.unregister_annotator(annotator_name)
 

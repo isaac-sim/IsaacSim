@@ -13,10 +13,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Verifies the articulation controller OmniGraph node applies valid joint commands and rejects invalid ones safely. Covers name and index selection, command shape mismatches, NaN filtering, partial target prevention, and actionable initialization errors."""
+"""Verify joint selection, command conditioning, NaN handling, and atomic validation of articulation commands."""
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import carb
 import isaacsim.core.experimental.utils.app as app_utils
@@ -48,6 +50,15 @@ class TestArticulationControllerWrapper(omni.kit.test.AsyncTestCase):
             positionCommand = []
             velocityCommand = []
             effortCommand = []
+            positionScale = []
+            positionOffset = []
+            positionLimit = []
+            velocityScale = []
+            velocityOffset = []
+            velocityLimit = []
+            effortScale = []
+            effortOffset = []
+            effortLimit = []
 
         class FakeState:
             initialized = False
@@ -89,6 +100,15 @@ class TestArticulationControllerWrapper(omni.kit.test.AsyncTestCase):
             positionCommand = [0.1, 0.2]
             velocityCommand = []
             effortCommand = [0.3]
+            positionScale = []
+            positionOffset = []
+            positionLimit = []
+            velocityScale = []
+            velocityOffset = []
+            velocityLimit = []
+            effortScale = []
+            effortOffset = []
+            effortLimit = []
 
         class FakeArticulation:
             def __init__(self) -> None:
@@ -139,6 +159,190 @@ class TestArticulationControllerWrapper(omni.kit.test.AsyncTestCase):
         self.assertEqual(state.articulation.efforts, [])
 
 
+class TestArticulationControllerConditioning(omni.kit.test.AsyncTestCase):
+    """Verify command conditioning and atomic validation without a physics backend."""
+
+    @staticmethod
+    def _make_state(joint_indices: list[int] | None = None) -> OgnIsaacArticulationControllerInternalState:
+        """Create an initialized controller with a recording articulation.
+
+        Args:
+            joint_indices: Selected joints, or None for all three joints.
+
+        Returns:
+            Controller state whose articulation records target writes.
+        """
+        state = OgnIsaacArticulationControllerInternalState.__new__(OgnIsaacArticulationControllerInternalState)
+        state.initialized = True
+        state.prim_path = "/Robot"
+        state.joint_names = None
+        state.joint_indices = joint_indices
+        state.joint_picked = True
+        state.articulation = Mock(num_dofs=3)
+        return state
+
+    async def test_scalar_and_per_joint_settings_for_each_channel(self) -> None:
+        """Apply affine transformation before symmetric clipping for every command channel."""
+        channels = (
+            ("position", "set_dof_position_targets"),
+            ("velocity", "set_dof_velocity_targets"),
+            ("effort", "set_dof_efforts"),
+        )
+        for channel_index, (channel, setter_name) in enumerate(channels):
+            for scale, offset, limit, expected in (
+                ([2], [1], [5], [-5, 5, 5]),
+                ([1, -2, 0], [0, 1, 2], [2, 2, 0], [-2, -2, 0]),
+            ):
+                with self.subTest(channel=channel, scale=scale):
+                    state = self._make_state([4, 0, 2])
+                    commands = [[], [], []]
+                    commands[channel_index] = [-4, 2, 10]
+                    settings = {f"{channel}_scale": scale, f"{channel}_offset": offset, f"{channel}_limit": limit}
+                    self.assertTrue(state.apply_action(*commands, **settings))
+                    setter = getattr(state.articulation, setter_name)
+                    setter.assert_called_once()
+                    np.testing.assert_array_equal(setter.call_args.args[0], expected)
+                    np.testing.assert_array_equal(setter.call_args.kwargs["dof_indices"], [4, 0, 2])
+
+    async def test_nan_mask_preserves_selected_joint_settings(self) -> None:
+        """Keep per-joint scales, offsets, and asymmetric bounds aligned after skipping NaN commands."""
+        state = self._make_state([4, 0, 2])
+        command = np.array([10.0, np.nan, -10.0])
+        self.assertTrue(
+            state.apply_action(
+                [],
+                [],
+                command,
+                effort_scale=[2, 3, -1],
+                effort_offset=[1, 2, 3],
+                effort_limit=[-2, 5, -4, 6, 1, 9],
+            )
+        )
+        (values,) = state.articulation.set_dof_efforts.call_args.args
+        np.testing.assert_array_equal(values, [5, 9])
+        np.testing.assert_array_equal(state.articulation.set_dof_efforts.call_args.kwargs["dof_indices"], [4, 2])
+        np.testing.assert_array_equal(command, [10, np.nan, -10])
+
+    async def test_all_nan_commands_do_not_write_targets(self) -> None:
+        """Leave targets unchanged when every command entry is NaN."""
+        state = self._make_state([2, 0])
+        self.assertTrue(state.apply_action([np.nan, np.nan], [], [], position_scale=[2], position_limit=[1, 2]))
+        state.articulation.set_dof_position_targets.assert_not_called()
+        state.articulation.set_dof_velocity_targets.assert_not_called()
+        state.articulation.set_dof_efforts.assert_not_called()
+
+    async def test_scalar_all_joint_command_uses_per_joint_settings(self) -> None:
+        """Broadcast an all-joint scalar command before applying distinct settings."""
+        state = self._make_state()
+        self.assertTrue(state.apply_action([], [], [2], effort_scale=[1, 2, 3], effort_limit=[1, 3, 5]))
+        np.testing.assert_array_equal(state.articulation.set_dof_efforts.call_args.args[0], [1, 3, 5])
+
+    async def test_explicit_joint_selection_keeps_strict_command_width(self) -> None:
+        """Reject scalar commands for multiple explicitly selected joints even when conditioning is enabled."""
+        state = self._make_state([2, 0])
+        self.assertFalse(state.apply_action([], [], [2], effort_scale=[1]))
+        self.assertEqual(state.articulation.mock_calls, [])
+
+    async def test_two_joint_limit_array_is_symmetric_and_single_joint_pair_is_asymmetric(self) -> None:
+        """Resolve limit encodings without treating two per-joint bounds as a shared interval."""
+        state = self._make_state([2, 0])
+        self.assertTrue(state.apply_action([], [], [-10, 10], effort_limit=[2, 4]))
+        np.testing.assert_array_equal(state.articulation.set_dof_efforts.call_args.args[0], [-2, 4])
+        state = self._make_state([0])
+        self.assertTrue(state.apply_action([], [], [-10], effort_limit=[1, 4]))
+        np.testing.assert_array_equal(state.articulation.set_dof_efforts.call_args.args[0], [1])
+
+    async def test_invalid_settings_reject_all_channels(self) -> None:
+        """Reject invalid settings on any channel before writing any targets."""
+        invalid_settings = (
+            ("scale", [1, 2]),
+            ("offset", [1, 2]),
+            ("limit", [1, 2, 3, 4]),
+            ("limit", [-1]),
+            ("scale", [np.inf]),
+            ("offset", [np.nan]),
+            ("limit", [np.nan]),
+            ("limit", [2, 1, -1, 1, -2, 2]),
+        )
+        input_suffixes = {"scale": "Scale", "offset": "Offset", "limit": "Limit"}
+        for channel in ("position", "velocity", "effort"):
+            for setting, values in invalid_settings:
+                with self.subTest(channel=channel, setting=setting, values=values):
+                    state = self._make_state([2, 0, 1])
+                    settings = {f"{channel}_{setting}": values}
+                    self.assertFalse(state.apply_action([1, 2, 3], [4, 5, 6], [7, 8, 9], **settings))
+                    self.assertEqual(state.articulation.mock_calls, [])
+                    self.assertIn("/Robot", state.command_error_message)
+                    self.assertIn(channel + input_suffixes[setting], state.command_error_message)
+
+    async def test_nonfinite_results_are_rejected_unless_clipped_to_finite_values(self) -> None:
+        """Reject unbounded overflow while allowing finite limits to bound infinite affine results."""
+        for command in ([np.inf, -np.inf, 1], [1e308, -1e308, 1]):
+            with self.subTest(command=command):
+                state = self._make_state([2, 0, 1])
+                self.assertFalse(state.apply_action([1, 2, 3], [], command, effort_scale=[2]))
+                self.assertEqual(state.articulation.mock_calls, [])
+                self.assertTrue(state.apply_action([], [], command, effort_scale=[2], effort_limit=[5]))
+                np.testing.assert_array_equal(state.articulation.set_dof_efforts.call_args.args[0], [5, -5, 2])
+        state = self._make_state([0])
+        self.assertFalse(state.apply_action([], [], [np.inf], effort_scale=[0], effort_limit=[5]))
+        self.assertEqual(state.articulation.mock_calls, [])
+
+    async def test_conditioned_targets_must_fit_backend_float32(self) -> None:
+        """Prevent a finite double from becoming infinite when converted to the backend target dtype."""
+        state = self._make_state([0])
+        self.assertFalse(state.apply_action([], [], [1e38], effort_scale=[10]))
+        self.assertEqual(state.articulation.mock_calls, [])
+        self.assertTrue(state.apply_action([], [], [1e38], effort_scale=[10], effort_limit=[5]))
+        np.testing.assert_array_equal(state.articulation.set_dof_efforts.call_args.args[0], [5])
+
+    async def test_empty_settings_preserve_unbounded_commands_and_ignore_unused_channel_settings(self) -> None:
+        """Keep default infinity behavior and ignore configuration for absent commands."""
+        state = self._make_state([2, 0])
+        self.assertTrue(state.apply_action([], [], [np.inf, -np.inf], position_scale=[np.nan]))
+        np.testing.assert_array_equal(state.articulation.set_dof_efforts.call_args.args[0], [np.inf, -np.inf])
+        self.assertTrue(state.apply_action([], [], [1, 2], effort_limit=[-np.inf, np.inf, -np.inf, np.inf]))
+        np.testing.assert_array_equal(state.articulation.set_dof_efforts.call_args.args[0], [1, 2])
+
+    async def test_joint_names_preserve_per_joint_limit_order(self) -> None:
+        """Resolve joint names before aligning per-joint limits with the selected DOFs."""
+        state = self._make_state()
+        state.articulation.get_dof_indices.return_value.numpy.return_value = np.array([2, 0])
+        inputs = SimpleNamespace(robotPath="/Robot", targetPrim=[], jointNames=["wheel", "hip"], jointIndices=[])
+        for channel in ("position", "velocity", "effort"):
+            setattr(inputs, f"{channel}Command", [])
+            for suffix in ("Scale", "Offset", "Limit"):
+                setattr(inputs, channel + suffix, [])
+        inputs.effortCommand = [10, -10]
+        inputs.effortLimit = [2, 4]
+        db = SimpleNamespace(inputs=inputs, per_instance_state=state, log_error=Mock())
+
+        self.assertTrue(OgnIsaacArticulationController.compute(db))
+        state.articulation.get_dof_indices.assert_called_once_with(["wheel", "hip"])
+        np.testing.assert_array_equal(state.articulation.set_dof_efforts.call_args.args[0], [2, -4])
+        np.testing.assert_array_equal(state.articulation.set_dof_efforts.call_args.kwargs["dof_indices"], [2, 0])
+        db.log_error.assert_not_called()
+
+    async def test_compute_reads_current_settings_on_each_update(self) -> None:
+        """Forward all conditioning inputs and use changed values without rebuilding controller state."""
+        state = self._make_state([2, 0])
+        inputs = SimpleNamespace(robotPath="/Robot", targetPrim=[], jointNames=[], jointIndices=[])
+        for channel in ("position", "velocity", "effort"):
+            setattr(inputs, f"{channel}Command", [10, -10])
+            setattr(inputs, f"{channel}Scale", [2])
+            setattr(inputs, f"{channel}Offset", [1])
+            setattr(inputs, f"{channel}Limit", [4, 5])
+        db = SimpleNamespace(inputs=inputs, per_instance_state=state, log_error=Mock())
+        self.assertTrue(OgnIsaacArticulationController.compute(db))
+        for setter_name in ("set_dof_position_targets", "set_dof_velocity_targets", "set_dof_efforts"):
+            np.testing.assert_array_equal(getattr(state.articulation, setter_name).call_args.args[0], [4, -5])
+        inputs.effortScale = [0]
+        inputs.effortOffset = [3]
+        self.assertTrue(OgnIsaacArticulationController.compute(db))
+        np.testing.assert_array_equal(state.articulation.set_dof_efforts.call_args.args[0], [3, 3])
+        db.log_error.assert_not_called()
+
+
 class TestArticulationControllerNode(ogts.OmniGraphTestCase):
     """Verify articulation controller graph behavior on a loaded Franka articulation."""
 
@@ -163,6 +367,57 @@ class TestArticulationControllerNode(ogts.OmniGraphTestCase):
             await asyncio.sleep(1.0)
         await omni.kit.app.get_app().next_update_async()
         return
+
+    # ----------------------------------------------------------------------
+    async def test_effort_conditioning_ports_and_live_updates_ogn(self) -> None:
+        """Bound commanded efforts through graph inputs and keep conditioning settings across stop/play."""
+        graph, _, _, _ = og.Controller.edit(
+            {"graph_path": "/ActionGraph", "evaluator_name": "execution"},
+            {
+                og.Controller.Keys.CREATE_NODES: [
+                    ("OnPlaybackTick", "omni.graph.action.OnPlaybackTick"),
+                    ("ArticulationController", "isaacsim.core.nodes.IsaacArticulationController"),
+                ],
+                og.Controller.Keys.SET_VALUES: [
+                    ("ArticulationController.inputs:robotPath", "/panda"),
+                    ("ArticulationController.inputs:jointIndices", [1, 2]),
+                    ("ArticulationController.inputs:positionScale", [1]),
+                    ("ArticulationController.inputs:positionOffset", [0]),
+                    ("ArticulationController.inputs:positionLimit", [2]),
+                    ("ArticulationController.inputs:velocityScale", [1]),
+                    ("ArticulationController.inputs:velocityOffset", [0]),
+                    ("ArticulationController.inputs:velocityLimit", [2]),
+                    ("ArticulationController.inputs:effortCommand", [3, -3]),
+                    ("ArticulationController.inputs:effortScale", [2]),
+                    ("ArticulationController.inputs:effortOffset", [1]),
+                    ("ArticulationController.inputs:effortLimit", [2, 4]),
+                ],
+                og.Controller.Keys.CONNECT: [
+                    ("OnPlaybackTick.outputs:tick", "ArticulationController.inputs:execIn"),
+                ],
+            },
+        )
+        robot = Articulation("/panda")
+        app_utils.play()
+        await app_utils.update_app_async(steps=2)
+        await og.Controller.evaluate(graph)
+        np.testing.assert_allclose(robot.get_dof_efforts(dof_indices=[1, 2]).numpy()[0], [2, -4])
+
+        node_path = "/ActionGraph/ArticulationController"
+        og.Controller.attribute("inputs:effortLimit", node_path).set([1])
+        await og.Controller.evaluate(graph)
+        np.testing.assert_allclose(robot.get_dof_efforts(dof_indices=[1, 2]).numpy()[0], [1, -1])
+
+        app_utils.stop()
+        await app_utils.update_app_async(steps=1)
+        for attribute, expected in (("effortScale", [2]), ("effortOffset", [1]), ("effortLimit", [1])):
+            np.testing.assert_array_equal(og.Controller.attribute(f"inputs:{attribute}", node_path).get(), expected)
+        self.assertEqual(np.size(og.Controller.attribute("inputs:effortCommand", node_path).get()), 0)
+        og.Controller.attribute("inputs:effortCommand", node_path).set([3, -3])
+        app_utils.play()
+        await app_utils.update_app_async(steps=2)
+        await og.Controller.evaluate(graph)
+        np.testing.assert_allclose(robot.get_dof_efforts(dof_indices=[1, 2]).numpy()[0], [1, -1])
 
     # ----------------------------------------------------------------------
     async def test_joint_name_ogn(self) -> None:

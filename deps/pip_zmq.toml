@@ -11,3 +11,19 @@ download_only = false
 install_dependencies = false
 append_to_install_folder = true
 gather_licenses_path = "../_build/PACKAGE-LICENSES/PIP-prebundled-LICENSES.txt"
+
+
+# zlib runtime for the statically linked protobuf in libisaacsim.zmq.protos.so (Linux only).
+# Kit's USD package no longer ships libz, so the extension bundles its own.
+[[dependency]]
+python = "../_build/target-deps/python"
+packages = [
+    "cmeel-zlib==1.3.2", # SWIPAT filed under: https://nvbugs/6047066 # Used by: isaacsim.zmq.protos
+]
+
+target = "../_build/target-deps/pip_zmq_prebundle"
+platforms = ["linux-x86_64", "linux-aarch64"]
+download_only = false
+install_dependencies = false
+append_to_install_folder = true
+gather_licenses_path = "../_build/PACKAGE-LICENSES/PIP-prebundled-LICENSES.txt"

@@ -15,11 +15,9 @@
 
 """Frozen policy spec for the Franka open-drawer manipulation example.
 
-Franka is the one bundled example with an explicit binding, because its Isaac Lab export is not
-descriptor-derivable: the gripper is a ``BinaryJointPositionAction`` whose open/close command
-vectors are not exported, and the drawer-handle-relative observation is a custom task term the
-exporter skips. The artifact ships no IO descriptor and the spec supplies
-:func:`franka_open_drawer_binding` instead, which authors the 31-wide observation (9 + 9
+Franka uses an explicit binding because its Isaac Lab exports omit the EMA arm action descriptor
+and the custom drawer-handle-relative observation. The bundles retain the incomplete exported
+IO descriptors; :func:`franka_open_drawer_binding` defines the 31-wide observation (9 + 9
 default-relative joint positions and velocities, drawer joint position and velocity, the 3-wide
 handle-to-end-effector offset, and the previous 8-wide action). Its action binding decodes seven
 continuous arm channels and one binary gripper channel that commands both trained finger joints.
@@ -31,6 +29,7 @@ position, each with its env-config frame-transformer offset applied in its own f
 :func:`make_franka_task_state_provider` builds the factory the runner consumes.
 
 PhysX and Newton use engine-specific policy artifacts and exported task configurations.
+The bundled spec resolves the trained robot USD from the configured asset root.
 """
 
 from __future__ import annotations
@@ -38,7 +37,6 @@ from __future__ import annotations
 import functools
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
-from pathlib import Path
 from types import EllipsisType
 from typing import TYPE_CHECKING
 
@@ -62,7 +60,7 @@ __all__ = [
 # Trained joint order and fixed task references
 # ---------------------------------------------------------------------------------------------
 
-#: Franka Panda DOF order of the multiphysics ``franka.usda`` asset, identical on both importers.
+#: Franka Panda DOF order of the ``franka_panda.usda`` asset, identical on both importers.
 FRANKA_JOINT_NAMES: tuple[str, ...] = (
     "panda_joint1",
     "panda_joint2",
@@ -78,11 +76,30 @@ FRANKA_JOINT_NAMES: tuple[str, ...] = (
 #: Raw policy action channels: seven arm joints and one shared binary gripper channel.
 FRANKA_ACTION_JOINT_NAMES: tuple[str, ...] = FRANKA_JOINT_NAMES[:8]
 
+FRANKA_CABINET_ASSET_PATH = "Isaac/Props/Sektion_Cabinet/sektion_cabinet_instanceable.usd"
 _DRAWER_JOINT_NAMES = ("drawer_top_joint",)
 _DRAWER_FRAME_PATH = "drawer_handle_top"
 _DRAWER_FRAME_OFFSET = (0.305, 0.0, 0.01)
-_END_EFFECTOR_FRAME_PATH = "panda_hand"
 _END_EFFECTOR_FRAME_OFFSET = (0.0, 0.0, 0.1034)
+
+
+def add_franka_cabinet_reference(assets_root_path: str, prim_path: str, engine: str) -> None:
+    """Reference the Isaac Lab cabinet profile used by both bundled Franka policies.
+
+    Args:
+        assets_root_path: Root of the configured Isaac Sim asset collection.
+        prim_path: Stage path at which to reference the cabinet.
+        engine: Selected policy engine, either ``"physx"`` or ``"newton"``.
+    """
+    from isaacsim.core.experimental.utils.stage import add_reference_to_stage
+
+    if engine not in ("physx", "newton"):
+        raise ValueError(f"Unsupported Franka engine: {engine!r}.")
+    add_reference_to_stage(
+        f"{assets_root_path}/{FRANKA_CABINET_ASSET_PATH}",
+        prim_path,
+        variants=[("Physics", "Isaac_Lab_Settings")],
+    )
 
 
 # ---------------------------------------------------------------------------------------------
@@ -93,9 +110,9 @@ _END_EFFECTOR_FRAME_OFFSET = (0.0, 0.0, 0.1034)
 def franka_open_drawer_binding(env_config: PolicyEnvConfig) -> PolicyBinding:
     """Build the explicit 31/8 Franka open-drawer binding.
 
-    The hosted export cannot describe the binary gripper action or custom task observation, so
-    the term list is authored here in the trained joint order, with the env config's default
-    joint state filling the relative-observation and action offsets by name. The deployed
+    The exported descriptors omit the EMA arm action and custom task observation, so the
+    term list is authored here in the trained joint order. The environment configuration supplies
+    the arm action semantics and default joint state; the binding defines the binary gripper targets. The deployed
     articulation must expose the trained joint names literally; binding refuses any that
     are missing.
 
@@ -106,7 +123,8 @@ def franka_open_drawer_binding(env_config: PolicyEnvConfig) -> PolicyBinding:
         The fully resolved open-drawer policy binding.
 
     Raises:
-        ValueError: If the env config does not cover the trained joints.
+        ValueError: If the env config does not cover the trained joints, or does not define a
+            supported ``actions.arm_action`` with its scaling and smoothing settings.
     """
     resolved = FRANKA_JOINT_NAMES
     properties = env_config.joint_properties(resolved)
@@ -114,6 +132,32 @@ def franka_open_drawer_binding(env_config: PolicyEnvConfig) -> PolicyBinding:
     default_pos_by_name = dict(zip(resolved, properties.default_positions))
     arm_joints = resolved[:7]
     finger_joints = resolved[7:]
+    action = env_config.actions.get("arm_action")
+    if not action or "class_type" not in action:
+        raise ValueError("Franka env config does not define actions.arm_action with a class_type.")
+    action_type = action["class_type"].rsplit(":", 1)[-1].rsplit(".", 1)[-1]
+    if action_type == "JointPositionAction":
+        arm_action = Term(
+            semantic="joint_position",
+            width=7,
+            joint_names=arm_joints,
+            offsets=tuple(default_pos_by_name[name] for name in arm_joints),
+            scale=1.0,
+        )
+    elif action_type == "EMAJointPositionToLimitsAction":
+        missing = [name for name in ("scale", "rescale_to_limits", "alpha") if name not in action]
+        if missing:
+            raise ValueError(f"Franka env config actions.arm_action does not define {missing}.")
+        arm_action = Term(
+            semantic="joint_position_to_limits",
+            width=7,
+            joint_names=arm_joints,
+            scale=action["scale"],
+            rescale_to_limits=action["rescale_to_limits"],
+            alpha=action["alpha"],
+        )
+    else:
+        raise ValueError(f"Unsupported Franka arm action: {action_type}")
 
     return PolicyBinding(
         observation_terms=(
@@ -122,16 +166,14 @@ def franka_open_drawer_binding(env_config: PolicyEnvConfig) -> PolicyBinding:
             Term(semantic="task_joint_pos", width=1, task_refs=("cabinet",)),
             Term(semantic="task_joint_vel", width=1, task_refs=("cabinet",)),
             Term(semantic="task_frame_rel_pos", width=3, task_refs=("drawer_handle", "end_effector")),
-            Term(semantic="last_action", width=len(FRANKA_ACTION_JOINT_NAMES)),
+            Term(
+                semantic="last_action",
+                width=len(FRANKA_ACTION_JOINT_NAMES),
+                clip=env_config.policy_observation_clip("actions"),
+            ),
         ),
         action_terms=(
-            Term(
-                semantic="joint_position",
-                width=len(arm_joints),
-                joint_names=arm_joints,
-                offsets=tuple(default_pos_by_name[name] for name in arm_joints),
-                scale=1.0,
-            ),
+            arm_action,
             Term(
                 semantic="binary_joint_position",
                 width=1,
@@ -255,9 +297,10 @@ class FrankaTaskStateProvider:
     """Task state provider for the Franka open-drawer policy's fixed scene references.
 
     Resolves the cabinet joint and the two articulation-relative frame paths once at
-    construction, with no global link-name search. Each control tick reads one typed,
-    namespaced context mapping: cabinet joint position/velocity plus drawer-handle and
-    end-effector world poses. Frame-local position offsets are applied before subtraction.
+    construction; the hand frame is the articulation's single ``panda_hand`` link. Each
+    control tick reads one typed, namespaced context mapping: cabinet joint position/velocity
+    plus drawer-handle and end-effector world poses. Frame-local position offsets are applied
+    before subtraction.
 
     Args:
         robot: Initialized robot articulation whose link paths satisfy robot-side frames.
@@ -291,9 +334,15 @@ class FrankaTaskStateProvider:
         )
         self._joint_reads: list[tuple[str, Articulation, tuple[int, ...]]] = [("cabinet", cabinet, drawer_indices)]
 
+        # Resolve `panda_hand` by link name so the task frame supports both direct and
+        # nested asset hierarchies; retain an exact articulation-relative reference.
+        hand_paths = [path for name, path in zip(robot.link_names, robot.link_paths[0]) if name == "panda_hand"]
+        if len(hand_paths) != 1:
+            raise ValueError("Franka requires exactly one panda_hand articulation link.")
+        hand_path = str(hand_paths[0]).removeprefix(f"{robot.paths[0]}/")
         frame_specs = (
             ("drawer_handle", cabinet, _DRAWER_FRAME_PATH, _DRAWER_FRAME_OFFSET),
-            ("end_effector", robot, _END_EFFECTOR_FRAME_PATH, _END_EFFECTOR_FRAME_OFFSET),
+            ("end_effector", robot, hand_path, _END_EFFECTOR_FRAME_OFFSET),
         )
         self._frame_reads: list[tuple[str, RigidPrim, np.ndarray | None]] = []
         for name, source, relative_path, offset in frame_specs:
@@ -374,25 +423,25 @@ def _get_default_franka_spec() -> PolicySpec:
         raise RuntimeError("Could not resolve the assets root path; check the Isaac Sim asset configuration.")
 
     policy_dir = f"{assets_root_path}/Isaac/Samples/Policies/Franka_Policies/Open_Drawer_Policy"
-    extension_path = Path(__file__).resolve().parents[5]
-    newton_policy_dir = extension_path / "data" / "tests" / "franka_newton_policy"
     return PolicySpec(
         name="franka_open_drawer",
         engines={
             "physx": PolicyArtifact.from_files(
-                f"{policy_dir}/policy.pt",
-                f"{policy_dir}/env.yaml",
-                model_sha256="6b911183a954dc107832d9d31392a1f9b51860ffe9ed55f7f3505e73f4f5ac3a",
+                f"{policy_dir}/physx_policy.onnx",
+                f"{policy_dir}/physx_env.yaml",
+                f"{policy_dir}/physx_IO_descriptors.yaml",
+                model_sha256="a6118a5858e49a19c4f8c3771330fbd7129a6b5ba9c87f8522308ad52ec595fa",
             ),
             "newton": PolicyArtifact.from_files(
-                str(newton_policy_dir / "policy.pt"),
-                str(newton_policy_dir / "env.yaml"),
-                model_sha256="8f1a039c89515f5400c0b79b0495f2f003f940b45a59e42b8f9ecbe8478cdc87",
+                f"{policy_dir}/newton_policy.onnx",
+                f"{policy_dir}/newton_env.yaml",
+                f"{policy_dir}/newton_IO_descriptors.yaml",
+                model_sha256="b5bc65dc8b32e1912330c7225ad7273572b10c8c67d60fa522d6a67cbb180c7f",
             ),
         },
-        usd_path=None,
-        # The legacy deployment spawned at the asset-authored pose (origin, identity); pinned
-        # here so the runner's env-config fallback can never drift the spawn.
+        usd_path=f"{assets_root_path}/Isaac/IsaacLab/Robots/FrankaEmika/franka_panda.usda",
+        # Keep the robot at the task's origin with identity orientation, independently
+        # of the environment configuration's spawn-pose fallback.
         default_spawn_position=(0.0, 0.0, 0.0),
         default_spawn_orientation=(1.0, 0.0, 0.0, 0.0),
         binding=franka_open_drawer_binding,
@@ -412,7 +461,8 @@ def get_franka_spec(
     """Return the bundled Franka spec; omitted :class:`PolicySpec` fields keep their defaults.
 
     Args:
-        engines: Per-engine artifacts keyed by engine name.
+        engines: Per-engine artifacts keyed by engine name. When supplied without ``usd_path``,
+            each artifact's environment config supplies the robot USD.
         usd_path: Robot USD path, or an engine-keyed mapping of them.
         name: Diagnostic label used in runner error messages.
         default_spawn_position: World-frame spawn position used when the caller passes none.
@@ -424,5 +474,7 @@ def get_franka_spec(
         The resulting :class:`PolicySpec`.
     """
     overrides = {field: value for field, value in locals().items() if value is not ...}
+    if engines is not ... and usd_path is ...:
+        overrides["usd_path"] = None
     spec = _get_default_franka_spec()
     return replace(spec, **overrides) if overrides else spec

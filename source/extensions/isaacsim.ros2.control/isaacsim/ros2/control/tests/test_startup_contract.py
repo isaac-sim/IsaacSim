@@ -127,14 +127,14 @@ class TestStartupContract(omni.kit.test.AsyncTestCase):
             ]
             if IS_WINDOWS
             else [
-                "libfmt.so.8",
+                "libfmt.so",
                 "libcontroller_manager.so",
                 "libhardware_interface.so",
                 "libcontroller_interface.so",
                 "libclass_loader.so",
             ]
         )
-        if IS_WINDOWS and distro == "jazzy":
+        if IS_WINDOWS:
             core_libraries.append("pal_statistics.dll")
         backend_library = backend_library_name(distro)
         self.assertFalse(

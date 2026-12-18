@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.1.10] - 2026-12-13
+
+### Fixed
+
+- Include third-party license notices in the Linux ARM64 extension archive.
+
+## [0.1.9] - 2026-11-17
+### Added
+- Added regression tests for writer/annotator unregistration on re-registration and extension reload.
+
+### Fixed
+- Unregister writers with `WriterRegistry.unregister`; `WriterRegistry.unregister_writer` does not exist and raised `AttributeError` on shutdown and when re-registering the scalar-colored point-cloud writer.
+
+## [0.1.8] - 2026-11-12
+### Fixed
+- Point-cloud extraction sets invalid lidar returns to zero XYZ while retaining their scan positions and metadata.
+
 ## [0.1.7] - 2026-08-11
 ### Changed
 - Show how to enable this extension in the quick start example, since its nodes are unavailable until it is enabled.

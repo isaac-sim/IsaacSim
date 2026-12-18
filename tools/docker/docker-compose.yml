@@ -30,6 +30,11 @@
 #
 #   mkdir -p ~/docker/isaac-sim/{cache/main,cache/computecache,cache/kit,config,data,logs,pkg}
 #   sudo chown -R 1234:1234 ~/docker/isaac-sim
+#
+# To use your host identity with an image supporting runtime UID setup:
+#   LOCAL_UID=$(id -u) LOCAL_GID=$(id -g) ISAAC_SIM_CONTAINER_USER=0:0 \
+#     docker compose -f tools/docker/docker-compose.yml up -d
+# The entrypoint prepares runtime state, then launches Isaac Sim as LOCAL_UID:LOCAL_GID.
 
 services:
 
@@ -37,15 +42,17 @@ services:
     image: ${ISAAC_SIM_IMAGE:-isaac-sim-docker:latest}
     network_mode: "host"
     runtime: nvidia
-    user: "1234:1234"
+    user: "${ISAAC_SIM_CONTAINER_USER:-1234:1234}"
     healthcheck:
       interval: 30s
       timeout: 10s
       start_period: 180s
       retries: 3
       # Match completed viewport startup, not an AppReady delay notice.
-      test: ["CMD-SHELL", "logdir=/isaac-sim/.nvidia-omniverse/logs/Kit; [ -d \"$$logdir\" ] && latest=$$(ls -t \"$$logdir\"/*/*/kit_*.log 2>/dev/null | head -1) && [ -n \"$$latest\" ] && grep -Eq \" App is loaded[.]$\" \"$$latest\" && exit 0; exit 1"]
+      test: ["CMD", "/bin/bash", "-p", "-c", "logdir=/isaac-sim/.nvidia-omniverse/logs/Kit; [ -d \"$$logdir\" ] && latest=$$(/usr/bin/ls -t \"$$logdir\"/*/*/kit_*.log 2>/dev/null | /usr/bin/head -1) && [ -n \"$$latest\" ] && /usr/bin/grep -Eq \" App is loaded[.]$\" \"$$latest\" && exit 0; exit 1"]
     environment:
+      - LOCAL_UID=${LOCAL_UID:-}
+      - LOCAL_GID=${LOCAL_GID:-}
       - NVIDIA_VISIBLE_DEVICES=${GPU_DEVICE:-all}
       - ACCEPT_EULA=Y
       - ISAACSIM_PHYSICS_ENGINE=${ISAACSIM_PHYSICS_ENGINE:-physx}
@@ -70,11 +77,14 @@ services:
       args:
         ISAACSIM_HOST: ${ISAACSIM_HOST:-127.0.0.1}
         ISAACSIM_SIGNAL_PORT: ${ISAACSIM_SIGNAL_PORT:-49100}
+        ISAACSIM_SIGNALING_HOST: ${ISAACSIM_SIGNALING_HOST:-${ISAACSIM_HOST:-127.0.0.1}}
+        ISAACSIM_WSS_PORT: ${ISAACSIM_WSS_PORT:-${ISAACSIM_SIGNAL_PORT:-49100}}
+        ISAACSIM_FORCE_WSS: ${ISAACSIM_FORCE_WSS:-false}
         ISAACSIM_STREAM_PORT: ${ISAACSIM_STREAM_PORT:-47998}
     network_mode: "host"
-    command: ["npx", "vite", "preview", "--host", "--port", "${WEB_VIEWER_PORT:-8210}"]
+    command: ["npx", "vite", "preview", "--host", "127.0.0.1", "--port", "${WEB_VIEWER_PORT:-8210}"]
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:${WEB_VIEWER_PORT:-8210}/"]
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:${WEB_VIEWER_PORT:-8210}/"]
       interval: 30s
       timeout: 5s
       start_period: 10s

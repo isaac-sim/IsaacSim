@@ -111,14 +111,13 @@ class PickPlaceTask:
         arm = RmpFlowController(
             cumotion_robot=cumotion_robot,
             cumotion_world_interface=self.scenario.world_interface,
-            robot_joint_space=self.scenario.joint_space,
-            robot_site_space=site_space,
+            robot_spec=self.scenario.robot_spec,
             tool_frame=tool_frame,
         )
         gripper = config.gripper
         if isinstance(gripper, JointGripperConfig):
             common = {
-                "robot_joint_space": self.scenario.joint_space,
+                "robot_spec": self.scenario.robot_spec,
                 "joint_names": gripper.joint_names,
                 "open_positions": gripper.open_positions,
                 "closed_positions": gripper.closed_positions,
@@ -135,11 +134,13 @@ class PickPlaceTask:
             self._surface_gripper_interface = _surface_gripper.acquire_surface_gripper_interface()
             self._surface_gripper_path = gripper_path
             open_gripper = SurfaceGripperController(
+                robot_spec=self.scenario.robot_spec,
                 gripper_path=gripper_path,
                 command=GripperCommand.OPEN,
                 interface=self._surface_gripper_interface,
             )
             close_gripper = SurfaceGripperController(
+                robot_spec=self.scenario.robot_spec,
                 gripper_path=gripper_path,
                 command=GripperCommand.CLOSE,
                 interface=self._surface_gripper_interface,
@@ -150,7 +151,6 @@ class PickPlaceTask:
             arm_controller=arm,
             gripper_open_controller=open_gripper,
             gripper_close_controller=close_gripper,
-            robot_site_space=site_space,
             tool_frame=tool_frame,
             controller_to_grasp_position=config.tool.controller_to_grasp_position,
             controller_to_grasp_orientation=config.tool.controller_to_grasp_orientation,
@@ -227,14 +227,10 @@ class PickPlaceTask:
             pick = pick.copy()
             pick[2] += 0.02575
             place[2] += 0.02575
-        return mg.RobotState(
-            sites=mg.SpatialState.from_name(
-                spatial_space=["pick", "place"],
-                positions=(
-                    ["pick", "place"],
-                    wp.array([pick, place], dtype=wp.float32, device="cpu"),
-                ),
-            )
+        return self.scenario.robot_spec.spatial_state(
+            names=["pick", "place"],
+            positions=wp.array([pick, place], dtype=wp.float32, device="cpu"),
+            as_robot_state=True,
         )
 
     def _cube_position(self) -> np.ndarray:
@@ -330,7 +326,7 @@ class PickPlaceTask:
         estimated = self.scenario.read_robot_state()
         if self._needs_reset:
             self._goal_setpoint = self._capture_setpoint()
-            if not self.controller.reset(estimated, self._goal_setpoint, self._time):
+            if not self.controller.reset(estimated_state=estimated, setpoint_state=self._goal_setpoint, t=self._time):
                 return False
             self._needs_reset = False
             self._sync_active_planning_collision()
@@ -338,7 +334,7 @@ class PickPlaceTask:
             return self._finish_active_goal(dt)
         else:
             self._time += dt
-            desired = self.controller.forward(estimated, self._goal_setpoint, self._time)
+            desired = self.controller.forward(estimated_state=estimated, t=self._time)
             self.scenario.apply_robot_state(desired)
             self._sync_active_planning_collision()
             if not self._grasp_checked and self.controller.phase is PickPlacePhase.LIFT:

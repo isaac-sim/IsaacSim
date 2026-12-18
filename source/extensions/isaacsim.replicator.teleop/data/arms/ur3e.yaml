@@ -1,0 +1,54 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: ur3e
+asset_path: /Isaac/Robots/UniversalRobots/ur3e/ur3e.usd
+root_xform_name: ur3e_root_xform
+arm_prim_name: ur3e
+# The asset already carries the articulation root on the fixed joint anchoring
+# the base to the world, which is what makes it a fixed base. Naming it pins the
+# binding instead of relying on there being exactly one root under the arm prim.
+articulation_root_name: root_joint
+end_effector:
+  link_name: wrist_3_link
+  # Align this arm's tool axis, the flange's local +Z, with target-local -Z
+  # (OpenXR forward), then roll about it so the wrist matches the tool frame the
+  # floating grippers are commanded in.
+  rotation_offset_degrees: [180.0, 0.0, 90.0]
+  # Asserted against the root-to-EE chain resolved from the loaded articulation.
+  # An assertion by name, never by count: PhysX orders DOFs by kinematic depth,
+  # so a count says nothing about which joints those are.
+  chain_joints:
+    - shoulder_pan_joint
+    - shoulder_lift_joint
+    - elbow_joint
+    - wrist_1_joint
+    - wrist_2_joint
+    - wrist_3_joint
+ik:
+  solver: position-based
+mount:
+  # Where a tool bolts on. It is the flange for a bare arm, so it coincides with
+  # the end-effector link until a gripper is attached and moves the tool frame.
+  link_name: wrist_3_link
+# Radians. The asset's authored pose is fully extended and near a shoulder
+# singularity, so IK starts badly conditioned from it.
+home_joint_positions:
+  shoulder_pan_joint: 0.0
+  shoulder_lift_joint: -1.5708
+  elbow_joint: 1.5708
+  wrist_1_joint: -1.5708
+  wrist_2_joint: -1.5708
+  wrist_3_joint: 0.0

@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.7.1] - 2026-12-13
+
+### Fixed
+
+- Include third-party license notices in the Linux ARM64 extension archive.
+
+## [1.7.0] - 2026-11-11
+### Added
+- `IsaacExtractRaycastSensorPointCloud`: exposes organized raycast hits in meters for ROS publishing, preserving missed rays as zero points.
+
 ## [1.6.2] - 2026-08-28
 ### Fixed
 - Proper drives for the ant asset so it stands on its feet for contact report to work

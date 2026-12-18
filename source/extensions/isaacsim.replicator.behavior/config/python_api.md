@@ -36,7 +36,7 @@
   - def on_play(self)
   - def on_stop(self)
   - def on_update(self, current_time: float, delta_time: float)
-  - def set_rng(self, rng: np.random.Generator | None = None)
+  - def set_rng(self, rng: np.random.Generator | None = None, *, seed: int | None = None)
 
 - class LocationRandomizer(BehaviorScript)
   - BEHAVIOR_NS: str
@@ -46,7 +46,7 @@
   - def on_play(self)
   - def on_stop(self)
   - def on_update(self, current_time: float, delta_time: float)
-  - def set_rng(self, rng: np.random.Generator | None = None)
+  - def set_rng(self, rng: np.random.Generator | None = None, *, seed: int | None = None)
 
 - class LookAtBehavior(BehaviorScript)
   - BEHAVIOR_NS: str
@@ -65,7 +65,7 @@
   - def on_play(self)
   - def on_stop(self)
   - def on_update(self, current_time: float, delta_time: float)
-  - def set_rng(self, rng: np.random.Generator | None = None)
+  - def set_rng(self, rng: np.random.Generator | None = None, *, seed: int | None = None)
 
 - class TextureRandomizer(BehaviorScript)
   - BEHAVIOR_NS: str
@@ -75,7 +75,7 @@
   - def on_play(self)
   - def on_stop(self)
   - def on_update(self, current_time: float, delta_time: float)
-  - def set_rng(self, rng: np.random.Generator | None = None)
+  - def set_rng(self, rng: np.random.Generator | None = None, *, seed: int | None = None)
 
 - class VolumeStackRandomizer(BehaviorScript)
   - BEHAVIOR_NS: str
@@ -85,7 +85,7 @@
   - VARIABLES_TO_EXPOSE: List
   - def on_init(self)
   - def on_destroy(self)
-  - def set_rng(self, rng: np.random.Generator | None = None)
+  - def set_rng(self, rng: np.random.Generator | None = None, *, seed: int | None = None)
 
 ## Functions
 

@@ -755,6 +755,9 @@ class GainTuner:
         self._articulation_root = None
         self._robot_prim_path = None
         self._robot = None
+        self._home_positions: np.ndarray | None = None
+        self._home_dof_names: tuple[str, ...] = ()
+        self._home_dof_ids: tuple[str, ...] = ()
         self._joint_position_commands = []
         self._joint_velocity_commands = []
         self._observed_joint_positions = []
@@ -853,6 +856,10 @@ class GainTuner:
                 return
 
         stage = omni.usd.get_context().get_stage()
+        if self._robot_prim_path != robot_path or not self._robot or not self._robot.IsValid():
+            self._home_positions = None
+            self._home_dof_names = ()
+            self._home_dof_ids = ()
         self._robot_prim_path = robot_path
         self._robot = stage.GetPrimAtPath(robot_path)
 
@@ -1079,10 +1086,15 @@ class GainTuner:
 
         Example:
 
+        Before an articulation is bound, no engine limit is available.
+
         .. code-block:: python
 
-            >>> gains_tuner.get_dof_effective_max_velocity(0)  # doctest: +NO_CHECK
-            180.0
+            >>> from isaacsim.robot_setup.gain_tuner import GainTuner
+
+            >>> tuner = GainTuner()
+            >>> tuner.get_dof_effective_max_velocity(0) is None
+            True
         """
         if self._articulation is None:
             return None
@@ -1117,10 +1129,15 @@ class GainTuner:
 
         Example:
 
+        Query the armature before binding an articulation.
+
         .. code-block:: python
 
-            >>> gains_tuner.get_dof_engine_armature(0)  # doctest: +NO_CHECK
-            0.1
+            >>> from isaacsim.robot_setup.gain_tuner import GainTuner
+
+            >>> tuner = GainTuner()
+            >>> tuner.get_dof_engine_armature(0) is None
+            True
         """
         if self._articulation is None:
             return None
@@ -1150,7 +1167,10 @@ class GainTuner:
 
         .. code-block:: python
 
-            >>> gains_tuner.invalidate_physics_views()  # doctest: +NO_CHECK
+            >>> from isaacsim.robot_setup.gain_tuner import GainTuner
+
+            >>> tuner = GainTuner()
+            >>> tuner.invalidate_physics_views()
         """
         self._articulation = None
         self._articulation_root = None
@@ -1172,24 +1192,308 @@ class GainTuner:
         self._articulation = None
 
     def initialize(self) -> None:
-        """Initialize the gain tuner with the current articulation state."""
+        """Initialize a stationary test home, retaining it until explicitly recaptured.
+
+        A stored Gain Tuner home takes precedence over the first live capture.
+        Reinitialization after a physics recook must not capture a drifting pose.
+        Positions outside the current joint limits are clamped, with a warning,
+        so every DOF of the resulting home can be edited independently.
+        """
         if self._articulation and self._timeline.is_playing():
+            # Newton may expose an empty view until cooking finishes. Keep the
+            # previous home for the deferred rebind instead of capturing emptiness.
+            if self._articulation.num_dofs == 0:
+                return
             positions, orientations = self._articulation.get_world_poses()
-            linear_velocities, angular_velocities = self._articulation.get_velocities()
-            dof_positions = self._articulation.get_dof_positions()
-            dof_velocities = self._articulation.get_dof_velocities()
-            dof_efforts = self._articulation.get_dof_efforts()
+            names = tuple(self._articulation.dof_names)
+            dof_ids = self._get_home_dof_ids()
+            if self._home_positions is not None and set(self._home_dof_ids) == set(dof_ids):
+                by_id = dict(zip(self._home_dof_ids, self._home_positions))
+                self._home_positions = np.array([by_id[dof_id] for dof_id in dof_ids], dtype=np.float32)
+                self._home_dof_names = names
+                self._home_dof_ids = dof_ids
+            else:
+                self._home_positions = self._articulation.get_dof_positions().numpy()[0].copy()
+                self._home_dof_names = names
+                self._home_dof_ids = dof_ids
+                self._read_stored_home_pose()
+            self._clamp_home_to_limits()
             self._articulation.set_default_state(
                 positions=positions,
                 orientations=orientations,
-                linear_velocities=linear_velocities,
-                angular_velocities=angular_velocities,
-                dof_positions=dof_positions,
-                dof_velocities=dof_velocities,
-                dof_efforts=dof_efforts,
+                linear_velocities=np.zeros((1, 3)),
+                angular_velocities=np.zeros((1, 3)),
+                dof_positions=self._home_positions.reshape(1, -1),
+                dof_velocities=np.zeros((1, self._articulation.num_dofs)),
+                dof_efforts=np.zeros((1, self._articulation.num_dofs)),
             )
             self._articulation.reset_to_default_state()
             self._initialized = True
+
+    def _get_dof_limit_arrays(self) -> tuple[np.ndarray, np.ndarray]:
+        """Return flat lower and upper DOF limits in articulation order."""
+        lower, upper = [limit.numpy().reshape(-1) for limit in self._articulation.get_dof_limits()]
+        return lower, upper
+
+    def _clamp_home_to_limits(self) -> None:
+        """Bring a live or retained home inside the current joint limits.
+
+        Edits validate the whole home, so a home that starts with several DOFs
+        outside their limits could never be corrected one field at a time.
+        """
+        lower, upper = self._get_dof_limit_arrays()
+        clamped = np.clip(self._home_positions, lower, upper).astype(np.float32)
+        moved = np.flatnonzero(clamped != self._home_positions)
+        if len(moved):
+            names = ", ".join(self._articulation.dof_names[i] for i in moved)
+            carb.log_warn(f"GainTuner: test home was outside joint limits and was clamped for: {names}")
+            self._home_positions = clamped
+
+    def _get_home_dof_ids(self) -> tuple[str, ...]:
+        """Identify DOFs by robot-relative path and axis, never by short name alone."""
+        prefix = str(self._robot.GetPath()).rstrip("/") + "/"
+        axes = {entry.dof_index: entry.drive_axis for entry in self._joint_entries}
+        paths = list(self._articulation.dof_paths[0])
+        path_counts: dict[str, int] = {}
+        for path in paths:
+            path_counts[path] = path_counts.get(path, 0) + 1
+        ordinals: dict[str, int] = {}
+        dof_ids = []
+        for index, path in enumerate(paths):
+            ordinal = ordinals.get(path, 0)
+            ordinals[path] = ordinal + 1
+            axis = axes.get(index)
+            if not axis and path_counts[path] == 1:
+                # PhysX uniquifies repeated DOF names; Newton retains the USD leaf name.
+                # Single-axis identity must therefore use the USD path, not that label.
+                axis = path.rsplit("/", 1)[-1]
+            elif not axis:
+                # The joint table omits joints missing from the robot schema, but the
+                # home still covers every articulation DOF. Name a multi-axis DOF
+                # from the joint prim itself so an omitted joint stays identifiable.
+                axis = self._multi_axis_dof_label(path, ordinal, path_counts[path])
+            dof_ids.append(f"{path.removeprefix(prefix)}|{axis}")
+        if len(dof_ids) != self._articulation.num_dofs or len(set(dof_ids)) != len(dof_ids):
+            raise ValueError("Articulation DOF paths and axes must uniquely identify each test-home position")
+        return tuple(dof_ids)
+
+    def _multi_axis_dof_label(self, path: str, ordinal: int, count: int) -> str:
+        """Label one DOF of a multi-axis joint without consulting the joint table.
+
+        Uses the joint's unlocked D6 axes, in the order the joint table assigns
+        them, when they account for every DOF on the joint; otherwise falls back
+        to the DOF's position within the joint.
+        """
+        joint = self._robot.GetStage().GetPrimAtPath(path)
+        if joint and joint.IsValid():
+            unlocked = [axis for axis in _D6_AXIS_TOKENS if _d6_axis_has_unlocked_limit(joint, axis)]
+            if len(unlocked) == count:
+                return str(unlocked[ordinal])
+        return f"dof{ordinal}"
+
+    def get_home_positions(self) -> np.ndarray | None:
+        """Return a copy of the captured test home in radians and stage distance units.
+
+        Returns:
+            One position per articulation DOF in the order from the last successful
+            initialization, or None before the first initialization. Changing the returned array does not change the home.
+
+        Example:
+
+        .. code-block:: python
+
+            >>> home = tuner.get_home_positions()  # After initialization with Play.
+            >>> # home contains one position per articulation DOF, in radians or stage units.
+        """
+        return None if self._home_positions is None else self._home_positions.copy()
+
+    def set_home_positions(self, positions: list[float] | np.ndarray) -> None:
+        """Set a stationary test home without moving the robot or writing USD.
+
+        Args:
+            positions: One finite position per DOF in articulation order, using
+                radians for angular DOFs and stage distance units for linear DOFs.
+
+        Raises:
+            ValueError: No initialized articulation, wrong shape, nonfinite values,
+                or a position outside joint limits.
+
+        Example:
+
+        .. code-block:: python
+
+            >>> home = tuner.get_home_positions()  # After initialization with Play.
+            >>> home[0] = 0.25  # Choose a value within this DOF's limits.
+            >>> tuner.set_home_positions(home)
+            >>> tuner.stop_test()  # Apply the home at rest without storing it in USD.
+        """
+        if self._articulation is None or self._home_positions is None:
+            raise ValueError("Initialize the articulation before setting its test home")
+        values = np.asarray(positions, dtype=np.float32)
+        if values.shape != (self._articulation.num_dofs,) or not np.all(np.isfinite(values)):
+            raise ValueError("Home must contain one finite position per articulation DOF")
+        lower, upper = self._get_dof_limit_arrays()
+        invalid = np.flatnonzero((values < lower) | (values > upper))
+        if len(invalid):
+            names = ", ".join(self._articulation.dof_names[i] for i in invalid)
+            raise ValueError(f"Home is outside joint limits for: {names}")
+        dof_ids = self._get_home_dof_ids()
+        self._home_positions = values.copy()
+        self._home_dof_names = tuple(self._articulation.dof_names)
+        self._home_dof_ids = dof_ids
+        self._articulation.set_default_state(
+            dof_positions=values.reshape(1, -1),
+            dof_velocities=np.zeros((1, len(values))),
+            dof_efforts=np.zeros((1, len(values))),
+        )
+
+    def capture_home_pose(self) -> None:
+        """Explicitly replace the test home with the current live joint positions.
+
+        This updates the test start without writing USD. The articulation must
+        be initialized and have a valid physics view; a paused view is supported.
+
+        Raises:
+            ValueError: The articulation is not initialized or its live positions are invalid.
+
+        Example:
+
+        .. code-block:: python
+
+            >>> tuner.capture_home_pose()  # After positioning the initialized robot.
+            >>> home = tuner.get_home_positions()
+        """
+        if self._articulation is None or not self._articulation.is_physics_tensor_entity_valid():
+            raise ValueError("Start simulation before capturing the current joint positions")
+        self.set_home_positions(self._articulation.get_dof_positions().numpy()[0])
+
+    def store_home_pose(self) -> None:
+        """Author the test home on the robot in the stage root layer.
+
+        Normal File > Save persists this layer. This does not change physics-engine
+        startup, drive targets, or a robot's named poses. Values are keyed by DOF
+        identity (robot-relative joint path and D6 axis or single-axis USD name),
+        so backend renaming or reordering does not exchange joint positions.
+        Saving tuned gains to a separate physics layer does not persist this home.
+
+        Raises:
+            ValueError: The robot or home is unavailable or invalid, or the root
+                layer is not editable.
+
+        Example:
+
+        .. code-block:: python
+
+            >>> tuner.capture_home_pose()  # The initialized simulation is playing.
+            >>> tuner.store_home_pose()
+            >>> # Use File > Save to persist the stage root layer.
+        """
+        if not self._initialized or self._home_positions is None or not self._robot or not self._robot.IsValid():
+            raise ValueError("Initialize the articulation before storing its test home")
+        self.set_home_positions(self._home_positions)
+        stage = self._robot.GetStage()
+        if not stage.GetRootLayer().permissionToEdit:
+            raise ValueError("The stage root layer is not editable")
+        with Usd.EditContext(stage, stage.GetRootLayer()), Sdf.ChangeBlock():
+            self._robot.CreateAttribute("isaac:gainTuner:home:dofIds", Sdf.ValueTypeNames.StringArray).Set(
+                list(self._home_dof_ids)
+            )
+            self._robot.CreateAttribute("isaac:gainTuner:home:dofNames", Sdf.ValueTypeNames.StringArray).Set(
+                list(self._home_dof_names)
+            )
+            self._robot.CreateAttribute("isaac:gainTuner:home:positions", Sdf.ValueTypeNames.DoubleArray).Set(
+                self._home_positions.astype(float).tolist()
+            )
+
+    def _read_stored_home_pose(self) -> None:
+        if not self._robot or not self._robot.IsValid():
+            return
+        dof_ids = self._robot.GetAttribute("isaac:gainTuner:home:dofIds").Get()
+        names = self._robot.GetAttribute("isaac:gainTuner:home:dofNames").Get()
+        positions = self._robot.GetAttribute("isaac:gainTuner:home:positions").Get()
+        if dof_ids is None and names is None and positions is None:
+            return
+        try:
+            # Earlier homes used short names. Accept those only when both the
+            # stored and current articulation names are unambiguous.
+            stored_keys = dof_ids if dof_ids is not None else names
+            current_keys = self._home_dof_ids if dof_ids is not None else self._home_dof_names
+            if stored_keys is None or positions is None or len(stored_keys) != len(positions):
+                raise ValueError("Stored DOF identities and positions are incomplete")
+            if dof_ids is not None and names is not None and len(names) == len(stored_keys):
+                # Earlier path/name IDs included PhysX's generated name suffixes.
+                # Migrate only a known stored label on an unambiguous single-axis
+                # joint; a changed D6 axis must still fail the identity check.
+                axes = {entry.dof_index: entry.drive_axis for entry in self._joint_entries}
+                paths = [key.rpartition("|")[0] for key in current_keys]
+                single_axis_ids = {
+                    path: current_keys[index]
+                    for index, path in enumerate(paths)
+                    if not axes.get(index) and paths.count(path) == 1
+                }
+                stored_keys = [
+                    single_axis_ids.get(key.rpartition("|")[0], key) if key.rpartition("|")[2] == name else key
+                    for key, name in zip(stored_keys, names)
+                ]
+            if len(set(stored_keys)) != len(stored_keys) or len(set(current_keys)) != len(current_keys):
+                raise ValueError("Stored or current DOF identities are ambiguous")
+            if set(stored_keys) != set(current_keys):
+                raise ValueError("Stored DOFs do not match the selected articulation")
+            by_id = dict(zip(stored_keys, positions))
+            self.set_home_positions([by_id[key] for key in current_keys])
+        except (ValueError, TypeError) as exc:
+            carb.log_warn(f"GainTuner: ignored invalid stored home; using live capture: {exc}")
+
+    def get_home_pose_warnings(self, test_params: dict) -> list[str]:
+        """Identify captured joints outside the configured position-test travel.
+
+        Args:
+            test_params: Test mode and per-sequence signal parameters.
+
+        Returns:
+            Warnings identifying each affected DOF. Velocity-only commands are
+            excluded. An empty list does not guarantee that the home matches the
+            first command, only that it is within the configured travel. Returns
+            an empty list before the articulation or home is available.
+
+        Example:
+
+        .. code-block:: python
+
+            >>> from isaacsim.robot_setup.gain_tuner import GainsTestMode
+
+            >>> params = {
+            ...     "test_mode": GainsTestMode.STEP,
+            ...     "sequence": [{"joint_indices": [0], "joint_step_min": [0.0], "joint_step_max": [0.5]}],
+            ... }
+            >>> warnings = tuner.get_home_pose_warnings(params)
+        """
+        if self._home_positions is None or self._articulation is None:
+            return []
+        lower, upper = [limit.numpy().reshape(-1) for limit in self._articulation.get_dof_limits()]
+        warnings = []
+        mode = test_params.get("test_mode")
+        for sequence in test_params.get("sequence", []):
+            for offset, index in enumerate(sequence["joint_indices"]):
+                if getattr(self, "joint_modes", {}).get(index, JointMode.POSITION) != JointMode.POSITION:
+                    continue
+                lo, hi = lower[index], upper[index]
+                if mode in (GainsTestMode.STEP, GainsTestMode.USER_PROVIDED):
+                    lo, hi = np.clip(
+                        sorted((sequence["joint_step_min"][offset], sequence["joint_step_max"][offset])), lo, hi
+                    )
+                elif mode == GainsTestMode.SINUSOIDAL:
+                    center = (lo + hi) / 2 + sequence["joint_offsets"][offset]
+                    amplitude = abs((hi - lo) * sequence["joint_amplitudes"][offset])
+                    lo, hi = np.clip([center - amplitude, center + amplitude], lo, hi)
+                home = self._home_positions[index]
+                tolerance = np.finfo(np.float32).eps * max(1.0, abs(home))
+                if not lo - tolerance <= home <= hi + tolerance:
+                    name = self._articulation.dof_names[index]
+                    warnings.append(
+                        f"{name}: captured home is outside test travel; initial motion contributes to Peak/RMS."
+                    )
+        return warnings
 
     @property
     def initialized(self) -> bool:
@@ -1527,13 +1831,17 @@ class GainTuner:
 
         Example:
 
+        Check why the override could not be applied when no robot is loaded.
+
         .. code-block:: python
 
-            >>> reason = gains_tuner.apply_self_collision_override()  # doctest: +NO_CHECK
-            >>> print(reason)  # doctest: +NO_CHECK
-            None
-            >>> gains_tuner.self_collision_override_active()  # doctest: +NO_CHECK
-            True
+            >>> from isaacsim.robot_setup.gain_tuner import GainTuner
+
+            >>> tuner = GainTuner()
+            >>> tuner.apply_self_collision_override()
+            'no robot is loaded'
+            >>> tuner.self_collision_override_active()
+            False
         """
         if self._self_collision_override_layer is not None:
             return None
@@ -1596,10 +1904,15 @@ class GainTuner:
 
         Example:
 
+        Restore is safe even before a test has enabled an override.
+
         .. code-block:: python
 
-            >>> gains_tuner.restore_self_collision_override()  # doctest: +NO_CHECK
-            >>> gains_tuner.self_collision_override_active()  # doctest: +NO_CHECK
+            >>> from isaacsim.robot_setup.gain_tuner import GainTuner
+
+            >>> tuner = GainTuner()
+            >>> tuner.restore_self_collision_override()
+            >>> tuner.self_collision_override_active()
             False
         """
         stage = self._self_collision_override_stage
@@ -1626,7 +1939,10 @@ class GainTuner:
 
         .. code-block:: python
 
-            >>> gains_tuner.self_collision_override_active()  # doctest: +NO_CHECK
+            >>> from isaacsim.robot_setup.gain_tuner import GainTuner
+
+            >>> tuner = GainTuner()
+            >>> tuner.self_collision_override_active()
             False
         """
         return self._self_collision_override_layer is not None
@@ -1931,6 +2247,8 @@ class GainTuner:
         # are commanded (position/velocity) during every test type.
         active_source_gains = self._resolve_test_active_source_gains(indices)
         self.joint_modes = classify_joint_modes(indices, stiffnesses, dampings, active_source_gains)
+        for warning in self.get_home_pose_warnings(test_params):
+            carb.log_warn(f"GainTuner: {warning}")
 
         self._test_timestep = 0
         self._data_ready = False
@@ -2100,6 +2418,7 @@ class GainTuner:
             Empty tuple to yield control to simulation.
         """
         self._active_test = test
+        self._articulation.reset_to_default_state()
         test.setup(
             self._articulation,
             self.test_params["joint_indices"],

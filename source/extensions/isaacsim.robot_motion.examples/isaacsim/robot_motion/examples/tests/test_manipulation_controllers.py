@@ -30,32 +30,72 @@ from isaacsim.robot_motion.examples.manipulation import (
     get_robot_config,
 )
 
+SPEC = mg.RobotSpec(joint_space=["left", "right"], site_space=["tool", "pick", "place"])
+
 
 class _ArmController(mg.BaseController):
     def __init__(self, reset_result: bool = True, return_none: bool = False) -> None:
+        self._robot_spec: mg.RobotSpec = SPEC
+        if not isinstance(self._robot_spec, mg.RobotSpec):
+            raise ValueError("robot_spec must be a RobotSpec.")
         self.reset_result = reset_result
         self.return_none = return_none
         self.last_setpoint = None
 
-    def reset(self, estimated_state, setpoint_state, t, **kwargs) -> bool:
+    @property
+    def robot_spec(self) -> mg.RobotSpec:
+        """Return the shared robot interface.
+
+        Returns:
+            The spec supplied when constructing this controller.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> controller.robot_spec is spec
+                True
+        """
+        return self._robot_spec
+
+    def reset(self, *, estimated_state=None, setpoint_state=None, t, **kwargs) -> bool:
         self.last_setpoint = setpoint_state
         return self.reset_result
 
-    def forward(self, estimated_state, setpoint_state, t, **kwargs):
+    def forward(self, *, estimated_state=None, setpoint_state=None, t, **kwargs):
         self.last_setpoint = setpoint_state
-        return None if self.return_none else mg.RobotState()
+        return None if self.return_none else mg.RobotState(robot_spec=SPEC)
 
 
 class _GripperController(mg.BaseController):
     def __init__(self, reset_result: bool = True, complete: bool = True) -> None:
+        self._robot_spec: mg.RobotSpec = SPEC
+        if not isinstance(self._robot_spec, mg.RobotSpec):
+            raise ValueError("robot_spec must be a RobotSpec.")
         self.reset_result = reset_result
         self.complete = complete
 
-    def reset(self, estimated_state, setpoint_state, t, **kwargs) -> bool:
+    @property
+    def robot_spec(self) -> mg.RobotSpec:
+        """Return the shared robot interface.
+
+        Returns:
+            The spec supplied when constructing this controller.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> controller.robot_spec is spec
+                True
+        """
+        return self._robot_spec
+
+    def reset(self, *, estimated_state=None, setpoint_state=None, t, **kwargs) -> bool:
         return self.reset_result
 
-    def forward(self, estimated_state, setpoint_state, t, **kwargs):
-        return mg.RobotState()
+    def forward(self, *, estimated_state=None, setpoint_state=None, t, **kwargs):
+        return mg.RobotState(robot_spec=SPEC)
 
     def is_complete(self, estimated_state) -> bool:
         return self.complete
@@ -86,14 +126,15 @@ class _SurfaceGripperInterface:
 def _sites(entries: dict[str, tuple[float, float, float]]) -> mg.RobotState:
     names = list(entries)
     return mg.RobotState(
+        robot_spec=SPEC,
         sites=mg.SpatialState.from_name(
-            spatial_space=names,
+            spatial_space=SPEC.site_space,
             positions=(names, wp.array(list(entries.values()), dtype=wp.float32, device="cpu")),
             orientations=(
                 names,
                 wp.array([[1.0, 0.0, 0.0, 0.0]] * len(names), dtype=wp.float32, device="cpu"),
             ),
-        )
+        ),
     )
 
 
@@ -114,7 +155,6 @@ def _controller(
         arm_controller=arm,
         gripper_open_controller=gripper,
         gripper_close_controller=gripper,
-        robot_site_space=["tool"],
         tool_frame="tool",
         grasp_orientation=(1.0, 0.0, 0.0, 0.0),
         phase_timeouts={
@@ -128,15 +168,23 @@ def _controller(
 def _joint_state(positions: tuple[float, float], velocities: tuple[float, float]) -> mg.RobotState:
     names = ["left", "right"]
     return mg.RobotState(
+        robot_spec=SPEC,
         joints=mg.JointState.from_name(
             robot_joint_space=names,
             positions=(names, wp.array(positions, dtype=wp.float32, device="cpu")),
             velocities=(names, wp.array(velocities, dtype=wp.float32, device="cpu")),
-        )
+        ),
     )
 
 
 class TestManipulationControllers(omni.kit.test.AsyncTestCase):
+
+    async def test_pick_place_requires_estimated_state(self) -> None:
+        """Reject absent tool feedback without raising an attribute error."""
+        controller = _controller()
+        self.assertFalse(controller.reset(estimated_state=None, setpoint_state=_goal(), t=0.0))
+        self.assertIsNone(controller.forward(estimated_state=None, setpoint_state=_goal(), t=0.1))
+
     async def test_robot_configs_use_named_joints_and_explicit_tool_frames(self) -> None:
         franka = get_robot_config("FrAnKa")
         ur10 = get_robot_config("ur10")
@@ -165,8 +213,8 @@ class TestManipulationControllers(omni.kit.test.AsyncTestCase):
         arm = _ArmController()
         controller = _controller(arm, stability_duration=1.0)
         estimated = _sites({"tool": (0.0, 0.0, 0.0)})
-        self.assertTrue(controller.reset(estimated, _goal(), 0.0))
-        controller.forward(estimated, _goal(pick=(9.0, 9.0, 9.0)), 0.1)
+        self.assertTrue(controller.reset(estimated_state=estimated, setpoint_state=_goal(), t=0.0))
+        controller.forward(estimated_state=estimated, setpoint_state=_goal(pick=(9.0, 9.0, 9.0)), t=0.1)
         target = arm.last_setpoint.sites.positions.numpy()[0]
         np.testing.assert_allclose(target, (0.4, 0.0, 0.25), atol=1.0e-6)
 
@@ -174,20 +222,20 @@ class TestManipulationControllers(omni.kit.test.AsyncTestCase):
         controller = _controller()
         far = _sites({"tool": (0.0, 0.0, 0.0)})
         approach = _sites({"tool": (0.4, 0.0, 0.25)})
-        self.assertTrue(controller.reset(far, _goal(), 0.0))
-        controller.forward(far, _goal(), 0.5)
+        self.assertTrue(controller.reset(estimated_state=far, setpoint_state=_goal(), t=0.0))
+        controller.forward(estimated_state=far, setpoint_state=_goal(), t=0.5)
         self.assertEqual(controller.phase, PickPlacePhase.APPROACH_PICK)
-        controller.forward(approach, _goal(), 0.5)
-        controller.forward(approach, _goal(), 0.59)
+        controller.forward(estimated_state=approach, setpoint_state=_goal(), t=0.5)
+        controller.forward(estimated_state=approach, setpoint_state=_goal(), t=0.59)
         self.assertEqual(controller.phase, PickPlacePhase.APPROACH_PICK)
-        controller.forward(approach, _goal(), 0.61)
+        controller.forward(estimated_state=approach, setpoint_state=_goal(), t=0.61)
         self.assertEqual(controller.phase, PickPlacePhase.DESCEND_PICK)
 
     async def test_pick_place_timeout_is_failure(self) -> None:
         controller = _controller(timeout=0.2)
         estimated = _sites({"tool": (0.0, 0.0, 0.0)})
-        self.assertTrue(controller.reset(estimated, _goal(), 0.0))
-        self.assertIsNone(controller.forward(estimated, _goal(), 0.2))
+        self.assertTrue(controller.reset(estimated_state=estimated, setpoint_state=_goal(), t=0.0))
+        self.assertIsNone(controller.forward(estimated_state=estimated, setpoint_state=_goal(), t=0.2))
         self.assertTrue(controller.failed)
         self.assertIn("timed out", controller.failure_reason)
 
@@ -196,8 +244,8 @@ class TestManipulationControllers(omni.kit.test.AsyncTestCase):
         for invalid_time, message in ((0.9, "backwards"), (np.nan, "finite")):
             with self.subTest(invalid_time=invalid_time):
                 controller = _controller()
-                self.assertTrue(controller.reset(estimated, _goal(), 1.0))
-                self.assertIsNone(controller.forward(estimated, _goal(), invalid_time))
+                self.assertTrue(controller.reset(estimated_state=estimated, setpoint_state=_goal(), t=1.0))
+                self.assertIsNone(controller.forward(estimated_state=estimated, setpoint_state=_goal(), t=invalid_time))
                 self.assertTrue(controller.failed)
                 self.assertIn(message, controller.failure_reason)
 
@@ -206,7 +254,6 @@ class TestManipulationControllers(omni.kit.test.AsyncTestCase):
             "arm_controller": _ArmController(),
             "gripper_open_controller": _GripperController(),
             "gripper_close_controller": _GripperController(),
-            "robot_site_space": ["tool"],
             "tool_frame": "tool",
         }
         invalid_options = (
@@ -226,24 +273,29 @@ class TestManipulationControllers(omni.kit.test.AsyncTestCase):
     async def test_pick_place_propagates_child_failure(self) -> None:
         estimated = _sites({"tool": (0.0, 0.0, 0.0)})
         reset_failure = _controller(arm=_ArmController(reset_result=False))
-        self.assertFalse(reset_failure.reset(estimated, _goal(), 0.0))
+        self.assertFalse(reset_failure.reset(estimated_state=estimated, setpoint_state=_goal(), t=0.0))
         self.assertIn("reset failed", reset_failure.failure_reason)
 
         forward_failure = _controller(arm=_ArmController(return_none=True))
-        self.assertTrue(forward_failure.reset(estimated, _goal(), 0.0))
-        self.assertIsNone(forward_failure.forward(estimated, _goal(), 0.1))
+        self.assertTrue(forward_failure.reset(estimated_state=estimated, setpoint_state=_goal(), t=0.0))
+        self.assertIsNone(forward_failure.forward(estimated_state=estimated, setpoint_state=_goal(), t=0.1))
         self.assertIn("composition failed", forward_failure.failure_reason)
 
     async def test_joint_gripper_exact_and_stopped_short_completion(self) -> None:
         controller = JointGripperController(
-            robot_joint_space=["left", "right"],
+            robot_spec=SPEC,
             joint_names=["left", "right"],
             open_positions=[0.04, 0.04],
             closed_positions=[0.0, 0.0],
             command=GripperCommand.CLOSE,
             velocity_tolerance=0.1,
         )
-        self.assertTrue(controller.reset(_joint_state((0.04, 0.04), (0.0, 0.0)), None, 0.0))
+        # Reset needs feedback; the fixed gripper command itself does not.
+        self.assertFalse(controller.reset(t=0.0))
+        self.assertIsNotNone(controller.forward(t=0.0))
+        self.assertTrue(
+            controller.reset(estimated_state=_joint_state((0.04, 0.04), (0.0, 0.0)), setpoint_state=None, t=0.0)
+        )
         self.assertTrue(controller.is_complete(_joint_state((0.0, 0.0), (0.2, 0.2))))
         self.assertFalse(controller.is_complete(_joint_state((0.02, 0.02), (0.2, 0.2))))
         self.assertTrue(controller.is_complete(_joint_state((0.02, 0.02), (0.079, 0.079))))
@@ -253,29 +305,31 @@ class TestManipulationControllers(omni.kit.test.AsyncTestCase):
 
         names = ["left", "right"]
         position_only = mg.RobotState(
+            robot_spec=SPEC,
             joints=mg.JointState.from_name(
                 robot_joint_space=names,
                 positions=(names, wp.array([0.0, 0.0], dtype=wp.float32, device="cpu")),
-            )
+            ),
         )
-        self.assertTrue(controller.reset(position_only, None, 0.0))
+        self.assertTrue(controller.reset(estimated_state=position_only, setpoint_state=None, t=0.0))
         self.assertTrue(controller.is_complete(position_only))
 
     async def test_surface_gripper_uses_exact_status(self) -> None:
         interface = _SurfaceGripperInterface()
         controller = SurfaceGripperController(
+            robot_spec=SPEC,
             gripper_path="/World/robot/ee_link/SurfaceGripper",
             command=GripperCommand.CLOSE,
             interface=interface,
             status_type=_GripperStatus,
         )
-        controller.forward(mg.RobotState(), None, 0.0)
-        controller.forward(mg.RobotState(), None, 0.1)
+        controller.forward(estimated_state=mg.RobotState(robot_spec=SPEC), setpoint_state=None, t=0.0)
+        controller.forward(estimated_state=mg.RobotState(robot_spec=SPEC), setpoint_state=None, t=0.1)
         self.assertEqual(interface.close_calls, 2)
-        self.assertFalse(controller.is_complete(mg.RobotState()))
+        self.assertFalse(controller.is_complete(mg.RobotState(robot_spec=SPEC)))
         interface.status = _GripperStatus.Closing
-        controller.forward(mg.RobotState(), None, 0.2)
+        controller.forward(estimated_state=mg.RobotState(robot_spec=SPEC), setpoint_state=None, t=0.2)
         self.assertEqual(interface.close_calls, 2)
-        self.assertFalse(controller.is_complete(mg.RobotState()))
+        self.assertFalse(controller.is_complete(mg.RobotState(robot_spec=SPEC)))
         interface.status = _GripperStatus.Closed
-        self.assertTrue(controller.is_complete(mg.RobotState()))
+        self.assertTrue(controller.is_complete(mg.RobotState(robot_spec=SPEC)))

@@ -71,7 +71,7 @@ def _attach_sensors(owner: object, configs: list[SensorConfig], robot_root_path:
     Args:
         owner: Object that receives each sensor as a named attribute.
         configs: List of :class:`~.types.CameraConfig` objects.
-        robot_root_path: Absolute USD path of the robot root prim (e.g. ``"/World/carter"``).
+        robot_root_path: Absolute USD path of the robot root prim (e.g. ``"/World/dd100"``).
     """
     from .camera import MobilityGenCamera
     from .types import CameraConfig
@@ -107,7 +107,9 @@ class MobilityGenSensorRig(Module):
 
     Typical usage::
 
-        robot = CarterMultiSensorRobot.build("/World/carter")
+        from isaacsim.replicator.mobility_gen.examples import DD100MultiSensorRobot
+
+        robot = DD100MultiSensorRobot.build("/World/dd100")
         robot.sensor_rig.enable_rgb_rendering()
         robot.sensor_rig.finalize_rendering()
         # each step:

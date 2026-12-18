@@ -59,7 +59,7 @@
 - async def find_enabled_widget_with_retry(query: str, max_frames: int = _DEFAULT_MAX_WAIT_FRAMES, parent: Any = None) -> Any
 - async def wait_for_widget_enabled(widget: Any, max_frames: int = _DEFAULT_MAX_WAIT_FRAMES) -> bool
 - async def scroll_to_widget(widget_ref: Any, settle_frames: int = 3) -> bool
-- async def menu_click_with_retry(menu_path: str, delays: list[int] = None, window_name: str = None, wait_n_frames: int = 10, *, use_direct_click: bool = True) -> Any
+- async def menu_click_with_retry(menu_path: str, delays: list[int] = None, window_name: str = None, wait_n_frames: int = 10, *, use_direct_click: bool = False) -> Any
 - async def trigger_menu_item(menu_path: str, max_frames: int = _DEFAULT_MAX_WAIT_FRAMES) -> Any
 - def list_menu_paths(max_depth: int = 3) -> list[str]
 - async def perform_widget_action(query: str, action: str = 'click', text: str = '', max_frames: int = _DEFAULT_MAX_WAIT_FRAMES) -> dict

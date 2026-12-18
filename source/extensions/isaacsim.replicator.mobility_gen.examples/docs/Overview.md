@@ -1,6 +1,6 @@
 # Overview
 
-The isaacsim.replicator.mobility_gen.examples extension provides a collection of pre-configured robot implementations and control scenarios for mobility generation and autonomous navigation within Isaac Sim. This extension offers ready-to-use robot classes for various platforms including wheeled robots (Jetbot, Carter), humanoid robots (H1), and quadruped robots (Spot), along with comprehensive teleoperation and autonomous navigation scenarios.
+The isaacsim.replicator.mobility_gen.examples extension provides a collection of pre-configured robot implementations and control scenarios for mobility generation and autonomous navigation within Isaac Sim. This extension offers ready-to-use robot classes for various platforms including wheeled robots (Jetbot, DD100), humanoid robots (H1), and quadruped robots (Spot), along with comprehensive teleoperation and autonomous navigation scenarios.
 
 <div align="center">
 
@@ -8,7 +8,8 @@ The isaacsim.replicator.mobility_gen.examples extension provides a collection of
 graph TD
     %% Inheritance relationships
     WheeledMobilityGenRobot --> JetbotRobot
-    WheeledMobilityGenRobot --> CarterRobot
+    WheeledMobilityGenRobot --> DD100Robot
+    WheeledMultiSensorRobot --> DD100MultiSensorRobot
     PolicyMobilityGenRobot --> H1Robot
     PolicyMobilityGenRobot --> SpotRobot
 ```
@@ -21,11 +22,11 @@ graph TD
 
 The extension provides two primary robot categories with distinct control approaches:
 
-**Wheeled Robots**: {class}`WheeledMobilityGenRobot <isaacsim.replicator.mobility_gen.examples.WheeledMobilityGenRobot>` serves as the base class for differential drive robots using DifferentialController for wheel-based movement. {class}`JetbotRobot <isaacsim.replicator.mobility_gen.examples.JetbotRobot>` and {class}`CarterRobot <isaacsim.replicator.mobility_gen.examples.CarterRobot>` extend this foundation with platform-specific configurations including wheel parameters, camera positioning, occupancy mapping settings, and control gains for different operational modes.
+**Wheeled Robots**: {class}`WheeledMobilityGenRobot <isaacsim.replicator.mobility_gen.examples.WheeledMobilityGenRobot>` serves as the base class for differential drive robots using DifferentialController for wheel-based movement. {class}`JetbotRobot <isaacsim.replicator.mobility_gen.examples.JetbotRobot>` and {class}`DD100Robot <isaacsim.replicator.mobility_gen.examples.DD100Robot>` extend this foundation with platform-specific configurations including wheel parameters, camera positioning, occupancy mapping settings, and control gains for different operational modes.
 
 **Policy-Controlled Robots**: {class}`PolicyMobilityGenRobot <isaacsim.replicator.mobility_gen.examples.PolicyMobilityGenRobot>` provides the foundation for robots using reinforcement learning policies for locomotion. {class}`H1Robot <isaacsim.replicator.mobility_gen.examples.H1Robot>` and {class}`SpotRobot <isaacsim.replicator.mobility_gen.examples.SpotRobot>` deploy their locomotion policies through `RobotPolicyRunner`. These robots feature sophisticated terrain navigation and articulation management.
 
-All robot implementations include front-facing {class}`HawkCamera <isaacsim.replicator.mobility_gen.examples.HawkCamera>` integration for visual perception, configurable occupancy mapping for navigation, and support for chase cameras with adjustable positioning and tilt angles.
+DD100 binds the existing ZED X left camera without changing its optical transform. Other single-camera robots use {class}`HawkCamera <isaacsim.replicator.mobility_gen.examples.HawkCamera>`. All robots include configurable occupancy mapping for navigation, and support for chase cameras with adjustable positioning and tilt angles.
 
 ### Control Scenarios
 
@@ -52,3 +53,7 @@ The robots feature integrated collision detection through buffered occupancy map
 ## Dependencies
 
 The extension integrates with isaacsim.replicator.mobility_gen for core mobility generation functionality, isaacsim.robot.policy.examples for reinforcement learning policies, and isaacsim.robot.wheeled_robots for differential drive control systems.
+
+## DD100 sensor rig
+
+Select {class}`DD100MultiSensorRobot <isaacsim.replicator.mobility_gen.examples.DD100MultiSensorRobot>` for synchronized ZED X stereo output. Its `data/robots/dd100.yaml` config uses the nested chassis articulation and the actual left/right camera prims at 960×600. `DD100Robot` selects only the left camera. Carter classes and `carter.yaml` remain available for retained benchmarks, not the converted tutorial.

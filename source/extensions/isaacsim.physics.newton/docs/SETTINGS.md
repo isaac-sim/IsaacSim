@@ -12,7 +12,7 @@
 
 ### exts."isaacsim.physics.newton".auto_switch_on_startup
 - **Default Value**: true
-- **Description**: Automatically switch to the Newton physics engine when the extension starts.
+- **Description**: Automatically select Newton when the extension starts with a stopped timeline. When false, or when the timeline is playing or paused, Newton registers as inactive and the selected engine is preserved. The standard full and streaming applications override this setting to false so PhysX remains selected. Pass `--/exts/isaacsim.physics.newton/auto_switch_on_startup=true` to either standard launcher to select Newton at startup.
 
 ### exts."isaacsim.physics.newton".load_textures
 - **Default Value**: false

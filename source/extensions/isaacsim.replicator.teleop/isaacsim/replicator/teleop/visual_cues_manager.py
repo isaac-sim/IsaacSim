@@ -74,7 +74,16 @@ class VisualCuesManager:
         self._override_caches: dict[str, WorldPosePrimCache] = {}
         self._pose_provider: PoseProvider | None = None
         self._update_subscription = None
+        self._stage_closing_subscription = None
         self._last_status: dict[SideName, str] = {"left": "", "right": ""}
+        self._side_visibility: dict[SideName, bool | None] = {"left": None, "right": None}
+        self._anchor_translate_ops: dict[SideName, UsdGeom.XformOp | None] = {"left": None, "right": None}
+        self._cylinder_translate_ops: dict[SideName, UsdGeom.XformOp | None] = {"left": None, "right": None}
+        self._cylinder_height_attrs: dict[SideName, Usd.Attribute | None] = {"left": None, "right": None}
+        self._side_geometry: dict[SideName, tuple[float, float, float, float] | None] = {
+            "left": None,
+            "right": None,
+        }
 
     # ------------------------------------------------------------------
     # Configuration
@@ -157,6 +166,7 @@ class VisualCuesManager:
             stage_utils.define_prim(side_path, "Xform")
             self._ensure_side_material(stage, side_path, color)
             self._create_cylinder_child(stage, f"{side_path}/{self.CYLINDER_CHILD}", side_path)
+            self._cache_side_geometry_handles(stage, side)
 
         self._active_sides.add(side)
         self._ensure_update_subscription()
@@ -179,6 +189,8 @@ class VisualCuesManager:
 
         self._active_sides.discard(side)
         self._last_status[side] = ""
+        self._side_visibility[side] = None
+        self._clear_side_geometry_handles(side)
         if not self._active_sides:
             self._release_update_subscription()
         print(f"[Teleop][VisualCues] Hide {side} drop line.")
@@ -189,6 +201,9 @@ class VisualCuesManager:
         self._clear_teleop_selection()
         self._active_sides.clear()
         self._last_status = {"left": "", "right": ""}
+        self._side_visibility = {"left": None, "right": None}
+        for side in ("left", "right"):
+            self._clear_side_geometry_handles(side)
         self._release_update_subscription()
         self._remove_layer()
         print("[Teleop][VisualCues] Removed all drop lines (layer dropped).")
@@ -238,6 +253,9 @@ class VisualCuesManager:
         """Release stage-bound state after the owning stage has been replaced."""
         self._active_sides.clear()
         self._last_status = {"left": "", "right": ""}
+        self._side_visibility = {"left": None, "right": None}
+        for side in ("left", "right"):
+            self._clear_side_geometry_handles(side)
         self._override_caches.clear()
         self._release_update_subscription()
         self._layer = None
@@ -267,45 +285,63 @@ class VisualCuesManager:
     def _ensure_update_subscription(self) -> None:
         if self._update_subscription is not None:
             return
-        self._update_subscription = carb.eventdispatcher.get_eventdispatcher().observe_event(
+        event_dispatcher = carb.eventdispatcher.get_eventdispatcher()
+        self._update_subscription = event_dispatcher.observe_event(
             event_name=omni.kit.app.GLOBAL_EVENT_UPDATE,
             on_event=self._on_update,
             observer_name="isaacsim.replicator.teleop.VisualCuesManager.update",
         )
+        self._stage_closing_subscription = event_dispatcher.observe_event(
+            event_name=omni.usd.get_context().stage_event_name(omni.usd.StageEventType.CLOSING),
+            on_event=self._on_stage_closing,
+            observer_name="isaacsim.replicator.teleop.VisualCuesManager.stage_closing",
+        )
 
     def _release_update_subscription(self) -> None:
-        sub = self._update_subscription
-        if sub is None:
-            return
-        sub.reset()
+        for sub in (self._update_subscription, self._stage_closing_subscription):
+            if sub is not None:
+                sub.reset()
         self._update_subscription = None
+        self._stage_closing_subscription = None
+
+    def _on_stage_closing(self, _event: object) -> None:
+        self._invalidate_stale_layer()
 
     def _on_update(self, _event: object) -> None:
         if not self._active_sides:
+            return
+        # Authoring while the USD context is closing or opening a stage can crash in native USD.
+        if omni.usd.get_context().get_stage_state() != omni.usd.StageState.OPENED:
             return
         stage = self._current_stage()
         if stage is None or not self._layer_is_attached(stage):
             self._invalidate_stale_layer()
             return
-        for side in list(self._active_sides):
-            self._update_side_geometry(side)
+        with Usd.EditContext(stage, self._layer):
+            for side in tuple(self._active_sides):
+                self._update_side_geometry(side, stage=stage)
 
-    def _resolve_world_position(self, side: SideName) -> tuple[tuple[float, float, float] | None, str]:
+    def _resolve_world_position(
+        self, side: SideName, stage: Usd.Stage | None = None
+    ) -> tuple[tuple[float, float, float] | None, str]:
         override = self._override_paths[side].strip()
         if override:
-            stage = self._current_stage()
-            if stage is None:
-                return None, "No stage"
-            prim = stage.GetPrimAtPath(override)
-            if not prim or not prim.IsValid():
-                return None, f"Override prim not found: {override}"
-            if not prim.IsA(UsdGeom.Xformable):
-                return None, f"Override prim not Xformable: {override}"
             cache = self._override_caches.get(override)
             if cache is None:
                 cache = WorldPosePrimCache(override)
                 self._override_caches[override] = cache
-            pos_arr, _ = read_world_pose_arrays(cache)
+            try:
+                pos_arr, _ = read_world_pose_arrays(cache)
+            except (AssertionError, RuntimeError, ValueError):
+                current_stage = stage or self._current_stage()
+                if current_stage is None:
+                    return None, "No stage"
+                prim = current_stage.GetPrimAtPath(override)
+                if not prim or not prim.IsValid():
+                    return None, f"Override prim not found: {override}"
+                if not prim.IsA(UsdGeom.Xformable):
+                    return None, f"Override prim not Xformable: {override}"
+                return None, f"Override pose unavailable: {override}"
             pos = pos_arr.reshape(-1, 3)[0]
             return (float(pos[0]), float(pos[1]), float(pos[2])), f"Override — {override}"
 
@@ -316,77 +352,103 @@ class VisualCuesManager:
             return None, "No controller input"
         return pos, "Auto — controller input"
 
-    def _update_side_geometry(self, side: SideName) -> None:
-        position, status = self._resolve_world_position(side)
+    def _update_side_geometry(self, side: SideName, stage: Usd.Stage | None = None) -> None:
+        position, status = self._resolve_world_position(side, stage)
         self._last_status[side] = status
         if position is None:
-            self._set_side_visible(side, False)
+            self._set_side_visible(side, False, stage=stage)
             return
 
         x, y, z_top = position
         z_ref = self._reference_z
         if z_top <= z_ref:
-            self._last_status[side] = f"{status} (below Reference Z)"
-            self._set_side_visible(side, False)
+            self._last_status[side] = f"{status} (below Ground Z)"
+            self._set_side_visible(side, False, stage=stage)
             return
 
         cylinder_height = z_top - z_ref
-        cylinder_radius = max(self._size * self._CYLINDER_RADIUS_FACTOR, 0.001)
 
-        side_path = self.SIDE_PATHS[side]
-        cylinder_path = f"{side_path}/{self.CYLINDER_CHILD}"
+        if stage is not None:
+            self._ensure_side_geometry_handles(stage, side)
+            self._author_side_geometry(side, x, y, z_top, cylinder_height)
+            self._set_side_visible(side, True, stage=stage)
+            return
 
         with self._edit_ctx() as stage:
             if stage is None:
                 return
-            self._set_side_anchor(stage, side_path, x, y, z_top)
-            self._set_cylinder_local(
-                stage,
-                cylinder_path,
-                -cylinder_height * 0.5,
-                cylinder_radius,
-                cylinder_height,
-            )
+            self._ensure_side_geometry_handles(stage, side)
+            self._author_side_geometry(side, x, y, z_top, cylinder_height)
             self._set_side_visible(side, True, stage=stage)
 
-    @staticmethod
-    def _set_side_anchor(stage: Usd.Stage, side_path: str, x: float, y: float, z_top: float) -> None:
-        """Place the side root Xform at the tracked controller world position."""
-        prim = stage.GetPrimAtPath(side_path)
-        if not prim or not prim.IsValid():
+    def _author_side_geometry(
+        self,
+        side: SideName,
+        x: float,
+        y: float,
+        z_top: float,
+        cylinder_height: float,
+    ) -> None:
+        """Author cue transforms only when their values changed."""
+        geometry = (x, y, z_top, cylinder_height)
+        if geometry == self._side_geometry[side]:
             return
-        xformable = UsdGeom.Xformable(prim)
-        xform_ops = xformable.GetOrderedXformOps()
-        if not xform_ops:
-            xformable.AddTranslateOp().Set(Gf.Vec3d(x, y, z_top))
-        else:
-            xform_ops[0].Set(Gf.Vec3d(x, y, z_top))
+        self._set_side_anchor(side, x, y, z_top)
+        self._set_cylinder_local(side, -cylinder_height * 0.5, cylinder_height)
+        self._side_geometry[side] = geometry
 
-    @staticmethod
+    def _set_side_anchor(self, side: SideName, x: float, y: float, z_top: float) -> None:
+        """Place the side root Xform at the tracked controller world position."""
+        translate_op = self._anchor_translate_ops[side]
+        if translate_op:
+            translate_op.Set(Gf.Vec3d(x, y, z_top))
+
     def _set_cylinder_local(
-        stage: Usd.Stage,
-        path: str,
+        self,
+        side: SideName,
         local_z: float,
-        radius: float,
         height: float,
     ) -> None:
         """Update cylinder size and local offset relative to the side anchor."""
-        prim = stage.GetPrimAtPath(path)
-        if not prim or not prim.IsValid():
-            return
-        cylinder = UsdGeom.Cylinder(prim)
-        cylinder.GetRadiusAttr().Set(radius)
-        cylinder.GetHeightAttr().Set(height)
-        cylinder.GetAxisAttr().Set(UsdGeom.Tokens.z)
+        height_attr = self._cylinder_height_attrs[side]
+        translate_op = self._cylinder_translate_ops[side]
+        if height_attr:
+            height_attr.Set(height)
+        if translate_op:
+            translate_op.Set(Gf.Vec3d(0.0, 0.0, local_z))
 
-        xformable = UsdGeom.Xformable(prim)
-        xform_ops = xformable.GetOrderedXformOps()
-        if not xform_ops:
-            xformable.AddTranslateOp().Set(Gf.Vec3d(0.0, 0.0, local_z))
-        else:
-            xform_ops[0].Set(Gf.Vec3d(0.0, 0.0, local_z))
+    def _ensure_side_geometry_handles(self, stage: Usd.Stage, side: SideName) -> None:
+        """Resolve cached authoring handles if they are unavailable."""
+        if (
+            self._anchor_translate_ops[side] is None
+            or self._cylinder_translate_ops[side] is None
+            or self._cylinder_height_attrs[side] is None
+        ):
+            self._cache_side_geometry_handles(stage, side)
+
+    def _cache_side_geometry_handles(self, stage: Usd.Stage, side: SideName) -> None:
+        """Cache the attributes updated for one active cue."""
+        side_path = self.SIDE_PATHS[side]
+        anchor = UsdGeom.Xformable(stage.GetPrimAtPath(side_path))
+        anchor_ops = anchor.GetOrderedXformOps()
+        self._anchor_translate_ops[side] = anchor_ops[0] if anchor_ops else anchor.AddTranslateOp()
+
+        cylinder = UsdGeom.Cylinder(stage.GetPrimAtPath(f"{side_path}/{self.CYLINDER_CHILD}"))
+        cylinder_xform = UsdGeom.Xformable(cylinder.GetPrim())
+        cylinder_ops = cylinder_xform.GetOrderedXformOps()
+        self._cylinder_translate_ops[side] = cylinder_ops[0] if cylinder_ops else cylinder_xform.AddTranslateOp()
+        self._cylinder_height_attrs[side] = cylinder.GetHeightAttr()
+
+    def _clear_side_geometry_handles(self, side: SideName) -> None:
+        """Release cached attributes for one cue."""
+        self._anchor_translate_ops[side] = None
+        self._cylinder_translate_ops[side] = None
+        self._cylinder_height_attrs[side] = None
+        self._side_geometry[side] = None
 
     def _set_side_visible(self, side: SideName, visible: bool, stage: Usd.Stage | None = None) -> None:
+        if self._side_visibility[side] is visible:
+            return
         if stage is None:
             with self._edit_ctx() as edit_stage:
                 if edit_stage is not None:
@@ -398,6 +460,7 @@ class VisualCuesManager:
             prim = stage.GetPrimAtPath(path)
             if prim and prim.IsValid():
                 UsdGeom.Imageable(prim).GetVisibilityAttr().Set(token)
+        self._side_visibility[side] = visible
 
     # ------------------------------------------------------------------
     # Appearance
@@ -448,6 +511,8 @@ class VisualCuesManager:
                 shader.GetInput("opacity").Set(self._opacity)
             prim = stage.GetPrimAtPath(f"{side_path}/{self.CYLINDER_CHILD}")
             if prim and prim.IsValid():
+                cylinder = UsdGeom.Cylinder(prim)
+                cylinder.GetRadiusAttr().Set(max(self._size * self._CYLINDER_RADIUS_FACTOR, 0.001))
                 gprim = UsdGeom.Gprim(prim)
                 gprim.GetDisplayColorAttr().Set([Gf.Vec3f(*color)])
                 gprim.GetDisplayOpacityAttr().Set([self._opacity])

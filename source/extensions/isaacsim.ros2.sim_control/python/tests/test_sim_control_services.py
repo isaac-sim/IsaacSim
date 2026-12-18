@@ -22,18 +22,38 @@ spawnable discovery through the simulation_interfaces package.
 
 import asyncio
 import gc
+import tempfile
 import time
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import omni.kit.test
 from isaacsim.core.experimental.utils import stage as stage_utils
 from isaacsim.storage.native import get_assets_root_path_async
-from pxr import Gf, UsdGeom, UsdLux, UsdPhysics
+from pxr import Gf, Usd, UsdGeom, UsdLux, UsdPhysics
 
 
 class TestSimControlServices(omni.kit.test.AsyncTestCase):
     """Exercise the simulation-control ROS 2 service and action surface."""
+
+    @staticmethod
+    def _get_resource_uri(message: Any) -> str:
+        """Return a URI from flat or nested simulation-interface resource fields."""
+        for field in ("entity_resource", "world_resource"):
+            if hasattr(message, field):
+                message = getattr(message, field)
+                break
+        return message.uri
+
+    @staticmethod
+    def _set_resource_uri(message: Any, uri: str) -> None:
+        """Set a URI on flat or nested simulation-interface resource fields."""
+        for field in ("entity_resource", "world_resource"):
+            if hasattr(message, field):
+                message = getattr(message, field)
+                break
+        message.uri = uri
 
     # Before running each test
     async def setUp(self) -> None:
@@ -966,7 +986,7 @@ class TestSimControlServices(omni.kit.test.AsyncTestCase):
         request = SpawnEntity.Request()
         request.name = "BasicEntity"
         request.allow_renaming = False
-        request.uri = assets_root_path + "/Isaac/Samples/ROS2/Robots/limo_ROS.usd"
+        self._set_resource_uri(request, assets_root_path + "/Isaac/Samples/ROS2/Robots/limo_ROS.usd")
 
         result = await self._call_service_async(SpawnEntity, "/spawn_entity", request)
 
@@ -1068,7 +1088,7 @@ class TestSimControlServices(omni.kit.test.AsyncTestCase):
         request = SpawnEntity.Request()
         request.name = "PositionedEntity"
         request.allow_renaming = False
-        request.uri = assets_root_path + "/Isaac/Samples/ROS2/Robots/limo_ROS.usd"
+        self._set_resource_uri(request, assets_root_path + "/Isaac/Samples/ROS2/Robots/limo_ROS.usd")
 
         # Create PoseStamped message using expected values
         request.initial_pose = PoseStamped()
@@ -1166,7 +1186,7 @@ class TestSimControlServices(omni.kit.test.AsyncTestCase):
         request = SpawnEntity.Request()
         request.name = "EmptyXform"
         request.allow_renaming = False
-        request.uri = ""  # Empty URI should create just an Xform
+        self._set_resource_uri(request, "")  # Empty URI should create just an Xform
 
         result = await self._call_service_async(SpawnEntity, "/spawn_entity", request)
 
@@ -1194,7 +1214,7 @@ class TestSimControlServices(omni.kit.test.AsyncTestCase):
         request = SpawnEntity.Request()
         request.name = ""
         request.allow_renaming = True
-        request.uri = ""
+        self._set_resource_uri(request, "")
 
         result = await self._call_service_async(SpawnEntity, "/spawn_entity", request)
 
@@ -1235,7 +1255,7 @@ class TestSimControlServices(omni.kit.test.AsyncTestCase):
         request1 = SpawnEntity.Request()
         request1.name = "DuplicateEntity"
         request1.allow_renaming = False
-        request1.uri = assets_root_path + "/Isaac/Samples/ROS2/Robots/limo_ROS.usd"
+        self._set_resource_uri(request1, assets_root_path + "/Isaac/Samples/ROS2/Robots/limo_ROS.usd")
 
         result1 = await self._call_service_async(SpawnEntity, "/spawn_entity", request1)
 
@@ -1250,7 +1270,7 @@ class TestSimControlServices(omni.kit.test.AsyncTestCase):
         request2 = SpawnEntity.Request()
         request2.name = "DuplicateEntity"  # Same name as first
         request2.allow_renaming = True  # Should auto-rename
-        request2.uri = assets_root_path + "/Isaac/Samples/ROS2/Robots/limo_ROS.usd"
+        self._set_resource_uri(request2, assets_root_path + "/Isaac/Samples/ROS2/Robots/limo_ROS.usd")
 
         result2 = await self._call_service_async(SpawnEntity, "/spawn_entity", request2)
 
@@ -1290,7 +1310,7 @@ class TestSimControlServices(omni.kit.test.AsyncTestCase):
         request = SpawnEntity.Request()
         request.name = "NamespacedEntity"
         request.allow_renaming = False
-        request.uri = assets_root_path + "/Isaac/Samples/ROS2/Robots/limo_ROS.usd"
+        self._set_resource_uri(request, assets_root_path + "/Isaac/Samples/ROS2/Robots/limo_ROS.usd")
         request.entity_namespace = "robot1"
 
         result = await self._call_service_async(SpawnEntity, "/spawn_entity", request)
@@ -1363,7 +1383,7 @@ class TestSimControlServices(omni.kit.test.AsyncTestCase):
         request_setup = SpawnEntity.Request()
         request_setup.name = "ExistingEntity"
         request_setup.allow_renaming = False
-        request_setup.uri = assets_root_path + "/Isaac/Samples/ROS2/Robots/limo_ROS.usd"
+        self._set_resource_uri(request_setup, assets_root_path + "/Isaac/Samples/ROS2/Robots/limo_ROS.usd")
 
         result_setup = await self._call_service_async(SpawnEntity, "/spawn_entity", request_setup)
 
@@ -1377,7 +1397,7 @@ class TestSimControlServices(omni.kit.test.AsyncTestCase):
         request_error1 = SpawnEntity.Request()
         request_error1.name = "ExistingEntity"  # Already exists
         request_error1.allow_renaming = False  # Should fail
-        request_error1.uri = assets_root_path + "/Isaac/Samples/ROS2/Robots/limo_ROS.usd"
+        self._set_resource_uri(request_error1, assets_root_path + "/Isaac/Samples/ROS2/Robots/limo_ROS.usd")
 
         result_error1 = await self._call_service_async(SpawnEntity, "/spawn_entity", request_error1)
 
@@ -1388,7 +1408,7 @@ class TestSimControlServices(omni.kit.test.AsyncTestCase):
         request_error2 = SpawnEntity.Request()
         request_error2.name = ""  # Empty name
         request_error2.allow_renaming = False  # Should fail
-        request_error2.uri = assets_root_path + "/Isaac/Samples/ROS2/Robots/limo_ROS.usd"
+        self._set_resource_uri(request_error2, assets_root_path + "/Isaac/Samples/ROS2/Robots/limo_ROS.usd")
 
         result_error2 = await self._call_service_async(SpawnEntity, "/spawn_entity", request_error2)
 
@@ -1402,7 +1422,7 @@ class TestSimControlServices(omni.kit.test.AsyncTestCase):
         request_error3 = SpawnEntity.Request()
         request_error3.name = "InvalidEntity"
         request_error3.allow_renaming = False
-        request_error3.uri = "/invalid/path/to/nonexistent.usd"  # Invalid URI
+        self._set_resource_uri(request_error3, "/invalid/path/to/nonexistent.usd")  # Invalid URI
 
         result_error3 = await self._call_service_async(SpawnEntity, "/spawn_entity", request_error3)
 
@@ -1426,39 +1446,23 @@ class TestSimControlServices(omni.kit.test.AsyncTestCase):
         self.create_test_stage()
         await omni.kit.app.get_app().next_update_async()
 
-        # Get the assets root path
-        assets_root_path = await get_assets_root_path_async()
-        self.assertIsNotNone(assets_root_path, "Could not find Isaac Sim assets folder")
-
         stage = omni.usd.get_context().get_stage()
+        with tempfile.TemporaryDirectory() as directory:
+            fixture_path = (Path(directory) / "fixture.usda").as_posix()
+            fixture = Usd.Stage.CreateInMemory()
+            fixture.SetDefaultPrim(UsdGeom.Xform.Define(fixture, "/Fixture").GetPrim())
+            self.assertTrue(fixture.GetRootLayer().Export(fixture_path))
 
-        # First spawn an entity to delete
-        spawn_request = SpawnEntity.Request()
-        spawn_request.name = "EntityToDelete"
-        spawn_request.allow_renaming = False
-        spawn_request.uri = assets_root_path + "/Isaac/Samples/ROS2/Robots/limo_ROS.usd"
+            spawn_request = SpawnEntity.Request(name="EntityToDelete", allow_renaming=False)
+            self._set_resource_uri(spawn_request, fixture_path)
+            spawn_result = await self._call_service_async(SpawnEntity, "/spawn_entity", spawn_request)
+            self.assertEqual(spawn_result.result.result, Result.RESULT_OK)
+            self.assertTrue(stage.GetPrimAtPath("/EntityToDelete").IsValid())
 
-        spawn_result = await self._call_service_async(SpawnEntity, "/spawn_entity", spawn_request)
-
-        self.assertIsNotNone(spawn_result)
-        self.assertTrue(spawn_result.result.result == Result.RESULT_OK)
-
-        # Verify the entity exists
-        spawned_prim = stage.GetPrimAtPath("/EntityToDelete")
-        self.assertTrue(spawned_prim.IsValid(), "EntityToDelete should exist before deletion")
-
-        # Now delete the entity
-        delete_request = DeleteEntity.Request()
-        delete_request.entity = "/EntityToDelete"
-
-        delete_result = await self._call_service_async(DeleteEntity, "/delete_entity", delete_request)
-
-        self.assertIsNotNone(delete_result)
-        self.assertTrue(delete_result.result.result == Result.RESULT_OK)
-
-        # Verify the entity no longer exists
-        deleted_prim = stage.GetPrimAtPath("/EntityToDelete")
-        self.assertFalse(deleted_prim.IsValid(), "EntityToDelete should not exist after deletion")
+            delete_request = DeleteEntity.Request(entity="/EntityToDelete")
+            delete_result = await self._call_service_async(DeleteEntity, "/delete_entity", delete_request)
+            self.assertEqual(delete_result.result.result, Result.RESULT_OK)
+            self.assertFalse(stage.GetPrimAtPath("/EntityToDelete").IsValid())
 
         # Test deleting non-existent entity (should return error)
         delete_nonexistent_request = DeleteEntity.Request()
@@ -1506,7 +1510,7 @@ class TestSimControlServices(omni.kit.test.AsyncTestCase):
         spawn_request = SpawnEntity.Request()
         spawn_request.name = "SpawnedForReset"
         spawn_request.allow_renaming = False
-        spawn_request.uri = assets_root_path + "/Isaac/Samples/ROS2/Robots/limo_ROS.usd"
+        self._set_resource_uri(spawn_request, assets_root_path + "/Isaac/Samples/ROS2/Robots/limo_ROS.usd")
 
         spawn_result = await self._call_service_async(SpawnEntity, "/spawn_entity", spawn_request)
 
@@ -1763,14 +1767,14 @@ class TestSimControlServices(omni.kit.test.AsyncTestCase):
 
         # Test loading a valid USD world file
         request = LoadWorld.Request()
-        request.uri = assets_root_path + "/Isaac/Environments/Grid/default_environment.usd"
+        self._set_resource_uri(request, assets_root_path + "/Isaac/Environments/Grid/default_environment.usd")
 
         result = await self._call_service_async(LoadWorld, "/load_world", request)
 
         self.assertIsNotNone(result)
         self.assertTrue(result.result.result == Result.RESULT_OK)
         self.assertIsNotNone(result.world)
-        self.assertEqual(result.world.world_resource.uri, request.uri)
+        self.assertEqual(result.world.world_resource.uri, self._get_resource_uri(request))
         self.assertEqual(result.world.name, "default_environment")
 
         # Verify the world was actually loaded
@@ -1784,7 +1788,7 @@ class TestSimControlServices(omni.kit.test.AsyncTestCase):
 
         # Test loading with direct URI (without asset root path prefix)
         request_no_prefix = LoadWorld.Request()
-        request_no_prefix.uri = "/Isaac/Environments/Grid/default_environment.usd"
+        self._set_resource_uri(request_no_prefix, "/Isaac/Environments/Grid/default_environment.usd")
 
         result_no_prefix = await self._call_service_async(LoadWorld, "/load_world", request_no_prefix)
 
@@ -1792,7 +1796,9 @@ class TestSimControlServices(omni.kit.test.AsyncTestCase):
         self.assertTrue(result_no_prefix.result.result == Result.RESULT_OK)
         self.assertIsNotNone(result_no_prefix.world)
         self.assertEqual(result_no_prefix.world.name, "default_environment")
-        self.assertEqual(result_no_prefix.world.world_resource.uri, assets_root_path + request_no_prefix.uri)
+        self.assertEqual(
+            result_no_prefix.world.world_resource.uri, assets_root_path + self._get_resource_uri(request_no_prefix)
+        )
 
         # Verify the world was actually loaded
         stage = omni.usd.get_context().get_stage()
@@ -1805,7 +1811,7 @@ class TestSimControlServices(omni.kit.test.AsyncTestCase):
 
         # Test loading invalid file path (should fail)
         request_invalid = LoadWorld.Request()
-        request_invalid.uri = "/invalid/path/to/nonexistent.usd"
+        self._set_resource_uri(request_invalid, "/invalid/path/to/nonexistent.usd")
 
         result_invalid = await self._call_service_async(LoadWorld, "/load_world", request_invalid)
 
@@ -1814,7 +1820,7 @@ class TestSimControlServices(omni.kit.test.AsyncTestCase):
 
         # Test unsupported format (should fail)
         request_unsupported = LoadWorld.Request()
-        request_unsupported.uri = "/some/path/file.obj"  # Not a USD format
+        self._set_resource_uri(request_unsupported, "/some/path/file.obj")  # Not a USD format
 
         result_unsupported = await self._call_service_async(LoadWorld, "/load_world", request_unsupported)
 
@@ -1855,7 +1861,7 @@ class TestSimControlServices(omni.kit.test.AsyncTestCase):
 
         # Load a world first
         load_request = LoadWorld.Request()
-        load_request.uri = assets_root_path + "/Isaac/Environments/Grid/default_environment.usd"
+        self._set_resource_uri(load_request, assets_root_path + "/Isaac/Environments/Grid/default_environment.usd")
 
         load_result = await self._call_service_async(LoadWorld, "/load_world", load_request)
         self.assertIsNotNone(load_result)
@@ -1868,7 +1874,7 @@ class TestSimControlServices(omni.kit.test.AsyncTestCase):
         self.assertTrue(result_loaded.result.result == Result.RESULT_OK)
         self.assertIsNotNone(result_loaded.world)
         # Should have the loaded URI and extracted name
-        self.assertEqual(result_loaded.world.world_resource.uri, load_request.uri)
+        self.assertEqual(result_loaded.world.world_resource.uri, self._get_resource_uri(load_request))
         self.assertEqual(result_loaded.world.name, "default_environment")
 
         self._timeline.stop()
@@ -1892,7 +1898,7 @@ class TestSimControlServices(omni.kit.test.AsyncTestCase):
 
         # First load a world so we have something to unload
         load_request = LoadWorld.Request()
-        load_request.uri = assets_root_path + "/Isaac/Environments/Grid/default_environment.usd"
+        self._set_resource_uri(load_request, assets_root_path + "/Isaac/Environments/Grid/default_environment.usd")
 
         load_result = await self._call_service_async(LoadWorld, "/load_world", load_request)
 
@@ -1906,7 +1912,7 @@ class TestSimControlServices(omni.kit.test.AsyncTestCase):
         root_layer = stage.GetRootLayer()
         stage_uri_before = root_layer.identifier
         self.assertFalse(stage_uri_before.startswith("anon:"), "Loaded stage should not be anonymous")
-        self.assertEqual(stage_uri_before, load_request.uri, "Stage URI should match loaded file")
+        self.assertEqual(stage_uri_before, self._get_resource_uri(load_request), "Stage URI should match loaded file")
 
         # Now test UnloadWorld service
         unload_request = UnloadWorld.Request()
@@ -2056,7 +2062,7 @@ class TestSimControlServices(omni.kit.test.AsyncTestCase):
         self.assertTrue(result_offline.result.result == Result.RESULT_OK)
 
         # Verify no remote URLs in offline-only results
-        remote_protocols = ["omniverse://", "https://", "http://", "ftp://", "sftp://"]
+        remote_protocols = ["ovstorage://", "omniverse://", "https://", "http://", "ftp://", "sftp://"]
         for world in result_offline.worlds:
             is_remote = any(world.world_resource.uri.startswith(protocol) for protocol in remote_protocols)
             self.assertFalse(
@@ -2303,10 +2309,12 @@ class TestSimControlServices(omni.kit.test.AsyncTestCase):
         self.assertGreater(len(result.spawnables), 0, "Should find at least some spawnables")
 
         for spawnable in result.spawnables:
-            self.assertTrue(spawnable.uri != "", "Spawnable should have a non-empty URI")
+            self.assertTrue(self._get_resource_uri(spawnable) != "", "Spawnable should have a non-empty URI")
             self.assertTrue(spawnable.description != "", "Spawnable should have a non-empty description")
             self.assertEqual(spawnable.spawn_bounds.type, Bounds.TYPE_EMPTY)
-            self.assertNotIn(".thumbs", spawnable.uri, "Thumbnail assets should be excluded from spawnables")
+            self.assertNotIn(
+                ".thumbs", self._get_resource_uri(spawnable), "Thumbnail assets should be excluded from spawnables"
+            )
 
         # --- Test with additional sources ---
         assets_root_path = await get_assets_root_path_async()
@@ -2323,7 +2331,8 @@ class TestSimControlServices(omni.kit.test.AsyncTestCase):
 
         # Verify at least one spawnable is a USD file
         has_usd = any(
-            spawnable.uri.endswith((".usd", ".usda", ".usdc", ".usdz")) for spawnable in result_with_sources.spawnables
+            self._get_resource_uri(spawnable).endswith((".usd", ".usda", ".usdc", ".usdz"))
+            for spawnable in result_with_sources.spawnables
         )
         self.assertTrue(has_usd, "Should find at least one USD spawnable")
 

@@ -15,10 +15,14 @@
 
 """Verifies the PrimDataReader interface, view manager lifecycle, buffer allocation, metadata callbacks, and transform helpers. Covers articulation, rigid body, and xform views, Isaac name overrides, articulation link discovery, and PhysX transform reads."""
 
+import contextlib
 import ctypes
+import math
+from collections.abc import Iterator
 from typing import Any
 
 import carb
+import carb.logging
 import isaacsim.core.experimental.utils.stage as stage_utils
 import omni.kit.app
 import omni.kit.test
@@ -28,7 +32,7 @@ import warp as wp
 from isaacsim.core.experimental.objects import Cube
 from isaacsim.core.experimental.prims import Articulation, BufferDtype, GeomPrim, RigidPrim, XformPrim
 from isaacsim.storage.native import get_assets_root_path
-from pxr import UsdGeom, UsdPhysics, UsdUtils
+from pxr import Gf, UsdGeom, UsdPhysics, UsdUtils
 
 
 class TestPrimDataReaderInterface(omni.kit.test.AsyncTestCase):
@@ -129,6 +133,7 @@ class TestPrimDataReaderInterface(omni.kit.test.AsyncTestCase):
         for method in [
             "get_linear_velocities",
             "get_angular_velocities",
+            "get_center_of_mass_positions_host",
             "get_world_positions",
             "update",
             "allocate_buffer",
@@ -420,6 +425,49 @@ class TestPrimDataReaderInterface(omni.kit.test.AsyncTestCase):
             self.timeline.stop()
             await omni.kit.app.get_app().next_update_async()
 
+    async def test_dof_efforts_are_projected_joint_forces(self) -> None:
+        """``dof_efforts`` reports the projected joint forces on every engine and for every view creator."""
+        from isaacsim.core.simulation_manager import SimulationManager
+
+        stage = await self._setup_stage()
+        _define_driven_arm(stage, "/World/Articulation")
+        await omni.kit.app.get_app().next_update_async()
+
+        SimulationManager.set_physics_sim_device("cpu")
+        articulation = Articulation("/World/Articulation")
+        self.timeline.play()
+        for _ in range(5):
+            await omni.kit.app.get_app().next_update_async()
+
+        try:
+            self.assertTrue(articulation.is_physics_tensor_entity_valid())
+            articulation.initialize_cpp_data_view()
+            engine = SimulationManager.get_active_physics_engine()
+            views = {
+                "articulation wrapper": articulation._cpp_data_view,
+                "direct reader": self.reader.create_articulation_view(
+                    "efforts_direct", ["/World/Articulation"], engine
+                ),
+            }
+            # The first read may enable the joint force output; it holds values from the next step on.
+            for view in views.values():
+                self.assertTrue(view.update())
+            SimulationManager.step(steps=5, update_fabric=False)
+
+            expected = articulation._physics_articulation_view.get_dof_projected_joint_forces().numpy().flatten()
+            self.assertGreater(float(abs(expected).max()), 1e-3, "The articulation should carry a gravity load")
+            for creator, view in views.items():
+                self.assertTrue(view.update())
+                self.assertEqual(list(view.get_dof_names()), ["joint"], creator)
+                efforts = _read_float_buffer(*view.get_dof_efforts_host())
+                self.assertEqual(len(efforts), len(expected), creator)
+                for actual_value, expected_value in zip(efforts, expected):
+                    self.assertAlmostEqual(actual_value, float(expected_value), delta=1e-4, msg=creator)
+        finally:
+            articulation._teardown_cpp_data_view()
+            self.timeline.stop()
+            await omni.kit.app.get_app().next_update_async()
+
     # -- getArticulationLinks / getPrimFrameName / getPrimWorldTransform (on view interfaces) --
 
     async def test_xform_view_has_get_prim_frame_name(self) -> None:
@@ -600,6 +648,42 @@ def _read_float_buffer(ptr: Any, count: Any) -> Any:
     return list((ctypes.c_float * count).from_address(ptr))
 
 
+def _define_driven_arm(stage: Any, path: str) -> None:
+    """Author a fixed base and a horizontal link held level by a stiff revolute drive.
+
+    The joint sits half a link length from the link's center of mass, so the drive carries a gravity torque.
+
+    Args:
+        stage: USD stage to author.
+        path: Articulation root path.
+    """
+    root = UsdGeom.Xform.Define(stage, path)
+    UsdPhysics.ArticulationRootAPI.Apply(root.GetPrim())
+    base_path = f"{path}/base"
+    link_path = f"{path}/link"
+    for body_path, x in ((base_path, 0.0), (link_path, 1.0)):
+        body = UsdGeom.Cube.Define(stage, body_path)
+        body.CreateSizeAttr(0.2)
+        body.AddTranslateOp().Set(Gf.Vec3f(x, 0.0, 1.0))
+        UsdPhysics.RigidBodyAPI.Apply(body.GetPrim())
+        mass = UsdPhysics.MassAPI.Apply(body.GetPrim())
+        mass.CreateMassAttr(1.0)
+        mass.CreateDiagonalInertiaAttr(Gf.Vec3f(0.01))
+    base_joint = UsdPhysics.FixedJoint.Define(stage, f"{base_path}/joint")
+    base_joint.CreateBody1Rel().SetTargets([base_path])
+    base_joint.CreateLocalPos0Attr(Gf.Vec3f(0.0, 0.0, 1.0))
+    joint = UsdPhysics.RevoluteJoint.Define(stage, f"{link_path}/joint")
+    joint.CreateBody0Rel().SetTargets([base_path])
+    joint.CreateBody1Rel().SetTargets([link_path])
+    joint.CreateAxisAttr("Y")
+    joint.CreateLocalPos0Attr(Gf.Vec3f(0.5, 0.0, 0.0))
+    joint.CreateLocalPos1Attr(Gf.Vec3f(-0.5, 0.0, 0.0))
+    drive = UsdPhysics.DriveAPI.Apply(joint.GetPrim(), "angular")
+    drive.CreateStiffnessAttr(1.0e4)
+    drive.CreateDampingAttr(1.0e2)
+    drive.CreateTargetPositionAttr(0.0)
+
+
 async def _add_rigid_cube(path: Any, positions: Any, orientations: Any = None) -> None:
     """Create a rigid body cube at *path* using the experimental prim/object APIs.
 
@@ -616,12 +700,71 @@ async def _add_rigid_cube(path: Any, positions: Any, orientations: Any = None) -
     await omni.kit.app.get_app().next_update_async()
 
 
+@contextlib.contextmanager
+def _captured_log() -> Iterator[list[tuple[str, int, str]]]:
+    """Collect the source, level and text of every message logged inside the block.
+
+    Yields:
+        List that the messages are appended to.
+    """
+    records: list[tuple[str, int, str]] = []
+
+    def capture(source: str, level: int, filename: str, line_number: int, message: str) -> None:
+        records.append((source, level, message))
+
+    logging = carb.logging.acquire_logging()
+    handle = logging.add_logger(capture)
+    try:
+        yield records
+    finally:
+        logging.remove_logger(handle)
+
+
+def _reader_invalidation_warnings(records: list[tuple[str, int, str]]) -> list[str]:
+    """Pick the prim data reader's invalidation warnings out of captured log records.
+
+    Args:
+        records: Records from :func:`_captured_log`.
+
+    Returns:
+        Text of each warning.
+    """
+    return [
+        message
+        for source, level, message in records
+        if source == "isaacsim.core.experimental.primdata.plugin"
+        and level == carb.logging.LEVEL_WARN
+        and "invalidated the simulation view" in message
+    ]
+
+
+async def _add_body_with_spare_collider(path: str, position: list[float]) -> None:
+    """Create a rigid body whose collision comes from two child cubes, ``Main`` and ``Spare``.
+
+    Deleting ``Spare`` during play is a structural edit to a body in use: PhysX then invalidates every tensor
+    simulation view that has a view on the body.
+
+    Args:
+        path: USD prim path of the body.
+        position: [x, y, z] world position.
+    """
+    stage_utils.define_prim(path, "Xform")
+    RigidPrim(path, positions=position, masses=1.0, reset_xform_op_properties=True)
+    await omni.kit.app.get_app().next_update_async()
+    for name, offset in (("Main", 0.0), ("Spare", 0.5)):
+        Cube(f"{path}/{name}", sizes=0.2, translations=[offset, 0.0, 0.0])
+        await omni.kit.app.get_app().next_update_async()
+        GeomPrim(f"{path}/{name}", apply_collision_apis=True)
+        await omni.kit.app.get_app().next_update_async()
+
+
 class TestPrimDataReaderPhysxTransforms(omni.kit.test.AsyncTestCase):
     """Tests verifying PhysX tensor-backed world transforms via the prim data reader.
 
     These exercise the bulk rigid body tensor read path added to _setupTransformCallbacks,
     ensuring numerical correctness, correct quaternion reordering, and proper handling of
-    mixed physics / non-physics prim sets.
+    mixed physics / non-physics prim sets. They also cover the lifetime of tensor-backed views
+    when the physics engine invalidates the simulation view during play.
     """
 
     async def setUp(self) -> None:
@@ -683,6 +826,45 @@ class TestPrimDataReaderPhysxTransforms(omni.kit.test.AsyncTestCase):
         self.assertAlmostEqual(positions[3], -1.0, delta=0.2, msg="CubeB x")
         self.assertAlmostEqual(positions[4], 0.0, delta=0.2, msg="CubeB y")
 
+    async def test_rigid_body_center_of_mass_authored(self) -> None:
+        """An authored physics:centerOfMass should be reported in the body frame."""
+        stage = await self._setup_physics_stage()
+        await _add_rigid_cube("/World/Cube", [0.0, 0.0, 2.0])
+        UsdPhysics.MassAPI.Apply(stage.GetPrimAtPath("/World/Cube")).CreateCenterOfMassAttr().Set(
+            Gf.Vec3f(0.1, 0.2, 0.3)
+        )
+
+        await self._start_simulation()
+
+        view = self.reader.create_rigid_body_view("test_rb_com_authored", ["/World/Cube"], "physx")
+        ptr, count = view.get_center_of_mass_positions_host()
+        self.assertEqual(count, 3)
+        com = _read_float_buffer(ptr, count)
+        for actual, expected in zip(com, (0.1, 0.2, 0.3)):
+            self.assertAlmostEqual(actual, expected, delta=1e-3)
+
+    async def test_rigid_body_center_of_mass_unauthored_is_finite_and_engine_computed(self) -> None:
+        """An unauthored centre of mass is never the -inf schema fallback; it follows the collision geometry."""
+        await self._setup_physics_stage()
+        stage_utils.define_prim("/World/Body", "Xform")
+        RigidPrim("/World/Body", masses=1.0)
+        await omni.kit.app.get_app().next_update_async()
+        # Single collider offset 1 m along +x: the engine-computed centre of mass sits on it.
+        Cube("/World/Body/Offset", positions=[1.0, 0.0, 0.0])
+        await omni.kit.app.get_app().next_update_async()
+        GeomPrim("/World/Body/Offset", apply_collision_apis=True)
+        await omni.kit.app.get_app().next_update_async()
+
+        await self._start_simulation()
+
+        view = self.reader.create_rigid_body_view("test_rb_com_unauthored", ["/World/Body"], "physx")
+        ptr, count = view.get_center_of_mass_positions_host()
+        self.assertEqual(count, 3)
+        com = _read_float_buffer(ptr, count)
+        self.assertTrue(all(math.isfinite(value) for value in com), f"non-finite centre of mass: {com}")
+        self.assertAlmostEqual(com[0], 1.0, delta=0.05)
+        self.assertAlmostEqual(com[1], 0.0, delta=0.05)
+
     async def test_rigid_body_world_orientations_identity(self) -> None:
         """Rigid bodies with no rotation should report identity quaternion (qw=1,qx=qy=qz=0)."""
         await self._setup_physics_stage()
@@ -702,7 +884,6 @@ class TestPrimDataReaderPhysxTransforms(omni.kit.test.AsyncTestCase):
 
     async def test_rigid_body_world_orientations_rotated(self) -> None:
         """Rigid body with a known rotation should report matching quaternion via tensor path."""
-        import math
 
         await self._setup_physics_stage()
         angle_deg = 90.0
@@ -836,7 +1017,6 @@ class TestPrimDataReaderPhysxTransforms(omni.kit.test.AsyncTestCase):
 
     async def test_many_rigid_bodies_all_positions_valid(self) -> None:
         """With many rigid bodies, all world positions should be finite and near their initial positions."""
-        import math
 
         await self._setup_physics_stage()
         n = 8
@@ -860,3 +1040,223 @@ class TestPrimDataReaderPhysxTransforms(omni.kit.test.AsyncTestCase):
                     f"Body_{i} position[{c}] is not finite: {positions[i*3+c]}",
                 )
             self.assertAlmostEqual(positions[i * 3 + 0], float(i) * 2.0, delta=0.5, msg=f"Body_{i} x")
+
+    # -- View lifetime when the physics engine invalidates the simulation view during play --
+
+    def _create_probe(self, body_paths: list[str]) -> Any:
+        """Create a tensor simulation view of the test's own that uses the bodies.
+
+        The physics engine invalidates the probe together with the reader's simulation view, so the probe shows
+        that an invalidation happened without asking the reader.
+
+        Args:
+            body_paths: Rigid bodies the probe holds a view on.
+
+        Returns:
+            The probe simulation view.
+        """
+        import omni.physics.tensors
+        from isaacsim.core.simulation_manager import SimulationManager
+
+        probe = omni.physics.tensors.create_simulation_view(
+            "warp", stage_id=self._stage_id, backend=SimulationManager.get_active_physics_engine()
+        )
+        # The engine only invalidates simulation views that use the edited body, so keep the body views alive.
+        self._probe_views = [probe.create_rigid_body_view(path) for path in body_paths]
+        return probe
+
+    async def _invalidate_simulation_views(self, probe: Any, collider_path: str) -> None:
+        """Delete a collider of a body in use, which makes PhysX invalidate the simulation views that use it.
+
+        Skips the test on a physics engine that keeps its simulation views valid across the edit.
+
+        Args:
+            probe: Simulation view from :meth:`_create_probe`.
+            collider_path: Collider to delete.
+        """
+        from isaacsim.core.simulation_manager import SimulationManager
+
+        stage_utils.delete_prim(collider_path)
+        for _ in range(2):
+            await omni.kit.app.get_app().next_update_async()
+        if probe.is_valid:
+            # PhysX is known to invalidate on this edit; a valid probe there means the test lost its trigger.
+            self.assertNotEqual(
+                SimulationManager.get_active_physics_engine(), "physx", "PhysX did not invalidate the probe"
+            )
+            self.skipTest("The active physics engine keeps simulation views valid across this edit")
+
+    async def test_views_stop_updating_until_recreated_after_invalidation(self) -> None:
+        """Views keep their last values after an invalidation, and a view created again reads live data."""
+        from isaacsim.core.simulation_manager import SimulationManager
+
+        stage = await self._setup_physics_stage()
+        await _add_body_with_spare_collider("/World/Body", [0.0, 0.0, 5.0])
+        _define_driven_arm(stage, "/World/Arm")
+        stage_utils.define_prim("/World/PlainXform", "Xform")
+        plain_xform = XformPrim("/World/PlainXform", positions=[10.0, 20.0, 30.0], reset_xform_op_properties=True)
+        await self._start_simulation()
+        probe = self._create_probe(["/World/Body"])
+
+        engine = SimulationManager.get_active_physics_engine()
+        rigid_body_view = self.reader.create_rigid_body_view("stale_rigid_body", ["/World/Body"], engine)
+        xform_view = self.reader.create_xform_view("stale_xform", ["/World/Body"], engine)
+        mixed_view = self.reader.create_xform_view("stale_mixed", ["/World/Body", "/World/PlainXform"], engine)
+        articulation_view = self.reader.create_articulation_view("stale_articulation", ["/World/Arm"], engine)
+        self.assertEqual(rigid_body_view.get_linear_velocities_host()[1], 3)
+        self.assertEqual(xform_view.get_world_positions_host()[1], 3)
+        self.assertEqual(mixed_view.get_world_positions_host()[1], 6)
+        self.assertEqual(articulation_view.get_dof_positions_host()[1], 1)
+        self.assertEqual(articulation_view.get_dof_index("/World/Arm/link/joint"), 0)
+        generation = self.reader.get_generation()
+
+        await self._invalidate_simulation_views(probe, "/World/Body/Spare")
+
+        with _captured_log() as log:
+            # The body keeps falling while the views stay at their last values.
+            last_velocity = _read_float_buffer(*rigid_body_view.get_linear_velocities_host())
+            last_position = _read_float_buffer(*xform_view.get_world_positions_host())
+            plain_xform.set_world_poses(positions=[[11.0, 20.0, 30.0]])
+            for _ in range(5):
+                await omni.kit.app.get_app().next_update_async()
+            rigid_body_view.update()
+            self.assertEqual(_read_float_buffer(*rigid_body_view.get_linear_velocities_host()), last_velocity)
+            self.assertEqual(_read_float_buffer(*xform_view.get_world_positions_host()), last_position)
+            self.assertEqual(articulation_view.get_dof_positions_host()[1], 1)
+            self.assertEqual(articulation_view.get_dof_index("/World/Arm/link/joint"), 0)
+            # In a view over both kinds of prims, the one read from Fabric still follows its prim.
+            mixed_positions = _read_float_buffer(*mixed_view.get_world_positions_host())
+            self.assertEqual(mixed_positions[:3], last_position)
+            self.assertAlmostEqual(mixed_positions[3], 11.0, delta=0.01, msg="PlainXform x (Fabric path)")
+
+        # The reader says once what happened, and no read reached the tensor API, which rejects it with an error.
+        self.assertEqual(len(_reader_invalidation_warnings(log)), 1, log)
+        self.assertEqual([message for _, level, message in log if level >= carb.logging.LEVEL_ERROR], [])
+
+        # Creating a view again rebuilds the simulation view, which ends the generation of the views above. The
+        # reader names the three views that are left behind; the view replaced under its ID is not one of them.
+        with _captured_log() as log:
+            recreated = self.reader.create_rigid_body_view("stale_rigid_body", ["/World/Body"], engine)
+        warnings = _reader_invalidation_warnings(log)
+        self.assertEqual(len(warnings), 1, log)
+        self.assertIn("3 earlier view(s)", warnings[0])
+        self.assertGreater(self.reader.get_generation(), generation)
+        ptr, count = recreated.get_linear_velocities_host()
+        self.assertEqual(count, 3)
+        self.assertLess(_read_float_buffer(ptr, count)[2], last_velocity[2] - 0.5, "view does not follow the body")
+        self.assertEqual(articulation_view.get_dof_positions_host(), (0, 0))
+
+    async def test_views_from_ended_generation_release_once(self) -> None:
+        """After an invalidation, old views can be read, removed and re-created in any order across consumers."""
+        from isaacsim.core.simulation_manager import SimulationManager
+
+        stage = await self._setup_physics_stage()
+        await _add_body_with_spare_collider("/World/BodyA", [0.0, 0.0, 5.0])
+        await _add_body_with_spare_collider("/World/BodyB", [3.0, 0.0, 5.0])
+        _define_driven_arm(stage, "/World/Arm")
+        stage_utils.define_prim("/World/PlainXform", "Xform")
+        XformPrim("/World/PlainXform", positions=[10.0, 20.0, 30.0], reset_xform_op_properties=True)
+        bodies = ["/World/BodyA", "/World/BodyB"]
+        await self._start_simulation()
+        probe = self._create_probe(bodies)
+
+        engine = SimulationManager.get_active_physics_engine()
+        self.reader.create_rigid_body_view("lifetime_a", ["/World/BodyA"], engine)
+        self.reader.create_rigid_body_view("lifetime_b", ["/World/BodyB"], engine)
+        old_xform_view = self.reader.create_xform_view("lifetime_xform", bodies, engine)
+        old_articulation_view = self.reader.create_articulation_view("lifetime_arm", ["/World/Arm"], engine)
+        fabric_view = self.reader.create_xform_view("lifetime_fabric", ["/World/PlainXform"], engine)
+        ptr, count = old_xform_view.get_world_positions_host()
+        self.assertEqual(count, 6)
+        last_positions = _read_float_buffer(ptr, count)
+        self.assertEqual(old_articulation_view.get_dof_positions_host()[1], 1)
+        self.assertEqual(fabric_view.get_world_positions_host()[1], 3)
+
+        await self._invalidate_simulation_views(probe, "/World/BodyA/Spare")
+
+        # One consumer creates a view first, as a node or sensor does when it is created or re-created. That
+        # rebuilds the simulation view while the other consumers still hold views from the ended generation.
+        with _captured_log() as log:
+            newcomer = self.reader.create_rigid_body_view("lifetime_newcomer", ["/World/BodyB"], engine)
+        # The warning counts the views that the rebuild left behind: the two rigid body views, the transform view
+        # and the articulation view. The view that reads from Fabric alone and the new view are not among them.
+        warnings = _reader_invalidation_warnings(log)
+        self.assertEqual(len(warnings), 1, log)
+        self.assertIn("4 earlier view(s)", warnings[0])
+
+        # Reading, removing and re-creating the old views must not touch tensor views that were released.
+        self.assertEqual(old_articulation_view.get_dof_positions_host(), (0, 0))
+        self.assertEqual(_read_float_buffer(*old_xform_view.get_world_positions_host()), last_positions)
+        # A view that reads from Fabric alone does not depend on the simulation view and keeps working.
+        ptr, count = fabric_view.get_world_positions_host()
+        self.assertEqual(count, 3)
+        self.assertAlmostEqual(_read_float_buffer(ptr, count)[0], 10.0, delta=0.01, msg="PlainXform x")
+        self.reader.remove_view("lifetime_a")
+        recreated = self.reader.create_rigid_body_view("lifetime_b", ["/World/BodyB"], engine)
+        articulation_view = self.reader.create_articulation_view("lifetime_arm", ["/World/Arm"], engine)
+        xform_view = self.reader.create_xform_view("lifetime_xform", bodies, engine)
+
+        for _ in range(5):
+            await omni.kit.app.get_app().next_update_async()
+
+        # Views of the new generation read live data: both bodies are in free fall.
+        for name, view in (("newcomer", newcomer), ("recreated", recreated)):
+            ptr, count = view.get_linear_velocities_host()
+            self.assertEqual(count, 3, name)
+            self.assertLess(_read_float_buffer(ptr, count)[2], -0.5, f"{name} view does not follow the falling body")
+        self.assertEqual(articulation_view.get_dof_positions_host()[1], 1)
+        ptr, count = xform_view.get_world_positions_host()
+        self.assertEqual(count, 6)
+        heights_before = _read_float_buffer(ptr, count)[2::3]
+        for _ in range(5):
+            await omni.kit.app.get_app().next_update_async()
+        ptr, count = xform_view.get_world_positions_host()
+        for before, after in zip(heights_before, _read_float_buffer(ptr, count)[2::3]):
+            self.assertLess(after, before - 0.05, "transform view does not follow the falling bodies")
+
+        # Re-initializing releases whatever is left, as the manager does after the timeline stops or resumes.
+        self.reader.initialize(self._stage_id, -1)
+
+    async def test_views_can_be_recreated_after_repeated_invalidations(self) -> None:
+        """A view created again after each invalidation reads live data in a new generation, without a warning."""
+        await self._setup_physics_stage()
+        await _add_body_with_spare_collider("/World/BodyA", [0.0, 0.0, 5.0])
+        await _add_body_with_spare_collider("/World/BodyB", [3.0, 0.0, 5.0])
+        bodies = ["/World/BodyA", "/World/BodyB"]
+        await self._start_simulation()
+
+        def create_view_of_falling_bodies() -> None:
+            view = self.reader.create_rigid_body_view("repeated", bodies, "physx")
+            ptr, count = view.get_linear_velocities_host()
+            self.assertEqual(count, 6)
+            self.assertLess(_read_float_buffer(ptr, count)[2], 0.0, "view does not follow the falling body")
+
+        create_view_of_falling_bodies()
+        for spare_collider in ("/World/BodyA/Spare", "/World/BodyB/Spare"):
+            generation = self.reader.get_generation()
+            probe = self._create_probe(bodies)
+            await self._invalidate_simulation_views(probe, spare_collider)
+            with _captured_log() as log:
+                create_view_of_falling_bodies()
+            self.assertGreater(self.reader.get_generation(), generation)
+            # The view is replaced under its ID, so the rebuild leaves no view behind and the reader has nothing
+            # to warn about.
+            self.assertEqual(_reader_invalidation_warnings(log), [])
+
+    async def test_recreated_view_does_not_inherit_fields(self) -> None:
+        """Creating a view under an existing ID replaces the view instead of inheriting its fields."""
+        await self._setup_physics_stage()
+        await _add_rigid_cube("/World/CubeA", [0.0, 0.0, 2.0])
+        await _add_rigid_cube("/World/CubeB", [3.0, 0.0, 2.0])
+        await self._start_simulation()
+
+        view = self.reader.create_rigid_body_view("recreated", ["/World/CubeA", "/World/CubeB"], "physx")
+        self.assertEqual(view.get_linear_velocities_host()[1], 6)
+        self.assertEqual(view.get_world_positions_host()[1], 6)
+
+        # The same ID now names one body, so every field has to be sized for one.
+        view = self.reader.create_rigid_body_view("recreated", ["/World/CubeB"], "physx")
+        self.assertEqual(view.get_linear_velocities_host()[1], 3)
+        ptr, count = view.get_world_positions_host()
+        self.assertEqual(count, 3)
+        self.assertAlmostEqual(_read_float_buffer(ptr, count)[0], 3.0, delta=0.2, msg="CubeB x")

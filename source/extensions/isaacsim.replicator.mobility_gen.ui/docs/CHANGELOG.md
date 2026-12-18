@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.5.3] - 2026-12-10
+### Changed
+- Reduced frame-time spikes when updating the live occupancy map preview.
+
+## [0.5.2] - 2026-11-06
+
+### Added
+- Added DD100 MobilityGen tutorial support with the existing ZED X sensor rig.
+
+## [0.5.1] - 2026-10-29
+### Fixed
+- Editing **Output Directory** after a build now redirects the next recording, instead of writing to the directory the build started with.
+- Only a stage copy this session made counts as a stage cache, so a stage the user keeps under the system temp directory can be built from.
+
+## [0.5.0] - 2026-10-05
+### Added
+- **Use Current Stage**, an editable output directory, occupancy map preview before a build, and build progress reporting.
+
+### Changed
+- The `MobilityGen` and `MobilityGen - Occupancy Map` windows are now one window with **Setup**, **Occupancy Map**, and **Record** tabs, docked next to Property and reopened from *Tools > Robotics > MobilityGen*.
+
 ## [0.4.8] - 2026-06-10
 ### Fixed
 - Fix linter errors and missing or incomplete docstrings.

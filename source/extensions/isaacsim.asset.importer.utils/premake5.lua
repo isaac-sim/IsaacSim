@@ -14,13 +14,11 @@
 -- limitations under the License.
 
 local ext = get_current_extension_info()
-dofile(root .. "/tools/isaac_build/extension_wheel.lua")
 
 project_ext(ext)
-stage_isaacsim_extension_wheel(ext, "isaacsim.asset.importer.utils")
 
 repo_build.prebuild_link {
     { "docs", ext.target_dir .. "/docs" },
     { "data", ext.target_dir .. "/data" },
-    { "isaacsim/asset/importer/utils/tests", ext.target_dir .. "/isaacsim/asset/importer/utils/tests" },
+    { "isaacsim", ext.target_dir .. "/isaacsim" },
 }

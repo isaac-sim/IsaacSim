@@ -25,6 +25,7 @@ import omni.usd
 from isaacsim.core.nodes import BaseWriterNode
 from isaacsim.streaming.rtsp import RTSPStreamWriter
 from isaacsim.streaming.rtsp.impl.render_var_utils import ensure_render_var_on_product
+from isaacsim.streaming.rtsp.ogn.OgnRTSPCameraHelperDatabase import OgnRTSPCameraHelperDatabase
 from pxr import Usd
 
 # AOVs that `RTSPStreamWriter` requests via `AnnotatorRegistry.get_annotator`.
@@ -175,19 +176,22 @@ class OgnRTSPCameraHelper:
     def release_instance(node: og.Node, graph_instance_id: int) -> None:
         """OGN framework callback: clean up when a graph instance is destroyed.
 
-        Retrieves the per-instance state and calls ``reset()``, which
-        detaches all writers (stopping any running RTSP servers).  The
-        lookup is guarded because the state may not exist if the node
-        was never computed.
+        Retrieves the per-instance state, calls ``custom_reset()`` to detach
+        all writers (stopping any running RTSP servers), then ``reset()`` to
+        drop the timeline-stop subscription.  The lookup is guarded so that a
+        failure is logged rather than raised during graph teardown.
 
         Args:
             node: OmniGraph node whose instance state is being released.
             graph_instance_id: Identifier of the graph instance being released.
         """
         try:
-            state = OgnRTSPCameraHelperInternalState.per_instance_internal_state(node)
-        except Exception:
+            state = OgnRTSPCameraHelperDatabase.get_internal_state(node, graph_instance_id)
+        except Exception as e:
+            carb.log_warn(f"RTSPCameraHelper: could not get the internal state to release: {e}")
             state = None
 
         if state is not None:
+            # `custom_reset()` detaches the writers; `reset()` only drops the timeline-stop subscription.
+            state.custom_reset()
             state.reset()

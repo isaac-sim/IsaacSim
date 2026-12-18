@@ -31,6 +31,11 @@ logger = utils.set_up_logging(__name__)
 class PhysicsFrametimeRecorder(MeasurementDataRecorder):
     """Record PhysX simulation step frametime.
 
+    Each phase subscribes when collection starts and unsubscribes when it stops. The
+    first delivered batch is discarded as a whole: a new subscription can deliver every
+    step buffered before the phase, such as the fixed warmup steps, together with the
+    first measured step.
+
     Args:
         context: Input context for the recorder.
     """
@@ -41,6 +46,7 @@ class PhysicsFrametimeRecorder(MeasurementDataRecorder):
         self._subscription = None
         self._physics_iface = None
         self._phase: str | None = None
+        self._received_first_batch = False
 
         try:
             self._physics_iface = omni.physics.core.get_physics_benchmarks_interface()
@@ -60,6 +66,7 @@ class PhysicsFrametimeRecorder(MeasurementDataRecorder):
             self._phase = self.context.phase
 
         self._samples = []
+        self._received_first_batch = False
 
         if self._physics_iface:
             self._subscription = self._physics_iface.subscribe_profile_stats_events(self._on_physics_stats)
@@ -77,9 +84,6 @@ class PhysicsFrametimeRecorder(MeasurementDataRecorder):
             recorder.stop_collecting()
         """
         self._subscription = None
-
-        if self._samples:
-            self._samples.pop(0)
 
         logger.info("PhysicsFrametimeRecorder: Stopped collecting. Collected %d samples", len(self._samples))
 
@@ -120,9 +124,16 @@ class PhysicsFrametimeRecorder(MeasurementDataRecorder):
         Args:
             profile_stats: Physics profiling statistics payload.
         """
-        for stat in profile_stats:
-            if stat.zone_name == "PhysX Update":
-                self._samples.append(stat.ms)
+        if self._subscription is None:
+            return
+        updates = [stat.ms for stat in profile_stats if stat.zone_name == "PhysX Update"]
+        if not updates:
+            return
+        if not self._received_first_batch:
+            # Buffered pre-measurement steps plus the first measured update.
+            self._received_first_batch = True
+            return
+        self._samples.extend(updates)
 
     def get_data(self) -> MeasurementData:
         """Get physics frametime measurements.

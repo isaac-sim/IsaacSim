@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.1.1] - 2026-11-24
+
+### Changed
+
+- Stage robot configurations from the cuMotion extension.
+
+## [1.1.0] - 2026-10-15
+
+### Changed
+
+- Accept absent estimated states in controller signatures; reject missing required feedback through the existing failure contract.
+
+## [1.0.0] - 2026-10-13
+
+### Changed
+
+- Require a shared `RobotSpec` for `PinkIKController` and its input/output states.
+
 ## [0.1.7] - 2026-09-01
 ### Fixed
 - `load_pink_robot`: accept URDF exporter output that omits urdfdom-only joint limit attributes.

@@ -196,3 +196,18 @@ def read_world_pose_gf(target: str | WorldPosePrimCache | object) -> tuple[Gf.Ve
         The requested value.
     """
     return unpack_world_pose(*read_world_pose_arrays(target))
+
+
+def read_world_matrix(target: str | WorldPosePrimCache | object) -> Gf.Matrix4d:
+    """Read a rigid world transform through the active teleop backend.
+
+    Args:
+        target: Prim path, cached prim resolver, or backend-specific prim handle.
+
+    Returns:
+        Row-vector world transform built from the pose alone, without asset scale.
+    """
+    position, orientation = read_world_pose_gf(target)
+    matrix = Gf.Matrix4d().SetRotate(orientation)
+    matrix.SetTranslateOnly(position)
+    return matrix

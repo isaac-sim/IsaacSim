@@ -17,20 +17,21 @@
 
 import asyncio
 import dataclasses
-import unittest
+from types import ModuleType
+from typing import Any
 
 import isaacsim.core.experimental.utils.stage as stage_utils
 import omni.kit.test
 import omni.timeline
 import omni.usd
 from isaacsim.core.simulation_manager import (
+    NewtonMjcScene,
     PhysicsScene,
     PhysxGpuCfg,
     PhysxScene,
     SimulationManager,
     _simulation_manager,
 )
-from isaacsim.core.simulation_manager.impl.mjc_scene import NewtonMjcScene
 from omni.kit.app import get_app
 from pxr import Gf, PhysxSchema, Sdf
 
@@ -46,6 +47,38 @@ class TestPhysicsScene(omni.kit.test.AsyncTestCase):
     async def tearDown(self) -> None:
         """Method called immediately after the test method has been called."""
         super().tearDown()
+
+    async def test_newton_scene_solver_selection(self) -> None:
+        """Scene wrappers reconcile exclusive solver schemas without importing the runtime."""
+        import builtins
+        from unittest.mock import patch
+
+        from isaacsim.core.simulation_manager import NewtonKaminoScene, NewtonVbdScene, NewtonXpbdScene
+
+        original_import = builtins.__import__
+        runtime_enabled = SimulationManager.get_active_physics_engine() == "newton"
+
+        def import_without_newton_runtime(name: str, *args: Any, **kwargs: Any) -> ModuleType:
+            if not runtime_enabled and name.startswith("isaacsim.physics.newton"):
+                raise ImportError("Newton runtime must not be required to author a scene")
+            return original_import(name, *args, **kwargs)
+
+        with patch("builtins.__import__", side_effect=import_without_newton_runtime):
+            for cls, solver, schema in (
+                (NewtonMjcScene, "mujoco", "MjcSceneAPI"),
+                (NewtonKaminoScene, "kamino", "NewtonKaminoSceneAPI"),
+                (NewtonXpbdScene, "xpbd", "NewtonXpbdSceneAPI"),
+                (NewtonVbdScene, "vbd", "NewtonVbdSceneAPI"),
+            ):
+                scene = cls("/World/PhysicsScene")
+                self.assertEqual(scene.prim.GetAttribute("newton:solver").Get(), solver)
+                for candidate in (
+                    "MjcSceneAPI",
+                    "NewtonKaminoSceneAPI",
+                    "NewtonXpbdSceneAPI",
+                    "NewtonVbdSceneAPI",
+                ):
+                    self.assertEqual(scene.prim.HasAPI(candidate), candidate == schema)
 
     async def test_physics_scene_constructor(self) -> None:
         """Test physics scene constructor."""
@@ -91,8 +124,8 @@ class TestPhysicsScene(omni.kit.test.AsyncTestCase):
 
     async def test_dt(self) -> None:
         """Test dt."""
-        physics_scene = PhysicsScene("/World/physicsScene")
         if SimulationManager.get_active_physics_engine() == "physx":
+            physics_scene = PhysxScene("/World/physicsScene")
             self.assertAlmostEqual(physics_scene.get_dt(), 1.0 / 60.0, places=5)
             newton_attr = physics_scene.prim.GetAttribute("newton:timeStepsPerSecond")
             self.assertEqual(newton_attr.Get(), 1000)
@@ -104,6 +137,7 @@ class TestPhysicsScene(omni.kit.test.AsyncTestCase):
                 self.assertEqual(physx_scene_api.GetTimeStepsPerSecondAttr().Get(), int(1.0 / dt))
                 self.assertEqual(newton_attr.Get(), 1000)
         else:
+            physics_scene = PhysicsScene("/World/physicsScene")
             # default: 1000 steps/sec = 0.001 dt (from NewtonSceneAPI)
             self.assertAlmostEqual(physics_scene.get_dt(), 0.001, places=5)
             for dt in [0.01, 0.005, 0.002]:
@@ -165,12 +199,52 @@ class TestPhysicsScene(omni.kit.test.AsyncTestCase):
             SimulationManager.switch_physics_engine("physx")
             self.assertTrue(physics_scene.prim.HasAPI(PhysxSchema.PhysxSceneAPI))
             self.assertFalse(physics_scene.prim.HasAPI("MjcSceneAPI"))
+            self.assertFalse(physics_scene.prim.HasAPI("NewtonKaminoSceneAPI"))
+            self.assertFalse(physics_scene.prim.HasAPI("NewtonXpbdSceneAPI"))
+            self.assertFalse(physics_scene.prim.HasAPI("NewtonVbdSceneAPI"))
 
             SimulationManager.switch_physics_engine("newton")
             self.assertFalse(physics_scene.prim.HasAPI(PhysxSchema.PhysxSceneAPI))
         finally:
             if SimulationManager.get_active_physics_engine() != "newton":
                 SimulationManager.switch_physics_engine("newton")
+
+    async def test_engine_switch_removes_derived_solver_apis(self) -> None:
+        """Test that switching engines removes a solver API that a derived scene API would keep applied."""
+        if SimulationManager.get_active_physics_engine() != "newton":
+            return
+        from isaacsim.core.simulation_manager import NewtonKaminoScene
+
+        physics_scene = NewtonKaminoScene("/World/physicsScene")
+        physics_scene.set_dynamics_solver("scc")
+        self.assertTrue(physics_scene.prim.HasAPI("NewtonKaminoSccSceneAPI"))
+
+        try:
+            SimulationManager.switch_physics_engine("physx")
+            self.assertTrue(physics_scene.prim.HasAPI(PhysxSchema.PhysxSceneAPI))
+            self.assertFalse(physics_scene.prim.HasAPI("NewtonKaminoSccSceneAPI"))
+            self.assertFalse(physics_scene.prim.HasAPI("NewtonKaminoSceneAPI"))
+        finally:
+            if SimulationManager.get_active_physics_engine() != "newton":
+                SimulationManager.switch_physics_engine("newton")
+
+    async def test_remove_api_with_dependents(self) -> None:
+        """Test that removing an API also removes every applied schema that includes it."""
+        from isaacsim.core.simulation_manager.impl.newton_solver import remove_api_with_dependents
+
+        prim = stage_utils.define_prim("/World/target", type_name="Xform")
+        # SCC includes Kamino, which includes the Newton scene API; the mass API is unrelated.
+        prim.ApplyAPI("NewtonKaminoSccSceneAPI")
+        prim.ApplyAPI("NewtonMassAPI")
+        layer = prim.GetStage().GetEditTarget().GetLayer()
+
+        # an API that is not applied leaves the prim without a new opinion
+        before = layer.ExportToString()
+        remove_api_with_dependents(prim, "NewtonXpbdSceneAPI")
+        self.assertEqual(layer.ExportToString(), before)
+
+        remove_api_with_dependents(prim, "NewtonSceneAPI")
+        self.assertListEqual(prim.GetAppliedSchemas(), ["NewtonMassAPI", "PhysicsMassAPI"])
 
 
 class TestPhysxScene(omni.kit.test.AsyncTestCase):
@@ -359,8 +433,6 @@ class TestNewtonMjcScene(omni.kit.test.AsyncTestCase):
     async def test_dt(self) -> None:
         """Test dt."""
         mjc_scene = NewtonMjcScene("/World/physicsScene")
-        # default: 0.002
-        self.assertAlmostEqual(mjc_scene.get_dt(), 0.002, places=5)
         # set values
         for dt in [0.001, 0.005, 0.01]:
             mjc_scene.set_dt(dt)

@@ -29,7 +29,8 @@ class FrankaExampleExtension(PolicyExampleExtension):
     sample_class = FrankaExample
     file_path = os.path.abspath(__file__)
     overview = (
-        "This Example shows a Franka Panda open drawer policy trained in Isaac Lab. "
+        "This example uses a Franka Panda drawer-opening policy trained in Isaac Lab. "
+        "Use the Physics Engine menu in the viewport to switch between PhysX and Newton before loading. "
         "The Franka will attempt to open the drawer in front of it and hold it open. "
-        "The scene will reset every 10s (sim time) and the Franka will try again."
+        "The scene resets at the policy's configured episode duration in simulation time, then the robot tries again."
     )

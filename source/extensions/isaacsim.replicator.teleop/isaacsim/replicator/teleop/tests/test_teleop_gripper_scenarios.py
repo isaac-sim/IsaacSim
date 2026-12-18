@@ -20,6 +20,7 @@ from __future__ import annotations
 import math
 import os
 import shutil
+import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -227,8 +228,17 @@ async def _goto_tcp_positions_async(
         )
 
 
-async def run_gripper_scenario_async(name: str, gripper_name: str) -> list[str]:
-    """Run the Script Editor scenario for one supported right-side gripper."""
+async def run_gripper_scenario_async(name: str, gripper_name: str, output_dir: str) -> list[str]:
+    """Run the Script Editor scenario for one supported right-side gripper.
+
+    Args:
+        name: Scenario name.
+        gripper_name: Supported gripper name.
+        output_dir: Directory where captured images and depth data are written.
+
+    Returns:
+        Names of the cameras used for capture.
+    """
     from isaacsim.replicator.teleop import (
         get_floating_gripper_spec,
         load_floating_grippers_async,
@@ -333,7 +343,6 @@ async def run_gripper_scenario_async(name: str, gripper_name: str) -> list[str]:
         Camera(camera_path).set_local_poses(translations=[eye], orientations=[orientation])
         cameras[f"{camera_prefix}_{view_name}"] = camera_path
 
-    output_dir = os.path.join(os.getcwd(), f"_out_teleop_{name}")
     shutil.rmtree(output_dir, ignore_errors=True)
     capture = {"render_products": {}, "annotators": {}}
     for camera_name, camera_path in cameras.items():
@@ -424,8 +433,7 @@ class TestTeleopGripperScenarios(omni.kit.test.AsyncTestCase):
         while stage_utils.is_stage_loading():
             await app_utils.update_app_async()
 
-    def _validate_scenario(self, name: str, camera_names: list[str]) -> None:
-        output_dir = os.path.join(os.getcwd(), f"_out_teleop_{name}")
+    def _validate_scenario(self, name: str, camera_names: list[str], output_dir: str) -> None:
         golden_root = os.path.join(os.path.dirname(os.path.realpath(__file__)), "data", f"_out_teleop_{name}")
         capture_count = len(camera_names) * len(CAPTURE_PHASES)
         self.assertTrue(
@@ -455,6 +463,7 @@ class TestTeleopGripperScenarios(omni.kit.test.AsyncTestCase):
         """Run the tutorial's right-side scenario with each supported gripper."""
         for gripper_name in ("xarm", "dex3"):
             name = f"script_editor_{gripper_name}"
-            with self.subTest(name=name):
-                camera_names = await run_gripper_scenario_async(name, gripper_name)
-                self._validate_scenario(name, camera_names)
+            with self.subTest(name=name), tempfile.TemporaryDirectory(prefix="teleop_gripper_") as tmp_dir:
+                output_dir = os.path.join(tmp_dir, f"_out_teleop_{name}")
+                camera_names = await run_gripper_scenario_async(name, gripper_name, output_dir)
+                self._validate_scenario(name, camera_names, output_dir)

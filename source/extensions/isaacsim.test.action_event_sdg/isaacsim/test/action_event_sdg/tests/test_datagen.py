@@ -37,8 +37,9 @@ class TestDataGen(omni.kit.test.AsyncTestCase):
 
     @contextlib.contextmanager
     def get_tmp_dir(self):
-        # WAR for the fact that tempfile.TemporaryDirectory() may not be writable on CI
-        if os.environ.get("CI"):
+        # WAR for the fact that tempfile.TemporaryDirectory() may not be writable on CI; read-only installs
+        # (e.g. containers) still use the temporary directory
+        if os.environ.get("CI") and os.access(os.getcwd(), os.W_OK):
             tmp_dir = os.path.join(os.getcwd(), "_tmp_output")
             if os.path.exists(tmp_dir):
                 shutil.rmtree(tmp_dir)

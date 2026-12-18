@@ -1,6 +1,6 @@
 ---
 name: profile-isaac-sim
-description: "Profile standalone Isaac Sim libraries or Kit workloads. Use when measuring runtime performance with benchmarks or Tracy captures."
+description: "Measure and tune Isaac Sim performance; compare matched Tracy CSV exports. Use for regressions and SIL throughput/latency."
 license: Apache-2.0
 metadata:
   author: Chris Dodd <info@nvidia.com>
@@ -12,6 +12,44 @@ metadata:
 
 Measure Isaac Sim performance with in-repo benchmarks, Tracy profiling, CSV export, and run-to-run frame-time comparison.
 
+## Route the performance question
+
+| Request | Procedure |
+|---|---|
+| Attribute a benchmark regression or compare matched Tracy exports | Use `scripts/compare_tracy_csvs.py` on paired tab-separated CSVs; match capture settings as below |
+| Evaluate a faster candidate | Freeze the workload and correctness gate, then use the bounded tuning loop |
+| Explain delivered SIL rates or real-time factor | Separate simulation time, wall time, output delivery, and observer completeness; FPS alone is insufficient |
+
+## Bounded tuning loop
+
+1. Freeze the workload, required outputs, fidelity, physics/control/render rates, assets, and task
+   correctness checks. Record runtime, dependency versions, GPU/driver, configuration and input hashes.
+2. Separate startup, shader compilation and warmup from the measured interval. Match warmup and sample
+   counts across configurations. Complete/synchronize the measured work; enqueue time is not GPU time.
+3. Save baseline samples and their variation. Name one evidenced bottleneck, change one parameter or
+   implementation, and declare the candidate count and wall-time budget before running it.
+4. Recheck behavior and every required output for each candidate. Retain failures and rejected changes.
+   Compare absolute values, units and relative change across matched runs; an improvement smaller than
+   observed variation needs more evidence, not a confident speedup claim.
+5. Keep the best confirmed candidate within the original contract. Restore the baseline when a gate
+   fails. Deliver before/after configuration, raw evidence, correctness results, measurement method,
+   remaining target gaps, and an inconclusive conclusion when the evidence requires one.
+
+Report separately whether the measurement is valid, the workload is preserved, the absolute target
+is met, and the candidate improves on the baseline. Missing the absolute target does not by itself
+disprove a relative improvement.
+
+Missing received samples can reflect observer loss. Check producer/receiver counts, sequence numbers,
+timestamps and the common observation window before attributing a gap to producer throughput. Report
+unknown delivery or throughput when the evidence cannot distinguish production from observation.
+
+Alternate repeated baseline and candidate runs to limit drift. Keep instrumented diagnostic runs out
+of the throughput baseline, and retain the instrumentation settings with each run's evidence.
+
+Reducing solver fidelity, frame count, resolution, capture rate, or required sensor outputs changes
+the workload. Agree a changed acceptance contract before treating such a change as an equivalent
+optimization. A faster run that drops a required stream fails the original output gate.
+
 ## Limitations
 
 - Kit-specific guidance targets Isaac Sim 6 / Kit 110 unless stated otherwise.
@@ -21,7 +59,7 @@ Measure Isaac Sim performance with in-repo benchmarks, Tracy profiling, CSV expo
 
 | Error / symptom | Cause | Solution |
 |---|---|---|
-| Nucleus auth prompt | `OMNI_USER` / `OMNI_PASS` unset | Set creds or pass S3 asset-root fallback flag |
+| Asset authentication failure | Missing Storage provider setup or identity | Follow the selected asset root's authenticated setup in `isaac-sim-assets`; preserve the requested root |
 | No Tracy CSV | Capture wrapper flags omitted | Use `tracy_capture.py --csv` per skill steps |
 | Noisy frame times | Too few `--num-frames` | Use >= 100 frames for stable GPU measurements |
 
@@ -39,9 +77,8 @@ Run helpers with normal Python; use `python.sh`/`python.bat` only for Kit-depend
 
 ## Prerequisites
 
-For a standalone library, use its configured or installed environment and
-`isaacsim.common.profiling` in a normal process. Do not require `SimulationApp`,
-a GPU, or `--gpu-frametime` for a CPU-only workload.
+For a standalone library, run the benchmark entry point in its configured or installed environment.
+Do not require `SimulationApp`, a GPU, or `--gpu-frametime` for a CPU-only workload.
 
 The Kit benchmarks below use the release build:
 
@@ -53,10 +90,10 @@ cd _build/linux-x86_64/release
 
 ### Asset root / Nucleus authentication
 
-Benchmarks use the configured asset root. Isaac Sim 6.2 defaults to production S3 assets. If a saved Nucleus override prompts for authentication, add this flag to the benchmark invocation (after `--`) to use production assets:
+Benchmarks use the configured asset root. Isaac Sim 6.3 defaults to production S3 assets. If a saved Nucleus override prompts for authentication, add this flag to the benchmark invocation (after `--`) to use production assets:
 
 ```
---/persistent/isaac/asset_root/default=https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.2
+--/persistent/isaac/asset_root/default=https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.3
 ```
 
 ### ROS2 environment variables

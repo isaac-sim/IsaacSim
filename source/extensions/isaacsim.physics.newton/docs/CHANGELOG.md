@@ -1,5 +1,136 @@
 # Changelog
 
+## [2.1.5] - 2026-12-11
+
+### Fixed
+
+- Preserve stopped poses for referenced rigid bodies that need a new matrix transform op.
+
+## [2.1.4] - 2026-12-11
+### Fixed
+- Preserve Newton Stop poses for static transform stacks so saved stages reopen at the simulated pose.
+- Limit Newton timeline subscriptions to attached stages, preventing stale-pose warnings when another engine is active.
+
+## [2.1.3] - 2026-12-10
+### Fixed
+- Complete solver-adapter API documentation and preserve compatibility reexports during lint cleanup.
+
+## [2.1.2] - 2026-12-10
+### Added
+- Allow MPM scene to be authored on a prim on an existing path but not defined.
+
+## [2.1.1] - 2026-12-09
+### Fixed
+- Warn instead of logging an error when the scene has no rigid bodies or particles. Scenes that contain simulation objects but invalid constraints still report an error.
+
+## [2.1.0] - 2026-12-04
+### Added
+- Add optional Kamino dynamics selection to the re-exported `switch_newton_solver` API.
+- Cover Kamino SCC schema import, PGS/APGD loop stepping, contact forces, tensor edits, reset, and CUDA graph replay.
+- Extend the closed-loop DR Legs example and tutorial with selectable PADMM/SCC dynamics and a dedicated SCC validation target.
+
+## [2.0.0] - 2026-12-03
+### Changed
+- Adapt Kamino mimic validation and VBD/hydroelastic configuration to Newton 1.9.
+- Enable Kamino FK only for closed-loop models, allowing general D6 joints in tree-only models.
+
+### Removed
+- Remove obsolete `HydroelasticConfig.margin_contact_area`.
+- Remove `VBDSolverConfig.rigid_avbd_beta`, `rigid_avbd_linear_beta`, `rigid_avbd_angular_beta`, `rigid_contact_hard`, `rigid_contact_k_start`, and `rigid_compliant_alm`.
+
+## [1.5.1] - 2026-12-02
+### Fixed
+- Enable runtime control changes for initially inactive MuJoCo drive inputs without changing existing drive behavior.
+- Preserve ball-joint PD torque limits and intentionally disabled inputs during drive reservation.
+
+## [1.5.0] - 2026-11-30
+### Added
+- Enable incoming joint-force observables on first query through `NewtonStage.ensure_joint_force_output()`.
+
+### Changed
+- Retain on-demand joint-force output across stage reinitialization while preserving existing observable buffers.
+
+## [1.4.4] - 2026-11-29
+### Fixed
+- Preserve stage coordinates when importing Y-up scenes, preventing rotated Fabric poses and inconsistent gravity and USD writeback.
+
+## [1.4.3] - 2026-11-16
+### Changed
+- Remove deprecated function call and update force report to use observables
+
+## [1.4.2] - 2026-11-12
+### Fixed
+- Keep pre-play and live closed-loop metadata paired by imported tree topology.
+
+## [1.4.1] - 2026-11-11
+### Added
+- Add MPM solver
+
+## [1.4.0] - 2026-11-10
+### Added
+- Add VBD solver
+
+### Changed
+- Update Newton solver configs to match USD/Newton default
+
+## [1.3.1] - 2026-11-09
+### Fixed
+- Use Newton 1.8's public picking feedback and force APIs while preserving collision filtering and CUDA graph replay.
+- Account for mass, impedance, and friction-cone scaling when checking contact material callbacks.
+
+## [1.3.0] - 2026-10-26
+### Added
+- `NewtonPhysicsInterface.subscribe_pre_solver_events()` supports contact edits before every solver substep, including CUDA graph replay.
+
+## [1.2.4] - 2026-10-22
+### Added
+- `acquire_interaction()` exposes the Newton interaction provider shared by physics callbacks and viewport tools.
+
+### Changed
+- Isolate picking, collision filtering, and feedback from `NewtonStage`; allocate picking resources on first use and recapture the physics graph.
+
+### Fixed
+- Cancel API-driven picks on pause, stop, and model replacement independently of viewport gestures.
+- Support viewport mouse picking (Shift + drag) of rigid bodies when Newton is the active physics backend; like PhysX, only collision shapes are pickable, so visual-only meshes do not block the pick.
+
+## [1.2.3] - 2026-10-15
+### Changed
+- Use Newton 1.7.0 with MuJoCo and MuJoCo Warp 3.15.0, and Warp 1.18.0.
+
+### Fixed
+- Exclude loop-closing joints from pre-play and legacy tensor articulation metadata with Newton 1.7.
+- Log solver initialization warnings at warning severity while preserving construction errors.
+
+## [1.2.2] - 2026-10-15
+### Removed
+- Retire dedicated Newton desktop and streaming applications; select Newton through the standard Isaac Sim launchers.
+
+### Fixed
+- Keep Newton inactive when automatic startup selection is disabled, allowing the default application to load Newton with PhysX selected.
+- Use the physics registry directly for startup selection and shutdown fallback instead of calling SimulationManager.
+- Preserve the selected engine when unloading inactive Newton and stop the timeline before unloading active Newton.
+- Preserve playback when loading Newton; skip automatic selection while playing or paused.
+- Handle failed registration without changing engines.
+
+## [1.2.1] - 2026-10-13
+### Changed
+- Remove the `isaacsim.test.utils` test dependency that only applied coverage.py NumPy workarounds.
+
+## [1.2.0] - 2026-10-05
+### Added
+- Add Kamino solver selection, USD configuration, reset handling, and contact-force export.
+- Export Kamino tree joint wrenches and accelerations, preserve tensor joint coordinates, and rebuild changed constraint layouts.
+- Translate SDK gain changes into Kamino actuation modes.
+
+### Changed
+- Isolate solver lifecycle and contact handling in adapters; tensor views call adapters directly for synchronization.
+
+### Fixed
+- Preserve queued external forces during Kamino state synchronization and constraint-layout rebuilds.
+- Keep independent tree articulation setters and dynamics available alongside closed-loop mechanisms.
+- Preserve Kamino simulated poses in USD when reset-on-stop is disabled.
+- Allow tensor gain updates to activate initially passive MuJoCo joints without rebuilding the solver.
+
 ## [1.1.1] - 2026-10-02
 ### Changed
 - `NewtonStage.state_temp` is no longer allocated and stays `None`.

@@ -44,7 +44,6 @@ TEST_SUITE("isaacsim.ros2.core.camera_info_message_tests")
 
     TEST_CASE("Ros2CameraInfoMessage: write header")
     {
-        // Load the factory for the humble distro
         ROS2_TEST_SETUP();
 
         auto cameraInfoMsg = testBase.getFactory()->createCameraInfoMessage();
@@ -77,7 +76,6 @@ TEST_SUITE("isaacsim.ros2.core.camera_info_message_tests")
 
     TEST_CASE("Ros2CameraInfoMessage: write resolution")
     {
-        // Load the factory for the humble distro
         ROS2_TEST_SETUP();
 
         auto cameraInfoMsg = testBase.getFactory()->createCameraInfoMessage();
@@ -122,7 +120,6 @@ TEST_SUITE("isaacsim.ros2.core.camera_info_message_tests")
 
     TEST_CASE("Ros2CameraInfoMessage: write intrinsic matrix")
     {
-        // Load the factory for the humble distro
         ROS2_TEST_SETUP();
 
         auto cameraInfoMsg = testBase.getFactory()->createCameraInfoMessage();
@@ -155,7 +152,6 @@ TEST_SUITE("isaacsim.ros2.core.camera_info_message_tests")
 
     TEST_CASE("Ros2CameraInfoMessage: write projection matrix")
     {
-        // Load the factory for the humble distro
         ROS2_TEST_SETUP();
 
         auto cameraInfoMsg = testBase.getFactory()->createCameraInfoMessage();
@@ -186,7 +182,6 @@ TEST_SUITE("isaacsim.ros2.core.camera_info_message_tests")
 
     TEST_CASE("Ros2CameraInfoMessage: write rectification matrix")
     {
-        // Load the factory for the humble distro
         ROS2_TEST_SETUP();
 
         auto cameraInfoMsg = testBase.getFactory()->createCameraInfoMessage();
@@ -209,7 +204,6 @@ TEST_SUITE("isaacsim.ros2.core.camera_info_message_tests")
 
     TEST_CASE("Ros2CameraInfoMessage: write distortion parameters")
     {
-        // Load the factory for the humble distro
         ROS2_TEST_SETUP();
 
         auto cameraInfoMsg = testBase.getFactory()->createCameraInfoMessage();
@@ -252,7 +246,6 @@ TEST_SUITE("isaacsim.ros2.core.camera_info_message_tests")
 
     TEST_CASE("Ros2CameraInfoMessage: complete camera info")
     {
-        // Load the factory for the humble distro
         ROS2_TEST_SETUP();
 
         auto cameraInfoMsg = testBase.getFactory()->createCameraInfoMessage();

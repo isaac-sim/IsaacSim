@@ -18,7 +18,8 @@
 from dataclasses import dataclass, field
 
 from .collision_config import CollisionConfig
-from .solver_config import MuJoCoSolverConfig, NewtonSolverConfig
+from .solver_config import MuJoCoSolverConfig as MuJoCoSolverConfig
+from .solver_config import NewtonSolverConfig
 
 
 @dataclass
@@ -29,11 +30,18 @@ class NewtonSolverOutputConfig:
     the required outputs before initializing physics.
     """
 
+    body_acceleration: bool = False
+    """Whether to compute rigid-body accelerations for tensor queries."""
+
     contact_forces: bool = True
     """Whether to compute contact forces for contact tensor queries."""
 
     link_incoming_joint_force: bool = False
-    """Whether to compute joint wrenches used by incoming-link and projected-DOF-force queries."""
+    """Whether to compute joint wrenches used by incoming-link and projected-DOF-force queries from the first step.
+
+    When ``False``, the first such query enables the joint wrenches. That query reads zeros, and later steps report
+    the solver's values.
+    """
 
 
 @dataclass
@@ -65,9 +73,6 @@ class NewtonConfig:
     If True, the stage update node calls step_sim(). If False, external code must step.
     """
 
-    physics_frequency: float = 600.0
-    """Physics simulation frequency in Hz."""
-
     update_fabric: bool = True
     """Whether to synchronize Newton state to USD Fabric each frame."""
 
@@ -86,20 +91,22 @@ class NewtonConfig:
     """Whether to add missing identity xform operations to geometry prims to suppress USD warnings."""
 
     # ========== Physics Material Defaults ==========
+    # For properties that exist in the USD schema as -inf, these need to match the config's default values in newton builder, so we won't override USD default
+    # For properties that does not exist in the USD schema, we can set our own default
 
-    contact_ke: float = 1.0e4
+    contact_ke: float = 2.5e3
     """Default contact stiffness (spring constant)."""
 
-    contact_kd: float = 1.0e2
+    contact_kd: float = 100.0
     """Default contact damping coefficient."""
 
-    contact_kf: float = 1.0e1
+    contact_kf: float = 1000.0
     """Default contact friction force coefficient."""
 
     contact_mu: float = 1.0
     """Default friction coefficient (Coulomb friction)."""
 
-    contact_ka: float = 0.5
+    contact_ka: float = 0.0
     """Default contact adhesion coefficient."""
 
     restitution: float = 0.0
@@ -113,17 +120,14 @@ class NewtonConfig:
 
     # ========== Joint Defaults ==========
 
-    joint_limit_ke: float = 1.0e2
+    joint_limit_ke: float = 1e4
     """Default joint limit stiffness."""
 
-    joint_limit_kd: float = 1.0e0
+    joint_limit_kd: float = 1e1
     """Default joint limit damping."""
 
-    armature: float = 0.1
+    armature: float = 0
     """Default joint armature (rotor inertia)."""
-
-    joint_damping: float = 1.0
-    """Default joint damping coefficient."""
 
     pd_scale: float = 1.0
     """Scaling factor for PD controller gains when parsing USD joint drives."""

@@ -53,7 +53,7 @@ be unit-tested against in-memory USD stages without a running app.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 import pxr
@@ -400,7 +400,7 @@ class GainTableColumns:
     #: Visible :class:`AdvancedGainColumn` values (auto-appear / auto-hide).
 
 
-def read_param_infos(joint: object, backend: str, solver: str = "") -> dict:
+def read_param_infos(joint: object, backend: str, solver: str = "", drive_axis: str | None = None) -> dict:
     """Return a joint's per-backend advanced-parameter notes, keyed by column key.
 
     An advanced cell shows the value the *active* backend resolves, which does not
@@ -418,7 +418,7 @@ def read_param_infos(joint: object, backend: str, solver: str = "") -> dict:
         nothing to report, which is the common case.
     """
     try:
-        resolutions = gain_tuner.resolve_joint_params(joint, backend, solver)
+        resolutions = gain_tuner.resolve_joint_params(joint, backend, solver, drive_axis)
     except _USD_ACCESS_ERRORS:
         return {}
     return joint_param_infos(resolutions)
@@ -480,12 +480,12 @@ def build_gain_table_rows(
                 except _USD_ACCESS_ERRORS:
                     engine_value = None
             try:
-                display = read_advanced_param_display(joint, column, backend, solver, engine_value)
+                display = read_advanced_param_display(joint, column, backend, solver, engine_value, drive_axis)
             except _USD_ACCESS_ERRORS:
                 continue
             if display is not None:
                 param_displays[column.key] = display
-        param_infos = read_param_infos(joint, backend, solver)
+        param_infos = read_param_infos(joint, backend, solver, drive_axis)
         # The sources this joint can view/edit (drives the "Source" column): the
         # same has_pd / has_mjc / has_act signals resolve_joint_gains reads.
         has_act = bool(getattr(ctx, "actuator_map", None)) and path in ctx.actuator_map
@@ -702,8 +702,8 @@ def mass_edit_row_indices(rows: list[GainTableRow], column_key: str) -> list[int
 
     * Gain columns (Kp/Kd/Ki): the row's gains must be editable (its viewed source
       is the active, consumed one) and, for Ki, the joint must have a PID actuator.
-    * Advanced columns: the joint must author the column's attribute (non-blank,
-      writable cell).
+    * Advanced columns: the parameter must be supported and have a non-blank,
+      writable cell. A supported axis API can be created on first edit.
 
     Read-only cells (non-active-source gains, MuJoCo params under a non-MuJoCo
     solver) and blank cells are skipped.
@@ -733,9 +733,14 @@ def mass_edit_row_indices(rows: list[GainTableRow], column_key: str) -> list[int
                 continue
             indices.append(row.index)
         else:
-            value, attr = row.advanced_cell(column_key)
-            if value is not None and attr is not None:
-                indices.append(row.index)
+            display = row.param_display(column_key)
+            if display is not None:
+                if display.editable and not display.blank:
+                    indices.append(row.index)
+            else:
+                value, attr = row.advanced_cell(column_key)
+                if value is not None and attr is not None:
+                    indices.append(row.index)
     return indices
 
 
@@ -759,6 +764,40 @@ def selection_edit_row_indices(rows: list[GainTableRow], selected_indices, colum
     """
     selected = {int(i) for i in selected_indices}
     return [index for index in mass_edit_row_indices(rows, column_key) if index in selected]
+
+
+def edit_selection_indices(selected_indices: Iterable[int], edited_index: int) -> set[int]:
+    """Return the selection an edit of row ``edited_index`` should apply to.
+
+    Editing a cell inside the current selection applies to the whole selection
+    (multi-row edit).  Editing a cell in a row *outside* the selection -- e.g.
+    double-clicking another joint's field without first clicking its name --
+    replaces the selection with just that row, so the edit never leaks into the
+    previously selected joint(s).
+
+    Args:
+        selected_indices: The row indices currently selected in the table.
+        edited_index: The index of the row whose cell was edited.
+
+    Returns:
+        The row indices the edit applies to.
+
+    Example:
+
+        .. code-block:: python
+
+            >>> from isaacsim.robot_setup.gain_tuner.ui.gain_table_model import edit_selection_indices
+
+            >>> edit_selection_indices({0, 2}, 2)
+            {0, 2}
+            >>> edit_selection_indices({0}, 2)
+            {2}
+    """
+    selected = {int(i) for i in selected_indices}
+    edited = int(edited_index)
+    if edited in selected:
+        return selected
+    return {edited}
 
 
 def detail_panel_mode(selected_count: int) -> str:

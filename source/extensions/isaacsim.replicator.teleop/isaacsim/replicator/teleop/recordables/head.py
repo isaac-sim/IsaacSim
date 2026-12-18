@@ -23,35 +23,28 @@ from typing import Any
 import numpy as np
 from isaacsim.replicator.episode_recorder import (
     ChannelDescriptor,
-    Recordable,
     ReplayPolicy,
     register_recordable,
 )
 
-
-def _extract_head(snapshot: Any) -> Any:
-    if snapshot is None:
-        return None
-    if not getattr(snapshot, "is_valid", False) or getattr(snapshot, "pose", None) is None:
-        return None
-    return snapshot
+from ..teleop_input import TeleopPose
+from ._input import InputFrameRecordable, pose_channels, sample_pose, source_pose
 
 
 @register_recordable
-class TeleopHeadRecordable(Recordable):
+class TeleopHeadRecordable(InputFrameRecordable):
     """Records the VR headset pose per frame. No-op on replay.
 
     Args:
         group: HDF5 group path (e.g. ``"teleop/head"``).
-        teleop_manager: Live :class:`TeleopManager` exposing ``add_head_observer``.
+        teleop_manager: Live input manager.
+        recording_version: Track layout version; absent in legacy manifests.
     """
 
     TYPE_ID = "teleop_head"
 
-    def __init__(self, *, group: str = "teleop/head", teleop_manager: Any = None) -> None:
-        super().__init__(group=group)
-        self._tm = teleop_manager
-        self._observer_attached: bool = False
+    def __init__(self, *, group: str = "teleop/head", teleop_manager: Any = None, recording_version: int = 2) -> None:
+        super().__init__(group=group, teleop_manager=teleop_manager, recording_version=recording_version)
         self._last_head: Any = None
 
     def describe_channels(self) -> dict[str, ChannelDescriptor]:
@@ -60,51 +53,47 @@ class TeleopHeadRecordable(Recordable):
         Returns:
             The requested value.
         """
-        return {
-            "position": ChannelDescriptor(shape=(3,), dtype="f4"),
-            "orientation": ChannelDescriptor(shape=(4,), dtype="f4", quaternion_order="wxyz"),
-        }
+        if self.recording_version == 1:
+            return {
+                "position": ChannelDescriptor(shape=(3,), dtype="f4"),
+                "orientation": ChannelDescriptor(shape=(4,), dtype="f4", quaternion_order="wxyz"),
+            }
+        return {**pose_channels("", "source_tracking"), **pose_channels("world_", "world"), **self._input_channels()}
 
-    def on_session_open(self, stage: Any) -> None:
-        """Open the recordable session.
+    def _bind_legacy(self) -> None:
+        if hasattr(self._tm, "add_head_observer"):
+            self._tm.add_head_observer(self._on_head)
+            self._remove_observer = lambda: getattr(self._tm, "remove_head_observer", lambda _cb: None)(self._on_head)
 
-        Args:
-            stage: Value for stage.
-        """
-        if self._tm is None or not hasattr(self._tm, "add_head_observer"):
-            return
-        self._tm.add_head_observer(self._on_head)
-        self._observer_attached = True
-
-    def on_session_close(self) -> None:
-        """Close the recordable session."""
-        if self._observer_attached and self._tm is not None:
-            remove = getattr(self._tm, "remove_head_observer", None)
-            if remove is not None:
-                remove(self._on_head)
-        self._observer_attached = False
+    def _clear_legacy(self) -> None:
+        self._last_head = None
 
     def _on_head(self, head: Any) -> None:
         self._last_head = head
 
-    def sample(self) -> dict[str, np.ndarray]:
-        """Sample one frame of data.
+    def sample(self) -> dict[str, Any]:
+        """Sample source and world poses; debug input never manufactures a head pose."""
+        typed = self._current_frame()
+        source = typed.head.source_pose if typed is not None else source_pose(self._last_head)
+        result = sample_pose(source, "")
+        if self.recording_version == 1:
+            result.pop("valid")
+            if not source.is_valid:
+                result["orientation"] = np.zeros(4, dtype=np.float32)
+        else:
+            result.update(sample_pose(typed.head.world_pose if typed is not None else TeleopPose(), "world_"))
+            result.update(self._sample_input())
+        return result
 
-        Returns:
-            The requested value.
-        """
-        head = _extract_head(self._last_head)
-        if head is None:
-            return {
-                "position": np.zeros(3, dtype=np.float32),
-                "orientation": np.zeros(4, dtype=np.float32),
-            }
-        p = head.pose.position
-        o = head.pose.orientation
-        return {
-            "position": np.asarray([p.x, p.y, p.z], dtype=np.float32),
-            "orientation": np.asarray([o.w, o.x, o.y, o.z], dtype=np.float32),
-        }
+    def describe_recording_status(self) -> str:
+        """Describe headset availability without suggesting debug poses are tracked."""
+        typed = self._current_frame()
+        source = typed.head.source_pose if typed is not None else source_pose(self._last_head)
+        world = typed.head.world_pose if typed is not None else TeleopPose()
+        return (
+            f"{self._input_label()}: head source {'valid' if source.is_valid else 'unavailable'}, "
+            f"world {'valid' if world.is_valid else 'unavailable'}"
+        )
 
     def apply(self, frame: Mapping[str, Any], *, policy: ReplayPolicy) -> None:
         """Apply one recorded frame.
@@ -121,7 +110,7 @@ class TeleopHeadRecordable(Recordable):
         Returns:
             The requested value.
         """
-        return {"type": self.TYPE_ID, "group": self.group}
+        return {"type": self.TYPE_ID, "group": self.group, **self._pose_manifest()}
 
     @classmethod
     def from_manifest(cls, entry: Mapping[str, Any]) -> TeleopHeadRecordable:
@@ -133,4 +122,8 @@ class TeleopHeadRecordable(Recordable):
         Returns:
             The requested value.
         """
-        return cls(group=entry.get("group", "teleop/head"), teleop_manager=None)
+        return cls(
+            group=entry.get("group", "teleop/head"),
+            teleop_manager=None,
+            recording_version=int(entry.get("recording_version", 1)),
+        )

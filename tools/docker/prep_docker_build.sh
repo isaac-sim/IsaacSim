@@ -27,6 +27,8 @@ fi
 SKIP_DEDUPE=false
 RUN_BUILD=false
 CONTAINER_PLATFORM=linux-x86_64
+CONTAINER_TEMP="_container_temp"
+REMOVE_CONTAINER_TEMP_ERROR="Error: Could not remove existing ${CONTAINER_TEMP}"
 
 show_help() {
     cat << EOF
@@ -92,9 +94,12 @@ done
 if [[ "$RUN_BUILD" == "true" ]]; then
     echo ""
     # Remove stale Docker context before rebuild
-    if [[ -d "_container_temp" ]]; then
-        echo "Removing existing _container_temp for fresh Docker context..."
-        rm -rf _container_temp
+    if [[ -e "$CONTAINER_TEMP" || -L "$CONTAINER_TEMP" ]]; then
+        echo "Removing existing ${CONTAINER_TEMP} for fresh Docker context..."
+        if ! rm -rf -- "$CONTAINER_TEMP"; then
+            echo "$REMOVE_CONTAINER_TEMP_ERROR" >&2
+            exit 1
+        fi
     fi
     build_function
     if [[ $? -ne 0 ]]; then
@@ -110,6 +115,15 @@ if [[ ! -d "_build/${CONTAINER_PLATFORM}/release" ]]; then
     exit 1
 fi
 
+# Recreate the generated context so Docker COPY cannot include stale files.
+if [[ -e "$CONTAINER_TEMP" || -L "$CONTAINER_TEMP" ]]; then
+    echo "Removing existing ${CONTAINER_TEMP} before preparing Docker context..."
+    if ! rm -rf -- "$CONTAINER_TEMP"; then
+        echo "$REMOVE_CONTAINER_TEMP_ERROR" >&2
+        exit 1
+    fi
+fi
+
 
 # Goes a bit faster if you have used PM_PATH_TO_SANDBOX="_"
 section_start "installing_python_requirements" "Installing Python requirements"
@@ -121,7 +135,7 @@ section_end "installing_python_requirements"
 
 
 section_start "generating_rsync_script" "Generating rsync script"
-if ! tools/packman/python.sh tools/docker/generate_rsync_script.py --platform ${CONTAINER_PLATFORM} --target isaac-sim-docker --output-folder _container_temp; then
+if ! tools/packman/python.sh tools/docker/generate_rsync_script.py --platform ${CONTAINER_PLATFORM} --target isaac-sim-docker --output-folder "$CONTAINER_TEMP"; then
     echo "Failed to generate rsync script" >&2
     exit 1
 fi
@@ -136,12 +150,12 @@ section_end "running_rsync_script"
 
 echo "Removing empty folders"
 # Remove empty folders from container temp
-find _container_temp -type d -empty -delete
+find "$CONTAINER_TEMP" -type d -empty -delete
 
 
 echo "Copying data from tools/docker/data"
 
-cp -r tools/docker/data/* _container_temp
+cp -r tools/docker/data/* "$CONTAINER_TEMP"
 
 
 find_chained_symlinks(){
@@ -202,7 +216,7 @@ dedupe_folder(){
 if [[ "$SKIP_DEDUPE" != "true" ]]; then
     echo "Running deduplication (use --skip-dedupe to skip this step)"
     section_start "deduplicating_files" "Deduplicating files"
-    dedupe_folder _container_temp
+    dedupe_folder "$CONTAINER_TEMP"
     section_end "deduplicating_files"
 else
     echo "Skipping deduplication as requested"

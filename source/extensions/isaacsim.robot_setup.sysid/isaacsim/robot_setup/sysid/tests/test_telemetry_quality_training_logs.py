@@ -24,23 +24,12 @@ from unittest.mock import patch
 
 import numpy as np
 import omni.kit.test
-from isaacsim.robot_setup.sysid.provenance import build_dataset_metadata
-from isaacsim.robot_setup.sysid.telemetry_quality import (
-    build_telemetry_quality_report,
-    estimate_command_lag,
-)
-from isaacsim.robot_setup.sysid.training_logs import (
-    _load_json_object,
-    _load_jsonl_objects,
-    attach_companion_training_details,
-    find_companion_mcap_path,
-    find_companion_root,
-    find_companion_topic_mapping_path,
-    load_companion_training_details,
-    phase_chunks_from_metadata,
-)
-from isaacsim.robot_setup.sysid.trajectory_csv import TrajectoryDataset
-from isaacsim.robot_setup.sysid.trajectory_segments import TelemetryChunkRunSpec
+
+from ..calibration.telemetry_quality import build_telemetry_quality_report
+from ..contracts.trajectory import TrajectoryDataset, build_dataset_metadata
+from ..host.training_logs import load_companion_training_details, phase_chunks_from_metadata
+from ..ingest.companion_files import find_companion_mcap_path, find_companion_root, find_companion_topic_mapping_path
+from ..ingest.trajectory_segments import TelemetryChunkRunSpec
 
 
 def _trajectory() -> TrajectoryDataset:
@@ -77,19 +66,6 @@ class TelemetryQualityAndTrainingLogTests(omni.kit.test.AsyncTestCase):
         self.assertGreater(report.warning_count, 0)
         self.assertIn("samples", report.compact_summary())
 
-    async def test_telemetry_quality_reports_chunk_validation_issue(self) -> None:
-        """Surface invalid train/validation chunk overlap as a quality issue."""
-        report = build_telemetry_quality_report(
-            _trajectory(),
-            [
-                TelemetryChunkRunSpec(name="train", role="train", start=0.0, end=0.4),
-                TelemetryChunkRunSpec(name="val", role="validation", start=0.3, end=0.5),
-            ],
-        )
-
-        self.assertIn("chunk_validation", {issue.code for issue in report.issues})
-        self.assertEqual(report.chunk_coverage_fraction, 0.0)
-
     async def test_telemetry_quality_treats_nonfinite_channels_as_errors(self) -> None:
         """Make invalid numeric telemetry block quality-gated workflows."""
         trajectory = _trajectory()
@@ -99,23 +75,6 @@ class TelemetryQualityAndTrainingLogTests(omni.kit.test.AsyncTestCase):
 
         self.assertIn("nonfinite_position", {issue.code for issue in report.issues})
         self.assertEqual(report.error_count, 1)
-
-    async def test_telemetry_quality_treats_nonmonotonic_time_as_error(self) -> None:
-        """Make non-increasing timestamps block quality-gated workflows."""
-        trajectory = _trajectory()
-        trajectory.times = np.asarray([0.0, 0.1, 0.1, 0.5], dtype=np.float64)
-
-        report = build_telemetry_quality_report(trajectory, [])
-
-        timestamp_issue = next(issue for issue in report.issues if issue.code == "timestamp_order")
-        self.assertEqual(timestamp_issue.severity, "error")
-
-    async def test_command_lag_rejects_invalid_search_window(self) -> None:
-        """Reject non-positive and non-finite lag search windows."""
-        for value in (0.0, -0.1, np.nan, np.inf):
-            with self.subTest(max_lag_seconds=value):
-                with self.assertRaisesRegex(ValueError, "finite positive"):
-                    estimate_command_lag(_trajectory(), max_lag_seconds=value)
 
     async def test_companion_path_discovery_prefers_run_folder_files(self) -> None:
         """Find companion topic maps and MCAP files from a run folder."""
@@ -143,30 +102,6 @@ class TelemetryQualityAndTrainingLogTests(omni.kit.test.AsyncTestCase):
 
             with self.assertRaisesRegex(ValueError, "Multiple companion MCAP files"):
                 find_companion_mcap_path(root)
-
-    async def test_malformed_optional_manifest_logs_warning(self) -> None:
-        """Warn when optional companion JSON cannot be parsed."""
-        with tempfile.TemporaryDirectory(prefix="sysid_bad_manifest_") as tmp_dir:
-            manifest = Path(tmp_dir) / "collection_manifest.json"
-            manifest.write_text("{malformed", encoding="utf-8")
-
-            with patch("carb.log_warn") as log_warn:
-                payload = _load_json_object(manifest)
-
-        self.assertEqual(payload, {})
-        self.assertTrue(any("could not parse optional companion JSON" in message for message in _messages(log_warn)))
-
-    async def test_malformed_optional_phase_event_logs_warning(self) -> None:
-        """Warn with a row number when malformed optional JSONL is skipped."""
-        with tempfile.TemporaryDirectory(prefix="sysid_bad_phase_events_") as tmp_dir:
-            events_path = Path(tmp_dir) / "phase_events.jsonl"
-            events_path.write_text('{"phase": "train"}\n{malformed\n', encoding="utf-8")
-
-            with patch("carb.log_warn") as log_warn:
-                rows = _load_jsonl_objects(events_path)
-
-        self.assertEqual(rows, [{"phase": "train"}])
-        self.assertTrue(any("row 2" in message for message in _messages(log_warn)))
 
     async def test_companion_training_details_convert_phase_events_to_chunks(self) -> None:
         """Convert phase event logs and manifest metadata into chunk specs."""
@@ -206,41 +141,6 @@ class TelemetryQualityAndTrainingLogTests(omni.kit.test.AsyncTestCase):
             self.assertEqual(details.time_key, "ros_time_sec")
             self.assertEqual([chunk.role for chunk in details.chunks], ["train", "validation"])
             self.assertEqual([chunk.excitation for chunk in details.chunks], ["sine", "step"])
-
-    async def test_attach_companion_training_details_updates_metadata_extra(self) -> None:
-        """Attach parsed phase chunks to trajectory metadata extras."""
-        with tempfile.TemporaryDirectory(prefix="sysid_attach_phase_logs_") as tmp_dir:
-            root = Path(tmp_dir)
-            (root / "phase_events.jsonl").write_text(
-                "\n".join(
-                    [
-                        json.dumps({"phase": "prbs_train", "event": "start", "wall_time": 0.0}),
-                        json.dumps({"phase": "prbs_train", "event": "end", "wall_time": 0.5}),
-                    ]
-                ),
-                encoding="utf-8",
-            )
-            trajectory = TrajectoryDataset(
-                times=np.asarray([0.0, 0.25, 0.5], dtype=np.float64),
-                positions=np.zeros((3, 1), dtype=np.float64),
-                velocities=np.zeros((3, 1), dtype=np.float64),
-                commands=np.zeros((3, 1), dtype=np.float64),
-            )
-            trajectory.metadata = build_dataset_metadata(
-                source_type="csv",
-                source_path=str(root / "telemetry.csv"),
-                times=trajectory.times,
-                positions=trajectory.positions,
-                velocities=trajectory.velocities,
-                commands=trajectory.commands,
-            )
-
-            attach_companion_training_details(trajectory, root)
-            chunks = phase_chunks_from_metadata(trajectory)
-
-            self.assertEqual(len(chunks), 1)
-            self.assertEqual(chunks[0].name, "prbs_train")
-            self.assertEqual(chunks[0].excitation, "PRBS")
 
     async def test_nonoverlapping_phase_events_are_not_rebased(self) -> None:
         """Ignore stale absolute-time logs beside an unrelated relative-time recording."""

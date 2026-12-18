@@ -25,7 +25,7 @@ from pxr import Sdf, UsdUtils
 
 from ..nucleus import get_assets_root_path, get_assets_root_path_async
 
-_URL_SCHEMES = ("omniverse://", "https://", "http://", "ftp://", "sftp://")
+_URL_SCHEMES = ("ovstorage://", "omniverse://", "https://", "http://", "ftp://", "sftp://")
 
 
 def path_join(base: str, name: str) -> str:
@@ -401,7 +401,7 @@ async def find_absolute_paths_in_usds(base_path: str) -> dict[str, list[str]]:
         {'/path/to/scene.usd': ['/absolute/ref.usd']}
     """
     abs_items = {}
-    files = await find_files_recursive(base_path, lambda item: is_valid_usd_file(item, []))
+    files = await asyncio.to_thread(find_files_recursive, [base_path], lambda item: is_valid_usd_file(item, []))
     for i, item in enumerate(files):
         print(f"check {i}/{len(files)}")
         abs_refs = [i for i in get_stage_references(item) if is_absolute_path(i)]
@@ -469,8 +469,8 @@ async def find_external_references(base_path: str) -> dict[str, list[str]]:
         {'/project/assets/scene.usd': ['/shared/material.usd']}
     """
     abs_items = {}
-    for item in await find_files_recursive(base_path, lambda item: is_valid_usd_file(item, [])):
-        parent = os.path.dirname(item)
+    files = await asyncio.to_thread(find_files_recursive, [base_path], lambda item: is_valid_usd_file(item, []))
+    for item in files:
         abs_refs = [i for i in get_stage_references(item, resolve_relatives=False) if is_path_external(i, base_path)]
         if abs_refs:
             abs_items[item] = abs_refs
@@ -502,15 +502,19 @@ async def count_asset_references(base_path: str) -> dict[str, int]:
         >>> ref_counts
         {'/project/assets/unused.usd': 0, '/project/assets/shared.usd': 5}
     """
-    items = dict.fromkeys(await find_files_recursive(base_path), 0)
+    items = dict.fromkeys(await asyncio.to_thread(find_files_recursive, [base_path]), 0)
+    asset_paths = {path if "://" in path else os.path.normpath(path): path for path in items}
     for item in items:
+        if not is_valid_usd_file(item, []):
+            continue
         print(item)
-        for i in get_stage_references(item):
-            base = os.path.dirname(item)
-            name = path_join(base, i)
+        base = os.path.dirname(item)
+        for reference in get_stage_references(item):
+            name = reference if "://" in reference else path_join(base, reference)
+            target = asset_paths.get(name if "://" in name else os.path.normpath(name))
             print(" ", name)
-            if name in items:
-                items[name] += 1
+            if target is not None:
+                items[target] += 1
     items = dict(sorted(items.items(), key=lambda item: item[1]))
     return items
 
@@ -533,7 +537,7 @@ def find_missing_references(base_path: str) -> None:
         >>> find_missing_references("/project/assets")
         /project/assets/scene.usd ['missing_file.usd']
     """
-    items = dict.fromkeys(find_files_recursive(base_path, lambda item: is_valid_usd_file(item, [])), 0)
+    items = dict.fromkeys(find_files_recursive([base_path], lambda item: is_valid_usd_file(item, [])), 0)
     for item in items:
         all_layers, all_assets, unresolved_paths = UsdUtils.ComputeAllDependencies(item)
         if unresolved_paths:

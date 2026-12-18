@@ -48,30 +48,60 @@ class IsaacLabPolicyController(mg.BaseController):
 
     Args:
         model: Loaded policy model runtime called once per forward call.
-        interface: Policy interface bound to the deployed robot's joint space.
+        interface: Policy interface bound to the shared RobotSpec used by this controller and its states.
+
+    Raises:
+        ValueError: If the bound interface does not supply a RobotSpec.
     """
 
     def __init__(self, model: PolicyModel, interface: BoundPolicy) -> None:
+        self._robot_spec: mg.RobotSpec = interface.robot_spec
+        if not isinstance(self._robot_spec, mg.RobotSpec):
+            raise ValueError("robot_spec must be a RobotSpec.")
         self._model = model
         self._binding = interface
         self._raw_action_width = int(interface.action_width)
-        # Raw model output of the preceding control tick, read by last_action terms.
-        # Keep it per-controller so controllers may safely share a bound policy.
+        # Keep filtered targets and raw action feedback per controller so controllers
+        # can share a bound policy without sharing their action history.
+        self._previous_targets: dict[int, np.ndarray] = {}
         self._last_action = np.zeros(self._raw_action_width, dtype=np.float32)
         self._observation_history = ObservationHistory(
             tuple((term.history_length, term.width) for term in interface.binding.observation_terms)
         )
 
+    @property
+    def robot_spec(self) -> mg.RobotSpec:
+        """Return the robot interface shared with the policy binding and states.
+
+        Returns:
+            The exact RobotSpec supplied through the bound policy interface.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> controller.robot_spec is interface.robot_spec
+                True
+        """
+        return self._robot_spec
+
     def reset(
-        self, estimated_state: mg.RobotState, setpoint_state: mg.RobotState | None, t: float, **kwargs: object
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: object,
     ) -> bool:
-        """Reset to a safe initial state: zero the feedback buffer, reset the observation history, and the model backend.
+        """Reset action state, observation history, and the model backend.
+
+        Seed filtered position targets from joint feedback and zero the raw previous-action buffer.
 
         Backend reset failures are logged and reported through the return value so the caller
         can fail closed.
 
         Args:
-            estimated_state: Current estimated robot state (unused; externally paced).
+            estimated_state: Current joint positions, required to initialize filtered position targets.
             setpoint_state: Optional setpoint/command state (unused; externally paced).
             t: Reset clock time; the runner always resets at ``0.0`` (unused).
             **kwargs: Accepted for the BaseController signature (unused).
@@ -81,7 +111,17 @@ class IsaacLabPolicyController(mg.BaseController):
             error log) when either raised.
 
         """
+        if not mg.check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return False
         try:
+            self._previous_targets.clear()
+            for index, term in enumerate(self._binding.binding.action_terms):
+                if term.alpha is not None:
+                    if estimated_state is None or estimated_state.joints is None:
+                        raise ValueError("EMA reset requires current joint positions.")
+                    joints = estimated_state.joints
+                    indices = [list(joints.position_names).index(name) for name in term.joint_names]
+                    self._previous_targets[index] = joints.positions.numpy().reshape(-1)[indices].copy()
             self._last_action[:] = 0.0
             self._observation_history.reset()
             self._model.reset()
@@ -91,8 +131,13 @@ class IsaacLabPolicyController(mg.BaseController):
         return True
 
     def forward(
-        self, estimated_state: mg.RobotState, setpoint_state: mg.RobotState | None, t: float, **kwargs: object
-    ) -> mg.RobotState:
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: object,
+    ) -> mg.RobotState | None:
         """Produce the desired robot state for the next time step from one policy inference.
 
         Builds the flat observation vector, runs one inference, validates the raw output,
@@ -107,12 +152,18 @@ class IsaacLabPolicyController(mg.BaseController):
             **kwargs: ``context`` carries values for task-specific observation terms.
 
         Returns:
-            Partial named desired state decoded from the raw action.
+            Partial named desired state decoded from the raw action, or None if the estimated state is missing
+            or a RobotSpec is incompatible.
 
         Raises:
             ValueError: The current-frame observation sample had the wrong width, or the raw
                 model output was not a flat, fully finite vector of the bound action width.
         """
+        if estimated_state is None:
+            carb.log_warn("IsaacLabPolicyController.forward requires an estimated state.")
+            return None
+        if not mg.check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return None
         observation = self._build_observation(
             estimated_state,
             setpoint_state,
@@ -135,7 +186,7 @@ class IsaacLabPolicyController(mg.BaseController):
             )
 
         self._last_action[:] = action
-        return self._binding.action(raw_action)
+        return self._binding.action(raw_action, previous_targets=self._previous_targets)
 
     def _build_observation(
         self,

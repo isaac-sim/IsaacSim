@@ -1,9 +1,9 @@
 # Overview
 
 The isaacsim.robot.policy.examples extension deploys reinforcement-learning policies exported
-from Isaac Lab into Isaac Sim. One policy-specific runner drives the six bundled examples
-(ANYmal-C, Spot, Go2, H1, Franka drawer opening, and Cartpole) on the supported PhysX and
-Newton configurations.
+from Isaac Lab into Isaac Sim. One policy-specific runner drives the seven bundled examples
+(ANYmal-C, Spot, Go2, H1, Franka drawer opening, Cartpole, and MicroDuck navigation) on the
+supported PhysX and Newton configurations.
 
 ## Quick Start
 
@@ -118,9 +118,51 @@ articulation must expose the trained names, and unsupported term paths or missin
 at binding; the model runtime separately validates its flat float input and output widths. The deployment path trusts the staged descriptor and does not interpret its dtype,
 history, modifier, or articulation-sidecar metadata.
 
-Franka is the one bundled exception: Isaac Lab's exporter omits its custom drawer-distance term.
-Its bundled module therefore supplies a concrete binding and a task provider with explicit robot
-and cabinet paths. That policy-specific adapter does not create a general scene-query schema.
+## Franka Drawer Example
+
+The Franka drawer-opening example supports PhysX and Newton with separate Isaac Lab policy bundles.
+In the examples browser, select PhysX or Newton in the viewport Physics Engine menu before clicking
+Load. To change engines after loading, start a new stage, select the engine, and load the example again.
+Standalone playback selects the engine with `--engine newton` or `--engine physx`;
+`--device cpu` selects CPU simulation. Both entry points default to CUDA.
+
+Franka uses an explicit binding because its Isaac Lab exports omit the custom drawer-distance
+observation and exponential moving average (EMA) arm action descriptor. Both engine bundles retain the exported
+`IO_descriptors.yaml` for provenance; it is not a complete generic deployment descriptor. Its explicit
+binding reads `env.yaml` for the action semantics: scale to soft joint limits, then apply exponential
+smoothing with per-controller history initialized from joint positions on reset. Previous-action
+observations retain the raw model output.
+
+The Franka policies are hosted under
+`Isaac/Samples/Policies/Franka_Policies/Open_Drawer_Policy` in the configured asset collection.
+Each engine uses its corresponding `<engine>_policy.onnx`, `<engine>_env.yaml`, and
+`<engine>_IO_descriptors.yaml` files, where `<engine>` is `physx` or `newton`.
+The default deployment loads ONNX, verifies the model against the SHA-256 digest pinned in the Franka spec,
+and uses the engine-specific environment configuration for timing and scene configuration.
+TorchScript exports are hosted next to them as `<engine>_policy.pt`. The Franka spec does not pin their
+digests, so loading one requires a `PolicyArtifact` with a `model_sha256` that you trust.
+Both engines use `Isaac/IsaacLab/Robots/FrankaEmika/franka_panda.usda` from the configured asset root,
+select the active engine's physics variant and the exported collider variant, and preserve USD gains where
+`env.yaml` specifies null. Graphs attached to existing robots retain their collider variants.
+As in Isaac Lab, exported variant sets absent from a deployment asset are skipped with a warning;
+an invalid selection within an existing variant set raises an error.
+
+The Franka example applies the exported MuJoCo solver and contact settings on Newton and selects the
+requested PhysX device before articulation queries. For direct runner deployment, create the physics
+scene before calling `runner.apply_scene_properties({"cabinet": cabinet})` while stopped. This applies
+the exported startup materials and PhysX `enable_external_forces_every_iteration` setting. Scenes that
+already use the exported value are left unchanged; changing the value requires a single physics scene. The cabinet uses the `Isaac_Lab_Settings` profile on both engines,
+including its asset-authored drives, friction, and joint stops.
+
+The runner writes exported joint effort and velocity limits on both engines. The Newton MuJoCo
+solver supports effort limits but does not enforce joint velocity limits, matching Isaac Lab's
+MuJoCo backend. A velocity limit read back from the Newton model is configuration, not a hard speed clamp.
+Interactive and standalone playback reset the robot, cabinet, and policy state at the exported
+16-second episode boundary.
+
+Both entry points render 60 viewport frames per simulation second. Newton runs physics at 600 Hz
+and evaluates the policy every ten steps; PhysX runs physics and policy at 60 Hz.
+Wall-clock playback speed depends on rendering and simulation throughput.
 
 ## Bundled Examples
 
@@ -136,6 +178,15 @@ policy artifact determines the physics timestep, and session teardown closes the
 Hosted policy bundles do not yet carry every IO descriptor beside the model and env config, so
 validated exports are staged under data/descriptors. Cartpole shares one engine-neutral
 descriptor; Franka binds explicitly.
+
+### MicroDuck Navigation
+
+The MicroDuck example walks the Pollen Robotics MicroDuck to a goal on Newton only.
+get_microduck_spec() exports the public Isaac Lab checkpoint to TorchScript once per process. Call
+disable_usd_actuators() after spawn(); the env config drives the joints with an ideal PD actuator.
+A motion-generation navigator plans an A* path around the props, recovers from falls and stalls,
+and restarts the robot when recovery fails.
+microduck_navigation_standalone.py visits the goal presets in order.
 
 ## Lifecycle and Failure Behavior
 
@@ -183,3 +234,53 @@ The controller uses the BaseController and RobotState contract from
 isaacsim.robot_motion.experimental.motion_generation. Explicit exported actuator models come from
 isaacsim.core.experimental.actuators; articulation access uses
 isaacsim.core.experimental.prims. ONNX policies run through isaacsim.pip.onnx.
+
+## OmniGraph Deployment
+
+`Run Robot Policy` drives an existing robot on PhysX or Newton using exported model, environment
+config, and IO descriptor files. The descriptor must use supported terms and one `[vx, vy, yaw_rate]`
+command. Observation history is supported; custom task providers and binding hooks are not exposed.
+TorchScript models also require the trusted `model_sha256` supplied with the policy release; an ONNX model
+is verified against the digest when one is supplied.
+
+To launch a shipped robot on a ground plane, run from the Isaac Sim build directory:
+
+```bash
+./python.sh standalone_examples/api/isaacsim.robot.policy.examples/policy_omnigraph_standalone.py --robot h1
+```
+
+Choose `h1`, `go2`, `spot`, or `anymal`. Optional arguments include `--engine physx|newton`,
+`--command VX VY YAW_RATE`, `--device cpu|cuda`, and `--headless`. Presets select the matching robot
+USD, policy artifacts, and hash. Engine support follows the policy runner's available configurations.
+The launcher opens the robot's Action Graph with command `(0, 0, 0)` and playback stopped.
+Press Play to run, or pass `--play` to start automatically (`--test` also starts playback).
+
+For an existing robot, author the graph while playback is stopped:
+
+```python
+from isaacsim.core.simulation_manager import SimulationManager
+from isaacsim.robot.policy.examples import PolicyArtifact, PolicyEnvConfig, create_policy_graph
+
+artifact = PolicyArtifact.from_files(
+    model_path="/absolute/path/policy.onnx",
+    env_config_path="/absolute/path/env.yaml",
+    descriptor_path="/absolute/path/IO_descriptors.yaml",
+)
+SimulationManager.set_physics_dt(PolicyEnvConfig.from_file(artifact.env_config_path).timing.physics_dt)
+create_policy_graph("/World/Robot", artifact, command=(0.5, 0.0, 0.0))
+```
+
+For manual wiring, add `Run Robot Policy` to a dedicated graph, then connect `On Physics Step`:
+`step → execIn`. The policy node sets the graph to On Demand and reads the scene timestep directly.
+Set Physics Scene > Time Steps Per Second to `1 / sim.dt` from the export; inference runs at its
+decimation. A mismatch prevents policy execution and reports the required physics rate.
+The command is base-frame X/Y velocity in m/s and yaw rate in rad/s.
+
+The graph preserves the robot's placed root pose and initializes joint defaults and gains from the
+export. Pause retains controller state; Stop releases it. Stop before changing targets or artifacts.
+Execution errors latch until Stop/Play. Another controller must not command the same joints.
+
+The graph is created under the robot so its target relationship remaps when the robot is referenced.
+Keep the robot root non-instanceable. Artifact paths may be absolute or relative to their saved
+USD layer; they are strings, so asset-packaging tools do not collect those files automatically.
+The consuming application must enable this extension and have access to all artifact dependencies.

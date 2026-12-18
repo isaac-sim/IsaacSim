@@ -16,6 +16,7 @@
 #pragma once
 
 #include <isaacsim/core/includes/LibraryLoader.hpp>
+#include <isaacsim/ros2/core/Ros2Buffer.hpp>
 #include <nlohmann/json.hpp>
 #include <omni/fabric/Type.h>
 
@@ -127,6 +128,16 @@ struct TfTransformStamped
 class Ros2Message
 {
 public:
+    /**
+     * @brief Request native CUDA storage for subsequent sensor buffer allocations.
+     * @param[in] device CUDA device index, or -1 for CPU storage. Unsupported runtimes use CPU storage.
+     * @note The publisher must use volatile durability. Call before generateBuffer().
+     */
+    void setBufferAllocationDevice(int device);
+
+    /** @brief Get the native payload owner, or nullptr when the message uses ordinary CPU storage. */
+    std::shared_ptr<Ros2Buffer> getNativeBuffer() const;
+
     /**
      * @brief Retrieves the message pointer.
      * @details
@@ -453,6 +464,9 @@ public:
      * @note A publisher may become invalid if its associated node or context is destroyed.
      */
     virtual bool isValid() = 0;
+
+    /** @brief Return whether this publisher can safely publish native buffer descriptors. */
+    bool supportsNativeBuffers() const;
 };
 
 /**
@@ -797,6 +811,26 @@ private:
         return "";
     }
 };
+
+inline void Ros2Message::setBufferAllocationDevice(int device)
+{
+    if (auto* nativeMessage = dynamic_cast<Ros2NativeBufferMessage*>(this))
+    {
+        nativeMessage->setBufferAllocationDevice(device);
+    }
+}
+
+inline std::shared_ptr<Ros2Buffer> Ros2Message::getNativeBuffer() const
+{
+    const auto* nativeMessage = dynamic_cast<const Ros2NativeBufferMessage*>(this);
+    return nativeMessage ? nativeMessage->getNativeBuffer() : nullptr;
+}
+
+inline bool Ros2Publisher::supportsNativeBuffers() const
+{
+    const auto* nativePublisher = dynamic_cast<const Ros2NativeBufferPublisher*>(this);
+    return nativePublisher && nativePublisher->supportsNativeBuffers();
+}
 
 }
 }

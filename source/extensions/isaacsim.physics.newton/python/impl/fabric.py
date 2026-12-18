@@ -20,8 +20,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import carb
+import numpy as np
 import usdrt
 import warp as wp
+from pxr import Usd, UsdGeom
 
 if TYPE_CHECKING:
     import newton
@@ -69,6 +71,90 @@ class FabricManager:
         self._first_update_done = False
         self._no_prims_warning_logged = False
         self._body_scales: wp.array | None = None
+        self._particles: list[dict] = []
+
+    def bind_particles(self, usd_stage: Usd.Stage, ranges: dict[str, tuple[int, int]]) -> None:
+        """Bind imported Points ranges and preserve authored geometry for reset.
+
+        Points are written on the CPU because the RTX Fabric delegate reads
+        Points there. Keep world-to-local transforms so nested, transformed
+        authoring regions render correctly without changing their hierarchy.
+
+        Args:
+            usd_stage: USD stage containing the imported geometry.
+            ranges: Mapping from Points prim paths to half-open particle index ranges.
+
+        Raises:
+            ValueError: A range does not match its prim's authored point count, or a Points prim is
+                unavailable in Fabric.
+        """
+        self.stage.SynchronizeToFabric()
+        cache = UsdGeom.XformCache(Usd.TimeCode.Default())
+        self._particles = []
+        for path, (start, end) in ranges.items():
+            points = UsdGeom.Points(usd_stage.GetPrimAtPath(path))
+            original = np.asarray(points.GetPointsAttr().Get(), dtype=np.float32).copy()
+            if end - start != len(original):
+                raise ValueError(f"{path}: imported MPM particle count does not match authored points")
+            prim = self.stage.GetPrimAtPath(path)
+            if not prim:
+                raise ValueError(f"{path}: MPM Points prim is unavailable in Fabric")
+            usdrt.Rt.Xformable(prim).SetWorldXformFromUsd()
+            widths = points.GetWidthsAttr().Get()
+            radius = float(max(widths)) * 0.5 if widths else 0.0
+            extent = points.GetExtentAttr().Get()
+            original_extent = (
+                np.asarray(extent, dtype=np.float32)
+                if extent
+                else np.array([original.min(axis=0) - radius, original.max(axis=0) + radius], dtype=np.float32)
+            )
+            self._particles.append(
+                {
+                    "path": path,
+                    "range": (start, end),
+                    "original": original,
+                    "extent": original_extent,
+                    "radius": radius,
+                    "inverse": np.asarray(cache.GetLocalToWorldTransform(points.GetPrim()).GetInverse()),
+                    "world": np.asarray(cache.GetLocalToWorldTransform(points.GetPrim())),
+                }
+            )
+
+    def _write_particles(self, binding: dict, points: np.ndarray, extent: np.ndarray) -> None:
+        prim = self.stage.GetPrimAtPath(binding["path"])
+        if not prim:
+            return
+        prim.GetAttribute("points").Set(usdrt.Vt.Vec3fArray(points))
+        # Fabric represents USD extent's two vec3 values as a Range3d.
+        prim.CreateAttribute("extent", usdrt.Sdf.ValueTypeNames.Range3d).Set(
+            usdrt.Gf.Range3d(usdrt.Gf.Vec3d(*extent[0]), usdrt.Gf.Vec3d(*extent[1]))
+        )
+        # Fabric's scene delegate also needs world bounds for visibility/culling.
+        corners = np.array([[x, y, z] for x in extent[:, 0] for y in extent[:, 1] for z in extent[:, 2]])
+        matrix = binding["world"]
+        world = corners @ matrix[:3, :3] + matrix[3, :3]
+        usdrt.Rt.Boundable(prim).CreateWorldExtentAttr(
+            usdrt.Gf.Range3d(usdrt.Gf.Vec3d(*world.min(axis=0)), usdrt.Gf.Vec3d(*world.max(axis=0)))
+        )
+
+    def restore_particles(self) -> None:
+        """Restore initial Fabric points and bounds without dirtying USD."""
+        for binding in self._particles:
+            self._write_particles(binding, binding["original"], binding["extent"])
+        self._particles = []
+
+    def _update_particles(self, state: newton.State, scene_scale: float) -> None:
+        if not self._particles:
+            return
+        # One device-to-host transfer for all domains. USD remains unchanged.
+        positions = state.particle_q.numpy() * scene_scale
+        for binding in self._particles:
+            start, end = binding["range"]
+            inverse = binding["inverse"]
+            local = np.asarray(positions[start:end] @ inverse[:3, :3] + inverse[3, :3], dtype=np.float32)
+            radius = binding["radius"]
+            extent = np.array([local.min(axis=0) - radius, local.max(axis=0) + radius], dtype=np.float32)
+            self._write_particles(binding, local, extent)
 
     def set_body_scales(self, scales: list[tuple[float, float, float]], device: str) -> None:
         """Set the composed USD world scales for Newton bodies.
@@ -111,6 +197,10 @@ class FabricManager:
             scene_scale: Scale factor from Newton meters to USD units.
             device: Device string.
         """
+        self._update_particles(state, scene_scale)
+        if model.body_count == 0:
+            return
+
         # Select all prims that have both the world matrix and newton index
         selection = self.stage.SelectPrims(
             require_attrs=[

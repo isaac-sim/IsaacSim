@@ -16,8 +16,8 @@ Import URDF and MJCF robot descriptions to USD with modern importer APIs, instan
 
 - For importer commands and UI: built Isaac Sim and the environment from
   `isaac-sim-orchestrator`.
-- For migrated transformer/schema APIs: a completed `source/libraries` build or
-  matching installed wheels; rendering requires a GPU, conversion alone does not.
+- For transformer/schema APIs: a built Isaac Sim or the matching installed
+  Isaac Sim wheels; rendering requires a GPU, conversion alone does not.
 
 ## Limitations
 
@@ -34,10 +34,10 @@ Import URDF and MJCF robot descriptions to USD with modern importer APIs, instan
 ## Importer, library, and Kit extension ownership
 
 URDF/MJCF command dispatch, importer UI, extension settings, and Kit lifecycle
-remain extension work. The migrated Asset Transformer implementation and robot
-schema packages are owned under `source/libraries/isaacsim/asset/transformer`
-and `source/libraries/isaacsim_usd_schemas/`; their Kit extensions stage the built
-wheels and SDKs without duplicating the implementation.
+remain extension work. The Asset Transformer implementation lives in the
+`isaacsim.asset.transformer` extension, while robot schema packages are owned
+by `isaacsim.robot.schema`, `isaacsim.robot_motion.schema`, and
+`isaacsim.robot_setup.virtual_gantry_schema` under `source/extensions`.
 
 For an existing PhysX-authored USD (not a URDF/MJCF), use `physx-to-newton-conversion` instead.
 
@@ -321,15 +321,14 @@ CLI: `source/standalone_examples/api/isaacsim.asset.exporter.urdf/urdf_export.py
 ## Wheel ownership
 
 Do not treat every extension-local wheel as a canonical standalone library. The
-migrated `isaacsim.asset.transformer` module ships in the `isaacsim-asset`
+`isaacsim.asset.transformer` extension ships in the `isaacsim-asset`
 distribution, and the `usd.schema.isaac` module, including the modern
 `usd.schema.isaac.robot_schema` import, ships in `isaacsim-robot-schema`.
-`isaacsim.robot.schema` is the Kit extension name. Build the
-distributions through `source/libraries/build.sh -r --wheel` (or the Windows
-equivalent).
+`isaacsim.robot.schema` owns the schema source and generated resources in the Kit extension build.
+The root build stages the asset extensions from `source/extensions` and generates schemas through Repo/Premake.
 
-The URDF/MJCF importer, URDF exporter, and transformer-rules wheels remain on
-the legacy extension packaging route. Build them with
-`./repo.sh build_standalone_wheels --ext <name>` only when maintaining that
-route, and preserve any required Kit bootstrap instead of presenting the wheel
-name as proof of Kit independence.
+The transformer-rules wheel remains on the legacy extension packaging route.
+Build it with
+`./repo.sh build_standalone_wheels --ext isaacsim.asset.transformer.rules`
+only when maintaining that route, and preserve any required Kit bootstrap
+instead of presenting the wheel name as proof of Kit independence.

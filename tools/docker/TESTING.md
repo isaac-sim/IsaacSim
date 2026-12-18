@@ -38,7 +38,7 @@ docker compose -p isim -f docker-compose.yml up --build -d
 To use a prebuilt NGC image instead of building locally:
 
 ```bash
-ISAAC_SIM_IMAGE=nvcr.io/nvidia/isaac-sim:6.2.0 docker compose -p isim -f docker-compose.yml up --build -d
+ISAAC_SIM_IMAGE=nvcr.io/nvidia/isaac-sim:6.3.0 docker compose -p isim -f docker-compose.yml up --build -d
 ```
 
 ## 2. Check status and get the web viewer URL
@@ -47,7 +47,7 @@ ISAAC_SIM_IMAGE=nvcr.io/nvidia/isaac-sim:6.2.0 docker compose -p isim -f docker-
 docker compose -p isim logs web-viewer
 ```
 
-Open the URL shown in the logs (e.g. `http://<host-ip>:8210`) in a Chromium-based browser. For cloud VMs, see [Cloud Deployment](README.md#cloud-deployment-aws-gcp-azure) in the README.
+Open the local URL shown in the logs (e.g. `http://127.0.0.1:8210`) in Chromium on the Isaac Sim host. Remote access requires the HTTPS/WSS proxy described in [Cloud Deployment](README.md#cloud-deployment-aws-gcp-azure); keep the direct viewer and signaling TCP ports closed to remote clients.
 
 ## 3. Verify streaming
 
@@ -58,8 +58,8 @@ Open the URL shown in the logs (e.g. `http://<host-ip>:8210`) in a Chromium-base
 
 ### Newton streaming check
 
-Using an image that supports `ISAACSIM_PHYSICS_ENGINE` and contains the combined
-Newton streaming launcher, start the stack with `ISAACSIM_PHYSICS_ENGINE=newton`.
+Using an image that supports `ISAACSIM_PHYSICS_ENGINE` and contains the
+standard streaming application with Newton available, start the stack with `ISAACSIM_PHYSICS_ENGINE=newton`.
 Use the host IP reachable from the client for `ISAACSIM_HOST`.
 
 Verify that the viewport physics-engine selector shows Newton, then play a
@@ -73,6 +73,32 @@ Run the isolated entrypoint and readiness health-check tests without a GPU or co
 ```bash
 python3 -m unittest discover -s tools/docker/tests -v
 ```
+
+### Runtime UID/GID checks
+
+Run the opt-in container tests with a locally cached Ubuntu test base. They build
+an isolated fixture without network access and exercise the production UID
+entrypoint, numeric account collisions, privilege dropping, scoped ownership,
+bind-mount persistence, path redirection failures, and signal propagation:
+
+```bash
+ISAACSIM_DOCKER_UID_TESTS=1 python3 -m unittest discover -s tools/docker/tests -v
+```
+
+The default fixture base is `nvcr.io/nvidia/base/ubuntu:resolute-20261024.1`.
+Set `ISAACSIM_DOCKER_UID_BASE` to select another cached compatible Ubuntu base.
+These tests use launcher fixtures; they do not prove that the packaged GPU
+application or WebRTC stream works.
+
+For a built candidate image, repeat the GUI and streaming procedures as a host
+user whose UID differs from 1234, using the
+[host-user launch instructions](README.md#run-as-your-host-user). Verify that the
+application process runs with the requested UID/GID, mounted files retain host
+ownership, and cache/config/log state persists after restart. Record the
+entrypoint's ownership-setup time with a fresh and an existing cache. Check that
+unrelated installation files retain their original ownership. The readiness
+health command runs separately as Docker's configured user; a healthy result
+alone does not establish the application's UID or successful streaming.
 
 ## 4. Keyboard shortcut tests
 

@@ -37,7 +37,7 @@ INDENT = 10
 ROW_SPACING = 5
 ROW_HEIGHT = 22
 STATUS_HEIGHT = 16
-SECTION_SPACING = 3
+SECTION_SPACING = 8
 
 GLYPHS = {
     "open_folder": ui.get_custom_glyph_code("${glyphs}/folder_open.svg"),

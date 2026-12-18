@@ -3,7 +3,7 @@
 ## Classes
 
 - class ArticulationActuators
-  - class def from_actuators(cls, paths: str | list[str], actuators: list[tuple[ActuatorConfig, str]]) -> ArticulationActuators
+  - class def from_actuators(cls, paths: str | list[str], actuators: list[tuple[ActuatorConfig, str | list[str]]]) -> ArticulationActuators
   - def __init__(self, paths: str | list[str])
   - [property] def articulation(self) -> Articulation
   - [property] def actuators(self) -> list[Actuator]
@@ -16,9 +16,9 @@
   - def step_actuators(self, step_dt: float, context: Any = None)
 
 - class ActuatorConfig
-  - controller: DriveBase
+  - controller: ActuatorControlBase
   - clamping: list[ClampingBase]
-  - delay: Delay | None
+  - delay: CommandInterfaceDelay | None
 
 - class DCMotorClampingConfig
   - saturation_effort: float

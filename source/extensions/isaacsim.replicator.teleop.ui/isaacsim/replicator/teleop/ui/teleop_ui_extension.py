@@ -13,18 +13,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Extension entry point for the Isaac Sim Teleop UI window."""
+"""Extension entry point for the Teleop controls and Teleop Setup windows."""
 
 import omni.ext
 from omni.kit.menu.utils import MenuHelperExtensionFull, MenuItemOrder
 
+from .setup_window import SETUP_WINDOW_NAME, TeleopSetupWindow
 from .teleop_window import TeleopWindow
+from .ui_helpers import TELEOP_WINDOW_NAME
 
 
 class TeleopUIExtension(omni.ext.IExt, MenuHelperExtensionFull):
-    """Extension class for the Teleop UI window."""
+    """Register and own the Teleop controls and Teleop Setup windows."""
 
-    WINDOW_NAME = "Teleop"
+    WINDOW_NAME = TELEOP_WINDOW_NAME
     MENU_GROUP = "Tools/Replicator"
 
     def on_startup(self, ext_id: str) -> None:
@@ -39,6 +41,14 @@ class TeleopUIExtension(omni.ext.IExt, MenuHelperExtensionFull):
             self.WINDOW_NAME,
             self.MENU_GROUP,
             argv={"appear_after": ["Synthetic Data Recorder", MenuItemOrder.LAST]},
+        )
+
+        self.menu_startup(
+            lambda: TeleopSetupWindow(title=SETUP_WINDOW_NAME),
+            SETUP_WINDOW_NAME,
+            SETUP_WINDOW_NAME,
+            self.MENU_GROUP,
+            argv={"appear_after": [self.WINDOW_NAME, MenuItemOrder.LAST]},
         )
 
     def on_shutdown(self) -> None:
