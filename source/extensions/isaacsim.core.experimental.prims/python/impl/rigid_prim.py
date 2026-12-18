@@ -379,13 +379,12 @@ class RigidPrim(XformPrim):
         if backend == "tensor":
             indices = ops_utils.resolve_indices(indices, count=len(self), device=self._device)
             world_positions, world_orientations = self.get_world_poses(indices=indices)
+            # one cache per call: parents that share ancestors reuse their transforms
+            xform_cache = UsdGeom.XformCache(Usd.TimeCode.Default())
             parent_transforms = np.zeros(shape=(indices.shape[0], 4, 4), dtype=np.float32)
             for i, index in enumerate(indices.numpy()):
                 parent_transforms[i] = np.array(
-                    UsdGeom.Xformable(self.prims[index].GetParent()).ComputeLocalToWorldTransform(
-                        Usd.TimeCode.Default()
-                    ),
-                    dtype=np.float32,
+                    xform_cache.GetLocalToWorldTransform(self.prims[index].GetParent()), dtype=np.float32
                 )
             local_translations, local_orientations = _transform.local_from_world(
                 parent_transforms, world_positions.numpy(), world_orientations.numpy()
@@ -454,14 +453,12 @@ class RigidPrim(XformPrim):
             orientations = ops_utils.broadcast_to(
                 orientations, shape=(indices.shape[0], 4), dtype=wp.float32, device=self._device
             )
-            # compute transforms
+            # compute transforms (one cache per call: parents that share ancestors reuse their transforms)
+            xform_cache = UsdGeom.XformCache(Usd.TimeCode.Default())
             parent_transforms = np.zeros(shape=(indices.shape[0], 4, 4), dtype=np.float32)
             for i, index in enumerate(indices.numpy()):
                 parent_transforms[i] = np.array(
-                    UsdGeom.Xformable(self.prims[index].GetParent()).ComputeLocalToWorldTransform(
-                        Usd.TimeCode.Default()
-                    ),
-                    dtype=np.float32,
+                    xform_cache.GetLocalToWorldTransform(self.prims[index].GetParent()), dtype=np.float32
                 )
             world_positions, world_orientations = _transform.world_from_local(
                 parent_transforms, translations.numpy(), orientations.numpy()

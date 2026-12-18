@@ -611,14 +611,12 @@ class XformPrim(Prim):
             orientations = ops_utils.place(orientations, device="cpu").numpy().reshape((-1, 4))
             if orientations.shape[0] == 1:
                 orientations = orientations.repeat(indices.shape[0], axis=0)
-            # compute parent transform
+            # compute parent transform (one cache per call: parents that share ancestors reuse their transforms)
+            xform_cache = UsdGeom.XformCache(Usd.TimeCode.Default())
             parent_transforms = np.zeros((indices.shape[0], 4, 4), dtype=np.float32)
             for i, index in enumerate(indices.numpy()):
                 parent_transforms[i] = np.array(
-                    UsdGeom.Xformable(self.prims[index].GetParent()).ComputeLocalToWorldTransform(
-                        Usd.TimeCode.Default()
-                    ),
-                    dtype=np.float32,
+                    xform_cache.GetLocalToWorldTransform(self.prims[index].GetParent()), dtype=np.float32
                 )
             # get and apply local transformation
             local_translations, local_orientations = _transform.local_from_world(
