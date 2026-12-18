@@ -589,8 +589,8 @@ class SimulationApp:
                     "Set DISPLAY environment variable if you want to run in non-headless mode."
                 )
 
-        # if the user forces hideUi via commandline, use that setting
-        if "--/app/window/hideUi" not in unknown_args:
+        # Respect explicit Kit settings from extra_args and the command line, including --key=value.
+        if not any(arg.partition("=")[0] == "--/app/window/hideUi" for arg in args + unknown_args):
             # Hide the ui by default if headless
             # Else: If the user specified a value for hide_ui, override with that value
             hide_ui = self.config.get("hide_ui")
