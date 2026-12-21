@@ -307,6 +307,19 @@ bool BaseSimulationView::flush()
 }
 void BaseSimulationView::updateArticulationsKinematic()
 {
+    if (!m_valid)
+        return;
+
+    py::gil_scoped_acquire gil;
+    try
+    {
+        applySolverUpdate(
+            m_newtonStage, "eval_forward_kinematics", m_newtonStage.attr("state_0"), m_newtonStage.attr("state_1"));
+    }
+    catch (py::error_already_set& e)
+    {
+        CARB_LOG_ERROR("Failed to update articulation kinematics: %s", e.what());
+    }
 }
 void BaseSimulationView::InitializeKinematicBodies()
 {
