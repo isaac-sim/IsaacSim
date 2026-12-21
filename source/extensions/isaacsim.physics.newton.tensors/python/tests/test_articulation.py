@@ -598,6 +598,36 @@ class TestArticulationGetSet(NewtonTensorTestBase):
         self.assertTrue(np.allclose(result[:n_subset], submitted[:n_subset], atol=self.ATOL))
         self.assertTrue(np.allclose(result[n_subset:], positions[n_subset:], atol=self.ATOL))
 
+    async def test_update_articulations_kinematic_refreshes_links(self) -> None:
+        """Verify link transforms follow joint position writes without a simulation step."""
+        import newton
+        from isaacsim.physics.newton.impl.extension import acquire_stage as acquire_newton_stage
+        from isaacsim.physics.newton.impl.tensors.backend import NewtonSimView
+
+        sim, ants, all_indices = await self._setup_ant()
+        newton_stage = acquire_newton_stage()
+        initial = ants.get_dof_positions().numpy().reshape((ants.count, ants.max_dofs)).copy()
+
+        previous = ants.get_link_transforms().numpy().copy()
+        first = None
+        for view, offset in ((sim, 0.1), (sim, 0.4), (NewtonSimView(newton_stage), 0.1)):
+            ants.set_dof_positions(self.to_warp(initial + offset), all_indices)
+            view.update_articulations_kinematic()
+            actual = ants.get_link_transforms().numpy().copy()
+            self.assertGreater(np.abs(actual - previous).max(), 0.01)
+
+            # Forward kinematics on a separate state gives the poses for the same joint positions.
+            state = newton_stage.state_0
+            expected = newton_stage.model.state()
+            newton.eval_fk(newton_stage.model, state.joint_q, state.joint_qd, expected)
+            np.testing.assert_allclose(state.body_q.numpy(), expected.body_q.numpy(), atol=self.ATOL)
+            if first is None:
+                first = actual
+            previous = actual
+
+        # Returning to the first configuration through Python must reproduce the C++ result.
+        np.testing.assert_allclose(previous, first, atol=self.ATOL)
+
     async def test_masked_dof_positions(self) -> None:
         """Verify partial masks select rows and an empty mask performs no writes."""
         sim, ants, all_indices = await self._setup_ant()

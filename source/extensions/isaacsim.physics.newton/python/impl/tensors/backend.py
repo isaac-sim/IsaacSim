@@ -395,11 +395,17 @@ class NewtonSimView:
         self.newton_stage.model.gravity = gravity  # type: ignore[union-attr, attr-defined]
 
     def update_articulations_kinematic(self) -> bool:
-        """Update articulation kinematics.
+        """Update link poses from the current joint state without stepping the simulation.
 
         Returns:
             True if successful.
         """
+        stage = self.newton_stage
+        if not self.is_valid_flag or stage.solver_adapter is None or stage.state_0 is None:
+            return False
+        if stage.solver_adapter.eval_forward_kinematics(stage.state_0, stage.state_1):
+            stage.graph = None
+            stage.solver = stage.solver_adapter.solver
         return True
 
     def initialize_kinematic_bodies(self) -> None:
