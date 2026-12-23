@@ -1,8 +1,8 @@
 Package: pytest_aiohttp
 Version: 1.0.4
 Ecosystem: pypi
-License: Apache-2.0
-Homepage: https://github.com/aio-libs/pytest-aiohttp
+License: NOASSERTION
+Homepage: Not provided
 
 Apache License
                            Version 2.0, January 2004

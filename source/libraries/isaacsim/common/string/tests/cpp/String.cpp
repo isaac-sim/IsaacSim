@@ -16,12 +16,36 @@
 #include <doctest/doctest.h>
 #include <isaacsim/common/string/String.hpp>
 
+#include <clocale>
+#include <cstddef>
+#include <stdexcept>
+#include <string>
 #include <unordered_map>
+#include <vector>
 
 using namespace isaacsim::common::string;
 
 namespace
 {
+
+/** Restores the process LC_CTYPE locale on scope exit, even when a REQUIRE aborts the test case. */
+class ScopedCtypeLocale
+{
+public:
+    explicit ScopedCtypeLocale(const char* locale) : m_previous(std::setlocale(LC_CTYPE, nullptr))
+    {
+        REQUIRE(std::setlocale(LC_CTYPE, locale) != nullptr);
+    }
+    ~ScopedCtypeLocale()
+    {
+        std::setlocale(LC_CTYPE, m_previous.c_str());
+    }
+    ScopedCtypeLocale(const ScopedCtypeLocale&) = delete;
+    ScopedCtypeLocale& operator=(const ScopedCtypeLocale&) = delete;
+
+private:
+    std::string m_previous;
+};
 
 void checkColor(const std::string& color, const std::vector<float>& expected)
 {
@@ -61,6 +85,16 @@ TEST_SUITE("String")
         CHECK_EQ(toUpper("Hello, World!"), "HELLO, WORLD!");
     }
 
+    TEST_CASE("Case conversion preserves high bytes in the C locale")
+    {
+        const ScopedCtypeLocale locale("C");
+        const std::string highByte(1, static_cast<char>(0xff));
+        CHECK_EQ(toLower(""), "");
+        CHECK_EQ(toUpper(""), "");
+        CHECK_EQ(toLower(highByte + "A"), highByte + "a");
+        CHECK_EQ(toUpper(highByte + "a"), highByte + "A");
+    }
+
     TEST_CASE("join")
     {
         CHECK_EQ(join({ "a", "b", "c" }, ", "), "a, b, c");
@@ -78,6 +112,8 @@ TEST_SUITE("String")
         CHECK_EQ(split("", "-"), std::vector<std::string>{ "" });
         CHECK_EQ(split("a--b", "-"), (std::vector<std::string>{ "a", "", "b" }));
         CHECK_EQ(split("a--b", ""), std::vector<std::string>{ "a--b" });
+        CHECK_EQ(split("-a-", "-"), (std::vector<std::string>{ "", "a", "" }));
+        CHECK_EQ(split("::a::::b::", "::"), (std::vector<std::string>{ "", "a", "", "b", "" }));
     }
 
     TEST_CASE("sort")

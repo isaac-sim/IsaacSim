@@ -27,8 +27,48 @@ are exercised by the scenario modules under ``common``.
 
 from __future__ import annotations
 
-import isaacsim.physics.manager.impl.tensors as t
+import isaacsim.physics.manager as t
+import isaacsim.physics.registration as registration
 import pytest
+from isaacsim.physics.manager import PhysicsManager
+
+REMOVED_GETTERS = (
+    "get_dof_positions",
+    "get_dof_velocities",
+    "get_dof_position_targets",
+    "get_dof_velocity_targets",
+    "get_dof_actuation_forces",
+    "get_link_transforms",
+    "get_link_velocities",
+    "get_root_transforms",
+    "get_root_velocities",
+    "get_transforms",
+    "get_velocities",
+    "get_masses",
+    "get_inv_masses",
+    "get_accelerations",
+    "get_articulation_mass_center",
+    "get_articulation_centroidal_momentum",
+    "get_contact_force_matrix",
+    "get_net_contact_forces",
+    "get_raw_contact_data",
+    "get_contact_data",
+)
+
+
+def assert_current_getter_surface(view: t.EntityView) -> None:
+    """Verify that an entity view exposes registered operations without legacy getter aliases.
+
+    Args:
+        view: Entity view to inspect.
+
+    """
+    for name in REMOVED_GETTERS:
+        assert not hasattr(view, name), name
+        with pytest.raises(AttributeError):
+            getattr(view, name)
+    assert callable(view.get_data)
+    assert callable(view.get_data_multi)
 
 
 class TensorRegistryBasicsMixin:
@@ -47,12 +87,12 @@ class TensorRegistryBasicsMixin:
 
     def test_engine_registered(self) -> None:
         """Verify that registry enumeration contains the selected backend."""
-        engines = set(t.get_registry().list_engines())
+        engines = set(registration.get_registry().list_engines())
         assert self.backend in engines
 
     def test_all_seven_entity_types_registered(self) -> None:
         """Verify that the backend registers all seven tensor entity types."""
-        entities = set(t.get_registry().list_entities(self.backend))
+        entities = set(registration.get_registry().list_entities(self.backend))
         assert entities == {
             "articulation",
             "deformable-material",
@@ -63,15 +103,20 @@ class TensorRegistryBasicsMixin:
             "volume-deformable-body",
         }
 
+    def test_entity_type_resolver_registered(self) -> None:
+        """Verify that the backend registers an entity-type resolver, which reports no type without an attached stage."""
+        resolved = PhysicsManager.get_instance().resolve_entity_types(simulation_name=self.backend, paths=["/World/X"])
+        assert resolved == []
+
     def test_unsupported_views_report_supports_false(self) -> None:
         """Verify that unsupported entity operations explicitly report no support."""
         for entity in self.unsupported_entity_types:
             view = t.create_entity(self.backend, entity, ["/World/X"])
-            impls = view.list_impls(t.ImplKind.Get)
+            impls = view.list_implementations(registration.ImplementationKind.Get)
             assert len(impls) > 0, f"{self.backend}/{entity} did not register a get implementation"
             for impl in impls:
-                assert not view.has_impl(
-                    impl, t.ImplKind.Get
+                assert not view.has_implementation(
+                    impl, registration.ImplementationKind.Get
                 ), f"{self.backend}/{entity} unexpectedly reports support for {impl!r}"
 
     def test_create_entity_rejects_empty_paths(self) -> None:
@@ -104,7 +149,7 @@ class LegacyMethodDelegationMixin:
         import importlib
 
         mod = importlib.import_module(self.adapter_module)
-        adapter_cls = getattr(mod, "_LegacyAdapter")
+        adapter_cls = mod._LegacyAdapter
         assert "__getattr__" in adapter_cls.__dict__, (
             f"{adapter_cls.__name__} must define __getattr__ to delegate "
             f"unknown attributes to the wrapped compatibility view"

@@ -1,0 +1,10 @@
+Package: mdldist-license.txt
+Version: Not identified
+Ecosystem: unresolved-notice
+License: NOASSERTION
+Homepage: Not provided
+
+NVIDIA MDL Distiller for Omniverse
+==================================
+
+This software does not use any third-party software.

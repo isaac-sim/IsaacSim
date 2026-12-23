@@ -8,7 +8,7 @@ build-backend = "scikit_build_core.build"
 [project]
 name = "isaacsim-physics"
 dynamic = ["version", "dependencies"]
-description = "Backend-neutral Isaac Sim physics contracts, entities, simulation management, and tensor APIs"
+description = "Backend-neutral Isaac Sim physics contracts, simulation management, and tensor APIs"
 requires-python = "==3.12.*"
 license = "Apache-2.0"
 authors = [{ name = "NVIDIA Corporation" }]
@@ -30,7 +30,7 @@ regex = '''^(?P<value>[^\r\n]+)$'''
 [[tool.dynamic-metadata]]
 provider = { path = "../../packaging", module = "isaacsim_libraries_metadata" }
 field = "dependencies"
-names = ["isaacsim-common"]
+names = ["isaacsim-common", "isaacsim-usd"]
 
 [tool.scikit-build]
 minimum-version = "build-system.requires"

@@ -1,0 +1,31 @@
+<?xml version="1.0"?>
+<robot name="rpy">
+  <link name="base_link">
+    <inertial>
+      <mass value="2"/>
+      <inertia ixx="0.01" ixy="0" ixz="0" iyy="0.01" iyz="0" izz="0.01"/>
+    </inertial>
+    <collision><geometry><box size="0.2 0.2 0.1"/></geometry></collision>
+  </link>
+  <link name="mount"/>
+  <link name="arm">
+    <inertial>
+      <mass value="1"/>
+      <inertia ixx="0.01" ixy="0" ixz="0" iyy="0.01" iyz="0" izz="0.01"/>
+    </inertial>
+    <collision>
+      <origin xyz="0 0 0.15"/>
+      <geometry><box size="0.04 0.04 0.3"/></geometry>
+    </collision>
+  </link>
+  <joint name="mount_joint" type="fixed">
+    <parent link="base_link"/><child link="mount"/>
+    <origin xyz="0 0 0.1" rpy="0 -1.5707963 0"/>
+  </joint>
+  <joint name="arm_joint" type="revolute">
+    <parent link="mount"/><child link="arm"/>
+    <origin xyz="0 0 0.05"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.5" upper="1.5" effort="10" velocity="5"/>
+  </joint>
+</robot>

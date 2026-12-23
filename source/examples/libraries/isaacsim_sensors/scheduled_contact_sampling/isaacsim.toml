@@ -1,0 +1,59 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "sensors.contact_simulation"
+title = "Schedule Contact Sampling"
+summary = "Drop a cube onto the ground at 60 Hz and sample its contacts with one ovsensors contact sensor, run as one ordinal simulation participant that writes each sample to the RenderVars of the sensor's product."
+owners = [
+    "isaacsim.sensors.participant",
+    "isaacsim.sensors.outputs",
+    "isaacsim.sensors.physics.sensor",
+    "isaacsim.sensors.physics.providers",
+    "isaacsim.common.ovstage",
+    "isaacsim.simulation",
+    "isaacsim.usd.ovstage",
+    "isaacsim.context.local",
+    "isaacsim.client.prims",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+]
+topics = ["ovsensors", "contact", "rigid_body", "ordinal_participant", "physics", "cpp", "python"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+system = ["python"]
+# The participant module links the ovsensors native library, so the environment needs the ovsensors wheel itself.
+python_packages = ["numpy==2.5.3", "ovsensors==0.2.0.1794902779", "warp-lang==1.18.0"]
+modules = [
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_usd", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_newton", surfaces = ["python"] },
+    { name = "isaacsim_sensors_physics", surfaces = ["python"] },
+    { name = "isaacsim_sensors_outputs", surfaces = ["python"] },
+    { name = "isaacsim_sensors_participant", surfaces = ["python"] },
+]
+
+[[test]]
+name = "default"
+path = "test.py"
+timeout_seconds = 600
+stdout_contains = ["Read 8 valid contact samples.", "the sensor reported the cube's contact points, its weight and its impulse."]
+
+[[test]]
+name = "newton"
+path = "test.py"
+# Newton compiles its Warp kernels on the first step, which takes about a minute when the cache is cold.
+timeout_seconds = 900
+arguments = ["--engine", "newton"]
+stdout_contains = ["Read 8 valid contact samples.", "the sensor reported the cube's contact points, its weight and its impulse."]

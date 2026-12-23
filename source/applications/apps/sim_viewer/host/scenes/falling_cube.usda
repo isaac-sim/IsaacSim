@@ -1,0 +1,104 @@
+#usda 1.0
+(
+    doc = """Generated from Composed Stage of root layer
+"""
+    endTimeCode = 1000000
+    kilogramsPerUnit = 1
+    metersPerUnit = 1
+    startTimeCode = 0
+    timeCodesPerSecond = 60
+    upAxis = "Z"
+)
+
+def Xform "World"
+{
+    def Cube "Ground" (
+        apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI", "PhysxCollisionAPI"]
+    )
+    {
+        double size = 1
+        quatd xformOp:orient
+        double3 xformOp:scale = (4, 4, 1)
+        double3 xformOp:translate = (0, 0, -0.5)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+    }
+
+    def DomeLight "DomeLight"
+    {
+        color3f inputs:color = (0.92, 0.95, 1)
+        float inputs:intensity = 350
+    }
+
+    def DistantLight "KeyLight"
+    {
+        float inputs:angle = 4
+        color3f inputs:color = (1, 0.94, 0.84)
+        float inputs:intensity = 3200
+    }
+
+    def PhysicsScene "PhysicsScene"
+    {
+        vector3f physics:gravityDirection = (0, 0, -1)
+        float physics:gravityMagnitude = 9.81
+    }
+
+    def Cube "Cube" (
+        apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI", "PhysxCollisionAPI", "PhysicsRigidBodyAPI", "PhysxRigidBodyAPI"]
+    )
+    {
+        double size = 1
+        quatd xformOp:orient
+        double3 xformOp:scale = (1, 1, 1)
+        double3 xformOp:translate = (0, 0, 3)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+    }
+
+    def Camera "ViewportCamera"
+    {
+        float2 clippingRange = (0.1, 1000)
+        float focalLength = 22
+        custom matrix4d xformOp:transform = ( (0.7633862853691147, 0.6459422414661738, -0, 0), (-0.18197361122800387, 0.21505972236036824, 0.9594972228385661, 0), (0.6197797868009121, -0.7324670207647144, 0.2817180849095055, 0), (11, -13, 7, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform"]
+    }
+}
+
+def "Render"
+{
+    def RenderProduct "Viewport"
+    {
+        custom rel camera = </World/ViewportCamera>
+        custom rel orderedVars = [
+            </Render/Viewport/LdrColor>,
+            </Render/Viewport/DistanceToImagePlaneSD>,
+            </Render/Viewport/DistanceToCameraSD>,
+            </Render/Viewport/DepthSD>,
+            </Render/Viewport/NormalSD>,
+        ]
+        custom int2 resolution = (1280, 720)
+
+        def RenderVar "LdrColor"
+        {
+            custom string sourceName = "LdrColor"
+        }
+
+        def RenderVar "DistanceToImagePlaneSD"
+        {
+            custom string sourceName = "DistanceToImagePlaneSD"
+        }
+
+        def RenderVar "DistanceToCameraSD"
+        {
+            custom string sourceName = "DistanceToCameraSD"
+        }
+
+        def RenderVar "DepthSD"
+        {
+            custom string sourceName = "DepthSD"
+        }
+
+        def RenderVar "NormalSD"
+        {
+            custom string sourceName = "NormalSD"
+        }
+    }
+}

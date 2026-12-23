@@ -25,10 +25,14 @@ from __future__ import annotations
 import contextlib
 import threading
 from collections.abc import Generator
+from typing import TYPE_CHECKING
 
 from pxr import Sdf, Usd, UsdUtils
 
 from . import backend as backend_utils
+
+if TYPE_CHECKING:
+    from isaacsim.context.usd import UsdContext
 
 # Thread-local storage to handle nested contexts and concurrent access.
 _context = threading.local()
@@ -37,10 +41,18 @@ _context = threading.local()
 # the source of the "current stage" when no thread-local stage override is active.
 _default_stage_id: int | None = None
 
+# Simulation data contexts attached to the current stages, by stage id, for the ``isaacsim.client`` classes. Stage
+# cache ids are not reused, so an entry stays valid while its stage is in the cache.
+_simulation_contexts: dict[int, UsdContext] = {}
+_simulation_contexts_lock = threading.Lock()
+
 
 @contextlib.contextmanager
 def use_stage(stage: Usd.Stage) -> Generator[None, None, None]:
     """Context manager that sets a thread-local stage instance.
+
+    Using a deprecated ``isaacsim.core.experimental`` prim or object wrapper on the stage inserts it into the USD
+    stage cache, which keeps it alive until it is removed from the cache.
 
     Args:
         stage: The stage to set in the context.
@@ -115,7 +127,7 @@ def get_default_stage_id() -> int | None:
 
 
 def _resolve_default_stage() -> Usd.Stage | None:
-    """Resolve the compatibility or foundation default stage from the USD stage cache.
+    """Resolve the compatibility default stage from the USD stage cache.
 
     Returns:
         The resulting value.
@@ -125,16 +137,7 @@ def _resolve_default_stage() -> Usd.Stage | None:
         stage = stage_cache.Find(Usd.StageCache.Id.FromLongInt(_default_stage_id))
         if stage:
             return stage
-
-    # Foundation owns the standalone process/thread stage state. Fall back to it
-    # so compatibility APIs and migrated libraries observe the same active stage.
-    from isaacsim.foundation.utils.stage import get_active_stage
-
-    try:
-        foundation_stage = get_active_stage()
-    except RuntimeError:
-        return None
-    return stage_cache.Find(Usd.StageCache.Id.FromLongInt(foundation_stage.get_stage_id()))
+    return None
 
 
 def get_current_stage(*, backend: str | None = None) -> Usd.Stage:
@@ -183,6 +186,38 @@ def get_current_stage(*, backend: str | None = None) -> Usd.Stage:
 
         return usdrt.Usd.Stage.Attach(get_stage_id(stage))
     return stage
+
+
+def _get_simulation_context() -> UsdContext:
+    """Get a simulation data context for the current stage, for the ``isaacsim.client`` classes.
+
+    The context is attached to the stage returned by :func:`get_current_stage` without owning it, and is reused while
+    that stage stays in the USD stage cache. Like :func:`get_stage_id`, a stage set via :func:`use_stage` is inserted
+    into the stage cache. Wrappers keep the context they were constructed with, so they fail once their stage is removed
+    from the cache, even if it is inserted again.
+
+    Returns:
+        The context attached to the current stage.
+
+    Raises:
+        ValueError: If there is no stage (set via context manager or as the process default).
+    """
+    stage_id = get_stage_id(get_current_stage(backend="usd"))
+    with _simulation_contexts_lock:
+        context = _simulation_contexts.get(stage_id)
+        if context is None:
+            # Imported here so the stage utilities stay importable without the generated Python bindings.
+            from isaacsim.context.usd import Backend, make_usd_context
+
+            # Release the contexts of the stages that were removed from the stage cache.
+            stage_cache = UsdUtils.StageCache.Get()
+            for cached_id in list(_simulation_contexts):
+                if not stage_cache.Contains(Usd.StageCache.Id.FromLongInt(cached_id)):
+                    del _simulation_contexts[cached_id]
+            context = make_usd_context(Backend.OPENUSD)
+            context.attach(stage_id)
+            _simulation_contexts[stage_id] = context
+    return context
 
 
 def get_stage_id(stage: Usd.Stage) -> int:

@@ -1,0 +1,13 @@
+---
+description: Packman dependency ownership for library development
+globs:
+  - deps/*.packman.xml*
+alwaysApply: false
+---
+
+# Library dependencies
+
+Use the [root README](../../README.md) for build setup. Repository-provided native dependencies
+belong in `deps/isaacsim-libraries.packman.xml`; Pixi packages belong in `pixi.toml` and `pixi.lock`.
+Follow the existing manifest ownership and pinned versions. Dependency changes are subject to the
+contribution scope in [CONTRIBUTING.md](../../CONTRIBUTING.md).

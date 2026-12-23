@@ -25,7 +25,10 @@ for module in MODULES:
             sys.executable,
             "-c",
             (
-                "import importlib, pathlib; "
+                "import importlib, pathlib, site, sys\n"
+                "for path in tuple(sys.path):\n"
+                "    if path.endswith('site-packages'):\n"
+                "        site.addsitedir(path)\n"
                 f"package = importlib.import_module({module!r}); "
                 "package_dir = pathlib.Path(package.__file__).parent; "
                 "assert (package_dir / 'py.typed').is_file(); "

@@ -2,7 +2,9 @@ Package: zerocopy
 Version: 0.6.6
 Ecosystem: cargo
 License: BSD-2-Clause
-Homepage: https://github.com/google/zerocopy
+Homepage: https://crates.io/crates/zerocopy/0.6.6
+
+[LICENSE]
 
 Copyright 2019 The Fuchsia Authors.
 

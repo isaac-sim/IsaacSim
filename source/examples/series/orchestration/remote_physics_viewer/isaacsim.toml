@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "viewer.remote_physics_viewer"
+title = "View Physics That Runs in Another Process"
+summary = "Show a falling cube in the Electron viewer while PhysX simulates it in a second process."
+owners = [
+    "isaacsim.viewer",
+    "isaacsim.context.remote",
+    "isaacsim.server.simulation",
+    "isaacsim.transport.grpc",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+    "isaacsim.rendering.lite.gl",
+    "isaacsim.rendering.manager",
+]
+topics = ["multiprocess", "physics", "rendering", "viewport"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+system = ["python"]
+modules = [
+    { name = "isaacsim_viewer", surfaces = ["python"] },
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_context_remote", surfaces = ["python"] },
+    { name = "isaacsim_server_simulation", surfaces = ["python"] },
+    { name = "isaacsim_transport_grpc", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_rendering_lite_gl", surfaces = ["python"] },
+    { name = "isaacsim_rendering", surfaces = ["python"] },
+    { name = "isaacsim_viewports", surfaces = ["python"] },
+    { name = "isaacsim_common", surfaces = ["python"] },
+]
+
+[[test]]
+name = "headless"
+path = "test.py"
+timeout_seconds = 180
+stdout_contains = ["Cube height: 2.000 -> ", "Remote physics viewer test passed."]

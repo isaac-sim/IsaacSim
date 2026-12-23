@@ -1,0 +1,34 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// Writes this frame's per-pixel irradiance and its evaluation source for
+// evaluated blocks; classification already copied history blocks. Composition
+// and the next frame's history read the result.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x=8,local_size_y=8) in;
+#include "lighting.glsl"
+#include "compact_diffuse_inputs.glsl"
+#include "compact_diffuse_control.glsl"
+#include "compact_diffuse_history.glsl"
+void main() {
+    ivec2 pixel=ivec2(gl_GlobalInvocationID.xy),size=textureSize(materialDepth,0);
+    if(any(greaterThanEqual(pixel,size)))return;
+    if(texelFetch(materialDepth,pixel,0).r<=0) {
+        imageStore(sourceOut,pixel,uvec4(kNoSource));
+        return;
+    }
+    uint mapped=imageLoad(workMap,pixel/2).r;
+    if(mapped==kHistoryWork)return;
+    bool coarse=(mapped&0x80000000u)!=0u;
+    uint index=mapped&0x7fffffffu;
+    if(!coarse)index+=uint(pixel.x&1)+2u*uint(pixel.y&1);
+    // The evaluator shaded a coarse block once at its mean position.
+    ivec2 block=pixel&~1;
+    vec3 evaluated=coarse?(relativePosition(block)+relativePosition(block+ivec2(1,0))+
+                           relativePosition(block+ivec2(0,1))+relativePosition(block+1))*.25
+                         :relativePosition(pixel);
+    imageStore(irradianceOut,pixel,uvec4(work.tasks[index],0,0));
+    imageStore(sourceOut,pixel,uvec4(floatBitsToUint(evaluated),
+                                     packSnorm2x16(texelFetch(materialNormal,pixel,0).xy)));
+}

@@ -13,7 +13,104 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#if defined(ISAACSIM_INSTALL_CONTRACT_ARRAY_VALUES)
+#    include <isaacsim/common/array/Array.hpp>
+#    include <isaacsim/common/array/ManagedAccess.hpp>
+
+#    include <cstdint>
+#    include <vector>
+#endif
+
+#if defined(ISAACSIM_INSTALL_CONTRACT_PROFILING_REGIONS)
+// The consumer chooses the mode; the installed target must not define it. The header's own consumer source compiles
+// the default mode, so this one compiles regions out.
+#    if defined(OVPC_ENABLE_INSTRUMENTATION)
+#        error "The installed profiling target defines OVPC_ENABLE_INSTRUMENTATION"
+#    endif
+#    define OVPC_ENABLE_INSTRUMENTATION 0
+#    include <isaacsim/common/profiling/Profiling.hpp>
+#endif
+
+#if defined(ISAACSIM_INSTALL_CONTRACT_CLIENT_CONTEXT)
+#    include <isaacsim/client/utils/Context.hpp>
+#    include <isaacsim/client/utils/Prim.hpp>
+
+#    include <memory>
+#    include <string>
+#    include <vector>
+
+namespace
+{
+namespace interfaces = isaacsim::common::interfaces;
+
+// A transport adapter can supply this contract without constructing a local runtime.
+class ExternalContext final : public interfaces::IContext, public interfaces::IData
+{
+public:
+    interfaces::Result<interfaces::Values> read(const interfaces::Query&,
+                                                std::string_view attribute,
+                                                std::optional<interfaces::Timestamp> = std::nullopt) const override
+    {
+        if (attribute != "usd-children")
+            return interfaces::Unexpected(
+                interfaces::Status{ interfaces::StatusCode::eNotSupported, "Unknown attribute", {} });
+        return interfaces::Values(interfaces::Values::NestedStringList{ { "/World/Robot" } });
+    }
+
+    interfaces::Result<void> write(const interfaces::Query&,
+                                   std::string_view,
+                                   interfaces::Values,
+                                   std::optional<interfaces::Timestamp> = std::nullopt) override
+    {
+        return interfaces::Unexpected(
+            interfaces::Status{ interfaces::StatusCode::eNotSupported, "Read-only context", {} });
+    }
+};
+} // namespace
+#endif
+
 int main()
 {
+#if defined(ISAACSIM_INSTALL_CONTRACT_ARRAY_VALUES)
+    using isaacsim::common::array::Array;
+    using isaacsim::common::array::Shape;
+
+    // Exercise STL arguments, returned objects, and destruction across the installed DLL boundary.
+    const Array values(std::vector<float>{ 1.0f, 2.0f, 3.0f });
+    const Array reshaped = values.reshape(Shape{ 1, 3 });
+    if (values.shape() != Shape{ 3 } || reshaped.shape() != Shape{ 1, 3 } || values.strides() != std::vector<int64_t>{ 1 })
+    {
+        return 1;
+    }
+    // Compile, link and call both managed-access methods across the installed DLL boundary.
+    Array writable(std::vector<int32_t>{ 1, 2, 3 });
+    {
+        const auto access = isaacsim::common::array::acquireRead(writable);
+        access.synchronize();
+    }
+    {
+        const auto access = isaacsim::common::array::acquireWrite(writable);
+        access.synchronize();
+    }
+
+#endif
+#if defined(ISAACSIM_INSTALL_CONTRACT_PROFILING_REGIONS)
+    // Compiled-out regions evaluate nothing; the runtime bridge still links across the installed library boundary.
+    bool evaluated = false;
+    {
+        ISAACSIM_PROFILE_CATEGORY(s_kCategory, "isaacsim.install_contract");
+        ISAACSIM_PROFILE_REGION(s_kCategory, OVPC_INSTRUMENT_NVTX, (evaluated = true, "InstallContract.main"));
+    }
+    if (evaluated)
+        return 1;
+    static_cast<void>(isaacsim::common::profiling::getProfilingApi());
+#endif
+#if defined(ISAACSIM_INSTALL_CONTRACT_CLIENT_CONTEXT)
+    const auto context = std::make_shared<ExternalContext>();
+    const auto paths = isaacsim::client::utils::getAllMatchingChildPrims(
+        context, "/World", [](const std::string&) { return true; }, false, 1);
+    if (paths != std::vector<std::string>{ "/World/Robot" })
+        return 1;
+#endif
     return 0;
 }

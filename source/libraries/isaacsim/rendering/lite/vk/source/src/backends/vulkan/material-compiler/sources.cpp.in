@@ -1,0 +1,13 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// Generated immutable source bundle. Shader contents are embedded verbatim.
+#include <ovr/shader/compiler.h>
+namespace ovr::detail {
+std::span<const shader::IncludeSource> materialPassSources() {
+  static constexpr shader::IncludeSource sources[]{
+@OVR_MATERIAL_PASS_SOURCES@
+  };
+  return sources;
+}
+}

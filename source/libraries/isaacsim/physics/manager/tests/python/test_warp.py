@@ -24,7 +24,6 @@ from __future__ import annotations
 import os
 import sys
 
-import _physics_setup  # noqa: F401
 import pytest
 import warp as wp
 

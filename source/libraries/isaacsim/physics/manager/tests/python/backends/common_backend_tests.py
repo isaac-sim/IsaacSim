@@ -26,11 +26,10 @@ driver files.
 
 from __future__ import annotations
 
-import _physics_setup  # noqa: F401 — pre-resolves the bindings on sys.path
 import isaacsim.physics.manager as physics_manager
 import isaacsim.physics.registration as physics_registration
 import pytest
-from isaacsim.physics.manager.impl import (
+from isaacsim.physics.registration import (
     ContactDataVector,
     ContactEventHeaderVector,
     Float3,
@@ -40,7 +39,7 @@ from isaacsim.physics.manager.impl import (
 
 
 class CommonBackendTests:
-    """Backend-neutral runtime, query, interaction, and benchmark checks.
+    """Backend-neutral runtime and scene-query checks.
 
     Subclasses are responsible for ``setup_method`` registering exactly one
     backend and ``teardown_method`` releasing it. ``self.simulation_id`` must
@@ -50,8 +49,6 @@ class CommonBackendTests:
     # Override when a backend does not populate a callback-function group.
     SUPPORTS_SIMULATION_FNS: bool = True
     SUPPORTS_SCENE_QUERY_FNS: bool = True
-    SUPPORTS_INTERACTION_FNS: bool = True
-    SUPPORTS_BENCHMARK_FNS: bool = True
 
     # ------------------------------------------------------------------
     # Registry-level
@@ -81,13 +78,13 @@ class CommonBackendTests:
         assert physics.is_simulation_active(self.simulation_id)
 
     # ------------------------------------------------------------------
-    # SimulationFns surface
+    # SimulationFunctions surface
     # ------------------------------------------------------------------
 
     def test_initialize_attaches_stage(self) -> None:
         """Verify that initialization leaves an integer attached-stage identifier."""
         if not self.SUPPORTS_SIMULATION_FNS:
-            pytest.skip("backend does not populate SimulationFns")
+            pytest.skip("backend does not populate SimulationFunctions")
         sim = physics_manager
         # initialize() may legitimately return False on a backend that
         # validates the stage via UsdUtilsStageCache and finds nothing —
@@ -98,14 +95,14 @@ class CommonBackendTests:
         assert isinstance(sim.get_attached_stage(), int)
         sim.close()
 
+    @pytest.mark.usefixtures("initialized_physics_stage")
     def test_step_count_progresses(self) -> None:
         """Verify that one asynchronous simulation step does not decrease the step count."""
         if not self.SUPPORTS_SIMULATION_FNS:
-            pytest.skip("backend does not populate SimulationFns")
+            pytest.skip("backend does not populate SimulationFunctions")
         sim = physics_manager
-        sim.initialize(0, "123")
         before = sim.get_simulation_step_count(self.simulation_id)
-        sim.simulate_async(1.0 / 60.0, 0.0)
+        sim.simulate_asynchronously(1.0 / 60.0, 0.0)
         sim.fetch_results()
         after = sim.get_simulation_step_count(self.simulation_id)
         assert after >= before
@@ -114,7 +111,7 @@ class CommonBackendTests:
     def test_change_tracking_toggle(self) -> None:
         """Verify that change tracking can be paused and resumed."""
         if not self.SUPPORTS_SIMULATION_FNS:
-            pytest.skip("backend does not populate SimulationFns")
+            pytest.skip("backend does not populate SimulationFunctions")
         sim = physics_manager
         sim.pause_change_tracking(True)
         assert sim.is_change_tracking_paused(self.simulation_id)
@@ -124,7 +121,7 @@ class CommonBackendTests:
     def test_capability_check_returns_valid_shape(self) -> None:
         """Verify the shape and types returned by the capability query."""
         if not self.SUPPORTS_SIMULATION_FNS:
-            pytest.skip("backend does not populate SimulationFns")
+            pytest.skip("backend does not populate SimulationFunctions")
         sim = physics_manager
         success, caps = sim.is_capable_of_simulating(self.simulation_id, ["PhysicsRigidBodyAPI", "FakeUnknownAPI"])
         assert isinstance(success, bool)
@@ -132,10 +129,11 @@ class CommonBackendTests:
         if success:
             assert len(caps) == 2
 
+    @pytest.mark.usefixtures("initialized_physics_stage")
     def test_contact_subscription_lifecycle(self) -> None:
         """Verify that a contact-report subscription survives a step and can unsubscribe."""
         if not self.SUPPORTS_SIMULATION_FNS:
-            pytest.skip("backend does not populate SimulationFns")
+            pytest.skip("backend does not populate SimulationFunctions")
         sim = physics_manager
         received = []
 
@@ -148,8 +146,7 @@ class CommonBackendTests:
 
         sub = sim.subscribe_physics_contact_report_events(cb)
         assert sub is not None
-        sim.initialize(0, "123")
-        sim.simulate_async(1.0 / 60.0, 0.0)
+        sim.simulate_asynchronously(1.0 / 60.0, 0.0)
         sim.fetch_results()
         # Subscription must at least be released without raising. Whether
         # the callback fired depends on the engine; we don't assert on it.
@@ -157,13 +154,13 @@ class CommonBackendTests:
         sim.close()
 
     # ------------------------------------------------------------------
-    # SceneQueryFns surface
+    # SceneQueryFunctions surface
     # ------------------------------------------------------------------
 
     def test_raycast_does_not_raise(self) -> None:
         """Verify that a closest-raycast query returns a boolean status."""
         if not self.SUPPORTS_SCENE_QUERY_FNS:
-            pytest.skip("backend does not populate SceneQueryFns")
+            pytest.skip("backend does not populate SceneQueryFunctions")
         sq = physics_manager
         result, hit = sq.raycast_closest(Float3(0.0, 0.0, 0.0), Float3(0.0, 0.0, 1.0), 100.0, False)
         assert isinstance(result, bool)
@@ -171,33 +168,8 @@ class CommonBackendTests:
     def test_overlap_does_not_raise(self) -> None:
         """Verify that a sphere-overlap query returns a nonnegative count."""
         if not self.SUPPORTS_SCENE_QUERY_FNS:
-            pytest.skip("backend does not populate SceneQueryFns")
+            pytest.skip("backend does not populate SceneQueryFunctions")
         sq = physics_manager
         count = sq.overlap_sphere(1.0, Float3(0.0, 0.0, 0.0), lambda hit: True)
         assert isinstance(count, int)
         assert count >= 0
-
-    # ------------------------------------------------------------------
-    # InteractionFns surface
-    # ------------------------------------------------------------------
-
-    def test_get_prim_debug_data_returns_dict(self) -> None:
-        """Verify that prim debug data is exposed as a dictionary."""
-        if not self.SUPPORTS_INTERACTION_FNS:
-            pytest.skip("backend does not populate InteractionFns")
-        ix = physics_manager
-        data = ix.get_prim_debug_data("/World/Cube")
-        assert isinstance(data, dict)
-
-    # ------------------------------------------------------------------
-    # BenchmarkFns surface
-    # ------------------------------------------------------------------
-
-    def test_profile_stats_subscription(self) -> None:
-        """Verify that a profile-statistics subscription can be released."""
-        if not self.SUPPORTS_BENCHMARK_FNS:
-            pytest.skip("backend does not populate BenchmarkFns")
-        bm = physics_manager
-        sub = bm.subscribe_profile_stats_events(lambda stats: None)
-        assert sub is not None
-        sub.unsubscribe()

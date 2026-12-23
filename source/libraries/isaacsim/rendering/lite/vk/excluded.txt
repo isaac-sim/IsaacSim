@@ -1,0 +1,54 @@
+# Renderer source paths that source/ does not keep, as rsync filter rules. From the repository root:
+#   rsync -a --delete --filter='merge source/libraries/isaacsim/rendering/lite/vk/excluded.txt' \
+#     <renderer checkout>/ source/libraries/isaacsim/rendering/lite/vk/source/
+# Rules apply in order; the first matching rule decides.
+
+# Repository, build and packaging files. cmake/ in this directory builds the renderer.
+- /.git
+- /.github/
+- /.gitignore
+- /CMakeLists.txt
+- /CONTRIBUTING.md
+- /README.md
+- /cmake/
+- /examples/
+- /internal/
+- /patches/
+- /python/
+- /src/**/CMakeLists.txt
+- /src/backends/vulkan/cmake/
+- /src/backends/vulkan/material-compiler/*check.cpp
+
+# Design notes and measurements. Pixi supplies the dependency licenses; the MDL-derived shader notice covers
+# the renderer's own code.
++ /docs/
++ /docs/licenses/
++ /docs/licenses/MDL-derived-shaders.txt
+- /docs/**
+
+# The MDL SDK, libpng and material-shader builds, their tests and tools.
+- /materials/mdl/CMakeLists.txt
+- /materials/mdl/cmake/
+- /materials/mdl/cpu-sdk/
+- /materials/mdl/experiments/
+- /materials/mdl/tests/
+- /materials/mdl/tools/
+- /materials/png/
+- /materials/shader/CMakeLists.txt
+- /materials/shader/README.md
+- /materials/shader/cmake/
+- /materials/shader/tests/
+- /materials/shader/tools/
+
+# Checks, benchmarks and release tools. The shader build scripts stay.
++ /tools/
++ /tools/embed_metallib.py
++ /tools/embed_spirv.py
++ /tools/verify_factor_spirv.py
++ /tools/shaders/
++ /tools/shaders/compile_variants.py
++ /tools/shaders/material_variants.py
+- /tools/**
+
+# Pixi supplies stb_image.
+- /src/provider/compat/ovgl/gl_core/stb_image.h

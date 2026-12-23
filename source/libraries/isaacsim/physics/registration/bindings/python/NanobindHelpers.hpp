@@ -101,15 +101,17 @@ public:
 private:
     void _release()
     {
-        if (m_subscriptionId != g_kInvalidSubscriptionId && m_unsubscribeFunction)
+        // Taken while the GIL is held, as every call on the handle holds it, so of two threads that unsubscribe the
+        // same handle only one finds the subscription.
+        const SubscriptionId subscriptionId = std::exchange(m_subscriptionId, g_kInvalidSubscriptionId);
+        const UnsubscribeFunction unsubscribeFunction = std::exchange(m_unsubscribeFunction, nullptr);
+        if (subscriptionId != g_kInvalidSubscriptionId && unsubscribeFunction)
         {
             // Release the GIL since unsubscribe may block on a C++ mutex and
             // the subscribing thread might be trying to acquire the GIL.
             nanobind::gil_scoped_release globalInterpreterLockRelease;
-            m_unsubscribeFunction(m_subscriptionId);
+            unsubscribeFunction(subscriptionId);
         }
-        m_subscriptionId = g_kInvalidSubscriptionId;
-        m_unsubscribeFunction = nullptr;
     }
 
     SubscriptionId m_subscriptionId{ g_kInvalidSubscriptionId };
@@ -122,7 +124,8 @@ inline void bindPythonSubscription(nanobind::module_& module)
     nanobind::class_<PythonSubscription>(module, "Subscription",
                                          "Handle returned by subscribe_* methods; unsubscribes automatically "
                                          "when the handle is destroyed or when .unsubscribe() is called.")
-        .def("unsubscribe", &PythonSubscription::unsubscribe, "Unsubscribe immediately. Idempotent.")
+        .def("unsubscribe", &PythonSubscription::unsubscribe,
+             "Unsubscribe. Idempotent. Calls that other threads' changes already captured may still run afterwards.")
         .def_prop_ro(
             "id", &PythonSubscription::getId, "Underlying SubscriptionId, or k_invalid_subscription_id if released.")
         .def_prop_ro("valid", &PythonSubscription::isValid, "Whether the subscription remains active.");

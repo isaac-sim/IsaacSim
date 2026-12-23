@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<!--
+SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <!-- No remote code: the page only ever talks to the local host over HTTP.
+
+       NOTE: style-src falls back to default-src 'self', so inline style="" ATTRIBUTES
+       are inert. Chromium keeps the attribute in the DOM and drops the declaration, with
+       only a console violation to show for it. Set styles through the CSSOM
+       (element.style.x = ...), which style-src does not restrict. Deliberately not
+       relaxed with 'unsafe-inline': this page interpolates prim paths into markup. -->
+  <!-- 'self' permits browser-hosted clients; loopback permits registered local presenters.
+       Electron adds its explicitly configured host origin to connect-src and img-src.
+       The host sends frame-ancestors as a header because meta policies ignore it. -->
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self' 'sha256-ngpbaCjqiwzCywgsuXaMt+5LR43ij+P2+An8TnTrIak='; img-src 'self' http://127.0.0.1:* data:; connect-src 'self' http://127.0.0.1:*; frame-src http://127.0.0.1:*" />
+  <!-- Replaced by the app manifest's title at startup. -->
+  <title></title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- Shared in-page menus for browsers and desktop windows. -->
+  <nav id="menubar" hidden></nav>
+
+  <main>
+    <div class="panel-region" data-panel-region="top" hidden></div>
+    <div class="panel-region" data-panel-region="left" hidden></div>
+    <div id="dock-root"></div>
+    <div class="panel-region" data-panel-region="right" hidden></div>
+    <div class="panel-region" data-panel-region="bottom" hidden></div>
+  </main>
+
+  <!-- One line, fixed height. Everything here is either short by construction or
+       truncated, because this is a grid row: a message that wraps resizes the viewport
+       above it and rebuilds the host's render target.
+
+       The session id and the command counters used to sit here. Both were diagnostics
+       rather than status -- an eight-character session prefix and "3 applied, 0 pending,
+       0 coalesced" are things you look up when debugging the host, not things you watch
+       while driving a simulation -- and they crowded out the readouts that are. They
+       remain in /state for anyone who wants them. -->
+  <footer id="statusbar">
+    <span id="host-status" class="status status-starting">host: starting…</span>
+    <span id="run-state">—</span>
+    <span id="sim-time">0.000 s</span>
+    <span id="step-count">0 steps</span>
+    <button id="transport-chip" type="button" aria-disabled="true" title="Active transport. Click to choose a presentation preference when video is offered.">viewport 1: —</button>
+    <span id="latency-chip" title="Latest status request round trip, including host processing and SSH/proxy transport. Not video or input-to-display latency.">Host RTT: —</span>
+    <span id="capture-chip"></span>
+    <span id="error-chip"></span>
+  </footer>
+
+  <dialog id="viewport-source-dialog" aria-labelledby="viewport-source-title">
+    <form id="viewport-source-form">
+      <h2 id="viewport-source-title">Viewport from source</h2>
+      <label for="viewport-source">Source</label>
+      <select id="viewport-source" required></select>
+      <div class="dialog-actions">
+        <button type="button" id="viewport-source-cancel">Cancel</button>
+        <button type="submit" id="viewport-source-open">Open viewport</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Keep the CSP hash above in sync with this exact import-map text. -->
+  <script type="importmap">{"imports":{"@isaacsim/application/renderer":"./index.js","@isaacsim/application/panels":"./panels.js","@isaacsim/application/services":"./services.js"}}</script>
+  <!-- The shell names no app: boot.js imports the entry the main process put in the
+       page URL, and that entry calls startApp(manifest). -->
+  <script type="module" src="boot.js"></script>
+</body>
+</html>

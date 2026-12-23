@@ -17,18 +17,26 @@ isaacsim_add_group(
     NAME isaacsim_common
     MODULES
         isaacsim.common.array
+        isaacsim.common.cuda
         isaacsim.common.exceptions
+        isaacsim.common.frames
+        isaacsim.common.interfaces
         isaacsim.common.logging
         isaacsim.common.math
         isaacsim.common.ovstage
         isaacsim.common.profiling
         isaacsim.common.string
+        isaacsim.common.system
 )
 
+add_subdirectory(system)
+add_subdirectory(profiling)
 add_subdirectory(exceptions)
+add_subdirectory(cuda)
 add_subdirectory(array)
+add_subdirectory(interfaces)
+add_subdirectory(frames)
 add_subdirectory(logging)
 add_subdirectory(math)
 add_subdirectory(ovstage)
-add_subdirectory(profiling)
 add_subdirectory(string)

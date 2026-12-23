@@ -2,7 +2,9 @@ Package: positioned-io
 Version: 0.3.3
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/vasi/positioned-io
+Homepage: https://crates.io/crates/positioned-io/0.3.3
+
+[LICENSE-MIT]
 
 The MIT License (MIT)
 

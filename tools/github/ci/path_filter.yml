@@ -7,7 +7,7 @@
 # Everything else is denied. See CONTRIBUTING_PATHS.md for generated contributor
 # documentation.
 
-allowed_root: "source/extensions/"
+allowed_root: "source/libraries/"
 
 allowed_suffixes:
   - ".py"       # Python

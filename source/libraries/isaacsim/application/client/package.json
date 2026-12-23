@@ -1,0 +1,47 @@
+{
+  "name": "@isaacsim/application",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Reusable Electron UI framework for Isaac Sim applications: host supervision, the HTTP client and the generic panes.",
+  "scripts": {
+    "test": "node --test tests/javascript/*.test.*",
+    "lint": "eslint .",
+    "test:browser": "node --test --test-concurrency=1 tests/browser/*.test.*",
+    "build": "node ../../../../../tools/build-clients.mjs framework",
+    "typecheck": "node ../../../../../tools/build-clients.mjs framework --check",
+    "typecheck:tests": "tsc -p tsconfig.tests.json",
+    "verify": "node ../../../../../tools/build-clients.mjs framework --verify",
+    "pretest": "npm run verify",
+    "pretest:browser": "npm run verify"
+  },
+  "devDependencies": {
+    "electron": "44.11.4",
+    "eslint": "10.12.0",
+    "playwright": "1.64.0"
+  },
+  "type": "module",
+  "dependencies": {
+    "@isaacsim/application-runtime": "0.1.0"
+  },
+  "exports": {
+    "./renderer": {
+      "types": "./dist/renderer/index.d.ts",
+      "default": "./dist/renderer/index.js"
+    },
+    "./electron": {
+      "types": "./dist/electron/index.d.cts",
+      "default": "./dist/electron/index.cjs"
+    },
+    "./eslint.config.js": "./eslint.config.js",
+    "./package.json": "./package.json",
+    "./panels": {
+      "types": "./dist/renderer/panels.d.ts",
+      "default": "./dist/renderer/panels.js"
+    },
+    "./services": {
+      "types": "./dist/renderer/services.d.ts",
+      "default": "./dist/renderer/services.js"
+    },
+    "./panels.css": "./dist/renderer/panels.css"
+  }
+}

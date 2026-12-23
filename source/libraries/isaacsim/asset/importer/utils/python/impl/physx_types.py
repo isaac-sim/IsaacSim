@@ -13,42 +13,36 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Lightweight enum constants for PhysX schema identifiers, attributes, and relationships.
+"""Lightweight PhysX schema identifiers and authored-data descriptors.
 
-These constants replace direct ``pxr.PhysxSchema`` typed-API usage with
-string-based identifiers that work with ``prim.ApplyAPI()``,
-``prim.HasAPI()``, ``prim.CreateAttribute()``, and ``prim.GetAttribute()``.
+Schema identifiers support the PhysX APIs used by importer operations.
+Attribute and relationship descriptors support reading PhysX-authored USD
+without requiring the ``pxr.PhysxSchema`` typed API.
 
-Example:
-
-.. code-block:: python
-
-    from pxr import Sdf
-    from isaacsim.asset.importer.utils.impl.physx_types import PhysxSchema, PhysxAttr
-
-    if not prim.HasAPI(PhysxSchema.JOINT_API):
-        prim.ApplyAPI(PhysxSchema.JOINT_API)
-    prim.CreateAttribute(PhysxAttr.JOINT_FRICTION.name, PhysxAttr.JOINT_FRICTION.type).Set(0.5)
 """
 
 from __future__ import annotations
 
 import importlib
-import logging
 import os
 from enum import Enum
 
+from isaacsim.common.logging import Logger
 from pxr import Plug, Sdf
 
-_logger = logging.getLogger(__name__)
+_logger = Logger(__name__)
 
 
 def _ensure_physx_schemas_registered() -> None:
     """Register minimal PhysX schema definitions if the full plugin is not available.
 
-    When ``omni.usd.schema.physx`` is loaded (the normal case inside Kit / Isaac Sim),
-    this function is a no-op.  Outside that environment the bundled codeless schema
-    definitions are registered so that ``prim.ApplyAPI()`` / ``prim.HasAPI()`` still work.
+    This function is a no-op when the ``physxSchema`` plugin is already registered, or
+    when importing the ``physx_usd_schemas`` package registers it. Otherwise the bundled
+    codeless schema definitions are registered so that ``prim.ApplyAPI()`` / ``prim.HasAPI()``
+    still work. A missing ``physx_usd_schemas`` package is not an error.
+
+    Raises:
+        ModuleNotFoundError: If ``physx_usd_schemas`` is installed but one of its own imports is missing.
     """
     registry = Plug.Registry()
     if registry.GetPluginWithName("physxSchema"):
@@ -69,14 +63,14 @@ def _ensure_physx_schemas_registered() -> None:
 
     schemas_dir = os.path.join(os.path.dirname(__file__), "schemas")
     if not os.path.isdir(schemas_dir):
-        _logger.warning("PhysX schema fallback directory not found: %s", schemas_dir)
+        _logger.warning(f"PhysX schema fallback directory not found: {schemas_dir}")
         return
 
     new_plugins = registry.RegisterPlugins(schemas_dir)
     if new_plugins:
-        _logger.info("Registered PhysX schema fallback from %s", schemas_dir)
+        _logger.info(f"Registered PhysX schema fallback from {schemas_dir}")
     else:
-        _logger.warning("Failed to register PhysX schema fallback from %s", schemas_dir)
+        _logger.warning(f"Failed to register PhysX schema fallback from {schemas_dir}")
 
 
 _ensure_physx_schemas_registered()
@@ -92,30 +86,30 @@ __all__ = [
 class PhysxSchema(str, Enum):
     """Schema identifiers for ``prim.ApplyAPI()`` and ``prim.HasAPI()``."""
 
-    JOINT_API = "PhysxJointAPI"
-    """PhysX joint API (single-apply)."""
+    #: PhysX per-axis joint API (multi-apply with axis instance).
+    JOINT_AXIS_API = "PhysxJointAxisAPI"
+    #: PhysX articulation API (single-apply).
     ARTICULATION_API = "PhysxArticulationAPI"
-    """PhysX articulation API (single-apply)."""
+    #: PhysX mimic joint API (multi-apply with axis instance).
     MIMIC_JOINT_API = "PhysxMimicJointAPI"
-    """PhysX mimic joint API (multi-apply with axis instance)."""
+    #: Physics joint state API (multi-apply with drive instance).
     JOINT_STATE_API = "PhysicsJointStateAPI"
-    """PhysX joint state API (multi-apply with drive instance)."""
 
 
 class PhysxAttr(Enum):
-    """PhysX attribute names and their USD value types.
+    """PhysX-authored attribute names and their USD value types.
 
     Access the USD attribute name via ``.name`` and the type via ``.type``.
     """
 
+    #: Joint armature.
     JOINT_ARMATURE = ("physxJoint:armature", Sdf.ValueTypeNames.Float)
-    """Joint armature (Float)."""
+    #: Joint friction.
     JOINT_FRICTION = ("physxJoint:jointFriction", Sdf.ValueTypeNames.Float)
-    """Joint friction (Float)."""
+    #: Maximum joint velocity.
     JOINT_MAX_VELOCITY = ("physxJoint:maxJointVelocity", Sdf.ValueTypeNames.Float)
-    """Maximum joint velocity (Float)."""
+    #: Articulation self-collision enabled.
     ARTICULATION_SELF_COLLISION = ("physxArticulation:enabledSelfCollisions", Sdf.ValueTypeNames.Bool)
-    """Articulation self-collision enabled (Bool)."""
 
     @property
     def name(self) -> str:
@@ -142,12 +136,12 @@ class PhysxMimicAttr(Enum):
         # -> "physxMimicJoint:rotZ:gearing"
     """
 
+    #: Mimic gearing multiplier.
     GEARING = ("physxMimicJoint:{}:gearing", Sdf.ValueTypeNames.Float)
-    """Mimic gearing multiplier (Float)."""
+    #: Mimic offset.
     OFFSET = ("physxMimicJoint:{}:offset", Sdf.ValueTypeNames.Float)
-    """Mimic offset (Float)."""
+    #: Reference joint axis token.
     REFERENCE_JOINT_AXIS = ("physxMimicJoint:{}:referenceJointAxis", Sdf.ValueTypeNames.Token)
-    """Reference joint axis token (Token)."""
 
     @property
     def type(self) -> Sdf.ValueTypeName:
@@ -179,8 +173,8 @@ class PhysxMimicRel(Enum):
         # -> "physxMimicJoint:rotZ:referenceJoint"
     """
 
+    #: Relationship to the reference joint.
     REFERENCE_JOINT = "physxMimicJoint:{}:referenceJoint"
-    """Relationship to the reference (source) joint."""
 
     def format(self, axis: str) -> str:
         """Return the full relationship name for a given axis token.

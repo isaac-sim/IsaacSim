@@ -1,0 +1,1049 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: NVIDIA Isaac Sim Team <info@nvidia.com>
+Date: Sun, 29 Nov 2026 23:40:00 -0800
+Subject: [PATCH 2/5] Isaac Sim stage input watermarks
+
+Isaac Sim simulation stages write a stage input record at every seal: the
+int64[5] {version, sealed, range break, pose break, structure break} in
+_isaacsim:stageInputWatermarks of /_IsaacSimStageInputs. Each break is the
+newest ordinal of a write that a change-range read may miss (range), that is
+not a continuing transform journal publication of the run's one journal
+producer (pose), or that may add or remove a prim, give a prim an attribute's
+first value, or change a type, schema or parent (structure).
+
+A step at N after the retained step P, and the standard update at N, read
+the global write floor F0, the record as of now and the floor F1, through
+public OVStage calls (stage/stage_inputs.h). They rely on it only when it is
+well formed, F0 <= sealed <= F1, N <= F0 and sealed >= N > P; a failed read
+or a record above F1 is read once more; of several record groups the newest
+wins. The window is then complete in range history when the range and
+structure breaks are at most P, and pose-only when the pose break is too.
+Without a valid record nothing changes. The step at N reuses whatever the
+update at N read. Each read is the stage_inputs.read_stage_inputs region of
+the isaacsim.rendering profiling category, and OVR_PROFILE_NATIVE_PHASES=1
+also times it as the stage-inputs scope. A read leaves the provider's error
+state as it found it.
+
+The standard update keeps the retained snapshot when the record certifies
+the window's range history; the explicit transform-window handshake still
+comes first. A step takes a range-certified window from its range read
+instead of rereading the complete stage, and a pose-only one through the
+journal step without residual proofs, or, in scenes with native instances,
+by declaring the newest journal's prims as the window's transform set. As
+for a declared pose-only window, a step that OVR_VERIFY_JOURNAL verifies
+proves its window instead: a producer may publish a body's world matrix
+without its local, and the unproven step retains the journal world as that
+local.
+OVR_VERIFY_JOURNAL_WINDOW=N compares such a window's snapshot with a
+complete read, except on direct-publication steps, which leave derived
+worlds to the transform graph that OVR_VERIFY_NATIVE_WORLDS checks;
+OVR_JOURNAL_DECLARED_WINDOW=0 opts out of the declaration, and such a
+window then reads the complete stage instead. A
+valid record that certifies nothing re-anchors before any fast path, and
+one whose structure break lies in the window also releases the pull query
+and invalidates every binding keyed by the snapshot revision, as the
+standard update does, even when the complete read diffs as a delta.
+OVRSCENEACQUIRE reports every complete read.
+
+The record, rendered frames, sensor frames and outputs, and viewport picks
+are not raster scene inputs, and residual proofs ignore them.
+
+diff --git a/src/provider/source/attribute_reader.cpp b/src/provider/source/attribute_reader.cpp
+index 5469e0ad..ba01b4cf 100644
+--- a/src/provider/source/attribute_reader.cpp
++++ b/src/provider/source/attribute_reader.cpp
+@@ -1043,7 +1043,8 @@ bool pull_range(ovstage_instance_t* ext, ovstage_ordinal_t window_start,
+ bool pull_declared_set(ovstage_instance_t* stage, ovstage_ordinal_t ordinal,
+                        const ovr::source::TransformWindow& declared,
+                        PulledScene* out,
+-                       ReadRowSink* sink) {
++                       ReadRowSink* sink,
++                       std::optional<ovstage_ordinal_t> after) {
+     out->clear();
+     // An empty declaration is a real answer -- the publisher wrote nothing --
+     // and an empty delta is exactly how the callers spell "nothing moved".
+@@ -1063,12 +1064,28 @@ bool pull_declared_set(ovstage_instance_t* stage, ovstage_ordinal_t ordinal,
+     if (ok) {
+         query.owner = stage;
+         query.prim_count = declared.paths.size();
++        // A snapshot reads every transform spelling, as a complete read would:
++        // OVStage derives the local spellings from omni:xform and the world
++        // spellings from the hierarchy at the same ordinal, and a producer may
++        // write a world or its first reset. A sink decodes omni:xform only.
+         std::set<std::string> attributes{"omni:xform"};
++        if (!sink)
++            attributes.insert({"omni:fabric:localMatrix", "localMatrix", "omni:fabric:worldMatrix", "worldMatrix",
++                               "omni:resetXformStack", "omni:fabric:resetXformStack"});
+         // LATEST read (no start ordinal): the declaration already bounds WHICH
+         // prims to look at, so a range is unnecessary and would forfeit the
+         // provider's persistent read binding for this query.
+         ok = pull_scene(stage, ordinal, out, nullptr, &attributes, true, &query,
+                         sink, false);
++        // Values written before the window did not change in it.
++        if (ok && !sink && after) {
++            for (auto prim = out->begin(); prim != out->end();) {
++                auto& columns = prim->second;
++                for (auto column = columns.begin(); column != columns.end();)
++                    column = column->second.ordinal <= *after ? columns.erase(column) : std::next(column);
++                prim = columns.empty() ? out->erase(prim) : std::next(prim);
++            }
++        }
+     }
+     if (query.query != OVSTAGE_INVALID_QUERY_HANDLE &&
+         !clear_pull_query(&query, "declared changed-set query release")) ok = false;
+diff --git a/src/provider/source/attribute_reader.h b/src/provider/source/attribute_reader.h
+index 1275299c..22cebce2 100644
+--- a/src/provider/source/attribute_reader.h
++++ b/src/provider/source/attribute_reader.h
+@@ -13,6 +13,7 @@
+ #include <unordered_map>
+ #include <unordered_set>
+ #include <limits>
++#include <optional>
+ #include <span>
+ #include "transform_window.h"
+ #include "read_attribute_binding.h"
+@@ -152,10 +153,14 @@ bool pull_range(ovstage_instance_t* ext, ovstage_ordinal_t window_start,
+                 PullQuery* query_cache = nullptr,
+                 std::shared_ptr<ovr::ImmutableByteAllocator> storage = {},
+                 RangeRestampFilter* restamps = nullptr);
++// Without a sink, every transform spelling of the declared prims is read into
++// `out`; with `after` (the window's exclusive start), only those that changed
++// after it.
+ bool pull_declared_set(ovstage_instance_t* stage, ovstage_ordinal_t ordinal,
+                        const ovr::source::TransformWindow& declared,
+                        PulledScene* out,
+-                       ReadRowSink* sink = nullptr);
++                       ReadRowSink* sink = nullptr,
++                       std::optional<ovstage_ordinal_t> after = std::nullopt);
+ bool clear_structure_probe(StructureProbe* probe,
+                            const char* operation);
+ bool current_structure_generation(ovstage_instance_t* stage,
+diff --git a/src/provider/source/scene_attributes.h b/src/provider/source/scene_attributes.h
+index 78656493..3e636ec9 100644
+--- a/src/provider/source/scene_attributes.h
++++ b/src/provider/source/scene_attributes.h
+@@ -37,6 +37,23 @@ inline bool structureAndTransformAttribute(std::string_view name) {
+     for (const char* field : sceneStructureAttributes) if (name == field) return true;
+     return false;
+ }
++// Isaac Sim's outputs of rendering, sensing and physics, which it writes back
++// into the stage: rendered frames, sensor frames and outputs, viewport picks,
++// and the body velocities and articulation state physics publishes during a
++// run. They are no scene input. The list matches Isaac Sim's
++// isNonSceneStoredName() (isaacsim/common/ovstage/StageInputWatermarks.hpp).
++inline bool isaacOutputAttribute(std::string_view name) {
++    return name == "isaacsim:render:frame" || name.rfind("isaacsim:render:frame:", 0) == 0 ||
++        name.rfind("sensor:frame:", 0) == 0 || name.rfind("sensor:output:", 0) == 0 ||
++        name == "isaacsim:viewport:pickRequest" || name == "isaacsim:viewport:pickResult" ||
++        name == "physics:velocity" || name == "physics:angularVelocity" ||
++        name == "articulation:dof-positions" || name == "articulation:dof-velocities" ||
++        name == "articulation:dof-projected-joint-forces" ||
++        name == "articulation:root-velocities";
++}
++// Isaac Sim's stage input record (stage/stage_inputs.h), rewritten at every
++// seal, holds no scene input either.
++inline constexpr char isaacStageInputRecordAttribute[] = "_isaacsim:stageInputWatermarks";
+ inline bool rasterSceneAttribute(std::string_view name) {
+     // Instance census uses the public instancing API and prototype paths.
+     // These population bookkeeping columns have no scene interpretation.
+@@ -58,12 +75,13 @@ inline bool rasterSceneAttribute(std::string_view name) {
+     // Pulling the journal would classify every physics tick as a material or
+     // topology delta and force a full scene rebuild.
+     if (name == "omni:isaac:transformJournal") return false;
+-    // Isaac publishes frame handles and metadata back into OVStage. These are
+-    // renderer outputs, not scene inputs. Discovering them during a population
+-    // resync must not turn each subsequent publication into a scene rebuild.
+-    // Keep the namespace boundary exact and preserve on-demand metadata access.
+-    if (name == "isaacsim:render:frame" ||
+-        name.rfind("isaacsim:render:frame:", 0) == 0) return false;
++    if (name == isaacStageInputRecordAttribute) return false;
++    // Isaac publishes frame handles and metadata, sensor outputs and pick
++    // answers back into OVStage. These are renderer outputs, not scene inputs.
++    // Discovering them during a population resync must not turn each
++    // subsequent publication into a scene rebuild. Keep the namespace
++    // boundaries exact and preserve on-demand metadata access.
++    if (isaacOutputAttribute(name)) return false;
+     // Population registers hundreds of ray-tracing settings. This renderer
+     // has no consumers for those options, so asking OVStage to resolve their
+     // types and payloads on each snapshot performs work with no render effect.
+diff --git a/src/provider/stage/context.h b/src/provider/stage/context.h
+index 87f12365..0e9d29d4 100644
+--- a/src/provider/stage/context.h
++++ b/src/provider/stage/context.h
+@@ -42,6 +42,7 @@
+ #include "ovgl_viewport_lights.h"
+ #include "provider/source/native_instances.h"
+ #include "journal_ingestion.h"
++#include "stage_inputs.h"
+ 
+ #include <ovstage/ovstage.h>
+ #include <ovstage/ovstage_population.h>
+@@ -248,6 +249,12 @@ struct be_ctx {
+     uint64_t declared_input_start = 0;
+     uint64_t declared_input_ordinal = 0;
+     uint32_t declared_input_flags = 0; // input_window.v2 flags.
++    // Isaac Sim's stage input record (stage_inputs.h): its reader, and the
++    // certificate the standard update at an ordinal took instead of
++    // invalidating the retained snapshot, for the step at that ordinal.
++    // Cleared on attach, detach, reset and use.
++    ovr::provider::stage::StageInputReader stage_inputs;
++    ovr::provider::stage::StageInputCertificate stage_inputs_cert;
+ 
+     std::shared_ptr<TransformUpdates> transform_updates;
+     // Producer-journal steady-state ingestion; releases handles via reset().
+@@ -279,6 +286,8 @@ struct be_ctx {
+     bool direct_force_full_publication = false;
+     // Journal steps counted for OVR_VERIFY_JOURNAL=N.
+     uint64_t journal_verify_steps = 0;
++    // Journal-declared windows counted for OVR_VERIFY_JOURNAL_WINDOW=N.
++    uint64_t journal_window_verify_steps = 0;
+     using DirectLayout = ovr::source::ColumnLayout;
+     using DirectEditKind = ovr::source::EditKind;
+     using DirectColumn = ovr::source::ColumnPolicy;
+diff --git a/src/provider/stage/journal_ingestion.cpp b/src/provider/stage/journal_ingestion.cpp
+index 0bd95541..92d5d673 100644
+--- a/src/provider/stage/journal_ingestion.cpp
++++ b/src/provider/stage/journal_ingestion.cpp
+@@ -7,6 +7,7 @@
+ #include "provider/source/path_name_reader.h"
+ #include "provider/source/preserved_history.h"
+ #include "provider/source/read_group_rows.h"
++#include "provider/source/scene_attributes.h"
+ #include "provider/source/stage_api.h"
+ #include <ovx/path_dictionary/path_dictionary.h>
+ #include <algorithm>
+@@ -15,6 +16,7 @@
+ #include <cstring>
+ #include <iterator>
+ #include <type_traits>
++#include <utility>
+ 
+ namespace ovr::provider::stage {
+ using namespace ovr::source;
+@@ -63,9 +65,9 @@ public:
+                  const std::vector<std::array<PulledColumn*, 3>>& locals,
+                  const std::array<ovx_token_t, 3>& local_tokens, const std::vector<uint8_t>& resets,
+                  const std::unordered_set<ovx_primpath_t>& ignored, const TransformJournalView& journal,
+-                 ovstage_ordinal_t end)
++                 ovstage_ordinal_t end, path_dictionary_instance_t* dictionary)
+         : drivers_(drivers), locals_(locals), local_tokens_(local_tokens), resets_(resets), ignored_(ignored),
+-          journal_(journal), end_(end), seen_(locals.size(), 0) {}
++          journal_(journal), end_(end), dictionary_(dictionary), seen_(locals.size(), 0) {}
+     // A pattern read also returns world rows. Drivers' worlds must equal the
+     // journal at its ordinal; other retained worlds may only be restamped
+     // unchanged inside the window (recorded in `restamps`).
+@@ -88,6 +90,9 @@ public:
+         // The journal payload itself, which this step has already read.
+         if (source.source_id == journal_prim_ && group.attribute == journal_attribute_ && group.ordinal == end_)
+             return true;
++        // Isaac Sim's rendering and sensing outputs and its stage input
++        // record, on any prim, hold no scene input (scene_attributes.h).
++        if (outputAttribute(group.attribute)) return true;
+         refused_prim_ = source.source_id;
+         refused_attribute_ = group.attribute;
+         const auto driver = drivers_.find(source.source_id);
+@@ -129,6 +134,15 @@ public:
+     }
+ 
+ private:
++    bool outputAttribute(ovx_token_t attribute) {
++        for (const auto& [token, output] : outputs_)
++            if (token == attribute) return output;
++        std::string name;
++        const bool output = dict_token_string(dictionary_, attribute, &name) &&
++            (ovr::source::isaacOutputAttribute(name) || name == ovr::source::isaacStageInputRecordAttribute);
++        outputs_.emplace_back(attribute, output);
++        return output;
++    }
+     bool recordWorld(ovx_primpath_t prim, size_t driver, const ovr::source::ReadColumn& group, const uint8_t* bytes,
+                      size_t count, bool deleted) {
+         if (deleted || !canonical_matrix_group(group, count) || group.ordinal <= previous_ || group.ordinal > end_)
+@@ -170,6 +184,8 @@ private:
+     const std::unordered_set<ovx_primpath_t>& ignored_;
+     const TransformJournalView& journal_;
+     ovstage_ordinal_t end_;
++    path_dictionary_instance_t* dictionary_;
++    std::vector<std::pair<ovx_token_t, bool>> outputs_;
+     std::vector<uint8_t> seen_;
+     size_t rows_{}, seen_drivers_{};
+     ovx_primpath_t refused_prim_{};
+@@ -211,6 +227,11 @@ bool journal_ingestion_enabled() {
+     return !value || std::strcmp(value, "0") != 0;
+ }
+ 
++bool journal_declared_window_enabled() {
++    const char* value = std::getenv("OVR_JOURNAL_DECLARED_WINDOW");
++    return journal_ingestion_enabled() && (!value || std::strcmp(value, "0") != 0);
++}
++
+ bool pattern_proof_setting() {
+     // OVStage 0.4 selector patterns: one read sees every name changed in the
+     // window, including names authored for the first time. Off by default: the
+@@ -326,8 +347,16 @@ bool JournalIngestion::reset() {
+ }
+ 
+ bool JournalIngestion::readJournal(const Inputs& in) {
+-    if (journal_query_.owner != in.stage) {
+-        auto* dictionary = ovstage_get_path_dictionary(in.stage);
++    if (!readLatest(in.stage, in.end)) return false;
++    // The journal certifies producer worlds at exactly its own ordinal. An
++    // older journal says nothing about this step's window.
++    if (journal_.header().ordinal != in.end) return refuse("journal ordinal");
++    return true;
++}
++
++bool JournalIngestion::readLatest(ovstage_instance_t* stage, ovstage_ordinal_t end) {
++    if (journal_query_.owner != stage) {
++        auto* dictionary = ovstage_get_path_dictionary(stage);
+         const ovx_string_t name{kTransformJournalPrimPath, sizeof(kTransformJournalPrimPath) - 1};
+         if (!dictionary ||
+             path_dictionary_create_path_list_from_strings(dictionary, &name, 1, &journal_list_).status !=
+@@ -335,30 +364,30 @@ bool JournalIngestion::readJournal(const Inputs& in) {
+             journal_list_ = OVX_INVALID_PRIMPATH_LIST;
+             return refuse("journal path");
+         }
+-        if (ovstage_query_from_path_list(in.stage, journal_list_, &journal_query_.query) != OVSTAGE_OK ||
++        if (ovstage_query_from_path_list(stage, journal_list_, &journal_query_.query) != OVSTAGE_OK ||
+             journal_query_.query == OVSTAGE_INVALID_QUERY_HANDLE) {
+             journal_query_ = {};
+             (void)path_dictionary_release_path_list_reference(dictionary, journal_list_);
+             journal_list_ = OVX_INVALID_PRIMPATH_LIST;
+             return refuse("journal query");
+         }
+-        journal_query_.owner = in.stage;
++        journal_query_.owner = stage;
+         journal_query_.prim_count = 1;
+         journal_attributes_ = {kTransformJournalAttribute};
+         const ovx_string_t attribute{kTransformJournalAttribute, std::strlen(kTransformJournalAttribute)};
+         if (path_dictionary_create_tokens_from_strings(dictionary, &attribute, 1, &journal_read_token_).status !=
+             OVX_API_SUCCESS)
+             return refuse("journal token");
+-        owner_ = in.stage; // reset() releases these even if no bind succeeds.
++        owner_ = stage; // reset() releases these even if no bind succeeds.
+     }
+     // Latest value at the step ordinal: one row of one prim. Point reads may
+     // surface one group per ordinal; the newest wins.
+     ovstage_read_handle_t read = OVSTAGE_INVALID_READ_HANDLE;
+-    const ovstage_ordinal_range_t range{0, in.end, false};
++    const ovstage_ordinal_range_t range{0, end, false};
+     const ovstage_enqueue_result_t enqueued =
+-        ovstage_read_attributes(in.stage, journal_query_.query, &journal_read_token_, 1, range, &read);
++        ovstage_read_attributes(stage, journal_query_.query, &journal_read_token_, 1, range, &read);
+     if (enqueued.status != OVSTAGE_OK || read == OVSTAGE_INVALID_READ_HANDLE) {
+-        (void)ovr::source::complete_operation(in.stage, enqueued);
++        (void)ovr::source::complete_operation(stage, enqueued);
+         return refuse("journal read");
+     }
+     bool ok = true, found = false, deleted = false;
+@@ -367,7 +396,7 @@ bool JournalIngestion::readJournal(const Inputs& in) {
+     for (;;) {
+         ovstage_read_group_t native_group{};
+         const ovstage_api_status_t status =
+-            ovr::source::fetch_read_group(in.stage, read, OVSTAGE_TIMEOUT_INFINITE, &native_group);
++            ovr::source::fetch_read_group(stage, read, OVSTAGE_TIMEOUT_INFINITE, &native_group);
+         if (status == OVSTAGE_ERROR_END_OF_ITERATION) break;
+         if (status != OVSTAGE_OK) {
+             ok = false;
+@@ -393,18 +422,15 @@ bool JournalIngestion::readJournal(const Inputs& in) {
+                     });
+             }
+         }
+-        if (ovr::source::release_read_group(in.stage, &native_group) != OVSTAGE_OK) ok = false;
++        if (ovr::source::release_read_group(stage, &native_group) != OVSTAGE_OK) ok = false;
+         if (!ok) break;
+     }
+-    if (!ovr::source::inst_complete(in.stage, enqueued, "journal read")) ok = false;
+-    if (!ovr::source::inst_complete(in.stage, ovstage_release_read(in.stage, read), "journal read release")) ok = false;
++    if (!ovr::source::inst_complete(stage, enqueued, "journal read")) ok = false;
++    if (!ovr::source::inst_complete(stage, ovstage_release_read(stage, read), "journal read release")) ok = false;
+     if (!ok) return refuse(failure.empty() ? "journal read: " + g_be_err : failure);
+     if (!found || deleted) return refuse("no journal");
+     if (!journal_.parse(journal_bytes_)) return refuse("journal format");
+     journal_seen_ = true;
+-    // The journal certifies producer worlds at exactly its own ordinal. An
+-    // older journal says nothing about this step's window.
+-    if (journal_.header().ordinal != in.end) return refuse("journal ordinal");
+     return true;
+ }
+ 
+@@ -600,7 +626,8 @@ bool JournalIngestion::proveResidual(const Inputs& in) {
+     if (start > in.end) return refuseProof("empty window");
+     proof_stats_.window_start = start;
+     residual_rows_.clear();
+-    ResidualRows rows(driver_index_, local_columns_, local_tokens_, resets_, ignored_prims_, journal_, in.end);
++    ResidualRows rows(driver_index_, local_columns_, local_tokens_, resets_, ignored_prims_, journal_, in.end,
++                      ovstage_get_path_dictionary(in.stage));
+     std::fill(restamps_.begin(), restamps_.end(), std::nullopt);
+     const bool pattern = pattern_proof_setting();
+     if (pattern)
+diff --git a/src/provider/stage/journal_ingestion.h b/src/provider/stage/journal_ingestion.h
+index 41327cb2..52ed109d 100644
+--- a/src/provider/stage/journal_ingestion.h
++++ b/src/provider/stage/journal_ingestion.h
+@@ -140,6 +140,11 @@ public:
+     // stage, attempts are periodic so journal-less scenes keep their overlap.
+     bool shouldAttempt();
+ 
++    // Read the newest journal at or before `end`, without binding drivers or
++    // checking its ordinal. latest() then holds it until the next read.
++    bool readLatest(ovstage_instance_t* stage, ovstage_ordinal_t end);
++    const ovr::source::TransformJournalView& latest() const { return journal_; }
++
+     const std::string& refusal() const { return refusal_; }
+     // After a refused apply(): the snapshot had already advanced when its world
+     // refresh failed (allocation only; bind() checks every destination). It no
+@@ -267,6 +272,9 @@ bool stage_attribute_count(ovstage_instance_t* stage, size_t& count);
+ // OVR_HOST_OWNS_NEXT_ORDINAL=1 is a diagnostic stand-in for an
+ // ovrtx.raster.input_window.v1 declaration of (previous step + 2) on every step.
+ bool journal_ingestion_enabled();
++// Whether a certified pose-only window may declare the journal's prims as its
++// transform set (OVR_JOURNAL_DECLARED_WINDOW=0 opts out).
++bool journal_declared_window_enabled();
+ bool host_owns_next_ordinal_setting();
+ // OVR_JOURNAL_PATTERN_PROOF=1 (OVStage 0.4 builds) proves the window with one
+ // "*" range read instead of the named residual reads and the registry check.
+diff --git a/src/provider/stage/owned_stage.cpp b/src/provider/stage/owned_stage.cpp
+index fda0d07e..b0ad622b 100644
+--- a/src/provider/stage/owned_stage.cpp
++++ b/src/provider/stage/owned_stage.cpp
+@@ -91,6 +91,7 @@ int be_destroy(be_ctx* be) {
+                           "attached pull query release"))
+         return 1;
+     if (be->journal && !be->journal->reset()) return 1;
++    if (!be->stage_inputs.reset()) return 1;
+     if (!clear_pull_query(&be->local_pull_query,
+                           "local pull query release"))
+         return 1;
+@@ -273,6 +274,8 @@ int be_reset_stage(be_ctx* be) {
+     be->attached_snapshot_revision = 0;
+     (void)clear_pull_query(&be->attached_pull_query, "reset attached pull query release");
+     if (be->journal) (void)be->journal->reset();
++    (void)be->stage_inputs.reset();
++    be->stage_inputs_cert = {};
+     be->attached_registry_attributes = 0;
+     be->attached_attribute_universe.clear();
+     be->attached_snapshot_ordinal = 0;
+@@ -756,6 +759,8 @@ int be_detach_external_stage(be_ctx* be) {
+                           "attached pull query release"))
+         return 1;
+     if (be->journal && !be->journal->reset()) return 1;
++    if (!be->stage_inputs.reset()) return 1;
++    be->stage_inputs_cert = {};
+     // Keep the attachment on failure so reset/restoration remain retryable.
+     // A failed reset can already have deleted a prefix. A subsequent step must
+     // repopulate the mirror instead of trusting its formerly resident state.
+@@ -871,6 +876,24 @@ int be_update_external_stage(be_ctx* be, int64_t ordinal,
+     const bool owned = be->attached_pull_valid && be->owned_after != 0 &&
+         be->owned_after == static_cast<uint64_t>(be->attached_pull_ordinal) &&
+         be->owned_transforms.ordinal == static_cast<uint64_t>(notified);
++    // Isaac Sim: a stage input record that certifies the window after the
++    // retained step complete in range history, with no structure change,
++    // leaves nothing for a re-anchor to recover. The step at this ordinal then
++    // reads the window from the retained snapshot (stage_inputs.h). Without
++    // such a record, or at the retained ordinal, re-anchor as before. The step
++    // reuses whatever certificate the update read rather than reading again.
++    be->stage_inputs_cert = {};
++    ovr::provider::stage::StageInputCertificate certificate;
++    if (!owned && be->attached_pull_valid) {
++        certificate = ovr::provider::stage::read_stage_inputs(be, be->attached_pull_ordinal, notified);
++        if (certificate.range) {
++            be->stage_inputs_cert = certificate;
++            be->owned_notified = false;
++            be->owned_transforms = {};
++            be->owned_after = 0;
++            return 0;
++        }
++    }
+     if (!be->attached_snapshot_pending || notified > be->attached_snapshot_ordinal)
+         be->attached_snapshot_ordinal = notified;
+     be->attached_snapshot_pending = true;
+@@ -883,6 +906,7 @@ int be_update_external_stage(be_ctx* be, int64_t ordinal,
+     if (!clear_pull_query(&be->attached_pull_query,
+                           "update attached pull query release"))
+         return fail(g_be_err);
++    be->stage_inputs_cert = certificate;
+     return 0;
+ }
+ 
+diff --git a/src/provider/stage/stage_inputs.cpp b/src/provider/stage/stage_inputs.cpp
+new file mode 100644
+index 00000000..1517bbbc
+--- /dev/null
++++ b/src/provider/stage/stage_inputs.cpp
+@@ -0,0 +1,210 @@
++// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++// SPDX-License-Identifier: Apache-2.0
++#include "stage_inputs.h"
++
++#include "context.h"
++#include "core/wall_profile.h"
++#include "provider/source/read_column.h"
++#include "provider/source/read_group_rows.h"
++#include "provider/source/stage_api.h"
++#include <isaacsim/common/profiling/Profiling.hpp>
++#include <algorithm>
++#include <cstring>
++#include <exception>
++#include <string>
++#include <utility>
++
++namespace ovr::provider::stage {
++
++StageInputCertificate certify(const std::optional<StageInputRecord>& record, ovstage_ordinal_t floor_before,
++                              ovstage_ordinal_t floor_after, ovstage_ordinal_t after,
++                              ovstage_ordinal_t ordinal) noexcept {
++    StageInputCertificate certificate;
++    certificate.after = after;
++    certificate.ordinal = ordinal;
++    if (!record) return certificate;
++    const auto [version, sealed, range, pose, structure] = *record;
++    // Breaks are ordinals of writes this record accounted, so never above it;
++    // a write without range history is also a pose and a structure break.
++    const bool well_formed = version == kStageInputRecordVersion && range >= 0 &&
++        range <= std::min(pose, structure) && pose <= sealed && structure <= sealed;
++    // The record of a seal that happened, no older than the floor read before
++    // it, which covers a sealed step after the last read:
++    // floor_before <= sealed <= floor_after, ordinal <= floor_before and
++    // sealed >= ordinal > after.
++    if (!well_formed || floor_before > sealed || sealed > floor_after || sealed < ordinal || ordinal <= after ||
++        ordinal > floor_before)
++        return certificate;
++    certificate.valid = true;
++    certificate.range = range <= after && structure <= after;
++    certificate.pose = certificate.range && pose <= after;
++    return certificate;
++}
++
++StageInputReader::~StageInputReader() {
++    // Handles belong to a borrowed stage that may already be gone. Owners call
++    // reset() while it is live; never call into the SDK from a destructor.
++}
++
++bool StageInputReader::reset() {
++    bool ok = ovr::source::clear_pull_query(&query_, "stage input record query release");
++    if (list_ != OVX_INVALID_PRIMPATH_LIST) {
++        auto* dictionary = owner_ ? ovstage_get_path_dictionary(owner_) : nullptr;
++        ok = dictionary && path_dictionary_release_path_list_reference(dictionary, list_).status ==
++            OVX_API_SUCCESS && ok;
++    }
++    owner_ = nullptr;
++    list_ = OVX_INVALID_PRIMPATH_LIST;
++    query_ = {};
++    token_ = OVX_INVALID_TOKEN;
++    return ok;
++}
++
++bool StageInputReader::bind(ovstage_instance_t* stage) {
++    if (owner_ == stage && query_.query != OVSTAGE_INVALID_QUERY_HANDLE) return true;
++    if (owner_ && !reset()) return false;
++    auto* dictionary = ovstage_get_path_dictionary(stage);
++    const ovx_string_t path{kStageInputRecordPrimPath.data(), kStageInputRecordPrimPath.size()};
++    const ovx_string_t name{kStageInputRecordAttribute.data(), kStageInputRecordAttribute.size()};
++    if (!dictionary ||
++        path_dictionary_create_path_list_from_strings(dictionary, &path, 1, &list_).status != OVX_API_SUCCESS ||
++        list_ == OVX_INVALID_PRIMPATH_LIST) {
++        list_ = OVX_INVALID_PRIMPATH_LIST;
++        return false;
++    }
++    owner_ = stage; // reset() releases the list even if the query fails.
++    if (path_dictionary_create_tokens_from_strings(dictionary, &name, 1, &token_).status != OVX_API_SUCCESS ||
++        ovstage_query_from_path_list(stage, list_, &query_.query) != OVSTAGE_OK ||
++        query_.query == OVSTAGE_INVALID_QUERY_HANDLE) {
++        query_.query = OVSTAGE_INVALID_QUERY_HANDLE;
++        (void)reset();
++        return false;
++    }
++    query_.owner = stage;
++    query_.prim_count = 1;
++    return true;
++}
++
++StageInputReader::Read StageInputReader::read(ovstage_instance_t* stage, StageInputRecord* record) {
++    if (!stage || !bind(stage)) return Read::Failed;
++    // Current values: a bounded read fails once the record changes after its
++    // end, and every seal rewrites it.
++    ovstage_read_handle_t handle = OVSTAGE_INVALID_READ_HANDLE;
++    const ovstage_ordinal_range_t range{0, OVSTAGE_ORDINAL_MAX, false};
++    const ovstage_enqueue_result_t enqueued = ovstage_read_attributes(stage, query_.query, &token_, 1, range, &handle);
++    if (enqueued.status != OVSTAGE_OK || handle == OVSTAGE_INVALID_READ_HANDLE) {
++        (void)ovr::source::complete_operation(stage, enqueued);
++        return Read::Failed;
++    }
++    bool ok = true, found = false, malformed = false;
++    size_t rows = 0;
++    ovstage_ordinal_t newest = 0;
++    for (;;) {
++        ovstage_read_group_t native_group{};
++        const ovstage_api_status_t status =
++            ovr::source::fetch_read_group(stage, handle, OVSTAGE_TIMEOUT_INFINITE, &native_group);
++        if (status == OVSTAGE_ERROR_END_OF_ITERATION) break;
++        if (status != OVSTAGE_OK) {
++            ok = false;
++            break;
++        }
++        for (size_t column = 0; column < native_group.column_count; ++column) {
++            const ovr::source::ReadColumn group = ovr::source::read_column(native_group, column);
++            if (group.attribute != token_ || group.prims.count == 0 || (found && group.ordinal < newest)) continue;
++            // A newer group replaces what older ones held.
++            if (!found || group.ordinal > newest) {
++                found = true;
++                newest = group.ordinal;
++                rows = 0;
++                malformed = false;
++            }
++            const bool int64_rows = group.is_array && group.data.tensors && group.data.tensor_count > 0 &&
++                group.data.tensors[0].dtype.code == kDLInt && group.data.tensors[0].dtype.bits == 64 &&
++                group.data.tensors[0].dtype.lanes == 1;
++            (void)ovr::source::visit_read_group_rows(
++                group,
++                [&](uint32_t, const uint8_t* row, size_t bytes, bool deleted) {
++                    if (deleted) return true;
++                    // Any other row of the group makes the record malformed.
++                    if (++rows == 1 && int64_rows && row && bytes == sizeof(StageInputRecord))
++                        std::memcpy(record->data(), row, sizeof(StageInputRecord));
++                    else
++                        malformed = true;
++                    return true;
++                },
++                [&](const char*) {
++                    malformed = true;
++                    return false;
++                });
++        }
++        if (ovr::source::release_read_group(stage, &native_group) != OVSTAGE_OK) ok = false;
++        if (!ok) break;
++    }
++    if (ovr::source::complete_operation(stage, enqueued) != OVSTAGE_OK) ok = false;
++    if (ovr::source::release_read(stage, handle) != OVSTAGE_OK) ok = false;
++    if (!ok) return Read::Failed;
++    return rows && !malformed ? Read::Record : Read::None;
++}
++
++StageInputCertificate read_stage_inputs(be_ctx* be, ovstage_ordinal_t after, ovstage_ordinal_t ordinal) noexcept {
++    StageInputCertificate certificate;
++    certificate.after = after;
++    certificate.ordinal = ordinal;
++    if (!be || !be->ext) return certificate;
++    ISAACSIM_PROFILE_CATEGORY(s_kCategory, "isaacsim.rendering");
++    ISAACSIM_PROFILE_REGION(s_kCategory, OVPC_INSTRUMENT_NVTX | OVPC_INSTRUMENT_RECORD,
++                            "stage_inputs.read_stage_inputs");
++    // OVR_PROFILE_NATIVE_PHASES=1 also logs the read beside the step's phases.
++    ovr::detail::WallProfile profile("stage-inputs", ordinal);
++    // The caller continues without a record when this fails, so the error
++    // state it had, empty or not, is the one it keeps.
++    std::string prior_error;
++    prior_error.swap(ovr::source::g_be_err);
++    try {
++        // A record written but not yet sealed fails the read, and one sealed
++        // after the second floor read is above it: both can resolve while
++        // the seal completes, so read once more.
++        for (int attempt = 0; attempt < 2; ++attempt) {
++            ovstage_ordinal_t floor_before = 0, floor_after = 0;
++            StageInputRecord record{};
++            if (be_external_write_floor(be, &floor_before) != 0) break;
++            const auto found = be->stage_inputs.read(be->ext, &record);
++            if (be_external_write_floor(be, &floor_after) != 0) break;
++            if (found == StageInputReader::Read::Failed ||
++                (found == StageInputReader::Read::Record && record[1] > floor_after))
++                continue;
++            certificate = certify(found == StageInputReader::Read::Record ? std::optional(record) : std::nullopt,
++                                  floor_before, floor_after, after, ordinal);
++            break;
++        }
++    } catch (const std::exception&) {
++    }
++    ovr::source::g_be_err.swap(prior_error);
++    return certificate;
++}
++
++bool begin_stage_input_step(be_ctx* be, ovstage_ordinal_t ordinal, StageInputStep* step) noexcept {
++    *step = {};
++    auto certificate = std::exchange(be->stage_inputs_cert, {});
++    if (!be->attached_pull_valid || ordinal <= be->attached_pull_ordinal) return true;
++    // What the update at this ordinal read, valid or not, still describes the
++    // window; anything else is read now.
++    if (certificate.after != be->attached_pull_ordinal || certificate.ordinal != ordinal)
++        certificate = read_stage_inputs(be, be->attached_pull_ordinal, ordinal);
++    step->certificate = certificate;
++    step->reanchor = certificate.valid && !certificate.range;
++    if (!step->reanchor) return true;
++    if (!be->attached_snapshot_pending || ordinal > be->attached_snapshot_ordinal)
++        be->attached_snapshot_ordinal = ordinal;
++    be->attached_snapshot_pending = true;
++    be->owned_transforms = {};
++    be->owned_after = 0;
++    be->owned_notified = false;
++    try {
++        return ovr::source::clear_pull_query(&be->attached_pull_query, "structure re-anchor pull query release");
++    } catch (const std::exception& error) {
++        ovr::source::set_be_err(error.what());
++        return false;
++    }
++}
++} // namespace ovr::provider::stage
+diff --git a/src/provider/stage/stage_inputs.h b/src/provider/stage/stage_inputs.h
+new file mode 100644
+index 00000000..976c209e
+--- /dev/null
++++ b/src/provider/stage/stage_inputs.h
+@@ -0,0 +1,123 @@
++// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++// SPDX-License-Identifier: Apache-2.0
++#pragma once
++#include "provider/source/attribute_reader.h"
++#include "provider/source/scene_attributes.h"
++#include <ovstage/ovstage.h>
++#include <ovx/path_dictionary/path_dictionary.h>
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <optional>
++#include <string_view>
++
++struct be_ctx;
++
++namespace ovr::provider::stage {
++// Isaac Sim's stage input record. A simulation stage writes it at every seal:
++// one int64[5] row {version, sealed, range break, pose break, structure break}
++// in a hidden attribute of a typeless prim. Each break is the newest ordinal,
++// at most `sealed`, of a write that may defeat a kind of read since then:
++//   range     -- a write that change-range reads may miss (population);
++//   pose      -- a write other than a continuing transform journal publication
++//                of the run's single journal producer;
++//   structure -- a write that may add or remove a prim, give a prim an
++//                attribute's first value, or change a type, schema or parent.
++// The names and layout must match isaacsim/common/ovstage/StageInputWatermarks.hpp
++// and the usd/ovstage record documentation; the provider tests pin them.
++inline constexpr std::string_view kStageInputRecordPrimPath = "/_IsaacSimStageInputs";
++inline constexpr std::string_view kStageInputRecordAttribute = ovr::source::isaacStageInputRecordAttribute;
++inline constexpr int64_t kStageInputRecordVersion = 1;
++inline constexpr size_t kStageInputRecordSize = 5;
++
++// One record row in its stored order.
++using StageInputRecord = std::array<int64_t, kStageInputRecordSize>;
++
++// What a valid record says about a window (after, ordinal]: a read of the
++// writes in it stays complete in range history and structure (range), and
++// only the run's journal producer continued its journal there (pose). Since
++// the range break is at most the structure break, a valid record that does
++// not certify the range has its structure break in the window. Every
++// certificate names its window, also one without a valid record, so a step
++// can reuse what the update at its ordinal read.
++struct StageInputCertificate {
++    bool valid = false;            // The record is one the reader may rely on.
++    ovstage_ordinal_t after = 0;   // The window's exclusive start, the last complete read.
++    // The window's end, the step ordinal. Both are 0 when nothing was read, which
++    // names no window a step takes (ordinal > after).
++    ovstage_ordinal_t ordinal = 0;
++    bool range = false;
++    bool pose = false;
++};
++
++// The reader rule, a pure function of what one read saw. `record` is the one
++// non-deleted record row, or nothing when the read found none or several;
++// `floor_before` and `floor_after` are the stage's global write floor read
++// before and after the record; `after` is the last complete read and
++// `ordinal` the step ordinal. A record is valid when well formed (version 1,
++// 0 <= range <= min(pose, structure), every break <= sealed),
++// floor_before <= sealed <= floor_after, ordinal <= floor_before and
++// sealed >= ordinal > after.
++StageInputCertificate certify(const std::optional<StageInputRecord>& record, ovstage_ordinal_t floor_before,
++                              ovstage_ordinal_t floor_after, ovstage_ordinal_t after,
++                              ovstage_ordinal_t ordinal) noexcept;
++
++// Reads the record of an attached stage through public OVStage calls, with a
++// path-list query cached per stage. Release it with reset() while the stage
++// is still live, as the journal does.
++class StageInputReader {
++public:
++    StageInputReader() = default;
++    StageInputReader(const StageInputReader&) = delete;
++    StageInputReader& operator=(const StageInputReader&) = delete;
++    ~StageInputReader();
++
++    // Release the cached query and path list against their stage.
++    bool reset();
++    // What a read of the current record (end OVSTAGE_ORDINAL_MAX) found. A
++    // read may surface one group per ordinal; the newest wins, as for the
++    // transform journal.
++    enum class Read {
++        Record, // The newest group holds exactly one non-deleted int64[5] row, in *record.
++        None,   // It holds no such row: none, a deletion, several, or one of another type or size.
++        Failed, // The read itself failed, as it does while the record awaits its seal.
++    };
++    Read read(ovstage_instance_t* stage, StageInputRecord* record);
++    // The stage whose query is cached, if any.
++    ovstage_instance_t* owner() const { return owner_; }
++
++private:
++    bool bind(ovstage_instance_t* stage);
++
++    ovstage_instance_t* owner_ = nullptr;
++    ovx_primpath_list_t list_ = OVX_INVALID_PRIMPATH_LIST;
++    ovr::source::PullQuery query_;
++    ovx_token_t token_ = OVX_INVALID_TOKEN;
++};
++
++// What a step at an ordinal does with the record. It takes the certificate the
++// standard update at that ordinal took, or reads the record itself.
++struct StageInputStep {
++    StageInputCertificate certificate;
++    // A valid record that does not certify the window, so its structure
++    // changed: the step re-anchors from a complete read.
++    bool reanchor = false;
++};
++
++// Decide the step at `ordinal` after the retained one, consuming the
++// certificate of the update at that ordinal, valid or not. A re-anchor invalidates as the standard update does: the
++// retained snapshot is due at `ordinal`, producer declarations are dropped
++// and the pull query, whose membership is fixed, is released. Returns false,
++// with g_be_err set, only when that release fails. Never throws.
++bool begin_stage_input_step(be_ctx* be, ovstage_ordinal_t ordinal, StageInputStep* step) noexcept;
++
++// The certificate of the attached stage's window (after, ordinal]: read the
++// global write floor F0, the record, then F1, and certify. A read that fails
++// or whose record lies above F1 is retried once; then there is no valid
++// certificate. It leaves g_be_err as it found it, also after a failure: the
++// caller goes on without the record. Never throws. On a stage without a record
++// this costs three OVStage operations (two floor reads and the record read)
++// per call, which the isaacsim.rendering profiling region
++// stage_inputs.read_stage_inputs measures.
++StageInputCertificate read_stage_inputs(be_ctx* be, ovstage_ordinal_t after, ovstage_ordinal_t ordinal) noexcept;
++} // namespace ovr::provider::stage
+diff --git a/src/provider/stage_backend.cpp b/src/provider/stage_backend.cpp
+index f92e6598..2da7d9f2 100644
+--- a/src/provider/stage_backend.cpp
++++ b/src/provider/stage_backend.cpp
+@@ -85,6 +85,23 @@ JournalVerification verify_journal_snapshot(be_ctx* be, ovstage_ordinal_t end_or
+         }
+     return result;
+ }
++
++// OVR_VERIFY_JOURNAL_WINDOW=N rereads the complete scene after every Nth
++// journal-declared window that stayed incremental (1 when not a number) and
++// reports what differs. Direct publication leaves derived worlds to the
++// transform graph, so its steps are skipped; OVR_VERIFY_NATIVE_WORLDS checks
++// the graph's worlds there.
++template <class Proxy>
++void verify_journal_window(be_ctx* be, ovstage_ordinal_t end_ordinal, const Proxy& is_native_proxy) {
++    const char* setting = std::getenv("OVR_VERIFY_JOURNAL_WINDOW");
++    if (!setting) return;
++    const long every = std::max(1L, std::strtol(setting, nullptr, 10));
++    if (++be->journal_window_verify_steps % static_cast<uint64_t>(every) != 0) return;
++    const auto check = verify_journal_snapshot(be, end_ordinal, is_native_proxy);
++    std::fprintf(stderr, "OVRJOURNALWINDOWVERIFY ordinal=%llu acquired=%d material=%zu first=%s\n",
++        static_cast<unsigned long long>(end_ordinal), int(check.acquired), check.material,
++        check.first_material.c_str());
++}
+ } // namespace
+ 
+ // ── seam implementation ──────────────────────────────────────────────────────
+@@ -115,6 +132,19 @@ int be_step_attached(be_ctx* be, int64_t ordinal,
+     if (!ext_dict) return fail("attached stage has no path dictionary");
+     PulledScene delta;
+     const ovstage_ordinal_t end_ordinal = ordinal;
++    // Isaac Sim's stage input record (stage/stage_inputs.h) certifies the
++    // window after the retained step, if it can: the standard update at this
++    // ordinal took the certificate, or this step reads the record itself. A
++    // valid record that does not certify the window changed structure: the
++    // step re-anchors before any fast path and invalidates as the standard
++    // update does, so query membership and every binding keyed by the
++    // snapshot revision follow the new structure even when the complete read
++    // diffs as a delta. Without a valid record nothing changes.
++    ovr::provider::stage::StageInputStep stage_input_step;
++    if (!ovr::provider::stage::begin_stage_input_step(be, end_ordinal, &stage_input_step))
++        return fail(g_be_err);
++    const auto& stage_inputs = stage_input_step.certificate;
++    const bool structure_reanchor = stage_input_step.reanchor;
+     const bool notified_snapshot_due = be->attached_snapshot_pending &&
+         end_ordinal >= be->attached_snapshot_ordinal;
+     bool snapshot_due = notified_snapshot_due;
+@@ -198,6 +228,14 @@ int be_step_attached(be_ctx* be, int64_t ordinal,
+         wall.mark(native_delta ? "fabric-delta" : "fabric-reanchor");
+     }
+ #endif
++    if (structure_reanchor) {
++        snapshot_due = true;
++        native_delta = false;
++        delta.clear();
++        if (wall.enabled())
++            std::fprintf(stderr, "OVRSTEPDIAG ordinal=%llu stage_input_reanchor\n",
++                static_cast<unsigned long long>(end_ordinal));
++    }
+     // The journal proof's window normally starts after the last retained step.
+     // An orchestrated host may certify that the next ordinal holds only its own
+     // outputs (ovrtx.raster.input_window.v1); skipping it lets bounded OVStage
+@@ -221,6 +259,46 @@ int be_step_attached(be_ctx* be, int64_t ordinal,
+     const ovstage_ordinal_t retained_next = window.retained_next;
+     const bool host_window = window.host_window;
+     const ovstage_ordinal_t window_first = window.first;
++    // Isaac Sim's stage input record certifies a pose-only window
++    // (stage_inputs.pose): only the run's journal producer wrote it, each
++    // journal listing the prims of the one before. The journal step excludes
++    // native instances, so for those scenes declare the newest journal's prims
++    // as the window's complete transform set, as ovrtx.raster.transform_window.v1
++    // would; the declared-set path refreshes native proxy and descendant worlds.
++    // A journal that predates the window, or none, leaves the ordinary path.
++    // OVR_JOURNAL_DECLARED_WINDOW=0 opts out: such a window then reads the
++    // complete stage, a reference to compare declared frames against, rather
++    // than the range read that the record would also certify.
++    bool journal_window = false;
++    const bool journal_window_candidate = stage_inputs.pose && !snapshot_due && !native_reader_present &&
++        !be->owned_notified && be->attached_native_instances_valid &&
++        be->attached_native_instances.has_instances() && ovr::provider::stage::journal_ingestion_enabled();
++    if (journal_window_candidate && !ovr::provider::stage::journal_declared_window_enabled()) {
++        snapshot_due = true;
++        if (wall.enabled())
++            std::fprintf(stderr, "OVRJOURNALWINDOW ordinal=%llu declared=0 prims=0 reason=declarations off\n",
++                static_cast<unsigned long long>(end_ordinal));
++    } else if (journal_window_candidate) {
++        if (!be->journal) be->journal = std::make_unique<ovr::provider::stage::JournalIngestion>();
++        const bool read = be->journal->readLatest(be->ext, end_ordinal);
++        const auto& journal = be->journal->latest();
++        const bool in_window = read && journal.header().ordinal > be->attached_pull_ordinal;
++        if (in_window) {
++            journal_window = true;
++            ovr::source::TransformWindow declared_window;
++            declared_window.ordinal = static_cast<uint64_t>(end_ordinal);
++            declared_window.paths.reserve(journal.size());
++            for (size_t index = 0; index < journal.size(); ++index)
++                declared_window.paths.push_back(journal.path(index));
++            be->owned_transforms = std::move(declared_window);
++            be->owned_after = static_cast<uint64_t>(be->attached_pull_ordinal);
++            be->owned_notified = true;
++        }
++        if (wall.enabled())
++            std::fprintf(stderr, "OVRJOURNALWINDOW ordinal=%llu declared=%d prims=%zu reason=%s\n",
++                static_cast<unsigned long long>(end_ordinal), int(in_window), in_window ? journal.size() : 0,
++                in_window ? "" : read ? "journal precedes window" : be->journal->refusal().c_str());
++    }
+     struct ChangeReadTask {
+         be_ctx* backend{};
+         ovstage_ordinal_t start{}, end{};
+@@ -250,7 +328,7 @@ int be_step_attached(be_ctx* be, int64_t ordinal,
+     const bool owned_window = !native_reader_present && be->owned_notified && cache_was_valid &&
+         be->owned_after == be->attached_pull_ordinal &&
+         be->owned_transforms.ordinal == end_ordinal;
+-    const bool owned_available = owned_window;
++    const bool owned_available = owned_window && !structure_reanchor;
+     // Producer-journal steady state (stage/journal_ingestion.h). Decided before
+     // speculative reads start: when it engages, it needs neither of them.
+     const bool journal_eligible = ovr::provider::stage::journal_ingestion_enabled() &&
+@@ -476,11 +554,21 @@ int be_step_attached(be_ctx* be, int64_t ordinal,
+         bool certified = journal.prepare(inputs);
+         // A host-certified pose-only window (input_window.v2) needs no
+         // residual proof. OVR_JOURNAL_POSE_ONLY=1 is a diagnostic stand-in for
+-        // the declaration on every host window.
++        // the declaration on every host window. Isaac Sim's stage input record
++        // certifies the window after the retained step pose-only itself
++        // (stage_inputs.pose). Its producers may publish a body's world matrix
++        // without its stack-resetting local, which certifyPoseOnly() takes as
++        // written: the retained local then holds the journal world, which a
++        // new read resolves as the pose too, while the stage keeps the older
++        // local. As for a declared window, a verified step therefore runs the
++        // residual proof, which reads the locals the producer wrote, so its
++        // reread compares like with like.
+         const char* pose_only_setting = std::getenv("OVR_JOURNAL_POSE_ONLY");
+-        const bool pose_only = certified && host_window && !verify &&
+-            ((declared_input_flags & OVR_INPUT_WINDOW_POSE_ONLY) ||
+-             (pose_only_setting && std::strcmp(pose_only_setting, "1") == 0)) &&
++        const bool pose_only = certified && !verify &&
++            ((host_window &&
++              ((declared_input_flags & OVR_INPUT_WINDOW_POSE_ONLY) ||
++               (pose_only_setting && std::strcmp(pose_only_setting, "1") == 0))) ||
++             stage_inputs.pose) &&
+             journal.poseOnlyEligible();
+         if (pose_only) {
+             certified = journal.certifyPoseOnly(inputs);
+@@ -778,7 +866,7 @@ int be_step_attached(be_ctx* be, int64_t ordinal,
+     if (declared_available && (!snapshot_due || owned_available) && cache_was_valid &&
+         end_ordinal > be->attached_pull_ordinal) {
+         declared_delta = pull_declared_set(be->ext, end_ordinal, declared, &delta,
+-                                          numeric);
++                                          numeric, be->attached_pull_ordinal);
+         if (owned_available && numeric && declared_delta) {
+             numeric->finish();
+             if (numeric->complete && numeric->admitted) numeric_consumed = true;
+@@ -790,7 +878,8 @@ int be_step_attached(be_ctx* be, int64_t ordinal,
+             // not repeatedly full-read a discovery universe that omits it.
+             numeric = nullptr;
+             be->transform_updates.reset();
+-            declared_delta = pull_declared_set(be->ext, end_ordinal, declared, &delta, nullptr);
++            declared_delta = pull_declared_set(be->ext, end_ordinal, declared, &delta, nullptr,
++                                               be->attached_pull_ordinal);
+         }
+         if (!declared_delta) delta.clear();
+     }
+@@ -849,8 +938,11 @@ int be_step_attached(be_ctx* be, int64_t ordinal,
+             // window therefore re-anchors from a complete read, as a notified
+             // step does. The complete-snapshot diff still yields incremental
+             // modes. OVR_UNNOTIFIED_VALUE_REREAD=0 restores range-only value
+-            // reads for hosts that never update population.
+-            if (complete_public_window && !trust_notifications &&
++            // reads for hosts that never update population. Isaac Sim's
++            // stage input record (stage_inputs.range) states that no
++            // population update wrote the window after the retained step, so
++            // its range read already holds every value.
++            if (complete_public_window && !trust_notifications && !stage_inputs.range &&
+                 end_ordinal > cached_ordinal_before && unnotified_value_reread()) {
+                 complete_public_window = false;
+                 delta.clear();
+@@ -952,6 +1044,10 @@ int be_step_attached(be_ctx* be, int64_t ordinal,
+         scene = ovr::source::NumericSnapshotRead::acquireRasterScene(be->ext, end_ordinal, defer_xforms,
+             &be->attached_attribute_universe, ovgl::detail::kViewportLightPaths);
+         if (!scene) return fail("Numeric scene acquisition failed: " + g_be_err);
++        // Every complete read, also one that the diff below turns into a
++        // delta, so diagnostics can count re-anchors.
++        if (wall.enabled())
++            std::fprintf(stderr, "OVRSCENEACQUIRE ordinal=%llu\n", static_cast<unsigned long long>(end_ordinal));
+         if (!ovr::provider::stage::stage_attribute_count(be->ext, be->attached_registry_attributes))
+             be->attached_registry_attributes = 0; // Unknown: range proofs that need it refuse.
+         delta.clear();
+@@ -1212,9 +1308,10 @@ int be_step_attached(be_ctx* be, int64_t ordinal,
+         return fail(g_be_err);
+     latest_instance_worlds.reset();
+ 
+-    if (mode == kFull) {
++    if (mode == kFull || structure_reanchor) {
+         // Invalidate parent/discovery caches even when a full refresh was
+         // selected by recovery rather than an explicit population notification.
++        // A structure re-anchor that diffed as a delta changed them as well.
+         if (step_snapshot_revision == std::numeric_limits<uint64_t>::max())
+             return fail("attached snapshot revision exhausted");
+         ++step_snapshot_revision;
+@@ -1633,7 +1730,7 @@ int be_step_attached(be_ctx* be, int64_t ordinal,
+         // Hidden transform inputs cannot change public discovery metadata.
+         // A published derived local also permits reuse when its layout matches.
+         // Avoid rebuilding every moving mesh's complete attribute list.
+-        const bool reuse_discovery = mode == kXformOnly &&
++        const bool reuse_discovery = mode == kXformOnly && !structure_reanchor &&
+             std::all_of(effective_changes.begin(), effective_changes.end(),
+                 [&](const auto& changed) {
+                     const auto metadata = be->published_discovery.find(changed.first);
+@@ -1693,6 +1790,7 @@ int be_step_attached(be_ctx* be, int64_t ordinal,
+             be->published_discovery.merge(discovery);
+         }
+         be->attached_pull_valid = true;
++        if (journal_window && !pulled_complete_scene && !direct_bypass) verify_journal_window(be, end_ordinal, is_native_proxy);
+         if (notified_snapshot_due) {
+             be->attached_snapshot_ordinal = 0;
+             be->attached_snapshot_pending = false;
+@@ -1700,6 +1798,9 @@ int be_step_attached(be_ctx* be, int64_t ordinal,
+ #ifdef OVR_BUILD_NATIVE_FABRIC_READER
+         if (native_captured) (void)be->fabric_changes->acknowledge(end_ordinal);
+ #endif
++        // A structure re-anchor that diffed as a delta leaves the census as
++        // the standard update's re-anchor does: a changed census stays
++        // latched invalid until a full build (see native_census_unchanged).
+ 
+         return 0;
+     }
+@@ -1942,6 +2043,7 @@ int be_step_attached(be_ctx* be, int64_t ordinal,
+     be->attached_snapshot_revision = step_snapshot_revision;
+     be->published_discovery.swap(discovery);
+     be->attached_pull_valid = true;
++    if (journal_window && !pulled_complete_scene && !direct_bypass) verify_journal_window(be, end_ordinal, is_native_proxy);
+     if (!reuse_census) be->attached_native_instances = std::move(fresh_native_instances);
+     be->attached_native_instances_valid = true;
+     if (notified_snapshot_due) {

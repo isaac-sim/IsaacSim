@@ -2,7 +2,9 @@ Package: stdext
 Version: 0.3.3
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/popzxc/stdext-rs
+Homepage: https://crates.io/crates/stdext/0.3.3
+
+[LICENSE]
 
 Copyright (c) 2020 Igor Aleksanov
 

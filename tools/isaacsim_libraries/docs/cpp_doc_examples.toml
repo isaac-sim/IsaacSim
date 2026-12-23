@@ -1,0 +1,302 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# Per-page settings for cpp_doc_examples.py, which compiles each documentation page's inline C and C++ blocks
+# as one program (CTest tests-docs-cpp). A page in a module's docs directory needs no entry: it links the
+# module's target. Every setting states its reason. "match" is text that occurs in exactly one inline C or
+# C++ block of the page; an entry that matches no block, or several, fails the check.
+#
+#   targets = [...], targets_reason       more targets to link, for objects the example takes from them
+#   preamble = """...""", preamble_reason declarations of what the reader supplies (a stage, an engine)
+#   file_scope = [{match, reason}]        blocks kept whole outside main(): type or function definitions
+#   milestone = [{match, reason}]         also build through this block with earlier setup
+#   standalone = [{match, reason}]        also build this block alone, without the preamble
+#   exclude = [{match, reason}]           alternatives or intentionally invalid blocks; every block of a page
+#                                         only for the pages that EXCLUDE_ALL_ALLOWED in cpp_doc_examples.py lists
+#   skip = "reason"                       only the pages that SKIP_ALLOWED in cpp_doc_examples.py lists
+
+["docs/isaacsim_libraries/development/coding-standards/c-api-docs.rst"]
+skip = "Doxygen comment template for a placeholder C function; it shows comment layout, not a library API."
+
+["docs/isaacsim_libraries/development/coding-standards/cpp-api-docs.rst"]
+skip = "Doxygen comment templates with placeholder names; they show comment layout, not a library API."
+
+["docs/isaacsim_libraries/development/coding-standards/cpp.rst"]
+skip = "Brace-style Correct and Incorrect pair with placeholder names; it shows formatting, not a library API."
+
+["source/libraries/isaacsim/common/exceptions/docs/api_cpp.rst"]
+preamble = """
+#include <isaacsim/common/interfaces/Types.hpp>
+#include <string>
+bool isValid(const std::string& primPath) { return !primPath.empty(); }
+isaacsim::common::interfaces::Result<int> result = 0;
+"""
+preamble_reason = "The reader supplies the path check and a Result from their own code."
+file_scope = [{ match = "void validatePrimPath", reason = "Function definition." }]
+
+["source/libraries/isaacsim/common/interfaces/docs/api_cpp.rst"]
+preamble = """
+#include <isaacsim/common/interfaces/IData.hpp>
+isaacsim::common::interfaces::IData* dataProvider = nullptr;
+isaacsim::common::interfaces::IData& data = *dataProvider;
+"""
+preamble_reason = "The reader supplies the data context that the query example reads from."
+file_scope = [
+    { match = "parsePort(int value)", reason = "Function definition." },
+    { match = "class Engine", reason = "Class definition." },
+]
+
+["source/libraries/isaacsim/common/logging/docs/api_cpp.rst"]
+preamble = """
+#include <string>
+int objectCount = 0;
+std::string backendName, message;
+const char* sourceFile = __FILE__;
+const char* sourceFunction = "main";
+unsigned int sourceLine = __LINE__;
+double result = 0.0;
+"""
+preamble_reason = "The reader supplies the values that the log messages report."
+
+["source/libraries/isaacsim/common/math/docs/api_cpp.rst"]
+preamble = """
+#include <isaacsim/common/array/Array.hpp>
+isaacsim::common::array::Array body(std::vector<double>{ 1.0, 0.0, 0.0, 0.0 });
+isaacsim::common::array::Array mount(std::vector<double>{ 1.0, 0.0, 0.0, 0.0 });
+"""
+preamble_reason = "The reader supplies the two rotations the multiplication example combines."
+
+["source/libraries/isaacsim/common/profiling/docs/api_cpp.rst"]
+file_scope = [{ match = "void updateBatch()", reason = "Function definition." }]
+
+["source/libraries/isaacsim/common/system/docs/api_cpp.rst"]
+file_scope = [{ match = "std::filesystem::path findLibraryDirectory()", reason = "Namespace-scope definitions and initializers." }]
+
+["source/libraries/isaacsim/common/cuda/docs/api_cpp.rst"]
+targets = ["CUDA::toolkit", "isaacsim::common-system"]
+targets_reason = "The page has readers take cuda.h from the CUDA Toolkit and link common-system for SharedLibrary."
+
+["source/libraries/isaacsim/context/physics/docs/api_cpp.rst"]
+preamble = """
+#include <isaacsim/common/interfaces/Types.hpp>
+isaacsim::common::interfaces::Values velocities(isaacsim::common::array::Array(std::vector<float>{ 0.f, 0.f, 1.f }));
+"""
+preamble_reason = "The reader supplies the velocity values that the write example sends."
+
+["source/libraries/isaacsim/context/remote/docs/api_cpp.rst"]
+targets = ["isaacsim::transport-grpc"]
+targets_reason = "The examples create a GrpcConnection."
+preamble = """
+#include <isaacsim/common/interfaces/IParticipant.hpp>
+#include <isaacsim/simulation/Simulation.hpp>
+#include <memory>
+#include <string>
+std::shared_ptr<isaacsim::simulation::Simulation> host;
+std::shared_ptr<isaacsim::common::interfaces::IParticipant> physics;
+std::string token;
+"""
+preamble_reason = "The reader supplies the host simulation, the physics engine participant and the access token."
+
+["source/libraries/isaacsim/context/usd/docs/api_cpp.rst"]
+preamble = """
+#include <cstdint>
+int64_t stageId = -1;
+"""
+preamble_reason = "The attach example takes the identifier of a stage that other code keeps open."
+
+["source/libraries/isaacsim/physics/manager/docs/index.rst"]
+preamble = """
+void* ovstageHandle = nullptr;
+const char* usdIdentifier = "scene.usda";
+"""
+preamble_reason = "The reader supplies the OVStage handle and the USD identifier of the stage to simulate."
+
+["source/libraries/isaacsim/client/stage/docs/api_cpp.rst"]
+targets = ["isaacsim::context-usd"]
+targets_reason = "The page creates its local stage with isaacsim::context-usd, which it says to link."
+
+["source/libraries/isaacsim/client/utils/docs/api_cpp.rst"]
+targets = ["isaacsim::context-usd"]
+targets_reason = "The page creates its local stage with isaacsim::context-usd, which it says to link."
+
+["source/libraries/isaacsim/client/prims/docs/api_cpp.rst"]
+targets = ["isaacsim::context-physics", "isaacsim::context-usd"]
+targets_reason = "The page creates a local stage and a physics context, and says to link both libraries."
+
+["source/libraries/isaacsim/common/array/docs/api_cpp.rst"]
+preamble = """
+#include <isaacsim/common/array/Array.hpp>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+isaacsim::common::array::Array values(std::vector<float>{ 1.0f });
+isaacsim::common::array::Array wxyz(std::vector<std::vector<float>>{ { 1.0f, 0.0f, 0.0f, 0.0f } });
+std::uintptr_t stream = 0, consumerStream = 0, producerStream = 0;
+DLManagedTensorVersioned* produced = nullptr;
+void launchConsumer(const void*, std::size_t, std::uintptr_t) {}
+void launchProducer(void*, std::uintptr_t) {}
+"""
+preamble_reason = "The reader supplies input values, quaternions, CUDA streams, kernels and a producer's tensor."
+file_scope = [{ match = "acquireStagingWrite(array::Array& staging)", reason = "Function definition." }]
+
+["source/libraries/isaacsim/sensors/physics/providers/docs/api_cpp.rst"]
+targets = ["isaacsim::sensors-physics-sensor"]
+targets_reason = "The page's entry point, makePhysicsProvider, is in isaacsim::sensors-physics-sensor, which it says to link."
+preamble = """
+#include <isaacsim/common/interfaces/IContext.hpp>
+#include <memory>
+std::shared_ptr<isaacsim::common::interfaces::IContext> context;
+"""
+preamble_reason = "The reader supplies the context that the provider reads."
+
+["source/libraries/isaacsim/sensors/physics/sensor/docs/api_cpp.rst"]
+targets = ["isaacsim::sensors-participant"]
+targets_reason = "The participant example creates a SensorParticipant from isaacsim::sensors-participant."
+preamble = """
+#include <isaacsim/common/interfaces/IContext.hpp>
+#include <memory>
+std::shared_ptr<isaacsim::common::interfaces::IContext> context;
+"""
+preamble_reason = "The reader supplies the context that the sensor participant reads."
+
+["source/libraries/isaacsim/sensors/participant/docs/api_cpp.rst"]
+targets = ["isaacsim::sensors-physics-sensor", "isaacsim::simulation"]
+targets_reason = "The example creates the physics provider and attaches the participant to a local Simulation."
+preamble = """
+#include <isaacsim/common/interfaces/IContext.hpp>
+#include <isaacsim/common/interfaces/IParticipant.hpp>
+#include <isaacsim/simulation/Simulation.hpp>
+#include <memory>
+std::shared_ptr<isaacsim::common::interfaces::IContext> context;
+std::shared_ptr<isaacsim::simulation::Simulation> simulation;
+std::shared_ptr<isaacsim::common::interfaces::IParticipant> physics;
+"""
+preamble_reason = "The reader supplies the context, the host simulation and its physics engine participant."
+
+["source/libraries/isaacsim/sensors/outputs/docs/api_cpp.rst"]
+preamble = """
+#include <isaacsim/common/interfaces/IData.hpp>
+isaacsim::common::interfaces::IData* viewProvider = nullptr;
+isaacsim::common::interfaces::IData& view = *viewProvider;
+"""
+preamble_reason = "The reader supplies the data, such as a SimulationView, that the frames are read from."
+
+["source/libraries/isaacsim/server/simulation/docs/api_cpp.rst"]
+targets = ["isaacsim::transport-grpc"]
+targets_reason = "The example serves over a GrpcListener; the page says to link a transport."
+preamble = """
+#include <isaacsim/common/interfaces/IData.hpp>
+#include <isaacsim/common/interfaces/ISimulation.hpp>
+#include <memory>
+#include <string>
+std::shared_ptr<isaacsim::common::interfaces::ISimulation> simulation;
+std::shared_ptr<isaacsim::common::interfaces::IData> context;
+std::string token;
+"""
+preamble_reason = "The host process supplies its simulation, its stage context and the access token."
+
+["source/libraries/isaacsim/usd/ovstage/docs/api_cpp.rst"]
+milestone = [
+    {match = "ensured = ensureStagePopulation", reason = "Population needs WorldState.hpp before later examples include it again."},
+]
+targets = ["isaacsim::simulation"]
+targets_reason = "The animation example attaches its participant to a local isaacsim::simulation::Simulation."
+preamble = """
+#include <isaacsim/simulation/Simulation.hpp>
+#include <isaacsim/usd/ovstage/Usd.hpp>
+#include <cstdint>
+#include <memory>
+const ovstage_population_desc_t* ovphysx_get_physics_population_desc() { return nullptr; }
+int64_t sourceStageId = -1, destinationStageId = -1;
+std::shared_ptr<isaacsim::simulation::Simulation> simulation;
+"""
+preamble_reason = "A physics engine SDK supplies the population descriptions; the reader owns the stages and the simulation."
+
+["source/libraries/isaacsim/viewports/adapters/docs/api_cpp.rst"]
+preamble = """
+#include <isaacsim/common/array/Array.hpp>
+#include <isaacsim/common/interfaces/IData.hpp>
+#include <isaacsim/viewports/manager/Frame.hpp>
+#include <isaacsim/viewports/manager/ViewportManager.hpp>
+#include <isaacsim/viewports/visualizers/VisualizerManager.hpp>
+#include <cstdint>
+#include <memory>
+#include <optional>
+std::shared_ptr<isaacsim::common::interfaces::IData> context;
+std::optional<isaacsim::viewports::manager::ViewportFrame> latestFrame() { return std::nullopt; }
+void resize(bool, uint32_t, uint32_t) {}
+std::optional<isaacsim::viewports::manager::CameraSnapshot> cameraOf(uint64_t) { return std::nullopt; }
+void sendScene(const isaacsim::viewports::manager::Metadata&) {}
+void stopServer() {}
+std::shared_ptr<isaacsim::viewports::visualizers::VisualizerManager> visualizers;
+isaacsim::common::array::Array pixels(std::vector<uint8_t>{ 0, 0, 0, 255 });
+"""
+preamble_reason = "The application supplies the context, its renderer and server callbacks, the visualizer manager and captured pixels."
+
+["source/libraries/isaacsim/viewports/authoring/docs/api_cpp.rst"]
+preamble = """
+#include <isaacsim/viewports/authoring/Manipulation.hpp>
+#include <isaacsim/viewports/manager/Frame.hpp>
+#include <cstdint>
+#include <map>
+#include <string>
+#include <utility>
+struct BodyHandle
+{
+};
+BodyHandle findBody(const std::string&) { return {}; }
+isaacsim::viewports::authoring::Pose readPose(const std::string&) { return {}; }
+void writePoses(const std::map<std::string, std::pair<BodyHandle, isaacsim::viewports::authoring::Pose>>&) {}
+int64_t simulationTimeNs = 0;
+int view = 0;
+template <typename Demand>
+isaacsim::viewports::manager::Metadata sample(const Demand&) { return {}; }
+"""
+preamble_reason = "The reader's scene supplies body handles, pose reads and writes, the simulation time and view, and samples."
+file_scope = [{ match = "class Bodies final", reason = "Class definition." }]
+
+["source/libraries/isaacsim/viewports/manager/docs/api_cpp.rst"]
+preamble = """
+#include <isaacsim/viewports/manager/Frame.hpp>
+isaacsim::viewports::manager::ViewportFrame frame;
+isaacsim::viewports::manager::FrameStorage received;
+"""
+preamble_reason = "The reader supplies a captured frame and the storage received with its metadata."
+
+["source/libraries/isaacsim/viewports/presentation/docs/api_cpp.rst"]
+preamble = """
+#include <isaacsim/common/array/Array.hpp>
+#include <memory>
+#include <vector>
+isaacsim::common::array::Array pixels(std::vector<uint8_t>{ 0, 0, 0, 255 });
+int descriptor = -1;
+std::shared_ptr<void> exportOwner;
+"""
+preamble_reason = "The application supplies captured pixels and the exported texture's descriptor and owner."
+file_scope = [{ match = "class Stream final", reason = "Class definition." }]
+
+["source/libraries/isaacsim/viewports/video/docs/api_cpp.rst"]
+preamble = """
+#include <isaacsim/viewports/manager/Frame.hpp>
+#include <optional>
+#include <string>
+isaacsim::viewports::manager::ViewportFrame frame, nextFrame;
+std::optional<isaacsim::viewports::manager::ViewportFrame> latestFrame() { return std::nullopt; }
+std::string offer;
+"""
+preamble_reason = "The application supplies captures, the newest-capture reader and the browser's SDP offer."
+
+["source/libraries/isaacsim/protocol/ovsim/docs/api_cpp.rst"]
+exclude = [{ match = "#include <isaacsim/protocol/ovsim/ValueCodec.hpp>", reason = "The page states the value codec is available only to modules built with this library; the developer environment does not install it." }]

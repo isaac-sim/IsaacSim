@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
 name: Build
@@ -18,15 +18,36 @@ jobs:
     name: "Build (${{ inputs.platform }} / ${{ inputs.config }})"
     runs-on: [self-hosted, cpu]
     timeout-minutes: 300
+    # The self-hosted runner host is Ubuntu 22.04 (glibc 2.35) but pixi.toml requires glibc >= 2.39, so build inside
+    # a plain Ubuntu 24.04 container.
+    container:
+      image: ubuntu:24.04
     defaults:
       run:
         shell: bash
     env:
+      PM_PACKAGES_ROOT: ${{ github.workspace }}/_build/cache/packman
+      BUILD_CONFIG: ${{ inputs.config }}
+      BUILD_PLATFORM: ${{ inputs.platform }}
       OMNI_KIT_ALLOW_ROOT: 1
-      PM_PACKAGES_ROOT: ${{ github.workspace }}/.cache/packman
-      CCACHE_DIR: ${{ github.workspace }}/.cache/ccache
+      DEBIAN_FRONTEND: noninteractive
+      # Skip package notice generation: the reviewed notice pins (tools/isaac/third_party_notice) are internal and
+      # are not part of the public export.
+      ISAACSIM_SKIP_PACKAGE_NOTICES: "1"
 
     steps:
+      - name: Install container prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git git-lfs tar xz-utils unzip sudo libegl1 libgl1 binutils pkg-config
+          git lfs install --system
+          # Workspace is owned by the runner user, not the container's root; without this git
+          # reports "dubious ownership" / "Not in a Git repository" outside the checkout step.
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
@@ -36,75 +57,111 @@ jobs:
       - name: Ensure LFS files are smudged
         run: git lfs checkout
 
+      - name: Clean checkout
+        run: |
+          git clean -fdx
+          git reset --hard HEAD
+
       - name: Make all files user-writable
         run: chmod -R u+w .
 
       - name: Create caches
-        run: |
-          mkdir -p "${{ github.workspace }}/.cache/packman"
-          mkdir -p "${{ github.workspace }}/.cache/ccache"
+        run: mkdir -p "${PM_PACKAGES_ROOT}"
 
-      - name: Build and Package
-        env:
-          BUILD_CONFIG: ${{ inputs.config }}
+      - name: Validate build inputs
+        run: |
+          set -euo pipefail
+          case "$BUILD_PLATFORM" in
+            linux-x86_64) ;;
+            *) echo "Unsupported library runner platform: $BUILD_PLATFORM" >&2; exit 1 ;;
+          esac
+          case "$BUILD_CONFIG" in
+            release) echo "BUILD_FLAG=-r" >> "${GITHUB_ENV}" ;;
+            debug) echo "BUILD_FLAG=-d" >> "${GITHUB_ENV}" ;;
+            *) echo "Unsupported library configuration: $BUILD_CONFIG" >&2; exit 1 ;;
+          esac
+
+      - name: Configure graphics build dependencies
+        run: |
+          set -euo pipefail
+          egl_runtime="$(ldconfig -p | awk '$1 == "libEGL.so.1" && !found { print $NF; found = 1 } END { exit !found }')"
+          mkdir -p "${RUNNER_TEMP}/isaacsim-ci-libs"
+          ln -sf "${egl_runtime}" "${RUNNER_TEMP}/isaacsim-ci-libs/libEGL.so"
+          echo "CMAKE_LIBRARY_PATH=${RUNNER_TEMP}/isaacsim-ci-libs${CMAKE_LIBRARY_PATH:+:${CMAKE_LIBRARY_PATH}}" >> "${GITHUB_ENV}"
+
+          ./build.sh libraries --pull-only
+          khronos_include="${GITHUB_WORKSPACE}/.pixi/envs/build-driver/include"
+          test -f "${khronos_include}/GLES3/gl32.h"
+          echo "CMAKE_INCLUDE_PATH=${khronos_include}${CMAKE_INCLUDE_PATH:+:${CMAKE_INCLUDE_PATH}}" >> "${GITHUB_ENV}"
+          echo "CFLAGS=${CFLAGS:+${CFLAGS} }-isystem ${khronos_include}" >> "${GITHUB_ENV}"
+          echo "CXXFLAGS=${CXXFLAGS:+${CXXFLAGS} }-isystem ${khronos_include}" >> "${GITHUB_ENV}"
+
+      - name: Build and package libraries
         run: |
           set -euo pipefail
           set -x
-
-          touch .eula_accepted
           find . -type f -iname "*.sh" -exec chmod +x {} +
-
-          echo "::group::Build (${BUILD_CONFIG})"
-          ./build.sh -r
+          echo "::group::Build Libraries (${BUILD_CONFIG})"
+          ./build.sh libraries "$BUILD_FLAG" --rebuild --profile standard --wheel --skip-developer-environment
           echo "::endgroup::"
 
-          mkdir -p "${{ github.workspace }}/.cache/package_temp/${{ github.run_id }}"
-
-          echo "::group::Package"
-          mkdir -p _build/docs/isaac-sim/latest/py
-          ./repo.sh package -c "${BUILD_CONFIG}" -m isaac-sim-standalone \
-            --temp-dir "${{ github.workspace }}/.cache/package_temp/${{ github.run_id }}"
-          echo "::endgroup::"
-
-          rm -rf "${{ github.workspace }}/.cache/package_temp/${{ github.run_id }}"
-
-      - name: List packaged artifacts
+      - name: Archive library build tree
         run: |
-          echo "=== Packages created ==="
-          ls -lah _build/packages/ || echo "No packages directory found"
+          set -euo pipefail
+          # cmake/pixi background processes may still be writing to the build tree after the
+          # build step exits, which makes tar fail with "file changed as we read it".
+          sleep 5
+          # The test jobs rematerialize these directories from the retained build tree.
+          build_dir="isaacsim-libraries-${BUILD_CONFIG}"
+          tar -cf "_build/${build_dir}.tar" \
+            --exclude="${build_dir}/developer-environment" \
+            --exclude="${build_dir}/ovphysx-cache" \
+            --exclude="${build_dir}/Testing" \
+            --exclude="${build_dir}/warp-cache" \
+            -C _build "${build_dir}"
 
       - name: Fingerprint artifacts (pre-upload)
         run: |
           set -euo pipefail
-          echo "=== Artifact fingerprints (pre-upload) ==="
-          manifest="_build/packages/artifact-manifest.txt"
-          : > "$manifest"
-          for f in $(find _build/packages/ -name '*.7z' -o -name '*.zip' | sort); do
-            size=$(stat -c%s "$f")
-            sha=$(sha256sum "$f" | cut -d' ' -f1)
-            basename=$(basename "$f")
-            echo "  $f  size=$size  sha256=$sha"
-            echo "$sha  $size  $basename" >> "$manifest"
-          done
-          echo "--- Manifest ---"
-          cat "$manifest"
+          f="_build/isaacsim-libraries-${BUILD_CONFIG}.tar"
+          size=$(stat -c%s "$f")
+          sha=$(sha256sum "$f" | cut -d' ' -f1)
+          echo "  $f  size=$size  sha256=$sha"
+          echo "$sha  $size  $(basename "$f")" > _build/artifact-manifest.txt
 
-      - name: Upload packaged artifacts
+      # Compiled pixi source packages (openssl, libdatachannel, ...), reused by the test jobs of this run.
+      - name: Archive pixi source-package artifacts
+        run: tar -cf _build/pixi-artifacts.tar -C .pixi artifacts-v0
+
+      - name: Upload pixi source-package artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: isaac-sim-packages-${{ inputs.platform }}-${{ inputs.config }}
-          path: _build/packages/
-          compression-level: 0
+          name: pixi-artifacts-${{ inputs.platform }}-${{ inputs.config }}
+          path: _build/pixi-artifacts.tar
+          retention-days: 1
+
+      - name: Upload library build tree
+        uses: actions/upload-artifact@v4
+        with:
+          name: isaacsim-libraries-build-${{ inputs.platform }}-${{ inputs.config }}
+          path: |
+            _build/isaacsim-libraries-${{ inputs.config }}.tar
+            _build/artifact-manifest.txt
           retention-days: 7
-        if: success()
+
+      - name: Upload wheels
+        uses: actions/upload-artifact@v4
+        with:
+          name: isaacsim-libraries-${{ inputs.platform }}-${{ inputs.config }}
+          path: _build/isaacsim-libraries-artifacts/
+          retention-days: 7
 
       - name: Upload build logs (on failure)
         uses: actions/upload-artifact@v4
+        if: failure()
         with:
-          name: build-logs-${{ inputs.platform }}-${{ inputs.config }}
+          name: build-libraries-logs-${{ inputs.platform }}-${{ inputs.config }}
           path: |
             _build/**/*.log
-            _repo/repo.log
-            _repo/repolog*.txt
+            _build/cache/packman/chk/**/logs/**/*.log
           retention-days: 7
-        if: failure()

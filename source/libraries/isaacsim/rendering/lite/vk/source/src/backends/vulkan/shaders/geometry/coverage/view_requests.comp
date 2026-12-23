@@ -1,0 +1,90 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "source.glsl"
+layout(local_size_x=64) in;
+struct Request {uvec4 key,meta;};
+layout(set=0,binding=0,std430) readonly buffer Candidates {uvec4 candidates[];};
+layout(set=0,binding=1,std430) readonly buffer Prototypes {Prototype prototypes[];};
+layout(set=0,binding=2,std430) readonly buffer Instances {float instances[];};
+layout(set=0,binding=3,std430) readonly buffer Directions {vec4 directions[];};
+layout(set=0,binding=4,std430) writeonly buffer Requests {Request requests[];};
+layout(push_constant) uniform Parameters {mat4 matrix;vec4 eye,viewport;uvec4 limits;} pc;
+bool finite4(vec4 v) {return !any(isnan(v)) && !any(isinf(v));}
+bool finite3(vec3 v) {return finite4(vec4(v,0));}
+bool finiteMatrix(mat4 m) {return finite4(m[0]) && finite4(m[1]) && finite4(m[2]) && finite4(m[3]);}
+float inflated(float x) {return x+2e-5*max(x,1.);}
+// A source AABB alone does not bound the larger proxy's texture footprint.
+// Bound the screen-space UV Jacobian over every possible mean-depth plane.
+// The numerator matrix is affine in UV and plane depth. Its spectral norm is
+// convex, so its corner maxima and the minimum positive W give an upper bound.
+// Requiring that to fit the resident texture side prevents magnification of
+// omitted finer mips, without the unnecessary sqrt(2) cost of a Frobenius bound.
+float proxyStretch(mat4 clip,vec3 center,vec3 halfBounds,float diagonal,vec3 direction) {
+    mat3 basis=coverageBasis(direction);
+    float extent=diagonal/coverageCaptureFraction;
+    float depth=inflated(dot(abs(basis[2]),halfBounds));
+    vec4 du=clip*vec4(basis[0]*extent,0),dv=clip*vec4(basis[1]*extent,0);
+    float w=3.402823e38,norm2=0;
+    for(uint k=0u;k<8u;++k) {
+        vec3 sign=vec3((k&1u)!=0u?1:-1,(k&2u)!=0u?1:-1,(k&4u)!=0u?1:-1);
+        // Fine derivatives may use a neighboring pixel outside the quad.
+        // Extend by one resident texel in UV: any hypothetically smaller UV
+        // difference lies inside this domain and cannot span a full pixel when
+        // the stretch bound is <= residentSide. The atlas uses isotropic filtering.
+        vec3 local=center+basis*vec3(sign.xy*extent*(.5+1./pc.viewport.w),sign.z*depth);
+        vec4 p=clip*vec4(local,1);
+        if(!finite4(p) || p.w<=0 || p.z<=0)return -1;
+        vec2 u=(du.xy*p.w-p.xy*du.w)*pc.viewport.xy*.5;
+        vec2 v=(dv.xy*p.w-p.xy*dv.w)*pc.viewport.xy*.5;
+        // Largest eigenvalue of N^T*N, hence squared spectral norm of N.
+        float a=dot(u,u),b=dot(v,v),c=dot(u,v);
+        float eigen=.5*(a+b+sqrt((a-b)*(a-b)+4*c*c));
+        if(isnan(eigen) || isinf(eigen))return -1;
+        w=min(w,p.w);norm2=max(norm2,eigen);
+    }
+    float numerator=sqrt(norm2),denominator=w*w;
+    if(isnan(numerator) || isinf(numerator) || denominator<=0 || isinf(denominator))return -1;
+    return inflated(numerator/denominator);
+}
+void main() {
+    uint id=gl_GlobalInvocationID.x;if(id>=pc.limits.x)return;
+    requests[id]=Request(uvec4(0),uvec4(0));
+    uvec4 candidate=candidates[id];
+    if(candidate.w==0u || candidate.x>=pc.limits.z || candidate.y>=pc.limits.y || pc.limits.w==0u)return;
+    if(pc.matrix[0].w==0 && pc.matrix[1].w==0 && pc.matrix[2].w==0)return;
+    Prototype p=prototypes[candidate.y];
+    if(p.revision.z!=1u || !finite3(p.minimum.xyz) || !finite3(p.maximum.xyz) ||
+       any(greaterThan(p.minimum.xyz,p.maximum.xyz)))return;
+    mat4 model;uint first=candidate.x*16u;
+    for(uint c=0u;c<4u;++c)for(uint r=0u;r<4u;++r)model[c][r]=instances[first+c*4u+r];
+    if(!finiteMatrix(model) || model[0].w!=0 || model[1].w!=0 || model[2].w!=0 || model[3].w!=1)return;
+    mat4 clip=pc.matrix*model;if(!finiteMatrix(clip))return;
+    vec2 lo=vec2(3.402823e38),hi=-lo;float zmin=3.402823e38;
+    for(uint k=0u;k<8u;++k) {
+        vec3 local=mix(p.minimum.xyz,p.maximum.xyz,bvec3((k&1u)!=0u,(k&2u)!=0u,(k&4u)!=0u));
+        vec4 corner=clip*vec4(local,1);
+        if(!finite4(corner) || corner.w<=0 || corner.z<=0)return;
+        vec3 ndc=corner.xyz/corner.w;if(!finite3(ndc))return;
+        lo=min(lo,ndc.xy);hi=max(hi,ndc.xy);zmin=min(zmin,ndc.z);
+    }
+    if(any(greaterThan(lo,vec2(1))) || any(lessThan(hi,vec2(-1))) || zmin>1)return;
+    float size=inflated(length((hi-lo)*pc.viewport.xy*.5));
+    if(isinf(size) || size>pc.viewport.z)return;
+    float det=determinant(mat3(model));if(det==0 || isnan(det) || isinf(det))return;
+    vec3 center=p.minimum.xyz*.5+p.maximum.xyz*.5;
+    vec3 eye=inverse(mat3(model))*(pc.eye.xyz-model[3].xyz)-center;
+    float norm=length(eye),diagonal=length(p.maximum.xyz-p.minimum.xyz);
+    if(!finite3(eye) || !(norm>0) || isinf(norm) || !(diagonal>0) || isinf(diagonal))return;
+    eye/=norm;float best=-2;uint view=0xffffffffu;
+    for(uint d=0u;d<pc.limits.w;++d) {
+        float score=dot(eye,directions[d].xyz);
+        if(score>best){best=score;view=d;}
+    }
+    if(view==0xffffffffu)return;
+    float stretch=proxyStretch(clip,center,(p.maximum.xyz-p.minimum.xyz)*.5,diagonal,directions[view].xyz);
+    if(!(stretch>0) || stretch>pc.viewport.w)return;
+    requests[id]=Request(uvec4(candidate.y,p.revision.xy,view),
+        uvec4(candidate.z,1,floatBitsToUint(size),floatBitsToUint(stretch)));
+}

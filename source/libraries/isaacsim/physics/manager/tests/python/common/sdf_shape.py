@@ -32,7 +32,7 @@ import os
 import sys
 from collections.abc import Callable
 
-import isaacsim.physics.manager.impl.tensors as t
+import isaacsim.physics.registration as registration
 import numpy as np
 import pytest
 from physx_usd_schemas import PhysxSchema
@@ -183,7 +183,6 @@ class SdfDistancesAndGradientsCommon(GridTestBase):
             return
         import warp as wp
 
-        tc = self.test_case
         n = int(getattr(self.view, "count", 0))
 
         # CPU lane: SDF is GPU-only, so ovphysx yields an unsupported view.
@@ -227,8 +226,6 @@ class SdfDistancesAndGradientsCommon(GridTestBase):
 
         """
         import warp as wp
-
-        tc = self.test_case
 
         def expect_raises(fn: Callable[[], object], needle: str) -> None:
             try:
@@ -309,7 +306,9 @@ class SdfQueryCapacityResizeCommon(SdfDistancesAndGradientsCommon):
             Second axis of the declared ``[N, maxQ, 4]`` output shape.
 
         """
-        spec = self.view.get_impl_spec("distances-and-gradients", t.ImplKind.Get)
+        spec = self.view.get_implementation_specification(
+            "distances-and-gradients", registration.ImplementationKind.Get
+        )
         return int(spec.shape_hint[1])
 
     def _evaluate(self, query_points: np.ndarray) -> np.ndarray:

@@ -2,7 +2,9 @@ Package: sharded-slab
 Version: 0.1.7
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/hawkw/sharded-slab
+Homepage: https://crates.io/crates/sharded-slab/0.1.7
+
+[LICENSE]
 
 Copyright (c) 2019 Eliza Weisman
 

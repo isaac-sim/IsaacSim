@@ -1,12 +1,12 @@
 Package: flume
 Version: 0.11.0
 Ecosystem: cargo
-License: Apache-2.0
-Homepage: https://github.com/zesterer/flume
+License: Apache-2.0/MIT
+Homepage: https://crates.io/crates/flume/0.11.0
 
---- Exact-version artifact: flume-0.11.0/LICENSE-APACHE ---
+[LICENSE-APACHE]
 
-Apache License
+   Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
 
@@ -208,8 +208,7 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
-
---- Exact-version artifact: flume-0.11.0/LICENSE-MIT ---
+[LICENSE-MIT]
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated

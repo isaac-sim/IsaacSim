@@ -2,7 +2,9 @@ Package: overload
 Version: 0.1.1
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/danaugrs/overload
+Homepage: https://crates.io/crates/overload/0.1.1
+
+[LICENSE]
 
 MIT License
 

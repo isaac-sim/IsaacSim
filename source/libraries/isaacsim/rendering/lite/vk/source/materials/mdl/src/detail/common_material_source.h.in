@@ -1,0 +1,9 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+// SPDX-License-Identifier: Apache-2.0
+// Generated from the shared renderer-neutral shader sources. Do not edit.
+#pragma once
+#include <string_view>
+namespace ovr::mdl::detail {
+inline constexpr std::string_view commonMaterialSource = R"ovr_common(@OVR_COMMON_MATERIAL_SOURCE@)ovr_common";
+}

@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.renderer.json",
+  "compilerOptions": {
+    "types": [
+      "node"
+    ],
+    "lib": [
+      "ES2022",
+      "DOM"
+    ]
+  },
+  "include": [
+    "*.cts"
+  ]
+}

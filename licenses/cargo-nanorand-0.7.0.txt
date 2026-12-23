@@ -2,10 +2,12 @@ Package: nanorand
 Version: 0.7.0
 Ecosystem: cargo
 License: Zlib
-Homepage: https://github.com/Absolucy/nanorand-rs
+Homepage: https://crates.io/crates/nanorand/0.7.0
+
+[LICENSE.md]
 
 The zlib/libpng License
- =======================
+=======================
 
 Copyright (c) 2021 lucy
 

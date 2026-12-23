@@ -1,0 +1,51 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#include "capture_input.glsl"
+#include "capture_state.glsl"
+layout(local_size_x=64) in;
+void main() {
+    uint record=gl_GlobalInvocationID.x;
+    if(record>=capture.info.x)return;
+    uint base=recordBase(record);
+    uvec4 draw=capture.records[record*3u+2u];
+    CaptureInstance instance=captureInstance(draw.z);
+    uint coverage=instanceFlags(draw.z)&4u;
+    bool fresh=(capture.info.w&4u)!=0u;
+    bool changed=fresh;
+    if(!fresh) {
+        for(uint column=0u;column<4u;++column)
+            changed=changed || any(notEqual(floatBitsToUint(instance.transform[column]),
+                                            floatBitsToUint(load4(base+column*4u))));
+        changed=changed || any(notEqual(floatBitsToUint(vec4(instance.factors.yz,instance.tint.a,0)),
+                                        floatBitsToUint(load4(base+16u)))) ||
+            uint(instance.extraTextures.z)!=state[base+20u] ||
+            uint(instance.extraTextures.w)!=state[base+21u] ||
+            coverage!=(state[base+23u]&4u);
+    }
+    if(!changed)return; // Preserve unchanged records without rewriting their bounds.
+    // w marks whether a bound contributes as a depth-writing caster.
+    vec4 oldLower=fresh?vec4(0):load4(base+24u),oldUpper=fresh?vec4(0):load4(base+28u);
+    if(!fresh)oldLower.w=oldUpper.w=(state[base+23u]&4u)!=0u?1:0;
+    store4(base+32u,oldLower);store4(base+36u,oldUpper);
+    vec4 lower=uintBitsToFloat(capture.records[record*3u]);
+    vec4 upper=uintBitsToFloat(capture.records[record*3u+1u]);
+    vec4 center=instance.transform*vec4(lower.xyz*.5+upper.xyz*.5,1);
+    vec4 radius=abs(instance.transform[0])*(upper.x*.5-lower.x*.5)+
+        abs(instance.transform[1])*(upper.y*.5-lower.y*.5)+abs(instance.transform[2])*(upper.z*.5-lower.z*.5);
+    vec4 magnitude=abs(instance.transform[3])+abs(instance.transform[0])*max(abs(lower.x),abs(upper.x))+
+        abs(instance.transform[1])*max(abs(lower.y),abs(upper.y))+abs(instance.transform[2])*max(abs(lower.z),abs(upper.z));
+    radius+=2e-5*max(vec4(1),magnitude);
+    if(!finite4(lower) || !finite4(upper) || any(greaterThan(lower.xyz,upper.xyz)) ||
+       !finite4(center) || !finite4(radius)) {center=vec4(uintBitsToFloat(0x7fc00000u));radius=vec4(0);}
+    vec4 currentLower=vec4((center-radius).xyz,coverage!=0u?1:0);
+    vec4 currentUpper=vec4((center+radius).xyz,coverage!=0u?1:0);
+    store4(base+24u,currentLower);store4(base+28u,currentUpper);
+    for(uint column=0u;column<4u;++column)store4(base+column*4u,instance.transform[column]);
+    store4(base+16u,vec4(instance.factors.yz,instance.tint.a,0));
+    state[base+20u]=uint(instance.extraTextures.z);state[base+21u]=uint(instance.extraTextures.w);
+    state[base+23u]=coverage;
+    if(changed)state[changedBase+atomicAdd(state[changedCount],1u)]=record;
+}

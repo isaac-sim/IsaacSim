@@ -23,6 +23,7 @@ from dataclasses import dataclass
 
 from transitions import EventData, Machine
 
+# <start-phase-graph-snippet>
 # (source, destination, guard, timeout_seconds)
 _GRAPH = (
     ("approach_pick", "descend_pick", "_motion_complete", 20.0),
@@ -35,6 +36,7 @@ _GRAPH = (
     ("retreat", "settle", "_motion_complete", 10.0),
     ("settle", "done", "_settle_complete", 8.0),
 )
+# <end-phase-graph-snippet>
 _PHASE_TIMEOUTS = {source: timeout for source, _, _, timeout in _GRAPH}
 _PLACE_PHASES = {"approach_place", "descend_place", "release", "retreat", "settle", "done"}
 _CLOSED_PHASES = {"grasp", "lift", "approach_place", "descend_place"}
@@ -59,6 +61,7 @@ _SETTLE_LINEAR_SPEED = 0.05
 _SETTLE_ANGULAR_SPEED = 0.50
 
 
+# <start-guard-input-snippet>
 @dataclass(frozen=True, slots=True)
 class GuardInput:
     """Measurements used to decide whether the current phase is complete."""
@@ -71,6 +74,9 @@ class GuardInput:
     placement_error: float
     object_linear_speed: float
     object_angular_speed: float
+
+
+# <end-guard-input-snippet>
 
 
 class PickPlaceStateMachine:
@@ -141,6 +147,7 @@ class PickPlaceStateMachine:
         self._carry_lost_since = None
         self._machine.set_state("approach_pick", model=self)
 
+    # <start-tick-snippet>
     def tick(self, status: GuardInput, time: float) -> bool:
         """Evaluate one bounded transition from one physics-step measurement.
 
@@ -150,6 +157,9 @@ class PickPlaceStateMachine:
 
         Returns:
             Whether the machine changed phases.
+
+        Raises:
+            RuntimeError: A measurement is invalid, the phase times out, or the carried cube is lost.
         """
         if self.is_done:
             return False
@@ -179,6 +189,8 @@ class PickPlaceStateMachine:
         changed = bool(self._machine.events["tick"].trigger(self, status=status, time=float(time)))
         self._last_time = float(time)
         return changed
+
+    # <end-tick-snippet>
 
     def _motion_complete(self, event: EventData) -> bool:
         status, time = event.kwargs["status"], event.kwargs["time"]

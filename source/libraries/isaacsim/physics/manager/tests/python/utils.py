@@ -93,11 +93,11 @@ class MockSimulator:
         """
         return 0
 
-    def initialize(self, ovstage_instance: Any, usd_stage_id: Any) -> bool:
+    def initialize(self, ovstage: Any, usd_stage_id: Any) -> bool:
         """Initialize.
 
         Args:
-            ovstage_instance: OVStage instance under test.
+            ovstage: OVStage instance under test.
             usd_stage_id: Identifier of the USD stage.
 
         Returns:
@@ -160,10 +160,10 @@ class MockSimulator:
             current_time: Current simulation time.
 
         """
-        self.simulate_async(elapsed_time, current_time)
+        self.simulate_asynchronously(elapsed_time, current_time)
         self.fetch_results()
 
-    def simulate_async(self, elapsed_time: Any, current_time: Any) -> None:
+    def simulate_asynchronously(self, elapsed_time: Any, current_time: Any) -> None:
         """Handle simulate async.
 
         Args:
@@ -240,25 +240,27 @@ def setup_simulation_fns(simulation: Any, simulator: Any) -> None:
         simulator: Mock simulator backing the registration.
 
     """
-    simulation.simulation_fns.check_results = simulator.check_results
-    simulation.simulation_fns.close = simulator.close
-    simulation.simulation_fns.fetch_results = simulator.fetch_results
-    simulation.simulation_fns.flush_changes = simulator.flush_changes
-    simulation.simulation_fns.get_attached_stage = simulator.get_attached_stage
-    simulation.simulation_fns.get_simulation_step_count = simulator.get_simulation_step_count
-    simulation.simulation_fns.get_simulation_time_steps_per_second = simulator.get_simulation_time_steps_per_second
-    simulation.simulation_fns.get_simulation_timestamp = simulator.get_simulation_timestamp
-    simulation.simulation_fns.initialize = simulator.initialize
-    simulation.simulation_fns.is_capable_of_simulating = simulator.is_capable_of_simulating
-    simulation.simulation_fns.is_change_tracking_paused = simulator.is_change_tracking_paused
-    simulation.simulation_fns.pause_change_tracking = simulator.pause_change_tracking
-    simulation.simulation_fns.simulate = simulator.simulate
-    simulation.simulation_fns.simulate_async = simulator.simulate_async
-    simulation.simulation_fns.subscribe_physics_contact_report_events = (
+    simulation.simulation_functions.check_results = simulator.check_results
+    simulation.simulation_functions.close = simulator.close
+    simulation.simulation_functions.fetch_results = simulator.fetch_results
+    simulation.simulation_functions.flush_changes = simulator.flush_changes
+    simulation.simulation_functions.get_attached_stage = simulator.get_attached_stage
+    simulation.simulation_functions.get_simulation_step_count = simulator.get_simulation_step_count
+    simulation.simulation_functions.get_simulation_time_steps_per_second = (
+        simulator.get_simulation_time_steps_per_second
+    )
+    simulation.simulation_functions.get_simulation_timestamp = simulator.get_simulation_timestamp
+    simulation.simulation_functions.initialize = simulator.initialize
+    simulation.simulation_functions.is_capable_of_simulating = simulator.is_capable_of_simulating
+    simulation.simulation_functions.is_change_tracking_paused = simulator.is_change_tracking_paused
+    simulation.simulation_functions.pause_change_tracking = simulator.pause_change_tracking
+    simulation.simulation_functions.simulate = simulator.simulate
+    simulation.simulation_functions.simulate_asynchronously = simulator.simulate_asynchronously
+    simulation.simulation_functions.subscribe_physics_contact_report_events = (
         simulator.subscribe_physics_contact_report_events
     )
-    simulation.simulation_fns.subscribe_physics_on_step_events = simulator.subscribe_physics_on_step_events
-    simulation.simulation_fns.unsubscribe_physics_contact_report_events = (
+    simulation.simulation_functions.subscribe_physics_on_step_events = simulator.subscribe_physics_on_step_events
+    simulation.simulation_functions.unsubscribe_physics_contact_report_events = (
         simulator.unsubscribe_physics_contact_report_events
     )
-    simulation.simulation_fns.unsubscribe_physics_on_step_events = simulator.unsubscribe_physics_on_step_events
+    simulation.simulation_functions.unsubscribe_physics_on_step_events = simulator.unsubscribe_physics_on_step_events

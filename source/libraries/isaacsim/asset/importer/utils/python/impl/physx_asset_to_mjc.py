@@ -26,14 +26,14 @@ keep all authored opinions in a separate overlay layer.
 
 from __future__ import annotations
 
-import logging
-
+from isaacsim.common.logging import Logger
+from isaacsim.common.profiling import ovpc
 from pxr import Sdf, Usd, UsdGeom, UsdPhysics
 
 from .physx_types import PhysxAttr, PhysxMimicAttr, PhysxMimicRel, PhysxSchema
 from .urdf_to_mjc_physx_conversion_utils import convert_physx_to_mjc, create_mjc_actuator_from_physics
 
-_logger = logging.getLogger(__name__)
+_logger = Logger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -207,6 +207,11 @@ def make_delta_stage(source_stage: Usd.Stage) -> Usd.Stage:
 # ---------------------------------------------------------------------------
 
 
+@ovpc.profile(
+    name="physx_asset_to_mjc.convert_physx_asset_to_mjc",
+    category="isaacsim.asset.importer.utils",
+    modes=ovpc.InstrumentationMode.NVTX,
+)
 def convert_physx_asset_to_mjc(
     source_stage: Usd.Stage,
     *,
@@ -256,11 +261,9 @@ def convert_physx_asset_to_mjc(
     if skipped:
         _logger.info(f"Skipped {skipped} multi-DOF joint(s); only single-axis joints are converted")
 
-    # Pass 2 & 3: MjcJointAPI + actuators for single-axis joints.
-    # Apply the API only if missing, but always (re)author mjc:* attributes so a
-    # partially-converted joint is completed. Actuator naming/idempotency and
-    # leaf-name collisions across the hierarchy are handled inside
-    # create_mjc_actuator_from_physics.
+    # Pass 2 & 3: Newton joint tuning, MjcJointAPI, and actuators for single-axis joints.
+    # Actuator naming/idempotency and leaf-name collisions across the hierarchy
+    # are handled inside `create_mjc_actuator_from_physics()`.
     for prim in work_stage.Traverse():
         if not (prim.IsA(UsdPhysics.RevoluteJoint) or prim.IsA(UsdPhysics.PrismaticJoint)):
             continue

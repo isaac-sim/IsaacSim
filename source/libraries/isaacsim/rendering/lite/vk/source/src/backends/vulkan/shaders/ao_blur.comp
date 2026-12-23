@@ -1,0 +1,37 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#include "ao_common.glsl"
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=4) uniform sampler2D rawAO;
+layout(set=0,binding=7,r32f) uniform writeonly image2D outputAO;
+void main() {
+    ivec2 pixel=ivec2(gl_GlobalInvocationID.xy), size=imageSize(outputAO);
+    if(any(greaterThanEqual(pixel,size))) return;
+    vec2 uv=(vec2(pixel)+.5)/vec2(size);
+    float z=texture(cameraDepth,uv).r, sum=0, weight=0;
+    if(lighting.ssao.x>0 && z>0) {
+        vec3 forward=cameraForward();
+        float center=dot(depthPosition(uv,z),forward);
+        vec3 normal=texture(cameraNormal,uv).xyz;
+        float depthScale=max(lighting.ssao.x*.1,abs(center)*.001);
+        // Symmetric 13-tap filter. Depth and surface orientation prevent contact
+        // occlusion from leaking across silhouettes or onto unrelated surfaces.
+        for(int y=-2;y<=2;++y) for(int x=-2;x<=2;++x) {
+            if(abs(x)+abs(y)>2) continue;
+            vec2 tap=clamp(uv+vec2(x,y)/vec2(size),.5/vec2(size),1-.5/vec2(size));
+            float depth=texture(cameraDepth,tap).r;
+            if(depth<=0) continue;
+            float other=dot(depthPosition(tap,depth),forward);
+            float agreement=max(dot(normal,texture(cameraNormal,tap).xyz),0);
+            float delta=(other-center)/depthScale;
+            float spatial=(x==0 && y==0)?4:((abs(x)+abs(y)==1)?2:1);
+            float w=spatial*exp2(-delta*delta)*pow(agreement,8);
+            sum+=texture(rawAO,tap).r*w;
+            weight+=w;
+        }
+    }
+    imageStore(outputAO,pixel,vec4(weight>0 ? sum/weight : 1));
+}

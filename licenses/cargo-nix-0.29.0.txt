@@ -2,7 +2,9 @@ Package: nix
 Version: 0.29.0
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/nix-rust/nix
+Homepage: https://crates.io/crates/nix/0.29.0
+
+[LICENSE]
 
 The MIT License (MIT)
 

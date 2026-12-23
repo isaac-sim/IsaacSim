@@ -15,11 +15,19 @@
 
 #include "isaacsim/common/math/Rotation.hpp"
 
+#include "details/CudaKernel.hpp"
+#include "isaacsim/common/array/Array.hpp"
+#include "isaacsim/common/array/Device.hpp"
 #include "isaacsim/common/array/Dtype.hpp"
 #include "isaacsim/common/array/Functions.hpp"
+#include "isaacsim/common/array/ManagedAccess.hpp"
 #include "isaacsim/common/array/Shape.hpp"
 
+#include <isaacsim/common/profiling/Profiling.hpp>
+
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -33,10 +41,17 @@ namespace math
 namespace
 {
 
+using isaacsim::common::array::acquireRead;
+using isaacsim::common::array::acquireWrite;
 using isaacsim::common::array::Array;
+using isaacsim::common::array::ArrayReadAccess;
+using isaacsim::common::array::ArrayWriteAccess;
 using isaacsim::common::array::Device;
+using isaacsim::common::array::DeviceGuard;
 using isaacsim::common::array::Dtype;
+using isaacsim::common::array::empty;
 using isaacsim::common::array::Shape;
+using isaacsim::common::array::take;
 
 //! One quaternion, held as the four `xyzw` components the array carries.
 struct Quaternion
@@ -88,22 +103,8 @@ QuaternionLayout resolveLayout(const std::string& rotationFormat)
     return rotationFormat == "wxyz" ? QuaternionLayout{ 1, 2, 3, 0 } : QuaternionLayout{ 0, 1, 2, 3 };
 }
 
-/**
- * @brief Reads an operand into contiguous host doubles, checking its trailing dimension.
- * @details
- * The elements are always read on the CPU as `float64`: quaternion arithmetic mixes components
- * across a small, fixed-size row (Hamilton products, cross products, per-row norms), which is not
- * expressible as the element-wise and broadcast operations `isaacsim/common/array/Functions.hpp`
- * provides, so it cannot be composed from device-side array primitives. A CUDA operand therefore
- * round-trips through the host, and the caller gets the result back on its own device.
- *
- * @param[in] array Operand to read.
- * @param[in] components Required size of the last axis, four for a quaternion and three for a vector.
- * @param[in] name Operand name, for the error message.
- * @return Its elements, batch-major, one row per quaternion or vector.
- * @throws std::invalid_argument if the last axis is not @p components long.
- */
-std::vector<double> readComponents(const Array& array, size_t components, const char* name)
+//! Rejects an operand whose last axis is not `components` long, without reading its data.
+void validateShape(const Array& array, size_t components, const char* name)
 {
     const Shape& shape = array.shape();
     const size_t trailing = array.ndim() == 0 ? 0 : shape[array.ndim() - 1];
@@ -112,9 +113,6 @@ std::vector<double> readComponents(const Array& array, size_t components, const 
         throw std::invalid_argument(std::string(name) + " must be shaped (" + std::to_string(components) +
                                     ",) or (N, " + std::to_string(components) + "), got " + shape.toString());
     }
-    const Array host = array.toDtype(Dtype::Float64()).toDevice(Device::Cpu());
-    const double* elements = static_cast<const double*>(host.data());
-    return std::vector<double>(elements, elements + host.size());
 }
 
 /**
@@ -160,6 +158,12 @@ size_t resolveBatch(size_t left, size_t right)
     }
     throw std::invalid_argument("operands hold " + std::to_string(left) + " and " + std::to_string(right) +
                                 " elements, which neither match nor broadcast");
+}
+
+//! Rows a shape-validated operand holds: 1 for `(4,)`/`(3,)`, `shape[0]` for a batch.
+size_t rowCount(const Array& array)
+{
+    return array.ndim() == 2 ? static_cast<size_t>(array.shape()[0]) : 1;
 }
 
 /**
@@ -264,40 +268,165 @@ Array buildResult(const std::vector<double>& values, size_t components, bool bat
     return result.toDevice(device);
 }
 
+// A CUDA operand always runs through the kernel library, as array's CUDA operations do: when the
+// library cannot be loaded, details::CudaKernel::getInstance() throws CudaRuntimeError.
+// A caller on this path must hold a DeviceGuard on the operand's device: empty()/take() each
+// restore the previously current device on return, so on a multi-GPU host a kernel could
+// otherwise launch against the wrong device.
+
+// Prepares a quaternion operand for a CUDA kernel: float64, contiguous, canonical xyzw order. The
+// wxyz/xyzw reorder runs through the already device-resident array::take() rather than baking
+// offsets into every kernel; contiguous() is then a free no-op after take(), and load-bearing only
+// for an xyzw non-contiguous view (a broadcast or transpose).
+Array prepareCudaQuaternions(const Array& quaternions, const std::string& rotationFormat)
+{
+    Array result = quaternions.toDtype(Dtype::Float64());
+    if (rotationFormat == "wxyz")
+    {
+        result = take(result, { 1, 2, 3, 0 }, static_cast<int64_t>(result.ndim() - 1));
+    }
+    return result.contiguous();
+}
+
+//! float64, contiguous copy with no reordering: for vectors (always xyz) and for dotQuaternions()
+//! (result is invariant under a permutation applied to both operands).
+Array prepareCudaOperand(const Array& operand)
+{
+    return operand.toDtype(Dtype::Float64()).contiguous();
+}
+
+//! Reorders a CUDA kernel's quaternion result from canonical xyzw to rotationFormat, if wxyz.
+Array finishCudaQuaternions(const Array& result, const std::string& rotationFormat)
+{
+    if (rotationFormat == "wxyz")
+    {
+        return take(result, { 3, 0, 1, 2 }, static_cast<int64_t>(result.ndim() - 1));
+    }
+    return result;
+}
+
+//! Runs a one-operand kernel over already-prepared input and returns its result on @p device.
+//! @p launch is called as `launch(kernel, source, destination, count)`.
+template <typename Launch>
+Array runUnaryCuda(const Array& prepared, const Shape& resultShape, const Device& device, Launch&& launch)
+{
+    const details::CudaKernel& kernel = details::CudaKernel::getInstance();
+    const size_t count = rowCount(prepared);
+    Array result = empty(resultShape, Dtype::Float64(), device);
+    {
+        const ArrayReadAccess readPrepared = acquireRead(prepared);
+        ArrayWriteAccess writeResult = acquireWrite(result);
+        launch(kernel, readPrepared.data(), writeResult.data(), count);
+    }
+    return result;
+}
+
+//! Runs a two-operand broadcasting kernel over already-prepared inputs and returns its result on @p device.
+//! @p makeShape maps the broadcast row count to the result shape. @p launch is called as
+//! `launch(kernel, a, aCount, b, bCount, destination, count)`.
+template <typename MakeShape, typename Launch>
+Array runBinaryCuda(
+    const Array& preparedA, const Array& preparedB, const Device& device, MakeShape&& makeShape, Launch&& launch)
+{
+    const details::CudaKernel& kernel = details::CudaKernel::getInstance();
+    const size_t aCount = rowCount(preparedA);
+    const size_t bCount = rowCount(preparedB);
+    const size_t count = resolveBatch(aCount, bCount);
+    Array result = empty(makeShape(count), Dtype::Float64(), device);
+    {
+        const ArrayReadAccess readA = acquireRead(preparedA);
+        const ArrayReadAccess readB = acquireRead(preparedB);
+        ArrayWriteAccess writeResult = acquireWrite(result);
+        launch(kernel, readA.data(), aCount, readB.data(), bCount, writeResult.data(), count);
+    }
+    return result;
+}
+
 } // namespace
 
 Array normalizeQuaternion(const Array& quaternions, const std::string& rotationFormat)
 {
+    ISAACSIM_PROFILE_CATEGORY(s_kCategory, "isaacsim.common.math");
+    ISAACSIM_PROFILE_REGION(s_kCategory, OVPC_INSTRUMENT_NVTX, "Rotation.normalizeQuaternion");
+
     validateRotationFormat(rotationFormat);
+    validateShape(quaternions, 4, "quaternions");
+    const bool batched = quaternions.ndim() == 2;
+
+    if (quaternions.device().isCuda())
+    {
+        const DeviceGuard deviceGuard(quaternions.device());
+        const Array prepared = prepareCudaQuaternions(quaternions, rotationFormat);
+        const Array result =
+            runUnaryCuda(prepared, prepared.shape(), quaternions.device(),
+                         [](const details::CudaKernel& kernel, const void* source, void* destination, size_t count)
+                         { kernel.unaryOp(source, destination, count, details::QuaternionUnaryOp::eNormalize); });
+        return finishCudaQuaternions(result, rotationFormat);
+    }
+
     const QuaternionLayout layout = resolveLayout(rotationFormat);
-    const std::vector<double> elements = readComponents(quaternions, 4, "quaternions");
+    const std::vector<double> elements = quaternions.flatten().get<std::vector<double>>();
     std::vector<double> result(elements.size());
     for (size_t index = 0; index < elements.size() / 4; ++index)
     {
         writeQuaternion(result, index, normalizeQuaternion(readQuaternion(elements, index, layout)), layout);
     }
-    return buildResult(result, 4, quaternions.ndim() == 2, quaternions.device());
+    return buildResult(result, 4, batched, quaternions.device());
 }
 
 Array conjugateQuaternion(const Array& quaternions, const std::string& rotationFormat)
 {
+    ISAACSIM_PROFILE_CATEGORY(s_kCategory, "isaacsim.common.math");
+    ISAACSIM_PROFILE_REGION(s_kCategory, OVPC_INSTRUMENT_NVTX, "Rotation.conjugateQuaternion");
+
     validateRotationFormat(rotationFormat);
+    validateShape(quaternions, 4, "quaternions");
+    const bool batched = quaternions.ndim() == 2;
+
+    if (quaternions.device().isCuda())
+    {
+        const DeviceGuard deviceGuard(quaternions.device());
+        const Array prepared = prepareCudaQuaternions(quaternions, rotationFormat);
+        const Array result =
+            runUnaryCuda(prepared, prepared.shape(), quaternions.device(),
+                         [](const details::CudaKernel& kernel, const void* source, void* destination, size_t count)
+                         { kernel.unaryOp(source, destination, count, details::QuaternionUnaryOp::eConjugate); });
+        return finishCudaQuaternions(result, rotationFormat);
+    }
+
     const QuaternionLayout layout = resolveLayout(rotationFormat);
-    const std::vector<double> elements = readComponents(quaternions, 4, "quaternions");
+    const std::vector<double> elements = quaternions.flatten().get<std::vector<double>>();
     std::vector<double> result(elements.size());
     for (size_t index = 0; index < elements.size() / 4; ++index)
     {
         const Quaternion q = readQuaternion(elements, index, layout);
         writeQuaternion(result, index, { -q.x, -q.y, -q.z, q.w }, layout);
     }
-    return buildResult(result, 4, quaternions.ndim() == 2, quaternions.device());
+    return buildResult(result, 4, batched, quaternions.device());
 }
 
 Array inverseQuaternion(const Array& quaternions, const std::string& rotationFormat)
 {
+    ISAACSIM_PROFILE_CATEGORY(s_kCategory, "isaacsim.common.math");
+    ISAACSIM_PROFILE_REGION(s_kCategory, OVPC_INSTRUMENT_NVTX, "Rotation.inverseQuaternion");
+
     validateRotationFormat(rotationFormat);
+    validateShape(quaternions, 4, "quaternions");
+    const bool batched = quaternions.ndim() == 2;
+
+    if (quaternions.device().isCuda())
+    {
+        const DeviceGuard deviceGuard(quaternions.device());
+        const Array prepared = prepareCudaQuaternions(quaternions, rotationFormat);
+        const Array result =
+            runUnaryCuda(prepared, prepared.shape(), quaternions.device(),
+                         [](const details::CudaKernel& kernel, const void* source, void* destination, size_t count)
+                         { kernel.unaryOp(source, destination, count, details::QuaternionUnaryOp::eInverse); });
+        return finishCudaQuaternions(result, rotationFormat);
+    }
+
     const QuaternionLayout layout = resolveLayout(rotationFormat);
-    const std::vector<double> elements = readComponents(quaternions, 4, "quaternions");
+    const std::vector<double> elements = quaternions.flatten().get<std::vector<double>>();
     std::vector<double> result(elements.size());
     for (size_t index = 0; index < elements.size() / 4; ++index)
     {
@@ -309,16 +438,39 @@ Array inverseQuaternion(const Array& quaternions, const std::string& rotationFor
         writeQuaternion(
             result, index, { -q.x * scale, -q.y * scale, -q.z * scale, squared == 0.0 ? 1.0 : q.w * scale }, layout);
     }
-    return buildResult(result, 4, quaternions.ndim() == 2, quaternions.device());
+    return buildResult(result, 4, batched, quaternions.device());
 }
 
 Array multiplyQuaternions(const Array& a, const Array& b, const std::string& rotationFormat)
 {
+    ISAACSIM_PROFILE_CATEGORY(s_kCategory, "isaacsim.common.math");
+    ISAACSIM_PROFILE_REGION(s_kCategory, OVPC_INSTRUMENT_NVTX, "Rotation.multiplyQuaternions");
+
     validateRotationFormat(rotationFormat);
     checkSameDevice(a, b, "multiplyQuaternions");
+    validateShape(a, 4, "a");
+    validateShape(b, 4, "b");
+    const bool batched = a.ndim() == 2 || b.ndim() == 2;
+
+    if (a.device().isCuda())
+    {
+        const DeviceGuard deviceGuard(a.device());
+        const Array preparedA = prepareCudaQuaternions(a, rotationFormat);
+        const Array preparedB = prepareCudaQuaternions(b, rotationFormat);
+        const Array result = runBinaryCuda(
+            preparedA, preparedB, a.device(),
+            [batched](size_t count) {
+                return batched ? Shape({ static_cast<int64_t>(count), int64_t{ 4 } }) : Shape({ int64_t{ 4 } });
+            },
+            [](const details::CudaKernel& kernel, const void* left, size_t leftCount, const void* right,
+               size_t rightCount, void* destination, size_t count)
+            { kernel.multiply(left, leftCount, right, rightCount, destination, count); });
+        return finishCudaQuaternions(result, rotationFormat);
+    }
+
     const QuaternionLayout layout = resolveLayout(rotationFormat);
-    const std::vector<double> left = readComponents(a, 4, "a");
-    const std::vector<double> right = readComponents(b, 4, "b");
+    const std::vector<double> left = a.flatten().get<std::vector<double>>();
+    const std::vector<double> right = b.flatten().get<std::vector<double>>();
     const size_t batch = resolveBatch(left.size() / 4, right.size() / 4);
     std::vector<double> result(batch * 4);
     for (size_t index = 0; index < batch; ++index)
@@ -327,16 +479,38 @@ Array multiplyQuaternions(const Array& a, const Array& b, const std::string& rot
             composeQuaternions(readQuaternion(left, index, layout), readQuaternion(right, index, layout));
         writeQuaternion(result, index, composed, layout);
     }
-    return buildResult(result, 4, a.ndim() == 2 || b.ndim() == 2, a.device());
+    return buildResult(result, 4, batched, a.device());
 }
 
 Array dotQuaternions(const Array& a, const Array& b, const std::string& rotationFormat)
 {
+    ISAACSIM_PROFILE_CATEGORY(s_kCategory, "isaacsim.common.math");
+    ISAACSIM_PROFILE_REGION(s_kCategory, OVPC_INSTRUMENT_NVTX, "Rotation.dotQuaternions");
+
     validateRotationFormat(rotationFormat);
     checkSameDevice(a, b, "dotQuaternions");
+    validateShape(a, 4, "a");
+    validateShape(b, 4, "b");
+    const bool scalarResult = a.ndim() == 1 && b.ndim() == 1;
+
+    if (a.device().isCuda())
+    {
+        const DeviceGuard deviceGuard(a.device());
+        // No rotationFormat reorder: a dot product is permutation-invariant when both operands
+        // share one format, which validateRotationFormat() already guarantees.
+        const Array preparedA = prepareCudaOperand(a);
+        const Array preparedB = prepareCudaOperand(b);
+        return runBinaryCuda(
+            preparedA, preparedB, a.device(),
+            [scalarResult](size_t count) { return scalarResult ? Shape() : Shape({ static_cast<int64_t>(count) }); },
+            [](const details::CudaKernel& kernel, const void* left, size_t leftCount, const void* right,
+               size_t rightCount, void* destination, size_t count)
+            { kernel.dot(left, leftCount, right, rightCount, destination, count); });
+    }
+
     const QuaternionLayout layout = resolveLayout(rotationFormat);
-    const std::vector<double> left = readComponents(a, 4, "a");
-    const std::vector<double> right = readComponents(b, 4, "b");
+    const std::vector<double> left = a.flatten().get<std::vector<double>>();
+    const std::vector<double> right = b.flatten().get<std::vector<double>>();
     const size_t batch = resolveBatch(left.size() / 4, right.size() / 4);
     std::vector<double> result(batch);
     for (size_t index = 0; index < batch; ++index)
@@ -345,7 +519,7 @@ Array dotQuaternions(const Array& a, const Array& b, const std::string& rotation
         const Quaternion q = readQuaternion(right, index, layout);
         result[index] = p.x * q.x + p.y * q.y + p.z * q.z + p.w * q.w;
     }
-    if (a.ndim() == 1 && b.ndim() == 1)
+    if (scalarResult)
     {
         return Array(result[0], Dtype::Float64(), Device::Cpu()).toDevice(a.device());
     }
@@ -354,11 +528,33 @@ Array dotQuaternions(const Array& a, const Array& b, const std::string& rotation
 
 Array rotateByQuaternion(const Array& quaternions, const Array& vectors, const std::string& rotationFormat)
 {
+    ISAACSIM_PROFILE_CATEGORY(s_kCategory, "isaacsim.common.math");
+    ISAACSIM_PROFILE_REGION(s_kCategory, OVPC_INSTRUMENT_NVTX, "Rotation.rotateByQuaternion");
+
     validateRotationFormat(rotationFormat);
     checkSameDevice(quaternions, vectors, "rotateByQuaternion");
+    validateShape(quaternions, 4, "quaternions");
+    validateShape(vectors, 3, "vectors");
+    const bool batched = quaternions.ndim() == 2 || vectors.ndim() == 2;
+
+    if (quaternions.device().isCuda())
+    {
+        const DeviceGuard deviceGuard(quaternions.device());
+        const Array preparedQ = prepareCudaQuaternions(quaternions, rotationFormat);
+        const Array preparedV = prepareCudaOperand(vectors);
+        return runBinaryCuda(
+            preparedQ, preparedV, quaternions.device(),
+            [batched](size_t count) {
+                return batched ? Shape({ static_cast<int64_t>(count), int64_t{ 3 } }) : Shape({ int64_t{ 3 } });
+            },
+            [](const details::CudaKernel& kernel, const void* rotations, size_t rotationCount, const void* points,
+               size_t pointCount, void* destination, size_t count)
+            { kernel.rotate(rotations, rotationCount, points, pointCount, destination, count, false); });
+    }
+
     const QuaternionLayout layout = resolveLayout(rotationFormat);
-    const std::vector<double> rotations = readComponents(quaternions, 4, "quaternions");
-    const std::vector<double> points = readComponents(vectors, 3, "vectors");
+    const std::vector<double> rotations = quaternions.flatten().get<std::vector<double>>();
+    const std::vector<double> points = vectors.flatten().get<std::vector<double>>();
     const size_t batch = resolveBatch(rotations.size() / 4, points.size() / 3);
     std::vector<double> result(batch * 3);
     for (size_t index = 0; index < batch; ++index)
@@ -369,16 +565,38 @@ Array rotateByQuaternion(const Array& quaternions, const Array& vectors, const s
         result[index * 3 + 1] = turned.y;
         result[index * 3 + 2] = turned.z;
     }
-    return buildResult(result, 3, quaternions.ndim() == 2 || vectors.ndim() == 2, quaternions.device());
+    return buildResult(result, 3, batched, quaternions.device());
 }
 
 Array rotateByQuaternionInverse(const Array& quaternions, const Array& vectors, const std::string& rotationFormat)
 {
+    ISAACSIM_PROFILE_CATEGORY(s_kCategory, "isaacsim.common.math");
+    ISAACSIM_PROFILE_REGION(s_kCategory, OVPC_INSTRUMENT_NVTX, "Rotation.rotateByQuaternionInverse");
+
     validateRotationFormat(rotationFormat);
     checkSameDevice(quaternions, vectors, "rotateByQuaternionInverse");
+    validateShape(quaternions, 4, "quaternions");
+    validateShape(vectors, 3, "vectors");
+    const bool batched = quaternions.ndim() == 2 || vectors.ndim() == 2;
+
+    if (quaternions.device().isCuda())
+    {
+        const DeviceGuard deviceGuard(quaternions.device());
+        const Array preparedQ = prepareCudaQuaternions(quaternions, rotationFormat);
+        const Array preparedV = prepareCudaOperand(vectors);
+        return runBinaryCuda(
+            preparedQ, preparedV, quaternions.device(),
+            [batched](size_t count) {
+                return batched ? Shape({ static_cast<int64_t>(count), int64_t{ 3 } }) : Shape({ int64_t{ 3 } });
+            },
+            [](const details::CudaKernel& kernel, const void* rotations, size_t rotationCount, const void* points,
+               size_t pointCount, void* destination, size_t count)
+            { kernel.rotate(rotations, rotationCount, points, pointCount, destination, count, true); });
+    }
+
     const QuaternionLayout layout = resolveLayout(rotationFormat);
-    const std::vector<double> rotations = readComponents(quaternions, 4, "quaternions");
-    const std::vector<double> points = readComponents(vectors, 3, "vectors");
+    const std::vector<double> rotations = quaternions.flatten().get<std::vector<double>>();
+    const std::vector<double> points = vectors.flatten().get<std::vector<double>>();
     const size_t batch = resolveBatch(rotations.size() / 4, points.size() / 3);
     std::vector<double> result(batch * 3);
     for (size_t index = 0; index < batch; ++index)
@@ -390,27 +608,44 @@ Array rotateByQuaternionInverse(const Array& quaternions, const Array& vectors, 
         result[index * 3 + 1] = turned.y;
         result[index * 3 + 2] = turned.z;
     }
-    return buildResult(result, 3, quaternions.ndim() == 2 || vectors.ndim() == 2, quaternions.device());
+    return buildResult(result, 3, batched, quaternions.device());
 }
 
 Array averageQuaternions(const Array& quaternions, const std::string& rotationFormat)
 {
+    ISAACSIM_PROFILE_CATEGORY(s_kCategory, "isaacsim.common.math");
+    ISAACSIM_PROFILE_REGION(s_kCategory, OVPC_INSTRUMENT_NVTX, "Rotation.averageQuaternions");
+
     validateRotationFormat(rotationFormat);
-    const QuaternionLayout layout = resolveLayout(rotationFormat);
-    const std::vector<double> elements = readComponents(quaternions, 4, "quaternions");
-    const size_t count = elements.size() / 4;
-    // An empty batch has nothing to average, and reading a reference from it would run off the end.
-    if (count == 0)
+    validateShape(quaternions, 4, "quaternions");
+
+    // An empty batch has nothing to average, and reading a reference from it would run off the
+    // end (both here and inside the CUDA kernel), so it is handled before either path.
+    if (quaternions.ndim() == 2 && quaternions.shape()[0] == 0)
     {
+        const QuaternionLayout layout = resolveLayout(rotationFormat);
         std::vector<double> identity(4);
         writeQuaternion(identity, 0, { 0.0, 0.0, 0.0, 1.0 }, layout);
         return Array(identity, Dtype::Float64(), Device::Cpu()).toDevice(quaternions.device());
+    }
+
+    if (quaternions.device().isCuda())
+    {
+        const DeviceGuard deviceGuard(quaternions.device());
+        const Array prepared = prepareCudaQuaternions(quaternions, rotationFormat);
+        const Array result = runUnaryCuda(prepared, Shape({ int64_t{ 4 } }), quaternions.device(),
+                                          [](const details::CudaKernel& kernel, const void* source, void* destination,
+                                             size_t count) { kernel.average(source, destination, count); });
+        return finishCudaQuaternions(result, rotationFormat);
     }
 
     // Each element is scaled to unit length before it is summed, so a longer quaternion does not
     // pull the mean toward itself. Every other entry point here treats a quaternion as a rotation
     // rather than a magnitude, and this keeps that true. It also gives the sign alignment below a
     // non-zero reference to work against, which a zero first element would not.
+    const QuaternionLayout layout = resolveLayout(rotationFormat);
+    const std::vector<double> elements = quaternions.flatten().get<std::vector<double>>();
+    const size_t count = elements.size() / 4;
     Quaternion total{ 0.0, 0.0, 0.0, 0.0 };
     const Quaternion reference = normalizeQuaternion(readQuaternion(elements, 0, layout));
     for (size_t index = 0; index < count; ++index)

@@ -1,0 +1,50 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "robot_policy.locomotion"
+title = "H1 Locomotion Policy"
+summary = "Deploy H1 on flat ground with CPU Warp-NN inference and CPU PhysX dynamics."
+owners = ["isaacsim.robot_motion.policy", "isaacsim.client.prims", "isaacsim.physics.manager",
+          "isaacsim.physics_engines.physx", "isaacsim.context.local",
+          "isaacsim.viewer", "isaacsim.rendering.lite.gl", "isaacsim.storage.native"]
+topics = ["robot_policy", "cpu"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+system = ["python"]
+python_packages = ["numpy==2.5.3", "warp-lang==1.18.0", "warp-nn==0.4.1", "onnx==1.23.2", "usd-exchange==3.1.0"]
+modules = [
+    { name = "isaacsim_storage", surfaces = ["python"] },
+    { name = "isaacsim_viewer", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_rendering", surfaces = ["python"] },
+    { name = "isaacsim_rendering_lite_gl", surfaces = ["python"] },
+    { name = "isaacsim_robot_motion", surfaces = ["python"] },
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_usd", surfaces = ["python"] },
+    { name = "isaacsim_viewports", surfaces = ["python"] },
+    { name = "isaacsim_common", surfaces = ["python"] },
+]
+
+[[test]]
+name = "unit"
+path = "unit_tests.py"
+arguments = []
+timeout_seconds = 300
+stdout_contains = ["Robot policy example unit tests passed."]
+
+[[test]]
+name = "h1"
+path = "test.py"
+arguments = []
+timeout_seconds = 600
+stdout_contains = ["h1 policy example passed."]

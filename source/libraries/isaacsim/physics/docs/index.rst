@@ -20,22 +20,14 @@
 isaacsim-physics
 ================
 
-``isaacsim-physics`` provides backend-neutral simulation registration, simulation
-management, and tensor views. Physics engine implementations
-are supplied by the separate ``isaacsim-physics-engines`` distribution.
+Use ``isaacsim-physics`` to work with different physics engines through the same API.
 
-The distribution separates the backend-neutral contracts into four modules:
+* Engines use ``isaacsim.physics.registration`` to register callbacks and tensor factories.
+* Applications use ``isaacsim.physics.manager`` to run simulations and create tensor views.
+  To access these views through a simulation context, use ``isaacsim.context.physics``
+  from the ``isaacsim-context`` distribution.
 
-* ``isaacsim.physics.registration`` defines the engine registration contracts and
-  shared vocabulary.
-* ``isaacsim.physics.manager`` drives registered simulations and creates tensor
-  views.
-* ``isaacsim.physics.entities`` provides higher-level entities backed by the
-  manager's tensor views.
-* ``isaacsim.physics.ovsim`` adapts the backend-neutral APIs to the OV SIM
-  control and data interfaces.
-
-Use this distribution when application code must remain independent of a specific
-physics engine implementation.
+Install the engine separately. Choose ``isaacsim-physics-engines-physx`` or
+``isaacsim-physics-engines-newton``.
 
 The corresponding CMake package group is named ``isaacsim_physics``.

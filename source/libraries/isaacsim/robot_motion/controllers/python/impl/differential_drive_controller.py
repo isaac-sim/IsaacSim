@@ -22,7 +22,12 @@ from typing import Any
 
 import numpy as np
 import warp as wp
-from isaacsim.robot_motion.experimental.motion_generation import BaseController, JointState, RobotState
+from isaacsim.robot_motion.motion_generation import (
+    BaseController,
+    RobotSpec,
+    RobotState,
+    check_robot_state_specs,
+)
 
 from ._impl.controller_differential_drive import ControllerDifferentialDrive
 from ._impl.utils import _normalize
@@ -81,9 +86,9 @@ class DifferentialDriveController(BaseController):
     least 89.9 degrees apart.
 
     Args:
-        robot_joint_space: Ordered list of all joint names in the robot.
-        left_wheel_joint: Name of the left wheel joint in ``robot_joint_space``.
-        right_wheel_joint: Name of the right wheel joint in ``robot_joint_space``.
+        robot_spec: Shared joint and site interface for states and controllers.
+        left_wheel_joint: Name of the left wheel joint in ``robot_spec.joint_space``.
+        right_wheel_joint: Name of the right wheel joint in ``robot_spec.joint_space``.
         wheel_radius: Wheel radius [m].
         wheel_base: Lateral wheel-to-wheel distance [m].
         control_point_name: Name of the site in ``setpoint_state.sites`` from
@@ -107,13 +112,13 @@ class DifferentialDriveController(BaseController):
         ValueError: If any of ``max_linear_speed``, ``max_angular_speed``, or
             ``max_wheel_speed`` is provided and not strictly positive.
         ValueError: If ``left_wheel_joint`` or ``right_wheel_joint`` is not in
-            ``robot_joint_space``.
+            ``robot_spec.joint_space``.
     """
 
     def __init__(
         self,
         *,
-        robot_joint_space: list[str],
+        robot_spec: RobotSpec,
         left_wheel_joint: str,
         right_wheel_joint: str,
         wheel_radius: float,
@@ -126,6 +131,11 @@ class DifferentialDriveController(BaseController):
         max_wheel_speed: float | None = None,
         device: Any = None,
     ) -> None:
+        self._robot_spec: RobotSpec = robot_spec
+        if not isinstance(self._robot_spec, RobotSpec):
+            raise ValueError("robot_spec must be a RobotSpec.")
+        self._robot_joint_space = robot_spec.joint_space
+        robot_joint_space = robot_spec.joint_space
         fwd = _normalize(forward_direction, "forward_direction")
         rot = _normalize(rotation_direction, "rotation_direction")
         cos_angle = abs(np.dot(fwd, rot))
@@ -180,7 +190,6 @@ class DifferentialDriveController(BaseController):
         )
         self._input = self._controller.input()
         self._output = self._controller.output()
-        self._robot_joint_space = robot_joint_space
         self._wheel_joints = [left_wheel_joint, right_wheel_joint]
         self._control_point_name = control_point_name
 
@@ -193,6 +202,22 @@ class DifferentialDriveController(BaseController):
             with wp.ScopedCapture() as capture:
                 self._run_kernels(self._linear_velocity_buf, self._angular_velocity_buf)
             self._graph = capture.graph
+
+    @property
+    def robot_spec(self) -> RobotSpec:
+        """Return the shared robot interface.
+
+        Returns:
+            The spec supplied when constructing this controller.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> controller.robot_spec is spec
+                True
+        """
+        return self._robot_spec
 
     def _run_kernels(self, linear_velocity: wp.array, angular_velocity: wp.array) -> None:
         """Launch the projection kernel then the diff-drive compute kernel.
@@ -214,38 +239,42 @@ class DifferentialDriveController(BaseController):
 
     def reset(
         self,
-        estimated_state: RobotState,
-        setpoint_state: RobotState | None,
+        *,
+        estimated_state: RobotState | None = None,
+        setpoint_state: RobotState | None = None,
         t: float,
         **kwargs: object,
     ) -> bool:
         """Reset the controller.
 
-        This controller is stateless, so reset always succeeds immediately.
+        This controller is stateless, so reset succeeds when supplied states have compatible specs.
 
         Args:
-            estimated_state: Current estimated state of the robot.
+            estimated_state: Optional estimated state of the robot.
             setpoint_state: Optional desired state of the robot.
             t: Current clock time [s].
             **kwargs: Unused; accepted for interface compatibility.
 
         Returns:
-            Always ``True``.
+            True if supplied states have compatible specs; False otherwise.
         """
+        if not check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return False
         return True
 
     def forward(
         self,
-        estimated_state: RobotState,
-        setpoint_state: RobotState | None,
+        *,
+        estimated_state: RobotState | None = None,
+        setpoint_state: RobotState | None = None,
         t: float,
         **kwargs: object,
     ) -> RobotState | None:
         """Compute left and right wheel velocity targets from a control-point setpoint.
 
         Args:
-            estimated_state: Current estimated state of the robot. Not used by
-                this controller but required by the ``BaseController`` interface.
+            estimated_state: Optional estimated state of the robot. This controller does not
+                use it to compute commands; omit it when no state validation is needed.
             setpoint_state: Desired robot state. Must have a ``sites`` field
                 containing the named control point with both linear and angular
                 velocities.
@@ -257,6 +286,8 @@ class DifferentialDriveController(BaseController):
             joints, or ``None`` if the control point site or its velocities are
             absent.
         """
+        if not check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return None
         name = self._control_point_name
         sites = None if setpoint_state is None else setpoint_state.sites
         if sites is None:
@@ -283,9 +314,6 @@ class DifferentialDriveController(BaseController):
         else:
             self._run_kernels(lin_vel, ang_vel)
 
-        return RobotState(
-            joints=JointState.from_name(
-                robot_joint_space=self._robot_joint_space,
-                velocities=(self._wheel_joints, self._output.joint_target_qd),
-            )
+        return self.robot_spec.joint_state(
+            names=self._wheel_joints, velocities=self._output.joint_target_qd, as_robot_state=True
         )

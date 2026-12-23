@@ -1,0 +1,145 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// Control Plane API — gRPC Service Definition
+//
+// Manages simulation lifecycle: create, monitor, control, and delete simulations.
+// Maps 1:1 with the Control Plane OpenAPI spec (simulation-api.json).
+//
+// See DATA-PLANE-SPEC.md §5 for full semantics.
+
+syntax = "proto3";
+
+package nvidia.omniverse.simulation.v1;
+
+option java_multiple_files = true;
+option java_package = "com.nvidia.omniverse.simulation.v1";
+option go_package = "nvidia/omniverse/simulation/v1";
+
+import "google/protobuf/timestamp.proto";
+
+// ---------------------------------------------------------------------------
+// Service
+// ---------------------------------------------------------------------------
+
+service ControlPlaneService {
+  // Create a new simulation. Enters RUNNING state immediately.
+  // Errors: INVALID_ARGUMENT, ALREADY_EXISTS
+  rpc CreateSimulation(CreateSimulationRequest) returns (CreateSimulationResponse);
+
+  // Get simulation details and current status.
+  // Errors: NOT_FOUND
+  rpc GetSimulation(GetSimulationRequest) returns (Simulation);
+
+  // List simulations with optional status filter and pagination.
+  rpc ListSimulations(ListSimulationsRequest) returns (ListSimulationsResponse);
+
+  // Delete a simulation and all its data. Only from terminal/paused states.
+  // Errors: NOT_FOUND, FAILED_PRECONDITION (still running)
+  rpc DeleteSimulation(DeleteSimulationRequest) returns (DeleteSimulationResponse);
+
+  // Pause a running simulation. (Stub — returns UNIMPLEMENTED)
+  rpc PauseSimulation(PauseSimulationRequest) returns (PauseSimulationResponse);
+
+  // Resume a paused simulation. (Stub — returns UNIMPLEMENTED)
+  rpc ResumeSimulation(ResumeSimulationRequest) returns (ResumeSimulationResponse);
+}
+
+// ---------------------------------------------------------------------------
+// Simulation Lifecycle
+// ---------------------------------------------------------------------------
+
+enum SimulationStatus {
+  SIMULATION_STATUS_UNSPECIFIED = 0;
+  CREATED = 1;
+  RUNNING = 2;
+  COMPLETED = 3;
+  FAILED = 4;
+  PAUSED = 5;
+}
+
+// ---------------------------------------------------------------------------
+// Create
+// ---------------------------------------------------------------------------
+
+message CreateSimulationRequest {
+  // Client-chosen unique identifier.
+  string simulation_id = 1;
+
+  // URI for the USD scene file to load.
+  string usd_file_uri = 2;
+
+  // Sensor configurations — each identifies a render product in the USD scene.
+  repeated SensorConfig sensors = 3;
+}
+
+message SensorConfig {
+  // USD path of the render product for this sensor
+  // (e.g., "/World/Camera1/RenderProduct").
+  string sensor_path = 1;
+}
+
+message CreateSimulationResponse {
+  string simulation_id = 1;
+  google.protobuf.Timestamp created_at = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Get
+// ---------------------------------------------------------------------------
+
+message GetSimulationRequest {
+  string simulation_id = 1;
+}
+
+message Simulation {
+  string simulation_id = 1;
+  SimulationStatus status = 2;
+  google.protobuf.Timestamp created_at = 3;
+  google.protobuf.Timestamp started_at = 4;   // absent if not started
+  google.protobuf.Timestamp completed_at = 5;  // absent if not completed
+}
+
+// ---------------------------------------------------------------------------
+// List
+// ---------------------------------------------------------------------------
+
+message ListSimulationsRequest {
+  // Optional status filter.
+  SimulationStatus status_filter = 1;
+
+  // Pagination (default limit=10, max=100).
+  int32 limit = 2;
+  int32 offset = 3;
+}
+
+message ListSimulationsResponse {
+  repeated Simulation simulations = 1;
+  int32 total = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Delete
+// ---------------------------------------------------------------------------
+
+message DeleteSimulationRequest {
+  string simulation_id = 1;
+}
+
+message DeleteSimulationResponse {}
+
+// ---------------------------------------------------------------------------
+// Pause / Resume (stubs)
+// ---------------------------------------------------------------------------
+
+message PauseSimulationRequest {
+  string simulation_id = 1;
+}
+
+message PauseSimulationResponse {}
+
+message ResumeSimulationRequest {
+  string simulation_id = 1;
+}
+
+message ResumeSimulationResponse {}

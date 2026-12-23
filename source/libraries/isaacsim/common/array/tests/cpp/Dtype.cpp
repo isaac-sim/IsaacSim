@@ -15,7 +15,10 @@
 
 #include <doctest/doctest.h>
 #include <isaacsim/common/array/Dtype.hpp>
+#include <isaacsim/common/array/Half.hpp>
 
+#include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 #include <vector>
 
@@ -28,9 +31,9 @@ TEST_SUITE("Dtype")
     {
         SUBCASE("Identical types promote to themselves")
         {
-            auto dtype =
-                GENERATE(Dtype::Bool(), Dtype::Int8(), Dtype::Int16(), Dtype::Int32(), Dtype::Int64(), Dtype::UInt8(),
-                         Dtype::UInt16(), Dtype::UInt32(), Dtype::UInt64(), Dtype::Float32(), Dtype::Float64());
+            auto dtype = GENERATE(Dtype::Bool(), Dtype::Int8(), Dtype::Int16(), Dtype::Int32(), Dtype::Int64(),
+                                  Dtype::UInt8(), Dtype::UInt16(), Dtype::UInt32(), Dtype::UInt64(), Dtype::Float16(),
+                                  Dtype::Float32(), Dtype::Float64());
             CHECK_EQ(Dtype::promoteDtypes(dtype, dtype), dtype);
         }
 
@@ -75,13 +78,27 @@ TEST_SUITE("Dtype")
             CHECK_EQ(Dtype::promoteDtypes(Dtype::Float32(), Dtype::Int32()), Dtype::Float64());
             CHECK_EQ(Dtype::promoteDtypes(Dtype::Float32(), Dtype::UInt64()), Dtype::Float64());
             CHECK_EQ(Dtype::promoteDtypes(Dtype::Float64(), Dtype::Int8()), Dtype::Float64());
+            // float16 holds every 8-bit integer exactly; wider integers need a wider float.
+            CHECK_EQ(Dtype::promoteDtypes(Dtype::Float16(), Dtype::Bool()), Dtype::Float16());
+            CHECK_EQ(Dtype::promoteDtypes(Dtype::Float16(), Dtype::Int8()), Dtype::Float16());
+            CHECK_EQ(Dtype::promoteDtypes(Dtype::Float16(), Dtype::UInt8()), Dtype::Float16());
+            CHECK_EQ(Dtype::promoteDtypes(Dtype::Float16(), Dtype::Int16()), Dtype::Float32());
+            CHECK_EQ(Dtype::promoteDtypes(Dtype::Float16(), Dtype::UInt16()), Dtype::Float32());
+            CHECK_EQ(Dtype::promoteDtypes(Dtype::Float16(), Dtype::Int32()), Dtype::Float64());
+            CHECK_EQ(Dtype::promoteDtypes(Dtype::Float16(), Dtype::UInt64()), Dtype::Float64());
+        }
+
+        SUBCASE("Floats widen to the wider float")
+        {
+            CHECK_EQ(Dtype::promoteDtypes(Dtype::Float16(), Dtype::Float32()), Dtype::Float32());
+            CHECK_EQ(Dtype::promoteDtypes(Dtype::Float16(), Dtype::Float64()), Dtype::Float64());
         }
 
         SUBCASE("Promotion is commutative")
         {
-            const std::vector<Dtype> dtypes{ Dtype::Bool(),   Dtype::Int8(),    Dtype::Int16(),  Dtype::Int32(),
-                                             Dtype::Int64(),  Dtype::UInt8(),   Dtype::UInt16(), Dtype::UInt32(),
-                                             Dtype::UInt64(), Dtype::Float32(), Dtype::Float64() };
+            const std::vector<Dtype> dtypes{ Dtype::Bool(),   Dtype::Int8(),    Dtype::Int16(),   Dtype::Int32(),
+                                             Dtype::Int64(),  Dtype::UInt8(),   Dtype::UInt16(),  Dtype::UInt32(),
+                                             Dtype::UInt64(), Dtype::Float16(), Dtype::Float32(), Dtype::Float64() };
             for (const auto& a : dtypes)
             {
                 for (const auto& b : dtypes)
@@ -128,6 +145,38 @@ TEST_SUITE("Dtype")
         {
             const auto invalidKind = static_cast<Dtype::Kind>(static_cast<int32_t>(Dtype::Kind::eFloat64) + 1);
             CHECK_THROWS_AS(Dtype::dispatchByKind(invalidKind, [](auto) {}), std::logic_error);
+            CHECK_THROWS_AS(Dtype::dispatchStorageByKind(invalidKind, [](auto) {}), std::logic_error);
         }
+
+        SUBCASE("float16 has no arithmetic type to dispatch")
+        {
+            CHECK_THROWS_AS(Dtype::dispatchByKind(Dtype::Kind::eFloat16, [](auto) {}), std::invalid_argument);
+        }
+    }
+
+    TEST_CASE("Dtype::dispatchStorageByKind()")
+    {
+        auto dtype = GENERATE(Dtype::Bool(), Dtype::Int8(), Dtype::Int64(), Dtype::UInt16(), Dtype::Float16(),
+                              Dtype::Float32(), Dtype::Float64());
+        const Dtype roundTripDtype = Dtype::dispatchStorageByKind(dtype.kind(),
+                                                                  [](auto sample) -> Dtype
+                                                                  {
+                                                                      using T = decltype(sample);
+                                                                      return Dtype::fromType<T>();
+                                                                  });
+        CHECK_EQ(roundTripDtype, dtype);
+        CHECK_EQ(Dtype::dispatchStorageByKind(dtype.kind(), [](auto sample) { return sizeof(sample); }), dtype.size());
+    }
+
+    TEST_CASE("float16 names, size and classification")
+    {
+        CHECK_EQ(Dtype::Float16().toString(), "float16");
+        CHECK_EQ(Dtype("float16"), Dtype::Float16());
+        CHECK_EQ(Dtype::fromType<Half>(), Dtype::Float16());
+        CHECK_EQ(Dtype::Float16().size(), 2);
+        CHECK_UNARY(Dtype::Float16().isFloating());
+        CHECK_UNARY(Dtype::Float16().isSigned());
+        CHECK_FALSE(Dtype::Float16().isIntegral());
+        CHECK_FALSE(Dtype::Float16().isUnsigned());
     }
 }

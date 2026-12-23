@@ -22,7 +22,7 @@ C++ guide
 
 .. isaacsim-libraries-api-guide-start
 
-Include ``isaacsim/common/exceptions/Exceptions.hpp`` and link ``isaacsim::common-exceptions``:
+Include ``isaacsim/common/exceptions/Exceptions.hpp``. Link ``isaacsim::common-exceptions``:
 
 .. code-block:: cpp
 
@@ -39,6 +39,10 @@ Include ``isaacsim/common/exceptions/Exceptions.hpp`` and link ``isaacsim::commo
         }
     }
 
+Catch the base class to handle every Isaac Sim exception:
+
+.. code-block:: cpp
+
     try
     {
         validatePrimPath("/World/does_not_exist");
@@ -49,8 +53,8 @@ Include ``isaacsim/common/exceptions/Exceptions.hpp`` and link ``isaacsim::commo
         // exception.
     }
 
-``IsaacSimException`` derives from ``std::exception``, so ``catch (const std::exception&)`` also works. Each subclass
-exposes accessors for the structured data used to build its ``what()`` message:
+``IsaacSimException`` derives from ``std::exception``, so ``catch (const std::exception&)`` also
+works. Each subclass exposes accessors for the structured data used to build its ``what()`` message:
 
 .. code-block:: cpp
 
@@ -66,5 +70,26 @@ exposes accessors for the structured data used to build its ``what()`` message:
         // error.getExpectedType() == "float"
         // error.getActualType() == "str"
     }
+
+``isaacsim::common::interfaces::StatusError``, declared in
+``isaacsim/common/interfaces/StatusError.hpp``, derives from ``IsaacSimException`` and carries a
+failed ``Status``. Code that returns ``Result`` values throws it at a boundary that reports
+failures as exceptions. The exception keeps the status code and details:
+
+.. code-block:: cpp
+
+    #include <isaacsim/common/interfaces/StatusError.hpp>
+
+    using isaacsim::common::interfaces::StatusError;
+
+    if (!result.hasValue())
+    {
+        throw StatusError(result.getError());
+    }
+
+``CudaRuntimeError`` is a native-only exception. ``getCallerName()`` identifies the failed
+operation and ``getErrorCode()`` returns its optional CUDA runtime or driver code. A missing
+code represents failures such as unavailable CUDA support. Its message includes the supplied
+error description and the code when present.
 
 The declarations and Doxygen comments in ``Exceptions.hpp`` are the authoritative C++ reference.

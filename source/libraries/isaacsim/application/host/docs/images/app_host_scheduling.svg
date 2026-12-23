@@ -1,0 +1,40 @@
+<svg xmlns='http://www.w3.org/2000/svg' class='sd' viewBox='0 0 760 592' width='760' height='592' role='img' aria-label='Requests queue work; the run loop owns the simulation'><title>Requests queue work; the run loop owns the simulation</title><style>.sd{--sd-ink:#1b2430;--sd-muted:#5b6778;--sd-rule:#c9d0da;--sd-surface:#ffffff;--sd-tint:#f3f5f8;--sd-accent:#2c5d8f;--sd-new:#5a4a9c;--sd-ok:#2f7a4f;--sd-bad:#a33a2f;--sd-warn:#9a6200;font-family:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+@media (prefers-color-scheme: dark){:root:not([data-theme=light]) .sd,.sd:root{--sd-ink:#e3e8ef;--sd-muted:#9aa6b6;--sd-rule:#3a4452;--sd-surface:#1a2029;--sd-tint:#202733;--sd-accent:#7fb0e3;--sd-new:#b3a6ee;--sd-ok:#74c69a;--sd-bad:#ec8a7f;--sd-warn:#e2b15a}}
+:root[data-theme=dark] .sd,html.dark .sd,.sd.dark{--sd-ink:#e3e8ef;--sd-muted:#9aa6b6;--sd-rule:#3a4452;--sd-surface:#1a2029;--sd-tint:#202733;--sd-accent:#7fb0e3;--sd-new:#b3a6ee;--sd-ok:#74c69a;--sd-bad:#ec8a7f;--sd-warn:#e2b15a}
+.sd .bg{fill:var(--sd-surface)}
+.sd .grp rect{fill:var(--sd-tint);stroke:var(--sd-rule);stroke-width:1.2}
+.sd .grp.inner rect{fill:none;stroke-dasharray:4 4}
+.sd .gl{font-size:10.5px;font-weight:600;letter-spacing:.08em;fill:var(--sd-muted)}
+.sd .n rect,.sd .lane rect{fill:var(--sd-surface);stroke:var(--sd-ink);stroke-width:1.25}
+.sd .hi rect{fill:color-mix(in srgb,var(--sd-accent) 12%,var(--sd-surface));stroke:var(--sd-accent);stroke-width:1.75}
+.sd .new rect{fill:color-mix(in srgb,var(--sd-new) 12%,var(--sd-surface));stroke:var(--sd-new);stroke-width:1.75}
+.sd .ok rect{fill:color-mix(in srgb,var(--sd-ok) 14%,var(--sd-surface));stroke:var(--sd-ok);stroke-width:1.6}
+.sd .bad rect{fill:color-mix(in srgb,var(--sd-bad) 11%,var(--sd-surface));stroke:var(--sd-bad);stroke-width:1.5}
+.sd .info rect{fill:var(--sd-surface);stroke:var(--sd-muted);stroke-width:1.25;stroke-dasharray:5 4}
+.sd .note rect{fill:color-mix(in srgb,var(--sd-new) 12%,var(--sd-surface));stroke:var(--sd-new);stroke-width:1.5}
+.sd .title{font-size:15px;font-weight:600;fill:var(--sd-ink)}
+.sd .key{font-size:11.5px;fill:var(--sd-muted)}
+.sd .t{font-size:13px;font-weight:600;fill:var(--sd-ink);text-anchor:middle}
+.sd .c{font:500 11.5px "IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;fill:var(--sd-accent);text-anchor:middle}
+.sd .d{font-size:11.5px;fill:var(--sd-muted);text-anchor:middle}
+.sd .note text{font-size:11.5px;fill:var(--sd-ink);text-anchor:middle}
+.sd .l{font-size:11.5px;fill:var(--sd-ink);paint-order:stroke;stroke:var(--sd-surface);stroke-width:4px;stroke-linejoin:round}
+.sd .l.q{fill:var(--sd-muted)}
+.sd .sep line{stroke:var(--sd-muted);stroke-width:1;stroke-dasharray:2 4}
+.sd .sep text{font-size:11px;font-weight:600;fill:var(--sd-muted);text-anchor:end}
+.sd .rule{stroke:var(--sd-muted);stroke-width:1.25}
+.sd .dot{fill:var(--sd-ink);stroke:var(--sd-ink);stroke-width:1.5}
+.sd .dot.hi{fill:var(--sd-accent);stroke:var(--sd-accent)}
+.sd .dot.new{fill:var(--sd-new);stroke:var(--sd-new)}
+.sd .dot.ok{fill:var(--sd-ok);stroke:var(--sd-ok)}
+.sd .dot.bad{fill:var(--sd-bad);stroke:var(--sd-bad)}
+.sd .dot.info{fill:var(--sd-muted);stroke:var(--sd-muted)}
+.sd .dot.hollow{fill:var(--sd-surface)}
+.sd .life{stroke:var(--sd-rule);stroke-width:1.25;stroke-dasharray:4 4}
+.sd .e{fill:none;stroke:var(--sd-muted);stroke-width:1.4}
+.sd .e.reply{stroke-dasharray:5 4}
+.sd .e.cross{stroke:var(--sd-ink);stroke-width:2.2}
+.sd .e.new{stroke:var(--sd-new);stroke-width:2}
+.sd .mk-call,.sd .mk-reply{fill:var(--sd-muted)}
+.sd .mk-cross{fill:var(--sd-ink)}
+.sd .mk-new{fill:var(--sd-new)}</style><rect class='bg' width='100%' height='100%'/><defs><marker id='hs-call' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='7' markerHeight='7' orient='auto-start-reverse'><path class='mk-call' d='M0 0L10 5L0 10z'/></marker><marker id='hs-reply' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='7' markerHeight='7' orient='auto-start-reverse'><path class='mk-reply' d='M0 0L10 5L0 10z'/></marker><marker id='hs-cross' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='5.5' markerHeight='5.5' orient='auto-start-reverse'><path class='mk-cross' d='M0 0L10 5L0 10z'/></marker><marker id='hs-new' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='7' markerHeight='7' orient='auto-start-reverse'><path class='mk-new' d='M0 0L10 5L0 10z'/></marker></defs><text class='title' x='24' y='30'>Requests queue work; the run loop owns the simulation</text><text class='key' x='24' y='48'>Lower pipeline positions run first in each step: capture 1, clock 50, renderer 100.</text><g class='grp'><rect x='24' y='448' width='712' height='120' rx='12'/><text class='gl' x='38' y='468'>WORLD</text></g><path class='e call' d='M184,100 L232,100' marker-end='url(#hs-call)'/><text class='l' x='208' y='93' text-anchor='middle'>route</text><path class='e call' d='M336,128 L336,184' marker-end='url(#hs-call)'/><path class='e call' d='M440,100 L632,100 L632,184' marker-end='url(#hs-call)'/><path class='e call' d='M336,240 L336,304' marker-end='url(#hs-call)'/><text class='l' x='342' y='276' text-anchor='start'>queue writes</text><path class='e call' d='M632,240 L632,304' marker-end='url(#hs-call)'/><text class='l' x='638' y='276' text-anchor='start'>submit verbs</text><path class='e call' d='M528,344 L440,344' marker-end='url(#hs-call)'/><text class='l' x='484' y='337' text-anchor='middle'>activations</text><path class='e call' d='M464,500 L480,500' marker-end='url(#hs-call)'/><path class='e call' d='M584,500 L600,500' marker-end='url(#hs-call)'/><path class='e call' d='M104,128 L104,480' marker-end='url(#hs-call)'/><text class='l' x='112' y='272' text-anchor='start'>World State and</text><path class='e call' d='M632,392 L632,424 L248,424 L248,480' marker-end='url(#hs-call)'/><text class='l' x='256' y='416' text-anchor='start'>steps</text><g class='n'><rect x='24' y='72' width='160' height='56' rx='8'/><text class='t' x='104' y='96.5'>HTTP threads</text><text class='d' x='104' y='112.5'>one per request</text></g><g class='n'><rect x='232' y='72' width='208' height='56' rx='8'/><text class='t' x='336' y='96.5'>Routes</text><text class='c' x='336' y='112.5'>Router, AppHost routes</text></g><g class='n'><rect x='232' y='184' width='208' height='56' rx='8'/><text class='t' x='336' y='208.5'>Scene edits</text><text class='c' x='336' y='224.5'>StageAccess, ViewportSet</text></g><g class='n'><rect x='528' y='184' width='208' height='56' rx='8'/><text class='t' x='632' y='208.5'>Command inbox</text><text class='c' x='632' y='224.5'>CommandInbox</text></g><g class='n'><rect x='232' y='304' width='208' height='72' rx='8'/><text class='t' x='336' y='328.5'>Scene command queue</text><text class='c' x='336' y='344.5'>SceneCommands</text><text class='d' x='336' y='360.5'>capture participant</text></g><g class='hi'><rect x='528' y='304' width='208' height='88' rx='8'/><text class='t' x='632' y='328.5'>Run loop</text><text class='c' x='632' y='344.5'>SimulationHost</text><text class='d' x='632' y='360.5'>owner thread: step, pace,</text><text class='d' x='632' y='376.5'>suspend</text></g><g class='n'><rect x='40' y='480' width='128' height='56' rx='8'/><text class='t' x='104' y='504.5'>Context</text><text class='c' x='104' y='520.5'>LocalContext</text></g><g class='n'><rect x='184' y='480' width='128' height='56' rx='8'/><text class='t' x='248' y='504.5'>Simulation</text><text class='d' x='248' y='520.5'>schedules steps</text></g><g class='n'><rect x='336' y='480' width='128' height='56' rx='8'/><text class='t' x='400' y='504.5'>Clock</text><text class='c' x='400' y='520.5'>SimulationClock</text></g><g class='n'><rect x='480' y='480' width='104' height='40' rx='8'/><text class='t' x='532' y='504.5'>Physics</text></g><g class='n'><rect x='600' y='480' width='120' height='56' rx='8'/><text class='t' x='660' y='504.5'>Renderer</text><text class='d' x='660' y='520.5'>OpenGL or OVRTX</text></g><text class='l' x='112.0' y='288' text-anchor='start'>context reads, any time</text></svg>

@@ -1,0 +1,40 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// Farthest covered camera depth (runtime/visible_depth.cpp; WebGPU: renderer.cpp
+// recordVisibleDepth). Reverse-Z: zero is no geometry, smaller is farther.
+// Positive floats order like their bits. WebGPU reads the extent from the
+// texture (no push constants in a plain compute layout) and, with 4x MSAA and
+// no full-resolution AO depth, the multisampled camera depth's first sample.
+layout(local_size_x=16,local_size_y=16) in;
+#ifdef OVR_MULTISAMPLE_DEPTH
+#extension GL_EXT_samplerless_texture_functions : require
+layout(binding=0) uniform texture2DMS cameraDepth;
+#else
+layout(binding=0) uniform sampler2D cameraDepth;
+#endif
+layout(binding=1,std430) buffer Result { uint farthest; } result;
+#ifndef OVR_WGSL
+layout(push_constant) uniform Extent { uint width,height; } extent;
+#endif
+shared uint groupFarthest;
+void main() {
+#if defined(OVR_MULTISAMPLE_DEPTH)
+    const uvec2 size=uvec2(textureSize(cameraDepth));
+#elif defined(OVR_WGSL)
+    const uvec2 size=uvec2(textureSize(cameraDepth,0));
+#else
+    const uvec2 size=uvec2(extent.width,extent.height);
+#endif
+    if(gl_LocalInvocationIndex==0u)groupFarthest=0xffffffffu;
+    barrier();
+    uvec2 p=gl_GlobalInvocationID.xy;
+    if(p.x<size.x && p.y<size.y) {
+        float z=texelFetch(cameraDepth,ivec2(p),0).r;
+        if(z>0 && !isinf(z) && !isnan(z))atomicMin(groupFarthest,floatBitsToUint(z));
+    }
+    barrier();
+    if(gl_LocalInvocationIndex==0u && groupFarthest!=0xffffffffu)
+        atomicMin(result.farthest,groupFarthest);
+}

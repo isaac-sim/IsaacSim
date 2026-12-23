@@ -1,0 +1,54 @@
+#usda 1.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+(
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "World"
+{
+    def Cube "BlueCube"
+    {
+        double size = 1
+        color3f[] primvars:displayColor = [(0.2, 0.5, 0.8)]
+        double3 xformOp:translate = (-0.8, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "OrangeCube"
+    {
+        double size = 1
+        color3f[] primvars:displayColor = [(0.9, 0.4, 0.1)]
+        double3 xformOp:translate = (0.8, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def DomeLight "Light"
+    {
+        float inputs:intensity = 1000
+    }
+}
+
+def Scope "Viewer"
+{
+    def Scope "Template"
+    {
+        def Camera "Camera"
+        {
+            float2 clippingRange = (0.01, 100000)
+            float focalLength = 18.147562
+            matrix4d xformOp:transform = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+            uniform token[] xformOpOrder = ["xformOp:transform"]
+        }
+        def RenderProduct "Product"
+        {
+            rel camera = </Viewer/Template/Camera>
+            rel orderedVars = [</Viewer/Template/Product/LdrColor>]
+            uniform int2 resolution = (960, 540)
+            def RenderVar "LdrColor"
+            {
+                uniform string sourceName = "LdrColor"
+                uniform token dataType = "color4f"
+            }
+        }
+    }
+}

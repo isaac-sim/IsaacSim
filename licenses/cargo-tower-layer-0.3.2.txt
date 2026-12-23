@@ -2,7 +2,9 @@ Package: tower-layer
 Version: 0.3.2
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/tower-rs/tower
+Homepage: https://crates.io/crates/tower-layer/0.3.2
+
+[LICENSE]
 
 Copyright (c) 2019 Tower Contributors
 

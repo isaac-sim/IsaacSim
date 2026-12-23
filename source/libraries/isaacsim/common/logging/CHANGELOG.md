@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [7.0.0a2] - 2026-12-21
+
+### Fixed
+
+- C++ logging configuration returns `ConfigureResult::eBackendUnavailable` if it cannot allocate
+  storage for channel conversion. It no longer terminates the process in this case.
+
 ## [7.0.0a1] - 2026-09-16
 
 ### Added

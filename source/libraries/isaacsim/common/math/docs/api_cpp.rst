@@ -22,9 +22,9 @@ C++ guide
 
 .. isaacsim-libraries-api-guide-start
 
-Include ``isaacsim/common/math/Rotation.hpp`` and link ``isaacsim::common-math``.
+Include ``isaacsim/common/math/Rotation.hpp``. Link ``isaacsim::common-math``.
 
-All examples on this page assume the following namespace aliases:
+All examples on this page assume these namespace aliases:
 
 .. code-block:: cpp
 
@@ -39,16 +39,16 @@ All examples on this page assume the following namespace aliases:
 Quaternion layout
 =================
 
-A quaternion is four contiguous elements. Every function accepts a ``rotationFormat``
-argument selecting their order: ``"xyzw"`` (scalar last, the default -- the order Warp
-uses, the order the physics engine tensor buffers use, and the order the USD foundation
-APIs report, so a batch crosses those boundaries without being reordered) or ``"wxyz"``
-(scalar first).
+A quaternion has four elements along the last axis; operands may be strided or broadcast views. Every
+function accepts the elements in either component order, selected with the ``rotationFormat`` argument:
+``"xyzw"`` (scalar last, the default) or ``"wxyz"`` (scalar first). Warp, the physics engine tensor
+buffers, and the USD foundation APIs use ``"xyzw"``, so a batch crosses those boundaries without
+reordering.
 
-Every function accepts an ``Array`` shaped ``(4,)`` for one quaternion or ``(N, 4)`` for
-a batch, and ``(3,)`` or ``(N, 3)`` for the vectors a rotation applies to. A single
-quaternion broadcasts against a batch of vectors, and a single vector against a batch of
-quaternions. Results carry the operand's device and are ``float64``.
+Every function accepts an ``Array`` shaped ``(4,)`` for one quaternion or ``(N, 4)`` for a batch.
+For the vectors that a rotation applies to, it accepts ``(3,)`` or ``(N, 3)``. A single quaternion
+broadcasts against a batch of vectors, and a single vector against a batch of quaternions. Results
+carry the operand's device and are ``float64``.
 
 .. _isaacsim-common-math-api-cpp-quaternion-ops:
 
@@ -67,14 +67,14 @@ Quaternion operations
     math::rotateByQuaternionInverse(q, v); // {0, -1, 0}: the same turn, undone
     math::dotQuaternions(q, q);            // 1.0, the squared norm of a unit quaternion
 
-``multiplyQuaternions()`` composes two rotations, applying the right operand first:
+``multiplyQuaternions()`` combines two rotations. It applies the right operand first:
 
 .. code-block:: cpp
 
     math::multiplyQuaternions(body, mount);  // the mount offset, then the body rotation
 
-``averageQuaternions()`` reduces a batch to one mean rotation, aligning signs before
-summing because a quaternion and its negation describe the same rotation:
+``averageQuaternions()`` reduces a batch to one mean rotation. It aligns signs before summation
+because a quaternion and its negation describe the same rotation:
 
 .. code-block:: cpp
 
@@ -97,8 +97,9 @@ Element-wise arithmetic on quaternion batches is already ``add()`` and ``negativ
 Devices
 =======
 
-An ``Array`` on a CUDA device is accepted, and the result comes back on that device.
-Quaternion arithmetic mixes components across a small, fixed-size row (Hamilton products,
-cross products, per-row norms), which the array element-wise and broadcast operations do
-not express, so the elements are read on the host and the result is copied back. Batches
-large enough for that round trip to matter want a device kernel instead.
+The functions accept an ``Array`` on a CUDA device and return the result on that device. Quaternion
+arithmetic combines components across a small, fixed-size row (Hamilton products, cross products,
+per-row norms). The array element-wise and broadcast operations cannot express these operations, so
+each function has its own CUDA kernel. A CUDA batch is computed on the device and does not go
+through the host. A CPU batch is computed on the host. A CUDA batch raises ``CudaRuntimeError`` if
+the kernel library cannot be loaded.

@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+layout(local_size_x=1) in;
+layout(set=5,binding=3,std430) buffer FreshConnectivity {uint freshConnectivity[];};
+void main() {
+    freshConnectivity[1]=(freshConnectivity[0]+63u)/64u;
+    freshConnectivity[2]=1u;freshConnectivity[3]=1u;
+}

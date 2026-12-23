@@ -1,0 +1,176 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#include "../../../shaders/cluster.h"
+layout(local_size_x=64) in;
+layout(constant_id=0) const bool writeIndices=false;
+// Prepass (H56): each cell's world bounding box, once per frame, after the
+// counts buffer's cell counts, offsets, group offsets and total.
+layout(constant_id=1) const bool prepareBounds=false;
+layout(set=0,binding=8,std430) readonly buffer LightData { LightRecord lights[]; };
+layout(set=0,binding=9,std430) buffer Counts { uint counts[]; };
+layout(set=0,binding=10,std430) writeonly buffer Indices { uint indices[]; };
+layout(set=0,binding=11,std140) uniform Parameters { ClusterParams clusters; };
+#include "../../../../include/ovr/detail/shadow_metadata.h"
+// The light buffer's per-shadow-view blocker ranges (shadow_range.comp, H54).
+layout(set=0,binding=8,std430) readonly buffer LightWords { uint lightWords[]; };
+// Beyond the farthest blocker over its shadow views, a shadowed local light's
+// own maps report occlusion in every direction: assign it only within that.
+float shadowBoundedRange(LightRecord light) {
+    if(light.intensityType.w<.5 || light.axisU.w<=0)return light.positionRange.w;
+    uint first=uint(light.axisU.w)-1u,count=uint(light.axisV.w)&OVR_SHADOW_VIEW_MASK;
+    uint base=clusters.counts.x*OVR_LIGHT_RECORD_WORDS+4u;
+    float reach=0;
+    for(uint i=0u;i<count;++i)reach=max(reach,uintBitsToFloat(lightWords[base+first+i]));
+    if(isinf(reach) || isnan(reach) || count==0u)return light.positionRange.w;
+    // Several rectangle origins sit up to half its diagonal from the centre.
+    float origin=light.intensityType.w>2.5 && count>6u ?
+        .5*(length(light.axisU.xyz)+length(light.axisV.xyz)) : 0.0;
+    return min(light.positionRange.w,reach*1.01+origin+.01);
+}
+// Per cell (H56): a light's shadow maps also show which cells it cannot
+// reach although they lie within its range (rooms behind walls). Each
+// measured view holds a 16x16 grid of its farthest blocker per texel block.
+// When every block covering a cell's projection (dilated by one block for
+// filter reach) holds a blocker nearer than the cell's nearest point, the
+// light's maps occlude the whole cell: skip the assignment. Cube lights with
+// one origin and spots only; anything unmeasured or straddling views is kept.
+shared mat4 inverseViewProjection;
+float sliceDepth(uint slice) {
+    float value=float(slice);
+    return clusters.slice.w>.5 ? clusters.slice.x*exp(value/clusters.slice.z)
+                               : clusters.slice.x+value/clusters.slice.z;
+}
+// A cell column's ray: its points at camera depth d are base + step * d.
+bool cellRay(vec2 ndc,out vec3 base,out vec3 step) {
+    vec4 a=inverseViewProjection*vec4(ndc,0,1),b=inverseViewProjection*vec4(ndc,1,1);
+    if(abs(a.w)<1e-20 || abs(b.w)<1e-20)return false;
+    vec3 near=a.xyz/a.w,far=b.xyz/b.w;
+    float start=dot(clusters.depthRow,vec4(near,1)),slope=dot(clusters.depthRow.xyz,far-near);
+    if(abs(slope)<1e-12)return false;
+    step=(far-near)/slope;base=near-step*start;
+    return all(equal(base,base)) && all(equal(step,step)) && !any(isinf(base)) && !any(isinf(step));
+}
+uint cellBoundsBase() {
+    uint n=clusters.grid.x*clusters.grid.y*clusters.grid.z;
+    return 2u*n+(n+255u)/256u+1u;
+}
+void writeCellBounds(uint index) {
+    uint n=clusters.grid.x*clusters.grid.y*clusters.grid.z;
+    if(index>=n)return;
+    uvec3 cell=uvec3(index%clusters.grid.x,(index/clusters.grid.x)%clusters.grid.y,
+                     index/(clusters.grid.x*clusters.grid.y));
+    vec3 low=vec3(uintBitsToFloat(0x7f800000u)),high=-low;
+    bool valid=cell.z+1u<clusters.grid.z;
+    float near=sliceDepth(cell.z),far=sliceDepth(cell.z+1u);
+    for(uint k=0u;k<4u && valid;++k) {
+        vec2 uv=(vec2(cell.xy)+vec2(float(k&1u),float((k>>1u)&1u)))/vec2(clusters.grid.xy);
+        vec3 base,step;
+        if(!cellRay(vec2(uv.x*2-1,1-2*uv.y),base,step)){valid=false;break;}
+        vec3 a=base+step*near,b=base+step*far;
+        low=min(low,min(a,b));high=max(high,max(a,b));
+    }
+    uint at=cellBoundsBase()+index*6u;
+    if(!valid)low=vec3(uintBitsToFloat(0x7f800000u)); // Unbounded: never culled.
+    for(uint c=0u;c<3u;++c){counts[at+c]=floatBitsToUint(low[c]);counts[at+3u+c]=floatBitsToUint(high[c]);}
+}
+bool clusterOccluded(LightRecord light,uvec3 cell) {
+    if(light.intensityType.w<.5 || light.axisU.w<=0)return false;
+    uint first=uint(light.axisU.w)-1u,count=uint(light.axisV.w)&OVR_SHADOW_VIEW_MASK;
+    if((count!=6u && count!=1u) || cell.z+1u>=clusters.grid.z)return false;
+    // Host switch (OVR_SHADOW_CELLS): the unused w of view 0's first axis.
+    if(lightWords[clusters.counts.x*OVR_LIGHT_RECORD_WORDS+4u+256u+65536u+3u]==0u)return false;
+    // Unmeasured lights (no view axes yet) before any corner arithmetic.
+    {
+        uint measured=clusters.counts.x*OVR_LIGHT_RECORD_WORDS+4u+256u+65536u+first*12u+8u;
+        if(lightWords[measured]==0u && lightWords[measured+1u]==0u && lightWords[measured+2u]==0u)return false;
+    }
+    uint at=cellBoundsBase()+((cell.z*clusters.grid.y+cell.y)*clusters.grid.x+cell.x)*6u;
+    vec3 low=vec3(uintBitsToFloat(counts[at]),uintBitsToFloat(counts[at+1u]),uintBitsToFloat(counts[at+2u]));
+    vec3 high=vec3(uintBitsToFloat(counts[at+3u]),uintBitsToFloat(counts[at+4u]),uintBitsToFloat(counts[at+5u]));
+    if(any(isinf(low)) || any(isnan(low)) || any(isinf(high)))return false;
+    vec3 origin=light.positionRange.xyz;
+    float nearest=length(max(max(low-origin,origin-high),vec3(0)));
+    if(!(nearest>0))return false;
+    uint view=first;
+    if(count==6u) {
+        vec3 v=(low+high)*.5-origin,a=abs(v);
+        uint axis=a.x>=a.y && a.x>=a.z?0u:a.y>=a.z?1u:2u;
+        view=first+axis*2u+(v[axis]<0?1u:0u);
+    }
+    uint base=clusters.counts.x*OVR_LIGHT_RECORD_WORDS+4u;
+    uint axes=base+256u+65536u+view*12u;
+    vec3 x=vec3(uintBitsToFloat(lightWords[axes]),uintBitsToFloat(lightWords[axes+1u]),uintBitsToFloat(lightWords[axes+2u]));
+    vec3 y=vec3(uintBitsToFloat(lightWords[axes+4u]),uintBitsToFloat(lightWords[axes+5u]),uintBitsToFloat(lightWords[axes+6u]));
+    vec3 z=vec3(uintBitsToFloat(lightWords[axes+8u]),uintBitsToFloat(lightWords[axes+9u]),uintBitsToFloat(lightWords[axes+10u]));
+    if(dot(z,z)<.5)return false; // Not measured yet.
+    vec2 ndcLow=vec2(1e30),ndcHigh=vec2(-1e30);
+    for(uint k=0u;k<8u;++k) {
+        vec3 v=mix(low,high,vec3(float(k&1u),float((k>>1u)&1u),float((k>>2u)&1u)))-origin;
+        float w=dot(v,z);
+        if(!(w>0))return false;
+        vec2 ndc=vec2(dot(v,x),dot(v,y))/w;
+        ndcLow=min(ndcLow,ndc);ndcHigh=max(ndcHigh,ndc);
+    }
+    if(any(lessThan(ndcLow,vec2(-1))) || any(greaterThan(ndcHigh,vec2(1))))return false;
+    ivec2 g0=clamp(ivec2(floor((ndcLow*.5+.5)*16.0))-1,ivec2(0),ivec2(15));
+    ivec2 g1=clamp(ivec2(floor((ndcHigh*.5+.5)*16.0))+1,ivec2(0),ivec2(15));
+    if((g1.x-g0.x+1)*(g1.y-g0.y+1)>36)return false;
+    uint grid=base+256u+view*256u;
+    float blocker=0;
+    for(int gy=g0.y;gy<=g1.y;++gy)
+        for(int gx=g0.x;gx<=g1.x;++gx)
+            blocker=max(blocker,uintBitsToFloat(lightWords[grid+uint(gy)*16u+uint(gx)]));
+    return !isinf(blocker) && !isnan(blocker) && blocker*1.01+.05<nearest;
+}
+void main() {
+    if(gl_LocalInvocationIndex==0u)inverseViewProjection=inverse(clusters.viewProjection);
+    barrier();
+    if(prepareBounds){writeCellBounds(gl_GlobalInvocationID.x);return;}
+    uint light=gl_WorkGroupID.x+clusters.counts.y;
+    if(light>=clusters.counts.x) return;
+    uint n=clusters.grid.x*clusters.grid.y*clusters.grid.z;
+    uint first=gl_WorkGroupID.y*64+gl_LocalInvocationIndex;
+    uint stride=gl_NumWorkGroups.y*64;
+#ifndef OVR_WGSL
+    // The trailing full-grid lights are implicit in every cell. Consumers
+    // derive their indices directly from the shared start in the counts buffer.
+    uint globals=cellBoundsBase()+6u*n;
+    if(writeIndices && light>=counts[globals+1u])return;
+#endif
+    LightRecord bounded=lights[light];
+    bounded.positionRange.w=shadowBoundedRange(bounded);
+    ClusterBounds b=clusterBounds(bounded,clusters);
+#ifndef OVR_WGSL
+    if(!writeIndices) {
+        // Only unshadowed lights can bypass the per-cell occlusion test.
+        // Count a full footprint once, even if it is outside the suffix.
+        bool global=b.intersects && bounded.axisU.w<=0 &&
+            all(equal(b.lo,uvec3(0))) && all(equal(b.hi,clusters.grid.xyz-uvec3(1)));
+        if(first==0u) {
+            if(global)atomicAdd(counts[globals],1u);
+            else atomicMax(counts[globals+1u],light+1u);
+        }
+        if(global)return;
+    }
+#endif
+    if(!b.intersects) return;
+    uvec3 extent=b.hi-b.lo+uvec3(1);
+    uint volume=extent.x*extent.y*extent.z;
+    // A single group per light serializes large footprints and exposes little
+    // parallel work in scenes with a few lights. Stripe each footprint across
+    // the dispatched Y groups; every cell still appears exactly once.
+    for(uint i=first;i<volume;i+=stride) {
+        uvec3 cell=b.lo+uvec3(i%extent.x,(i/extent.x)%extent.y,i/(extent.x*extent.y));
+        if(clusterOccluded(bounded,cell))continue;
+        uint cluster=(cell.z*clusters.grid.y+cell.y)*clusters.grid.x+cell.x;
+        uint offset=atomicAdd(counts[cluster],1);
+        if(writeIndices) {
+            uint base=counts[n+cluster]+counts[2*n+cluster/256];
+            uint capacity=n*clusters.grid.w;
+            if(base<capacity && offset<capacity-base) indices[base+offset]=light;
+        }
+    }
+}

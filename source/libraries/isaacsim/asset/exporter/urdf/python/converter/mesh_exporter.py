@@ -18,24 +18,28 @@ from __future__ import annotations
 
 import hashlib
 import json
-import logging
 import math
 import os
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass as _dataclass
-from typing import IO
+from typing import IO, Any
 
+import numpy as np
 from isaacsim.asset.exporter.urdf.converter.material_reader import (
     copy_texture_payload,
     get_texture_source_attribute,
     resolve_texture_paths,
     texture_reference_filename,
 )
+from isaacsim.common.logging import Logger
+from isaacsim.common.profiling import ovpc
+from numpy.typing import ArrayLike
 from pxr import Gf, Usd, UsdGeom, UsdShade
 
 from .transform_utils import get_prim_name, linear_to_srgb
 
-_logger = logging.getLogger(__name__)
+_logger = Logger(__name__)
 
 
 class MeshExporter:
@@ -50,9 +54,13 @@ class MeshExporter:
         self._mesh_dir = mesh_dir
         self._mesh_prefix = mesh_prefix
         self._exported_by_path: dict[str, str] = {}
-        self._exported_by_hash: dict[str, str] = {}
+        # Entries [mesh arrays until hashed, content hash or None, URDF reference], grouped by _topology_key.
+        self._exported_by_topology: dict[tuple[int, int, int], list[list]] = {}
         self._exported_by_proto_xf: dict[tuple[str, tuple[float, ...]], str] = {}
 
+    @ovpc.profile(
+        name="MeshExporter.export_mesh", category="isaacsim.asset.exporter.urdf", modes=ovpc.InstrumentationMode.NVTX
+    )
     def export_mesh(self, prim: Usd.Prim, bake_transform: Gf.Matrix4d | None = None) -> str:
         """Export a UsdGeomMesh prim to an OBJ file.
 
@@ -74,14 +82,18 @@ class MeshExporter:
             self._exported_by_path[prim_path] = urdf_ref
             return urdf_ref
 
-        if bake_transform is None:
-            mesh_hash = _compute_mesh_hash(prim)
-            if mesh_hash and mesh_hash in self._exported_by_hash:
-                urdf_ref = self._exported_by_hash[mesh_hash]
-                self._exported_by_path[prim_path] = urdf_ref
-                return urdf_ref
-        else:
-            mesh_hash = None
+        arrays = _read_mesh_arrays(prim) if bake_transform is None else None
+        group = self._exported_by_topology.setdefault(_topology_key(arrays), []) if arrays else None
+        mesh_hash = None
+        if group:
+            mesh_hash = _hash_mesh_arrays(arrays)
+            for entry in group:
+                if entry[1] is None:
+                    entry[1] = _hash_mesh_arrays(entry[0])
+                    entry[0] = None
+                if entry[1] == mesh_hash:
+                    self._exported_by_path[prim_path] = entry[2]
+                    return entry[2]
 
         mesh_name = _sanitize_filename(get_prim_name(prim))
         obj_filename = self._unique_filename(mesh_name, ".obj")
@@ -95,8 +107,8 @@ class MeshExporter:
         self._exported_by_path[prim_path] = urdf_ref
         if proto_xf_key is not None:
             self._exported_by_proto_xf[proto_xf_key] = urdf_ref
-        if mesh_hash:
-            self._exported_by_hash[mesh_hash] = urdf_ref
+        if group is not None:
+            group.append([None if mesh_hash else arrays, mesh_hash, urdf_ref])
         return urdf_ref
 
     def export_cone(self, name: str, radius: float, height: float, axis: str = "Z", segments: int = 32) -> str:
@@ -240,48 +252,72 @@ def _make_proto_xf_key(prim: Usd.Prim, bake_transform: Gf.Matrix4d | None) -> tu
     return (proto_path, xf_tuple)
 
 
-def _compute_mesh_hash(prim: Usd.Prim) -> str | None:
-    """Compute a content hash for a mesh prim based on topology.
+_CHUNK = 1 << 15
 
-    Hashes the points array and face vertex indices to identify
-    identical mesh content across different prim paths (instances).
 
-    Args:
-        prim: USD prim to read.
+def _format_chunks(template: str, per_item: int, values: ArrayLike) -> Iterator[str]:
+    """Yield ``template`` applied to each group of ``per_item`` values, in chunks."""
+    flat = np.asarray(values).ravel()
+    step = _CHUNK * per_item
+    for start in range(0, len(flat), step):
+        part = flat[start : start + step].tolist()
+        yield template * (len(part) // per_item) % tuple(part)
 
-    Returns:
-        Mesh content hash, or None if no mesh data exists.
-    """
-    import hashlib
 
-    meshes = []
-    if prim.IsA(UsdGeom.Mesh):
-        meshes.append(prim)
-    else:
-        for child in Usd.PrimRange(prim):
-            if child.IsA(UsdGeom.Mesh):
-                meshes.append(child)
+def _format_coordinate_lines(prefix: str, values: ArrayLike) -> Iterator[str]:
+    """Yield ``prefix %.8f ...`` OBJ lines, one per row of ``values``."""
+    rows = np.asarray(values)
+    for start in range(0, len(rows), _CHUNK):
+        part = rows[start : start + _CHUNK]
+        if (
+            part.dtype != np.float32
+            or part.size < 2048
+            or not (scaled := np.abs(np.rint(part.astype(np.float64).ravel() * 1e8))).max() < 2.0**62
+        ):
+            yield from _format_chunks(prefix + " %.8f" * part.shape[1] + "\n", part.shape[1], part)
+            continue
+        # float32 times 1e8 is exact in float64, so `np.rint()` rounds as `%.8f` does.
+        n = scaled.astype(np.int64)
+        width = max(9, len(str(n.max())))
+        digits = np.zeros((n.size, width), dtype=np.uint8)
+        for k in range(width):
+            digits[:, width - 1 - k] = np.where((n >= 10**k) | (k < 9), n // 10**k % 10 + ord("0"), 0)
+        column = np.ones((n.size, 1), dtype=np.uint8)
+        sign = np.where(np.signbit(part.ravel()), ord("-"), 0).astype(np.uint8)[:, None]
+        fields = np.concatenate((column * ord(" "), sign, digits[:, :-8], column * ord("."), digits[:, -8:]), axis=1)
+        keyword = np.broadcast_to(np.frombuffer(prefix.encode(), dtype=np.uint8), (len(part), len(prefix)))
+        lines = np.concatenate(
+            (keyword, fields.reshape(len(part), -1), column[: len(part)] * ord("\n")), axis=1
+        ).ravel()
+        yield lines[lines != 0].tobytes().decode()
 
-    if not meshes:
-        return None
 
+def _read_mesh_arrays(prim: Usd.Prim) -> list[tuple]:
+    """Return ``(points, face_indices, face_counts)`` for every mesh at or below ``prim``."""
+    meshes = [prim] if prim.IsA(UsdGeom.Mesh) else [child for child in Usd.PrimRange(prim) if child.IsA(UsdGeom.Mesh)]
+    return [
+        (mesh.GetPointsAttr().Get(), mesh.GetFaceVertexIndicesAttr().Get(), mesh.GetFaceVertexCountsAttr().Get())
+        for mesh in map(UsdGeom.Mesh, meshes)
+    ]
+
+
+def _topology_key(arrays: list[tuple]) -> tuple[int, int, int]:
+    """Return total array lengths; meshes with equal hashes have equal keys."""
+    return tuple(sum(len(mesh[i]) if mesh[i] is not None else 0 for mesh in arrays) for i in range(3))
+
+
+def _hash_mesh_arrays(arrays: list[tuple]) -> str:
+    """Return a content hash of mesh points and topology."""
     h = hashlib.sha256()
-    for mesh_prim in meshes:
-        mesh = UsdGeom.Mesh(mesh_prim)
-        points = mesh.GetPointsAttr().Get()
-        face_indices = mesh.GetFaceVertexIndicesAttr().Get()
-        face_counts = mesh.GetFaceVertexCountsAttr().Get()
-
-        if points is not None:
-            for p in points:
-                h.update(f"{p[0]:.6f},{p[1]:.6f},{p[2]:.6f}|".encode())
-        if face_indices is not None:
-            for fi in face_indices:
-                h.update(f"{fi},".encode())
-        if face_counts is not None:
-            for fc in face_counts:
-                h.update(f"{fc};".encode())
-
+    for points, face_indices, face_counts in arrays:
+        for template, per_item, values in (
+            ("%.6f,%.6f,%.6f|", 3, points),
+            ("%d,", 1, face_indices),
+            ("%d;", 1, face_counts),
+        ):
+            if values is not None:
+                for chunk in _format_chunks(template, per_item, values):
+                    h.update(chunk.encode())
     return h.hexdigest()
 
 
@@ -312,6 +348,14 @@ def _write_obj(prim: Usd.Prim, obj_path: str, bake_transform: Gf.Matrix4d | None
     mtl_basename = os.path.splitext(os.path.basename(obj_path))[0] + ".mtl"
     mtl_path = os.path.join(os.path.dirname(obj_path), mtl_basename)
     materials_to_write: dict[str, _MtlData] = {}
+    udim_variants: dict[tuple[str, int], str] = {}
+
+    # Reserve every authored material name before generating UDIM tile
+    # variants, so a variant cannot claim a name used by a later mesh.
+    for mesh_prim in meshes:
+        for subset_prim, _ in _get_geom_subsets(mesh_prim):
+            _collect_material(subset_prim, materials_to_write)
+        _collect_material(mesh_prim, materials_to_write)
 
     with open(obj_path, "w") as f:
         f.write(f"# Exported from USD: {prim.GetPath()}\n")
@@ -334,18 +378,13 @@ def _write_obj(prim: Usd.Prim, obj_path: str, bake_transform: Gf.Matrix4d | None
                 continue
 
             if bake_transform is not None:
-                for p in points:
-                    tp = bake_transform.Transform(Gf.Vec3d(float(p[0]), float(p[1]), float(p[2])))
-                    f.write(f"v {tp[0]:.8f} {tp[1]:.8f} {tp[2]:.8f}\n")
-            else:
-                for p in points:
-                    f.write(f"v {p[0]:.8f} {p[1]:.8f} {p[2]:.8f}\n")
+                points = [bake_transform.Transform(Gf.Vec3d(float(p[0]), float(p[1]), float(p[2]))) for p in points]
+            f.writelines(_format_coordinate_lines("v", points))
 
             texcoords, tc_indices, tc_interp = _get_texcoords_full(mesh_prim)
             has_texcoords = texcoords is not None and len(texcoords) > 0
             if has_texcoords:
-                for tc in texcoords:
-                    f.write(f"vt {tc[0]:.8f} {tc[1]:.8f}\n")
+                f.writelines(_format_coordinate_lines("vt", np.asarray(texcoords)[:, :2]))
 
             face_data = _FaceIndexData(
                 face_counts=face_counts,
@@ -369,11 +408,18 @@ def _write_obj(prim: Usd.Prim, obj_path: str, bake_transform: Gf.Matrix4d | None
                     subsets,
                     mesh_prim,
                     materials_to_write,
+                    udim_variants,
                 )
             else:
                 mat_name = _collect_material(mesh_prim, materials_to_write)
                 if mat_name:
-                    _write_faces_with_material(f, face_data, mat_name, materials_to_write)
+                    _write_faces_with_material(
+                        f,
+                        face_data,
+                        mat_name,
+                        materials_to_write,
+                        udim_variants,
+                    )
                 else:
                     _write_faces(f, face_data)
 
@@ -412,6 +458,10 @@ def _write_faces(f: IO[str], fd: _FaceIndexData) -> None:
         f: Open OBJ file handle.
         fd: Face index data to write.
     """
+    lines = _format_faces(fd)
+    if lines is not None:
+        f.writelines(lines)
+        return
     idx = 0
     for face_index, count in enumerate(fd.face_counts):
         f.write("f")
@@ -426,6 +476,7 @@ def _write_faces_with_material(
     fd: _FaceIndexData,
     material_name: str,
     materials_dict: dict[str, _MtlData],
+    udim_variants: dict[tuple[str, int], str],
 ) -> None:
     """Write faces using a conventional material or concrete UDIM tile variants.
 
@@ -434,11 +485,26 @@ def _write_faces_with_material(
         fd: Face index data to write.
         material_name: Base material name.
         materials_dict: Material dictionary to update.
+        udim_variants: Generated material name for each base material and tile.
     """
+    texture_file = materials_dict[material_name].texture_file
+    lines = None if texture_file and UsdShade.UdimUtils.IsUdimIdentifier(texture_file) else _format_faces(fd)
+    if lines is not None:
+        f.write(f"usemtl {material_name}\n")
+        f.writelines(lines)
+        return
     current_mat = None
     idx = 0
     for face_index, count in enumerate(fd.face_counts):
-        face_mat = _resolve_face_material(material_name, materials_dict, fd, face_index, idx, int(count))
+        face_mat = _resolve_face_material(
+            material_name,
+            materials_dict,
+            udim_variants,
+            fd,
+            face_index,
+            idx,
+            int(count),
+        )
         if face_mat != current_mat:
             f.write(f"usemtl {face_mat}\n")
             current_mat = face_mat
@@ -456,6 +522,7 @@ def _write_faces_with_subsets(
     subsets: list[tuple[Usd.Prim, list[int]]],
     mesh_prim: Usd.Prim,
     materials_dict: dict[str, _MtlData],
+    udim_variants: dict[tuple[str, int], str],
 ) -> None:
     """Write faces grouped by GeomSubset material assignments.
 
@@ -465,6 +532,7 @@ def _write_faces_with_subsets(
         subsets: GeomSubset face assignments.
         mesh_prim: Mesh prim to inspect.
         materials_dict: Material dictionary to update.
+        udim_variants: Generated material name for each base material and tile.
     """
     face_to_subset_mat: dict[int, str] = {}
     for subset_prim, subset_indices in subsets:
@@ -479,7 +547,19 @@ def _write_faces_with_subsets(
     idx = 0
     for face_idx, count in enumerate(fd.face_counts):
         base_mat = face_to_subset_mat.get(face_idx, mesh_mat)
-        mat = _resolve_face_material(base_mat, materials_dict, fd, face_idx, idx, int(count)) if base_mat else None
+        mat = (
+            _resolve_face_material(
+                base_mat,
+                materials_dict,
+                udim_variants,
+                fd,
+                face_idx,
+                idx,
+                int(count),
+            )
+            if base_mat
+            else None
+        )
         if mat and mat != current_mat:
             f.write(f"usemtl {mat}\n")
             current_mat = mat
@@ -489,6 +569,40 @@ def _write_faces_with_subsets(
             _write_face_vertex(f, fd, idx, face_idx)
             idx += 1
         f.write("\n")
+
+
+def _format_faces(fd: _FaceIndexData) -> Iterator[str] | None:
+    """Return lazily formatted ``f`` lines matching ``_write_face_vertex()``, or None for the per-vertex path."""
+    counts = np.asarray(fd.face_counts, dtype=np.int64)
+    indices = np.asarray(fd.face_indices, dtype=np.int64)
+    if not counts.size or counts.min() < 0 or counts.sum() != indices.size:
+        return None
+    ids = indices + 1 + fd.v_off
+    vertex, width = " %d", 1
+    if fd.has_t:
+        if fd.tc_interp == "constant":
+            tc = np.zeros_like(indices)
+        elif fd.tc_interp == "uniform":
+            tc = np.repeat(np.arange(counts.size), counts)
+        elif fd.tc_interp in ("varying", "vertex"):
+            tc = indices
+        elif fd.tc_interp == "faceVarying":
+            tc = np.arange(indices.size)
+        else:
+            return None
+        if fd.tc_indices is not None:
+            tc = np.asarray(fd.tc_indices, dtype=np.int64)[tc]
+        ids = np.stack((ids, tc + 1 + fd.t_off), axis=1)
+        vertex, width = " %d/%d", 2
+    lines = {k: "f" + vertex * k + "\n" for k in set(counts.tolist())}
+    templates = [lines[k] for k in counts.tolist()]
+    bounds = np.concatenate(([0], np.cumsum(counts) * width)).tolist()
+    values = ids.ravel()
+    return (
+        "".join(templates[start : start + _CHUNK])
+        % tuple(values[bounds[start] : bounds[min(start + _CHUNK, counts.size)]].tolist())
+        for start in range(0, counts.size, _CHUNK)
+    )
 
 
 def _get_texcoord_interpolation_index(fd: _FaceIndexData, face_vertex_index: int, face_index: int) -> int:
@@ -501,6 +615,10 @@ def _get_texcoord_interpolation_index(fd: _FaceIndexData, face_vertex_index: int
 
     Returns:
         Index into the texture-coordinate values for the interpolation rate.
+
+    Raises:
+        ValueError: If the texture-coordinate interpolation is not constant, uniform, varying, vertex, or
+            faceVarying.
     """
     if fd.tc_interp == "constant":
         return 0
@@ -557,6 +675,7 @@ def _write_face_vertex(f: IO[str], fd: _FaceIndexData, idx: int, face_index: int
 def _resolve_face_material(
     material_name: str,
     materials_dict: dict[str, _MtlData],
+    udim_variants: dict[tuple[str, int], str],
     fd: _FaceIndexData,
     face_index: int,
     face_vertex_start: int,
@@ -567,6 +686,7 @@ def _resolve_face_material(
     Args:
         material_name: Base material name.
         materials_dict: Material dictionary to update.
+        udim_variants: Generated material name for each base material and tile.
         fd: Face index data containing texture coordinates.
         face_index: Index of the face being written.
         face_vertex_start: First face-vertex index.
@@ -584,9 +704,12 @@ def _resolve_face_material(
 
     tile = _face_udim_tile(fd, face_index, face_vertex_start, face_vertex_count)
     group = hashlib.sha256(json.dumps([material_name, data.texture_payloads]).encode("utf-8")).hexdigest()[:16]
-    variant_name = _sanitize_filename(f"{material_name}_udim_{group}_{tile}")
-    if variant_name in materials_dict:
-        return variant_name
+    variant_key = (material_name, tile)
+    if variant_key in udim_variants:
+        return udim_variants[variant_key]
+
+    variant_base = _sanitize_filename(f"{material_name}_udim_{group}_{tile}")
+    variant_name = _unique_material_name(variant_base, materials_dict)
 
     expected_name = os.path.basename(data.texture_file.replace("<UDIM>", str(tile)))
     payload = next(
@@ -614,7 +737,18 @@ def _resolve_face_material(
             tiles[match[1]] = source
     variant.source_udim = {"version": 1, "group": group, "name": material_name, "tile": tile, "tiles": tiles}
     materials_dict[variant_name] = variant
+    udim_variants[variant_key] = variant_name
     return variant_name
+
+
+def _unique_material_name(base_name: str, materials_dict: dict[str, _MtlData]) -> str:
+    """Return a material name that does not collide with existing entries."""
+    candidate = base_name
+    suffix = 1
+    while candidate in materials_dict:
+        candidate = f"{base_name}_{suffix}"
+        suffix += 1
+    return candidate
 
 
 def _face_udim_tile(fd: _FaceIndexData, face_index: int, face_vertex_start: int, face_vertex_count: int) -> int:
@@ -892,9 +1026,8 @@ def _read_shader_color(shader: UsdShade.Shader, data: _MtlData) -> bool:
                                 found_color = True
             if found_color:
                 break
-            continue
 
-        val = inp.Get()
+        val = _get_input_value(inp)
         if val is not None and hasattr(val, "__len__") and len(val) >= 3:
             data.kd = _linear_color_to_srgb(val)
             found_color = True
@@ -902,58 +1035,103 @@ def _read_shader_color(shader: UsdShade.Shader, data: _MtlData) -> bool:
 
     for name in _OPACITY_INPUTS:
         inp = shader.GetInput(name)
-        if inp and inp.Get() is not None:
-            val = inp.Get()
+        if inp:
+            val = _get_input_value(inp)
             if isinstance(val, (int, float)):
                 data.opacity = float(val)
-            break
+                break
 
     for name in _TEXTURE_INPUTS:
         inp = shader.GetInput(name)
-        if inp and inp.Get() is not None:
-            _set_texture_data(inp.Get(), shader.GetPrim(), inp, data)
+        if inp:
+            source_attribute = get_texture_source_attribute(inp)
+            val = source_attribute.Get()
+            if val is not None:
+                _set_texture_data(val, shader.GetPrim(), source_attribute, data)
 
     _METALLIC_INPUTS = ["metallic_constant", "metallic"]
     for name in _METALLIC_INPUTS:
         inp = shader.GetInput(name)
-        if inp and inp.Get() is not None:
-            val = inp.Get()
+        if inp:
+            val = _get_input_value(inp)
             if isinstance(val, (int, float)):
                 data.metallic = float(val)
                 m = data.metallic
                 data.ks = (m, m, m)
                 data.ns = (1.0 - data.roughness) * 1000.0
-            break
+                break
 
     _ROUGHNESS_INPUTS = ["reflection_roughness_constant", "roughness"]
     for name in _ROUGHNESS_INPUTS:
         inp = shader.GetInput(name)
-        if inp and inp.Get() is not None:
-            val = inp.Get()
+        if inp:
+            val = _get_input_value(inp)
             if isinstance(val, (int, float)):
                 data.roughness = float(val)
                 data.ns = (1.0 - data.roughness) * 1000.0
-            break
+                break
 
     _EMISSIVE_COLOR_INPUTS = ["emissive_color", "emissiveColor"]
     for name in _EMISSIVE_COLOR_INPUTS:
         inp = shader.GetInput(name)
-        if inp and inp.Get() is not None:
-            val = inp.Get()
+        if inp:
+            val = _get_input_value(inp)
             if hasattr(val, "__len__") and len(val) >= 3:
                 data.ke = _linear_color_to_srgb(val)
-            break
+                break
 
     _EMISSIVE_INTENSITY_INPUTS = ["emissive_intensity"]
     for name in _EMISSIVE_INTENSITY_INPUTS:
         inp = shader.GetInput(name)
-        if inp and inp.Get() is not None:
-            val = float(inp.Get())
-            if val > 0 and data.ke == (0.0, 0.0, 0.0):
-                data.ke = _linear_color_to_srgb((val, val, val))
-            break
+        if inp:
+            input_value = _get_input_value(inp)
+            if input_value is not None:
+                val = float(input_value)
+                if val > 0 and data.ke == (0.0, 0.0, 0.0):
+                    data.ke = _linear_color_to_srgb((val, val, val))
+                break
 
     return found_color
+
+
+def _get_input_value(shader_input: UsdShade.Input, visited: set[str] | None = None) -> Any | None:
+    """Get an authored input value through material-interface connections.
+
+    Args:
+        shader_input: Shader input whose value should be resolved.
+        visited: Property paths already visited while resolving the connection.
+
+    Returns:
+        Direct or connected authored value, or None if unavailable.
+    """
+    if visited is None:
+        visited = set()
+    input_path = str(shader_input.GetAttr().GetPath())
+    if input_path in visited:
+        return None
+    visited.add(input_path)
+
+    sources = _get_sources(shader_input)
+    for source in sources:
+        if not source.source:
+            continue
+        source_input = source.source.GetInput(source.sourceName)
+        if source_input:
+            value = _get_input_value(source_input, visited)
+            if value is not None:
+                return value
+
+    if sources:
+        return None
+
+    value = shader_input.Get()
+    if value is not None:
+        return value
+    for attribute in shader_input.GetValueProducingAttributes():
+        value = attribute.Get()
+        if value is not None:
+            return value
+    return None
 
 
 _MDL_PARAM_CACHE: dict[str, dict] = {}
@@ -1261,22 +1439,6 @@ def _get_sources(connectable: UsdShade.ConnectableAPI) -> list:
     if isinstance(result, tuple):
         return result[0] if result[0] else []
     return result
-
-
-def _get_texcoords(prim: Usd.Prim) -> object | None:
-    """Read 'st' primvar (texture coordinates) from a mesh prim.
-
-    Args:
-        prim: USD prim to read.
-
-    Returns:
-        Texture coordinate values, or None if absent.
-    """
-    primvar_api = UsdGeom.PrimvarsAPI(prim)
-    st_primvar = primvar_api.GetPrimvar("st")
-    if st_primvar and st_primvar.IsDefined():
-        return st_primvar.Get()
-    return None
 
 
 def _get_texcoords_full(prim: Usd.Prim) -> tuple:

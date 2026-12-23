@@ -2,7 +2,9 @@ Package: hyper
 Version: 1.4.1
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/hyperium/hyper
+Homepage: https://crates.io/crates/hyper/1.4.1
+
+[LICENSE]
 
 Copyright (c) 2014-2021 Sean McArthur
 

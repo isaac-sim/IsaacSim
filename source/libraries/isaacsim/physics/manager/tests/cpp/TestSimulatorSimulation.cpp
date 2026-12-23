@@ -15,6 +15,10 @@
 
 #include <doctest/doctest.h>
 #include <isaacsim/physics/registration/Physics.hpp>
+#include <isaacsim/physics/registration/simulator/Simulation.hpp>
+#include <isaacsim/physics/registration/simulator/Simulator.hpp>
+
+#include <cstdint>
 
 
 using namespace isaacsim::physics::registration;
@@ -27,13 +31,13 @@ TEST_CASE("Simulation Functions")
 
     SUBCASE("Initialize and Close")
     {
-        Simulation simulationDefinition;
+        SimulationBackend simulationDefinition;
 
-        long attachedStageId = 0;
+        int64_t attachedStageId = 0;
         simulationDefinition.simulationFunctions.initialize = [&attachedStageId](
                                                                   void* ovstage, const char* /*usdIdentifier*/) -> bool
         {
-            attachedStageId = reinterpret_cast<long>(ovstage);
+            attachedStageId = static_cast<int64_t>(reinterpret_cast<intptr_t>(ovstage));
             return true;
         };
 
@@ -43,12 +47,12 @@ TEST_CASE("Simulation Functions")
             return true;
         };
 
-        simulationDefinition.simulationFunctions.getAttachedStage = [&attachedStageId]() -> long
+        simulationDefinition.simulationFunctions.getAttachedStage = [&attachedStageId]() -> int64_t
         { return attachedStageId; };
 
         SimulationId simulationId = registerSimulation(simulationDefinition, "StageTest");
 
-        const Simulation* registeredSimulation = getSimulation(simulationId);
+        const SimulationBackend* registeredSimulation = getSimulation(simulationId);
         REQUIRE(registeredSimulation);
 
         // Test initialize
@@ -57,7 +61,7 @@ TEST_CASE("Simulation Functions")
         REQUIRE(initialized == true);
         REQUIRE(attachedStageId == 12345);
 
-        long retrieved = registeredSimulation->simulationFunctions.getAttachedStage();
+        int64_t retrieved = registeredSimulation->simulationFunctions.getAttachedStage();
         REQUIRE(retrieved == 12345);
 
         // Test close
@@ -69,7 +73,7 @@ TEST_CASE("Simulation Functions")
 
     SUBCASE("SimulateAsynchronously and FetchResults")
     {
-        Simulation simulationDefinition;
+        SimulationBackend simulationDefinition;
 
         float lastTimeStep = 0.0f;
         bool resultsFetched = false;
@@ -82,7 +86,7 @@ TEST_CASE("Simulation Functions")
         simulationDefinition.simulationFunctions.checkResults = []() -> bool { return true; };
 
         SimulationId simulationId = registerSimulation(simulationDefinition, "SimulateTest");
-        const Simulation* registeredSimulation = getSimulation(simulationId);
+        const SimulationBackend* registeredSimulation = getSimulation(simulationId);
 
         // Test simulateAsynchronously
         registeredSimulation->simulationFunctions.simulateAsynchronously(1.0f / 60.0f, 0.0f);

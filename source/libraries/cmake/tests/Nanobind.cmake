@@ -15,6 +15,8 @@
 
 cmake_minimum_required(VERSION 3.26...4.3)
 
+include("${CMAKE_CURRENT_LIST_DIR}/TestUtilities.cmake")
+
 set(test_source "${CMAKE_CURRENT_BINARY_DIR}/nanobind-preloads-source")
 set(module_core "${CMAKE_CURRENT_LIST_DIR}/../IsaacSimModuleCore.cmake")
 set(nanobind_helper "${CMAKE_CURRENT_LIST_DIR}/../IsaacSimNanobind.cmake")
@@ -87,33 +89,23 @@ endif()
     @ONLY
 )
 
-function(configure_case test_case should_succeed expected_message)
+# Configures the fixture for <test_case>. An <expected_message> means the configuration must fail with it.
+function(configure_case test_case)
     set(test_build "${CMAKE_CURRENT_BINARY_DIR}/nanobind-preloads-build-${test_case}")
     file(REMOVE_RECURSE "${test_build}")
-    execute_process(
-        COMMAND "${CMAKE_COMMAND}"
-            -S "${test_source}"
-            -B "${test_build}"
-            "-DTEST_CASE=${test_case}"
-        RESULT_VARIABLE result
-        OUTPUT_VARIABLE output
-        ERROR_VARIABLE error
-    )
-    string(CONCAT combined_output "${output}" "${error}")
-    if(should_succeed AND NOT result EQUAL 0)
-        message(FATAL_ERROR "${test_case} unexpectedly failed:\n${combined_output}")
-    elseif(NOT should_succeed AND result EQUAL 0)
-        message(FATAL_ERROR "${test_case} unexpectedly succeeded")
-    elseif(NOT should_succeed AND NOT combined_output MATCHES "${expected_message}")
-        message(FATAL_ERROR "${test_case} failed for the wrong reason:\n${combined_output}")
+    set(configure_command "${CMAKE_COMMAND}" -S "${test_source}" -B "${test_build}" "-DTEST_CASE=${test_case}")
+    if(ARGC GREATER 1)
+        isaacsim_test_expect_failure("${test_case}" "${ARGV1}" COMMAND ${configure_command})
+    else()
+        execute_process(COMMAND ${configure_command} COMMAND_ERROR_IS_FATAL ANY)
     endif()
     file(REMOVE_RECURSE "${test_build}")
 endfunction()
 
-configure_case(valid TRUE "")
-configure_case(windows_runtime_ownership TRUE "")
-configure_case(unknown FALSE "has no registered nanobind")
-configure_case(missing_stage FALSE "has no staged nanobind")
-configure_case(invalid FALSE "Invalid lowercase dotted module name")
+configure_case(valid)
+configure_case(windows_runtime_ownership)
+configure_case(unknown "has no registered nanobind")
+configure_case(missing_stage "has no staged nanobind")
+configure_case(invalid "Invalid lowercase dotted module name")
 
 file(REMOVE_RECURSE "${test_source}")

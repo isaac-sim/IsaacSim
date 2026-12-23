@@ -1,0 +1,16 @@
+Electron and Chromium third-party licenses
+
+In a pip installation, the full, unmodified notices are included once in:
+
+  <site-packages>/isaacsim_application_runtime-<version>.dist-info/licenses/
+    licenses/Electron-LICENSE.txt
+    licenses/LICENSES.chromium.html          (Linux)
+    licenses/windows/LICENSES.chromium.html  (Windows)
+    licenses/LicenseRef-Electron-Third-Party.txt
+
+The Apache license for the Isaac Sim wrapper is in that directory's LICENSE.
+Use "python -m pip show -f isaacsim-application-runtime" to list the installed
+distribution location and license files.
+
+Direct CMake installations and development staging retain the original
+LICENSE and LICENSES.chromium.html alongside the Electron executable.

@@ -1,0 +1,6 @@
+# Generated client assets and dependency/build trees.
+**/dist/**
+**/.client-build/**
+**/node_modules/**
+_build/
+.pixi/

@@ -1,0 +1,3 @@
+# npm-only development outputs; CMake builds in its own build tree.
+.build/
+native/build/

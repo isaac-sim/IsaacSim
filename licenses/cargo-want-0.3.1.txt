@@ -2,7 +2,9 @@ Package: want
 Version: 0.3.1
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/seanmonstar/want
+Homepage: https://crates.io/crates/want/0.3.1
+
+[LICENSE]
 
 Copyright (c) 2018-2019 Sean McArthur
 

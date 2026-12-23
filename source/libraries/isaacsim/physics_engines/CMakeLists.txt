@@ -13,24 +13,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# The base distribution owns runtime setup shared by every engine. Each engine is its own
+# distribution, so an application installs only the engines it selects.
 isaacsim_add_group(
     NAME isaacsim_physics_engines
-    MODULES
-        isaacsim.physics_engines.ovphysx
-        isaacsim.physics_engines.ovnewton
-        isaacsim.physics_engines.ovstage
+    MODULES isaacsim.physics_engines.runtime
 )
+# setup() registers the robot schema with OVStage, so stage queries find IsaacRobotAPI on robot prims.
+foreach(dependency IN ITEMS common robot_schema usd)
+    isaacsim_add_group_dependency(GROUP isaacsim_physics_engines DEPENDS_ON isaacsim_${dependency})
+endforeach()
 
-isaacsim_add_group_dependency(
-    GROUP isaacsim_physics_engines
-    DEPENDS_ON isaacsim_physics
-)
-
-isaacsim_add_group_dependency(
-    GROUP isaacsim_physics_engines
-    DEPENDS_ON isaacsim_common
-)
-
-add_subdirectory(ovstage)
-add_subdirectory(ovphysx)
-add_subdirectory(ovnewton)
+add_subdirectory(runtime)
+add_subdirectory(physx)
+add_subdirectory(newton)

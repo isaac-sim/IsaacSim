@@ -125,7 +125,7 @@ Always ask: *"What's the general principle behind this specific fix?"*
 | Specific fix | Generalized skill |
 |-------------|-------------------|
 | Stripped RigidBodyAPI from table legs | Asset stability check procedure |
-| Replaced incidental `print()` diagnostics | Choose logging by owner: `isaacsim.common.logging.Logger` in standalone libraries, `carb.log_*` in Kit; keep `print()` only for intentional CLI/stdout contracts |
+| Replaced incidental `print()` diagnostics | Choose logging by owner: `isaacsim.common.logging.Logger` in standalone libraries, keep `print()` only for intentional CLI/stdout contracts |
 | Added PhysxArticulationAPI.Apply() | Articulation setup checklist |
 | Robot moved but didn't grasp | Visual validation must confirm task outcome, not just motion |
 | User had to give detailed plan | Auto-decomposition: agent breaks down goals into phases |
@@ -168,19 +168,17 @@ For any code pattern in a skill:
 
 ### Source ownership order
 
-When library and extension implementations coexist, distill from the owning layer:
+Distill from the owning standalone layer:
 
 1. `source/libraries/` implementation and public API are authoritative for standalone behavior.
 2. Library module tests are behavioral evidence.
 3. `source/examples/` demonstrates installed-package consumption.
-4. An extension that stages a library wheel owns only its manifest, staging, lifecycle, and adapter behavior; do not copy core logic into it.
-5. `source/standalone_examples/` remains authoritative for Kit application behavior.
 
 An `isaacsim.*` import does not by itself imply that `SimulationApp`, Kit, or Carbonite is required.
 
 ### Why
 - Isaac Sim APIs change between versions. A skill with embedded code can silently guide agents down wrong paths.
-- Local owners and examples (`source/libraries/`, `source/examples/`, and Kit-specific `source/standalone_examples/`) reflect the checked-out version; choose the path matching the runtime boundary.
+- Local owners and examples (`source/libraries/`, `source/examples/`, and `source/applications/`) reflect the checked-out version; choose the path matching the runtime boundary.
 - Docs at `docs.isaacsim.omniverse.nvidia.com` are version-tagged — link to `latest` unless pinning to a specific release is intentional.
 
 ### What to Write Instead of Code
@@ -191,6 +189,8 @@ An `isaacsim.*` import does not by itself imply that `SimulationApp`, Kit, or Ca
 - *The conceptual flow* in prose: what the code does step by step, without being the code itself
 
 ## Library-Health Check (Run During Distillation)
+
+When a lesson changes an evaluation, use [Design efficient skill evaluations](../meta-skills/references/evaluation-design.md). Turn the observed failure into a small fixture and independent acceptance check, preserve the coverage map, and measure whether the change removes unrelated exploration.
 
 Distillation isn't only "add new knowledge." Each pass should also detect when an *existing* skill has grown stale, bloated, or duplicate. Catch these at write time or they accrete until a full consolidation pass is needed.
 
@@ -287,7 +287,7 @@ Gate checklist:
 3. **State the relaunch boundary explicitly:** if the fix depends on parent-shell state (for example `LD_LIBRARY_PATH`), document that runtime changes inside an already-running process do not repair the issue.
 4. **Only then promote:** do not count the lesson as distilled until the canonical skill reflects the correction.
 
-Example: ROS 2 / `LD_LIBRARY_PATH` corrections belong in `skills/isaac-sim-ros2-bridge/SKILL.md`, framed as a launch-time environment rule, not as a one-off note in task memory.
+Example: native loader corrections belong in `skills/isaac-sim-troubleshooting/SKILL.md`, framed as a packaging or environment rule.
 
 ### Anti-patterns for draft skills
 

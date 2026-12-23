@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "robot_import.transform_asset"
+title = "Restructure an Imported Robot"
+summary = "Run the asset transformer's built-in profile on an unstructured robot import."
+owners = ["isaacsim.asset.importer.urdf", "isaacsim.asset.transformer"]
+topics = ["robotics", "usd"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+python_packages = ["usd-exchange==3.1.0"]
+system = ["python"]
+modules = [
+    { name = "isaacsim_asset", surfaces = ["python"] },
+]
+
+[[test]]
+name = "default"
+path = "test.py"
+timeout_seconds = 120
+stdout_contains = ["Asset transformer test passed."]

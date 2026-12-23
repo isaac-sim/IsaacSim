@@ -151,44 +151,6 @@ def _get_local_transform(joint: UsdPhysics.Joint, body_index: int) -> Gf.Matrix4
     return mat
 
 
-def get_joint_axis_vector(
-    joint_prim: Usd.Prim, axis_token: str, local_rot0: Gf.Quatf | None
-) -> tuple[float, float, float]:
-    """Recover the URDF axis vector from USD axis token and joint local rotation.
-
-    Args:
-        joint_prim: The USD joint prim.
-        axis_token: The physics:axis value ("X", "Y", or "Z").
-        local_rot0: The localRot0 quaternion, if any.
-
-    Returns:
-        Normalized (x, y, z) axis vector.
-    """
-    axis_map = {"X": Gf.Vec3d(1, 0, 0), "Y": Gf.Vec3d(0, 1, 0), "Z": Gf.Vec3d(0, 0, 1)}
-    base_axis = axis_map.get(axis_token.upper(), Gf.Vec3d(1, 0, 0))
-
-    if local_rot0 is not None:
-        rot = Gf.Rotation(Gf.Quatd(local_rot0))
-        rotated = rot.TransformDir(base_axis)
-    else:
-        rotated = base_axis
-
-    length = rotated.GetLength()
-    if length > 1e-10:
-        rotated = rotated / length
-
-    result = [float(rotated[i]) for i in range(3)]
-    for i in range(3):
-        if abs(result[i]) < 1e-6:
-            result[i] = 0.0
-        elif abs(result[i] - 1.0) < 1e-6:
-            result[i] = 1.0
-        elif abs(result[i] + 1.0) < 1e-6:
-            result[i] = -1.0
-
-    return tuple(result)
-
-
 def linear_to_srgb(c: float) -> float:
     """Convert a single linear-space color component to sRGB.
 

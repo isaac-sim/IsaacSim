@@ -1,18 +1,27 @@
 ---
-description: Changelog rules for independently shipped libraries under source/libraries
+description: Write or review repository, example, and library changelogs
 globs:
+  - "CHANGELOG.md"
+  - "source/examples/**/CHANGELOG.md"
   - "source/libraries/**/CHANGELOG.md"
 ---
 
-# Standalone module changelog rules
+# Changelog rules
+
+Follow the [contributor policy](../../docs/isaacsim_libraries/development/policy.rst#record-changes-that-users-can-observe).
+Use the owning module or example collection for local changes. In external pull requests, edit only
+module changelogs and give maintainers shared upgrade notes in the pull request. Reserve the root changelog for
+repository-wide changes and migrations across packages. Link to details instead of repeating them.
 
 - Every registered logical module has one `CHANGELOG.md` at its module root.
 - Follow Keep a Changelog and keep `## [Unreleased]` as the first version section.
 - Use only populated `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, and `Security` subsections.
-- At release, move entries into `## [X.Y.Z] - YYYY-MM-DD`; the version must match `source/libraries/VERSION`.
+- At release, move module entries into `## [X.Y.Z] - YYYY-MM-DD` using the version in `source/libraries/VERSION`.
 - Do not add empty release sections to modules that did not change.
-- During alpha, summarize the net user-visible delta since the last release, not every code change or MR.
+- During alpha, compare current behavior directly with the last published release on the same product line.
+  Check former paths and names when code moved. Preserve published sections during development.
 - Changelog edits are not required for routine build fixes, internal cleanup, or test-only changes.
-- Revise existing Unreleased entries as features evolve; do not add `Fixed` entries for behavior that has not shipped.
+- Consolidate related Unreleased entries. Drop fully reverted changes and intermediate names.
+  Use `Fixed` only for defects that shipped. Give migration steps for renamed or removed public APIs.
 - Omit implementation walkthroughs, commit or issue identifiers, test-only changes, and restated diffs.
 - Keep entries concise and identify the affected API when useful.

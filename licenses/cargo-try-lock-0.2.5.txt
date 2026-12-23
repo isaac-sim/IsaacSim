@@ -2,7 +2,9 @@ Package: try-lock
 Version: 0.2.5
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/seanmonstar/try-lock
+Homepage: https://crates.io/crates/try-lock/0.2.5
+
+[LICENSE]
 
 Copyright (c) 2018-2023 Sean McArthur
 Copyright (c) 2016 Alex Crichton

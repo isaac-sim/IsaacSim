@@ -1,0 +1,69 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+layout(local_size_x=64) in;
+// Count, scan block counts, scatter; tiny ranges use one combined dispatch.
+layout(constant_id=0) const uint stage=0;
+layout(binding=0,std430) readonly buffer Source { uvec4 sourceEdges[]; };
+layout(binding=1,std430) writeonly buffer Destination { uvec2 destinationEdges[]; };
+layout(binding=2,std430) writeonly buffer Counts { uint counts[]; };
+layout(binding=3,std430) buffer Scratch { uint offsets[]; };
+layout(push_constant) uniform Parameters { uint first, count; float cosine; uint uniqueMode; uint countIndex; } p;
+shared uint masks[2];
+shared uint scan[64];
+shared uint total;
+void main() {
+    uint lane=gl_LocalInvocationID.x;
+    if(stage==1) {
+        uint blocks=(p.count+255u)/256u;
+        if(lane==0)total=0;
+        barrier();
+        for(uint base=0;base<blocks;base+=64u) {
+            uint value=base+lane<blocks?offsets[base+lane]:0u;
+            scan[lane]=value;
+            barrier();
+            for(uint stride=1;stride<64;stride*=2) {
+                uint preceding=lane>=stride?scan[lane-stride]:0u;
+                barrier();
+                scan[lane]+=preceding;
+                barrier();
+            }
+            if(base+lane<blocks)offsets[base+lane]=total+scan[lane]-value;
+            barrier();
+            if(lane==0)total+=scan[63];
+            barrier();
+        }
+        if(lane==0)counts[p.countIndex]=total;
+        return;
+    }
+    uint block=gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x;
+    if(block>=(p.count+255u)/256u)return;
+    if(lane==0)total=0;
+    barrier();
+    for(uint tile=0;tile<256u && block*256u+tile<p.count;tile+=64u) {
+        uint index=block*256u+tile+lane;
+        if(lane<2)masks[lane]=0;
+        barrier();
+        uvec4 edge=uvec4(0);
+        bool keep=false;
+        if(index<p.count) {
+            edge=sourceEdges[p.first+index];
+            keep=p.uniqueMode!=0 || edge.w!=0 || uintBitsToFloat(edge.z)<=p.cosine;
+        }
+        if(keep)atomicOr(masks[lane/32],1u<<(lane%32));
+        barrier();
+        uint count=uint(bitCount(masks[0])+bitCount(masks[1]));
+        uint rank=uint(bitCount(masks[lane/32]&((1u<<(lane%32))-1u)));
+        if(lane>=32)rank+=uint(bitCount(masks[0]));
+        if(stage!=0 && keep)
+            destinationEdges[p.first+(stage==3?0u:offsets[block])+total+rank]=edge.xy;
+        barrier();
+        if(lane==0)total+=count;
+        barrier();
+    }
+    if(lane==0) {
+        if(stage==0)offsets[block]=total;
+        if(stage==3)counts[p.countIndex]=total;
+    }
+}

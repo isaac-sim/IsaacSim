@@ -1,0 +1,40 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// Minimum/maximum depth bounds for arbitrary rays through an orthographic capture.
+layout(set=2,binding=0) uniform sampler2DArray sourceDepth;
+layout(set=2,binding=4,r32ui) uniform writeonly uimage2DArray outputDepth;
+layout(set=2,binding=5,r32ui) uniform readonly uimage2DArray previousDepth;
+layout(push_constant) uniform Level { layout(offset=80) uint mip; } level;
+layout(local_size_x=8,local_size_y=8,local_size_z=1) in;
+void main() {
+    ivec3 p=ivec3(gl_GlobalInvocationID);
+    if(any(greaterThanEqual(p,imageSize(outputDepth)))) return;
+    uvec2 range=uvec2(65535u,0u); // Empty cells have minimum > maximum.
+    if(level.mip==0) {
+        vec2 bounds=vec2(1,0);
+        // The halo includes each nearest sample and its derivative neighbors.
+        // Higher levels retain the halo when bounding reconstructed surfaces.
+        ivec2 extent=textureSize(sourceDepth,0).xy;
+        for(int y=-1;y<=2;++y) for(int x=-1;x<=2;++x) {
+            float depth=texelFetch(sourceDepth,
+                ivec3(clamp(2*p.xy+ivec2(x,y),ivec2(0),extent-1),p.z),0).r;
+            if(depth<1) bounds=vec2(min(bounds.x,depth),max(bounds.y,depth));
+        }
+        if(bounds.x<=bounds.y) {
+            // UNORM packing rounds to nearest. Expand by one code on either
+            // side, so only empty-space bounds lose precision, never surfaces.
+            uint packed=packUnorm2x16(bounds);
+            range=uvec2(packed&65535u,packed>>16u);
+            range.x=range.x>0u?range.x-1u:0u;
+            range.y=min(range.y+1u,65535u);
+        }
+    } else {
+        for(int y=0;y<2;++y) for(int x=0;x<2;++x) {
+            uint packed=imageLoad(previousDepth,ivec3(2*p.xy+ivec2(x,y),p.z)).r;
+            range=uvec2(min(range.x,packed&65535u),max(range.y,packed>>16u));
+        }
+    }
+    imageStore(outputDepth,p,uvec4(range.x|(range.y<<16u),0,0,0));
+}

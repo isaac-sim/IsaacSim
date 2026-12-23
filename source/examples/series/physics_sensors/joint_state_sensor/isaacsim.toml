@@ -1,0 +1,64 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "physics_sensors.joint_state_sensor"
+title = "Read Joint State from an Articulation"
+summary = "Read position, velocity, and effort for every degree of freedom in an articulation."
+owners = [
+    "isaacsim.sensors.models",
+    "isaacsim.common.logging",
+    "isaacsim.context.local",
+    "isaacsim.client.prims",
+    "isaacsim.client.stage",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+]
+topics = ["articulation", "physics", "robotics", "sensors", "usd"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+python_packages = ["warp-lang==1.18.0"]
+system = ["python"]
+modules = [
+    { name = "isaacsim_storage", surfaces = ["python"] },
+    { name = "isaacsim_common", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_sensors_models", surfaces = ["python"] },
+]
+
+[[test]]
+name = "default"
+# The robot is fetched from the Isaac Sim asset root, so the first run pays for the download.
+timeout_seconds = 300
+stdout_contains = [
+    "Joint state of the articulation at /Articulation.",
+    "Reporting measured joint effort, not commanded actuation.",
+    "The stage is authored in meters, so the raw DOF values are already SI.",
+    "Moving at t =",
+    "Slider parked on its limit at t =",
+]
+
+
+[[test]]
+name = "unit"
+path = "test.py"
+stdout_contains = [
+    "Joint state reporting tests passed.",
+]
+
+[[test]]
+name = "unknown_option"
+arguments = ["--definitely-invalid-option"]
+expected_exit_code = 2
+stderr_contains = ["--definitely-invalid-option"]
+timeout_seconds = 60

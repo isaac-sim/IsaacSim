@@ -1,0 +1,75 @@
+untyped plain write
+  read usd-path usd-prim-type where usd-path op 1 /World/Published history 1 -> 0
+  read usd-path usd-schemas where usd-path op 1 /World/Published history 1 -> 0
+  write | string '/World/Published'; untyped float float32 (1) 1 -> 0
+  => ok
+typed plain write
+  write | string '/World/Published'; typed float float32 (1) 2 -> 0
+  => ok
+reserved path
+  read usd-path usd-prim-type where usd-path op 1 /__sp history 1 -> 0
+  read usd-path usd-schemas where usd-path op 1 /__sp history 1 -> 0
+  read usd-path weight where usd-path op 1 /__sp history 1 -> 0
+  => code 0 ''/__sp' and '__sp:' are reserved for simulation progression'
+reserved attribute
+  read usd-path usd-prim-type where usd-path op 1 /World/Published history 1 -> 0
+  read usd-path usd-schemas where usd-path op 1 /World/Published history 1 -> 0
+  read usd-path __sp:weight where usd-path op 1 /World/Published history 1 -> 0
+  => code 0 ''/__sp' and '__sp:' are reserved for simulation progression'
+batch of several columns
+  read usd-path usd-prim-type where usd-path op 1 /World/Published history 1 -> 0
+  read usd-path usd-schemas where usd-path op 1 /World/Published history 1 -> 0
+  read usd-path usd-prim-type where usd-path op 1 /World/Derived history 1 -> 0
+  read usd-path usd-schemas where usd-path op 1 /World/Derived history 1 -> 0
+  write | string '/World/Published'; batched float float32 (1) 3 | string '/World/Derived'; batched float float32 (1) 4 -> 0
+  => ok
+published generated field
+  write | string '/World/Published'; rigid-body:transforms float_array float32 (1, 3) 4 5 6 -> 0
+  => ok
+derived generated pose
+  write | string '/World/Derived'; rigid-body:transforms float_array float32 (1, 3) 4 5 6 -> 0
+  => ok
+derived generated masses
+  write | string '/World/Derived'; rigid-body:masses float_array float32 (1, 1) 3 -> 0
+  => ok
+all-masked edit
+  write | string '/World/Robot'; articulation:masses:masked float2_array float32 (1, 3, 2) 7 0 8 0 9 0 -> 0
+  => ok
+articulation edit of no column
+  write | string '/World/Robot'; articulation:dof-max-velocities:masked float2_array float32 (1, 2, 2) 5 0 6 0 -> 0
+  => ok
+articulation edit of one column
+  write | string '/World/Robot'; articulation:dof-max-velocities float_array float32 (1, 2) 5 6 -> 0
+  => ok
+articulation edit of several columns
+  write | string '/World/Robot'; articulation:dof-limits float2_array float32 (1, 2, 2) -3 3 -4 4 -> 0
+  => ok
+articulation edit of one published cell
+  write | string '/World/Robot'; articulation:masses:masked float2_array float32 (1, 3, 2) 7 1 0 0 0 0 -> 10 'written'
+  => code 3 'written'
+left run
+  read usd-path usd-prim-type where usd-path op 1 /World/Published history 1 -> 0
+  read usd-path usd-schemas where usd-path op 1 /World/Published history 1 -> 0
+  => code 5 'This process no longer takes part in the run'
+left run and reserved name
+  read usd-path usd-prim-type where usd-path op 1 /World/Published history 1 -> 0
+  read usd-path usd-schemas where usd-path op 1 /World/Published history 1 -> 0
+  read usd-path __sp:weight where usd-path op 1 /World/Published history 1 -> 0
+  => code 0 ''/__sp' and '__sp:' are reserved for simulation progression'
+retained failure
+  read usd-path usd-prim-type where usd-path op 1 /World/Published history 1 -> 0
+  read usd-path usd-schemas where usd-path op 1 /World/Published history 1 -> 0
+  => code 9 'this process broke'
+retained failure and reserved name
+  read usd-path usd-prim-type where usd-path op 1 /World/Published history 1 -> 0
+  read usd-path usd-schemas where usd-path op 1 /World/Published history 1 -> 0
+  read usd-path __sp:weight where usd-path op 1 /World/Published history 1 -> 0
+  => code 0 ''/__sp' and '__sp:' are reserved for simulation progression'
+after close
+  => code 5 'This process closed its joined simulation' run_retired=1
+in flight at close
+  read usd-path usd-prim-type where usd-path op 1 /World/Published history 1 -> 0
+  read usd-path usd-schemas where usd-path op 1 /World/Published history 1 -> 0
+  write | string '/World/Published'; weight float float32 (1) 1 -> 0
+  => ok
+  close => ok

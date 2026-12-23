@@ -1,0 +1,41 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+layout(local_size_x=8, local_size_y=8) in;
+layout(set=0,binding=0,std430) readonly buffer Mask { uvec2 mask[]; };
+layout(set=0,binding=1,std430) buffer Horizontal { uint horizontal[]; };
+layout(set=0,binding=2,std430) buffer Color { uint rgba[]; };
+layout(push_constant) uniform Push {
+    uvec4 shape; // width, height, radius, group
+    uvec4 control; // phase, fill mode
+    vec4 outline;
+    vec4 fill;
+} pc;
+void main() {
+    uvec2 p=gl_GlobalInvocationID.xy;
+    if(any(greaterThanEqual(p,pc.shape.xy)))return;
+    uint i=p.y*pc.shape.x+p.x;
+    int radius=int(pc.shape.z);
+    if(pc.control.x==0) {
+        uint found=0;
+        for(int x=max(0,int(p.x)-radius);x<=min(int(pc.shape.x)-1,int(p.x)+radius);++x)
+            if(mask[p.y*pc.shape.x+uint(x)].x==pc.shape.w){found=1;break;}
+        horizontal[i]=found;
+        return;
+    }
+    bool interior=mask[i].x==pc.shape.w;
+    vec4 style=vec4(0);
+    if(interior) {
+        if(pc.control.y==2)style=pc.outline;
+        else if(pc.control.y==3)style=pc.fill;
+    } else {
+        for(int y=max(0,int(p.y)-radius);y<=min(int(pc.shape.y)-1,int(p.y)+radius);++y)
+            if(horizontal[uint(y)*pc.shape.x+p.x]!=0){style=pc.outline;break;}
+    }
+    style=clamp(style,0,1);
+    if(style.a>0) {
+        vec4 old=unpackUnorm4x8(rgba[i]);
+        rgba[i]=packUnorm4x8(vec4(mix(old.rgb,style.rgb,style.a),1));
+    }
+}

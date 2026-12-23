@@ -1,0 +1,40 @@
+<svg xmlns='http://www.w3.org/2000/svg' class='sd' viewBox='0 0 760 440' width='760' height='440' role='img' aria-label='Array views share one allocation; access scopes serialize on it'><title>Array views share one allocation; access scopes serialize on it</title><style>.sd{--sd-ink:#1b2430;--sd-muted:#5b6778;--sd-rule:#c9d0da;--sd-surface:#ffffff;--sd-tint:#f3f5f8;--sd-accent:#2c5d8f;--sd-new:#5a4a9c;--sd-ok:#2f7a4f;--sd-bad:#a33a2f;--sd-warn:#9a6200;font-family:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+@media (prefers-color-scheme: dark){:root:not([data-theme=light]) .sd,.sd:root{--sd-ink:#e3e8ef;--sd-muted:#9aa6b6;--sd-rule:#3a4452;--sd-surface:#1a2029;--sd-tint:#202733;--sd-accent:#7fb0e3;--sd-new:#b3a6ee;--sd-ok:#74c69a;--sd-bad:#ec8a7f;--sd-warn:#e2b15a}}
+:root[data-theme=dark] .sd,html.dark .sd,.sd.dark{--sd-ink:#e3e8ef;--sd-muted:#9aa6b6;--sd-rule:#3a4452;--sd-surface:#1a2029;--sd-tint:#202733;--sd-accent:#7fb0e3;--sd-new:#b3a6ee;--sd-ok:#74c69a;--sd-bad:#ec8a7f;--sd-warn:#e2b15a}
+.sd .bg{fill:var(--sd-surface)}
+.sd .grp rect{fill:var(--sd-tint);stroke:var(--sd-rule);stroke-width:1.2}
+.sd .grp.inner rect{fill:none;stroke-dasharray:4 4}
+.sd .gl{font-size:10.5px;font-weight:600;letter-spacing:.08em;fill:var(--sd-muted)}
+.sd .n rect,.sd .lane rect{fill:var(--sd-surface);stroke:var(--sd-ink);stroke-width:1.25}
+.sd .hi rect{fill:color-mix(in srgb,var(--sd-accent) 12%,var(--sd-surface));stroke:var(--sd-accent);stroke-width:1.75}
+.sd .new rect{fill:color-mix(in srgb,var(--sd-new) 12%,var(--sd-surface));stroke:var(--sd-new);stroke-width:1.75}
+.sd .ok rect{fill:color-mix(in srgb,var(--sd-ok) 14%,var(--sd-surface));stroke:var(--sd-ok);stroke-width:1.6}
+.sd .bad rect{fill:color-mix(in srgb,var(--sd-bad) 11%,var(--sd-surface));stroke:var(--sd-bad);stroke-width:1.5}
+.sd .info rect{fill:var(--sd-surface);stroke:var(--sd-muted);stroke-width:1.25;stroke-dasharray:5 4}
+.sd .note rect{fill:color-mix(in srgb,var(--sd-new) 12%,var(--sd-surface));stroke:var(--sd-new);stroke-width:1.5}
+.sd .title{font-size:15px;font-weight:600;fill:var(--sd-ink)}
+.sd .key{font-size:11.5px;fill:var(--sd-muted)}
+.sd .t{font-size:13px;font-weight:600;fill:var(--sd-ink);text-anchor:middle}
+.sd .c{font:500 11.5px "IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;fill:var(--sd-accent);text-anchor:middle}
+.sd .d{font-size:11.5px;fill:var(--sd-muted);text-anchor:middle}
+.sd .note text{font-size:11.5px;fill:var(--sd-ink);text-anchor:middle}
+.sd .l{font-size:11.5px;fill:var(--sd-ink);paint-order:stroke;stroke:var(--sd-surface);stroke-width:4px;stroke-linejoin:round}
+.sd .l.q{fill:var(--sd-muted)}
+.sd .sep line{stroke:var(--sd-muted);stroke-width:1;stroke-dasharray:2 4}
+.sd .sep text{font-size:11px;font-weight:600;fill:var(--sd-muted);text-anchor:end}
+.sd .rule{stroke:var(--sd-muted);stroke-width:1.25}
+.sd .dot{fill:var(--sd-ink);stroke:var(--sd-ink);stroke-width:1.5}
+.sd .dot.hi{fill:var(--sd-accent);stroke:var(--sd-accent)}
+.sd .dot.new{fill:var(--sd-new);stroke:var(--sd-new)}
+.sd .dot.ok{fill:var(--sd-ok);stroke:var(--sd-ok)}
+.sd .dot.bad{fill:var(--sd-bad);stroke:var(--sd-bad)}
+.sd .dot.info{fill:var(--sd-muted);stroke:var(--sd-muted)}
+.sd .dot.hollow{fill:var(--sd-surface)}
+.sd .life{stroke:var(--sd-rule);stroke-width:1.25;stroke-dasharray:4 4}
+.sd .e{fill:none;stroke:var(--sd-muted);stroke-width:1.4}
+.sd .e.reply{stroke-dasharray:5 4}
+.sd .e.cross{stroke:var(--sd-ink);stroke-width:2.2}
+.sd .e.new{stroke:var(--sd-new);stroke-width:2}
+.sd .mk-call,.sd .mk-reply{fill:var(--sd-muted)}
+.sd .mk-cross{fill:var(--sd-ink)}
+.sd .mk-new{fill:var(--sd-new)}</style><rect class='bg' width='100%' height='100%'/><defs><marker id='av-call' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='7' markerHeight='7' orient='auto-start-reverse'><path class='mk-call' d='M0 0L10 5L0 10z'/></marker><marker id='av-reply' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='7' markerHeight='7' orient='auto-start-reverse'><path class='mk-reply' d='M0 0L10 5L0 10z'/></marker><marker id='av-cross' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='5.5' markerHeight='5.5' orient='auto-start-reverse'><path class='mk-cross' d='M0 0L10 5L0 10z'/></marker><marker id='av-new' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='7' markerHeight='7' orient='auto-start-reverse'><path class='mk-new' d='M0 0L10 5L0 10z'/></marker></defs><text class='title' x='24' y='30'>Array views share one allocation; access scopes serialize on it</text><text class='key' x='24' y='48'>A scope on any view blocks a conflicting scope on every other view of the same allocation.</text><line class='rule' x1='280' x2='456' y1='380.0' y2='380.0'/><path class='e call' d='M176,128 L176,200' marker-end='url(#av-call)'/><path class='e call' d='M312,128 L312,200' marker-end='url(#av-call)'/><path class='e call' d='M448,128 L448,200' marker-end='url(#av-call)'/><path class='e call' d='M200,272 L200,344' marker-end='url(#av-call)'/><text class='l' x='208' y='316' text-anchor='start'>acquireRead(view)</text><path class='e call' d='M472,272 L472,344' marker-end='url(#av-call)'/><text class='l' x='480' y='316' text-anchor='start'>acquireWrite, tryAcquireWrite</text><g class='n'><rect x='120' y='72' width='112' height='56' rx='8'/><text class='t' x='176' y='96.5'>Array</text><text class='c' x='176' y='112.5'>a</text></g><g class='n'><rect x='256' y='72' width='112' height='56' rx='8'/><text class='t' x='312' y='96.5'>Array</text><text class='c' x='312' y='112.5'>a.at(0)</text></g><g class='n'><rect x='392' y='72' width='112' height='56' rx='8'/><text class='t' x='448' y='96.5'>Array</text><text class='c' x='448' y='112.5'>transpose(a)</text></g><g class='hi'><rect x='120' y='200' width='384' height='72' rx='8'/><text class='t' x='312' y='224.5'>Allocation (internal)</text><text class='d' x='312' y='240.5'>base pointer, capacity, device,</text><text class='d' x='312' y='256.5'>producer event, reader events</text></g><g class='ok'><rect x='40' y='344' width='240' height='72' rx='8'/><text class='t' x='160' y='368.5'>ArrayReadAccess</text><text class='c' x='160' y='384.5'>const void*</text><text class='d' x='160' y='400.5'>readers overlap</text></g><g class='bad'><rect x='456' y='344' width='280' height='72' rx='8'/><text class='t' x='596' y='368.5'>ArrayWriteAccess</text><text class='c' x='596' y='384.5'>void*</text><text class='d' x='596' y='400.5'>at most one; blocks every reader</text></g><text class='l q' x='520' y='94' text-anchor='start'>shape, strides, offset,</text><text class='l q' x='520' y='110' text-anchor='start'>dtype, writeability</text><text class='l q' x='520' y='240' text-anchor='start'>reference counted</text><text class='l' x='368.0' y='372.0' text-anchor='middle'>mutually exclusive</text></svg>

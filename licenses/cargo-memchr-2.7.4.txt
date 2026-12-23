@@ -1,17 +1,16 @@
 Package: memchr
 Version: 2.7.4
 Ecosystem: cargo
-License: MIT
-Homepage: https://github.com/BurntSushi/memchr
+License: Unlicense OR MIT
+Homepage: https://crates.io/crates/memchr/2.7.4
 
---- Exact-version artifact: memchr-2.7.4/COPYING ---
+[COPYING]
 
 This project is dual-licensed under the Unlicense and MIT licenses.
 
 You may use this code under the terms of either license.
 
-
---- Exact-version artifact: memchr-2.7.4/LICENSE-MIT ---
+[LICENSE-MIT]
 
 The MIT License (MIT)
 

@@ -16,36 +16,28 @@ from typing import Any
 
 from isaacsim.performance.benchmarking.impl import profiles
 
-_BACKENDS = ("auto", "ovperf", "builtin")
 _DOMAIN = "isaacsim.performance.benchmarking"
 _MIB = 1024.0 * 1024.0
-_OVPERF_VERSION = "0.3.1"
 _GPU_SUFFIXES = (
-    "nvml_utilization_ratio",
+    "utilization_ratio",
     "memory.used_bytes",
     "memory.reserved_bytes",
 )
 _GPU_METRIC_PATTERN = re.compile(r"^gpu\.(.+)\.(" + "|".join(map(re.escape, _GPU_SUFFIXES)) + r")$")
 
 
-def _validate_resource_options(backend: str, capture: bool) -> None:
+def _validate_resource_options(capture: bool) -> None:
     """Validate provider options shared by the public API and collector.
 
     Args:
-        backend: Requested resource provider.
         capture: Whether to retain native collection data.
 
     Raises:
-        ValueError: If the backend is invalid or capture is combined with builtin providers.
         TypeError: If capture is not Boolean.
 
     """
-    if not isinstance(backend, str) or backend not in _BACKENDS:
-        raise ValueError(f"resource_backend must be one of {_BACKENDS}, not {backend!r}")
     if not isinstance(capture, bool):
         raise TypeError("capture_collector must be a bool")
-    if capture and backend == "builtin":
-        raise ValueError("capture_collector requires the ovperf resource_backend")
 
 
 @dataclass(slots=True)
@@ -56,20 +48,20 @@ class _CollectorState:
     startup can fail after acquiring a reference that cleanup must still release.
     """
 
-    started: bool = False
     #: Provider startup completed.
-    closed: bool = False
+    started: bool = False
     #: Close completed with no owned native references remaining.
+    closed: bool = False
 
-    init_owned: bool = False
     #: This run acquired an initialization reference that still needs release.
-    collection_owned: bool = False
+    init_owned: bool = False
     #: This run acquired a collection reference that still needs release.
+    collection_owned: bool = False
 
+    #: Periodic collection started for this run's warmup and measurement.
     capture_started: bool = False
-    #: Periodic collection started for this measured phase.
-    capture_export_attempted: bool = False
     #: Capture export was attempted, whether it succeeded or failed.
+    capture_export_attempted: bool = False
 
 
 @dataclass(frozen=True)
@@ -91,14 +83,32 @@ def _load_ovperf() -> Any:
     return importlib.import_module("ovperf_collector")
 
 
+def _preload_native() -> None:
+    """Load the native collector library without initializing it.
+
+    Native libraries resolve the collector once, at their first annotated operation, which workload construction or
+    setup can reach. Loading it first keeps their later warmup and measurement regions recording. Any failure is left
+    for :meth:`_ResourceCollector.start` to report.
+
+    """
+    try:
+        _load_ovperf().get_version()
+    except Exception:
+        return
+
+
 def _native_platform_supported() -> bool:
     """Return whether the released wheel supports this host platform.
 
     Returns:
-        Whether the host is Linux x86_64.
+        Whether the host is Linux x86_64/aarch64 or Windows x86_64.
 
     """
-    return platform.system() == "Linux" and platform.machine().lower() == "x86_64"
+    return (platform.system(), platform.machine().lower()) in {
+        ("Linux", "x86_64"),
+        ("Linux", "aarch64"),
+        ("Windows", "amd64"),
+    }
 
 
 def _native_error(native: Any, operation: str, status: int) -> RuntimeError:
@@ -147,11 +157,9 @@ class _ResourceCollector:
     Args:
         metric_profiles: Metric profile names requested by the benchmark.
         run_id: Identifier stored in an optional collector artifact.
-        backend: Resource provider selection.
-        capture: Whether to retain native collection data for the measured phase.
+        capture: Whether to retain native collection data across warmup and measurement.
 
     Raises:
-        ValueError: If an option is invalid or capture is combined with builtin providers.
         TypeError: If capture is not Boolean.
     """
 
@@ -160,51 +168,55 @@ class _ResourceCollector:
         metric_profiles: tuple[str, ...],
         run_id: str,
         *,
-        backend: str = "auto",
         capture: bool = False,
     ) -> None:
-        _validate_resource_options(backend, capture)
+        _validate_resource_options(capture)
 
         self._state = _CollectorState()
         self._capture = capture
         self._capture_samples: list[dict[str, Any]] = []
         self._domain: Any | None = None
-        self._gpu_monitor: profiles._NvmlMonitor | None = None
+        self._gpu_memory_architectures: dict[str, str] = {}
         self._measure_range: AbstractContextManager[Any] | None = None
         self._native: Any | None = None
-        self._requested_backend = backend
         self._requested_gpu = "gpu" in metric_profiles
         self._requested_process = "process" in metric_profiles
         self._run_id = run_id
-        self._mode = "none"
         self.capture_document: dict[str, Any] | None = None
         self.provenance: dict[str, Any] = {"backend": "none"}
 
     def start(self) -> None:
-        """Prepare tracing and the resource providers requested by this run."""
+        """Initialize the native ovperf-collector and the resource providers requested by this run.
+
+        Every run requires the native collector, whatever metric profiles it requests. A second call after a
+        successful start does nothing.
+
+        Raises:
+            RuntimeError: If the platform is not Linux x86_64/aarch64 or Windows x86_64, the ovperf-collector
+                package cannot be loaded or has no native snapshots, another owner already initialized it,
+                native initialization fails, or requested GPU discovery is incomplete.
+
+        """
         if self._state.started:
             return
 
-        native_supported = _native_platform_supported()
-        use_native = self._requested_backend == "ovperf" or (self._requested_backend == "auto" and native_supported)
-        if self._capture and not native_supported:
-            raise RuntimeError("Resource capture requires ovperf-collector on Linux x86_64")
-        if self._requested_backend == "ovperf" and not native_supported:
-            raise RuntimeError(f"ovperf-collector {_OVPERF_VERSION} is supported only on Linux x86_64")
-
-        if not use_native:
-            if not (self._requested_process or self._requested_gpu or self._capture):
-                self._state.started = True
-                return
-            self._start_builtin()
-            return
+        if not _native_platform_supported():
+            raise RuntimeError("ovperf-collector requires Linux x86_64/aarch64 or Windows x86_64")
         self._start_native()
 
-    def begin_measurement(self) -> None:
-        """Begin native MEASURE tracing and optional sample recording."""
-        if self._measure_range is not None:
-            raise RuntimeError("Resource measurement is already active")
-        if self._mode == "ovperf" and self._capture:
+    def begin_collection(self) -> None:
+        """Start periodic capture before warmup and keep it running through measurement.
+
+        Does nothing when this run already owns collection or capture was not requested.
+
+        Raises:
+            RuntimeError: If the native API is not loaded, another owner is already collecting, or native
+                collection fails to start.
+
+        """  # noqa: DOC501
+        if self._state.collection_owned:
+            return
+        if self._capture:
             native = self._native_api()
             if native.is_collecting():
                 raise RuntimeError("ovperf-collector is already collecting for another owner")
@@ -223,6 +235,17 @@ class _ResourceCollector:
                 raise _native_error(native, "start_collection", status)
             self._state.capture_started = True
 
+    def begin_measurement(self) -> None:
+        """Begin native MEASURE tracing without restarting warmup collection.
+
+        Raises:
+            RuntimeError: If a measurement is already active, or starting collection fails (see
+                :meth:`begin_collection`).
+
+        """
+        if self._measure_range is not None:
+            raise RuntimeError("Resource measurement is already active")
+        self.begin_collection()
         self._measure_range = self.range("MEASURE")
         self._measure_range.__enter__()
 
@@ -251,20 +274,15 @@ class _ResourceCollector:
 
         Returns:
             Boundary observations for the requested profiles and optional native capture.
-            Unrequested profiles are ``None``; raw native data is ``None`` for builtin providers
-            or when no resource queries are needed.
+            Unrequested profiles are ``None``; raw native data is ``None``
+            when no resource queries are needed.
 
         Raises:
             RuntimeError: If the provider cannot supply a snapshot or required GPU observations.
 
         """
-        if self._mode == "none" or not (self._requested_process or self._requested_gpu or self._capture):
+        if not (self._requested_process or self._requested_gpu or self._capture):
             return _ResourceSnapshot(process=None, gpu=None, raw=None)
-        if self._mode == "builtin":
-            process = profiles.process_snapshot() if self._requested_process else None
-            gpu = self._gpu_monitor.snapshot() if self._gpu_monitor is not None else None
-            return _ResourceSnapshot(process=process, gpu=gpu, raw=None)
-
         native = self._native_api()
         document = native.snapshot(mode="fresh")
         metrics = document.get("metrics")
@@ -338,13 +356,6 @@ class _ResourceCollector:
             self.end_measurement()
         except BaseException as error:
             first_error = error
-        if self._gpu_monitor is not None:
-            monitor = self._gpu_monitor
-            self._gpu_monitor = None
-            try:
-                monitor.close()
-            except BaseException as error:
-                first_error = first_error or error
         if self._state.init_owned:
             release_error = self._release_initialization()
             first_error = first_error or release_error
@@ -352,55 +363,30 @@ class _ResourceCollector:
         if first_error is not None:
             raise first_error
 
-    def _start_builtin(self) -> None:
-        """Prepare built-in providers for an unsupported host or an explicit selection."""
-        self._gpu_monitor = profiles._NvmlMonitor() if self._requested_gpu else None
-        self._mode = "builtin"
-        self._state.started = True
-        self.provenance = {"backend": "builtin"}
-
     def _start_native(self) -> None:
-        """Prepare the released native collector with exclusive ownership."""
+        """Prepare the released native collector with exclusive ownership.
+
+        Raises:
+            RuntimeError: If the ovperf-collector package cannot be loaded or has no native snapshots, another
+                owner already initialized it, native initialization fails, or requested GPU discovery is
+                incomplete.
+
+        """  # noqa: DOC501
         try:
             native = _load_ovperf()
-        except ModuleNotFoundError as error:
-            if self._requested_backend == "auto" and not self._capture and error.name == "ovperf_collector":
-                self._start_builtin()
-                return
-            raise RuntimeError(
-                f"The ovperf backend requires ovperf-collector {_OVPERF_VERSION} on Linux x86_64"
-            ) from error
         except (ImportError, OSError) as error:
-            raise RuntimeError(
-                f"The ovperf backend requires ovperf-collector {_OVPERF_VERSION} on Linux x86_64"
-            ) from error
+            raise RuntimeError("The ovperf backend requires ovperf-collector") from error
         if not native.SUPPORTED:
-            raise RuntimeError("ovperf-collector native snapshots are unavailable on this Linux x86_64 host")
-        if native.__version__ != _OVPERF_VERSION:
-            raise RuntimeError(f"ovperf-collector Python wrapper must be {_OVPERF_VERSION}, found {native.__version__}")
+            raise RuntimeError("ovperf-collector native snapshots are unavailable on this host")
         native_version = native.get_version()
-        if native_version != tuple(map(int, _OVPERF_VERSION.split("."))):
-            raise RuntimeError(f"ovperf-collector native library must be {_OVPERF_VERSION}, found {native_version}")
         if native.is_initialized():
             raise RuntimeError("ovperf-collector is already initialized by another owner")
 
-        metric_selection: dict[str, bool] = {"*": False}
-        if self._requested_process:
-            metric_selection["process.memory.rss_bytes"] = True
-        if self._requested_gpu:
-            metric_selection.update(
-                {
-                    "gpu.nvml_utilization_ratio": True,
-                    "gpu.memory.used_bytes": True,
-                    "gpu.memory.reserved_bytes": True,
-                    "gpu.process.memory_bytes": True,
-                }
-            )
+        # Use native metric defaults with NVML-backed GPU utilization.
         status = native.init(
             component=_DOMAIN,
-            gpu=self._requested_gpu,
+            gpu=self._requested_gpu or self._capture,
             gpm=False,
-            metrics=metric_selection,
         )
         self._native = native
         self._state.init_owned = status in (native.API_SUCCESS, native.API_ERROR_ALREADY_RUNNING)
@@ -420,15 +406,19 @@ class _ResourceCollector:
             if discovery != "ready" or not hardware.get("gpus"):
                 detail = capability.get("gpu_discovery_error") or "no complete NVIDIA GPU inventory"
                 raise RuntimeError(f"ovperf-collector GPU discovery {discovery}: {detail}")
+            self._gpu_memory_architectures = {
+                str(gpu["index"]): profiles._gpu_memory_architecture(gpu.get("pci_bus_id")) for gpu in hardware["gpus"]
+            }
 
         self._domain = native.Domain(_DOMAIN)
-        self._mode = "ovperf"
         self._state.started = True
         self.provenance = {
             "backend": "ovperf",
             "wrapper_version": native.__version__,
             "native_version": ".".join(str(part) for part in native_version),
         }
+        if self._requested_gpu:
+            self.provenance["gpu_memory_architecture"] = self._gpu_memory_architectures
 
     def _process_snapshot(self, metrics: dict[str, Any]) -> profiles._ProcessSnapshot:
         """Translate native observations to a process memory snapshot.
@@ -453,6 +443,7 @@ class _ResourceCollector:
         Returns:
             Device snapshots with independent process activity and memory availability.
             Either process field is ``None`` when its observation is unavailable.
+            Device VRAM is ``None`` for confirmed unified-memory devices.
 
         Raises:
             RuntimeError: If no devices or required fresh device observations are reported.
@@ -465,8 +456,11 @@ class _ResourceCollector:
         devices: list[profiles._GpuDeviceSnapshot] = []
         current_pid = os.getpid()
         for device_name in sorted(device_names):
+            unified_memory = self._gpu_memory_architectures.get(device_name) == "unified"
             required: dict[str, dict[str, Any]] = {}
             for suffix in _GPU_SUFFIXES:
+                if unified_memory and suffix.startswith("memory."):
+                    continue
                 observation = _current_observation(metrics, f"gpu.{device_name}.{suffix}")
                 if observation is None:
                     raise RuntimeError(
@@ -481,12 +475,16 @@ class _ResourceCollector:
             activity = _current_observation(metrics, f"gpu.{device_name}.process.pid{current_pid}.active_count")
             devices.append(
                 profiles._GpuDeviceSnapshot(
-                    utilization=float(required["nvml_utilization_ratio"]["value"]),
+                    utilization=float(required["utilization_ratio"]["value"]),
                     vram_used_mib=(
-                        float(required["memory.used_bytes"]["value"])
-                        + float(required["memory.reserved_bytes"]["value"])
-                    )
-                    / _MIB,
+                        None
+                        if unified_memory
+                        else (
+                            float(required["memory.used_bytes"]["value"])
+                            + float(required["memory.reserved_bytes"]["value"])
+                        )
+                        / _MIB
+                    ),
                     process_vram_used_mib=float(process["value"]) / _MIB if process is not None else None,
                     process_active=bool(activity["value"]) if activity is not None else None,
                 )
@@ -522,7 +520,12 @@ class _ResourceCollector:
         return None
 
     def _preserve_capture(self) -> None:
-        """Retain the collector artifact before native shutdown clears the run."""
+        """Retain the collector artifact before native shutdown clears the run.
+
+        Raises:
+            RuntimeError: If the native API is not loaded or another owner is still collecting.
+
+        """
         native = self._native_api()
         self._state.capture_export_attempted = True
         if native.is_collecting():
@@ -530,6 +533,7 @@ class _ResourceCollector:
         self.capture_document = {
             "schema": "isaacsim.performance.benchmarking.collector.v1",
             "run_id": self._run_id,
+            "collection_scope": "warmup_and_measurement",
             "clocks": {
                 "snapshot_timestamp": "absolute CLOCK_MONOTONIC seconds",
                 "native_run_t": "seconds relative to ovperf-collector initialization",

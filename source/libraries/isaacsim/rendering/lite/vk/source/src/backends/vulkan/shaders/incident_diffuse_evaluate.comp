@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+#extension GL_GOOGLE_include_directive : require
+#include "incident_diffuse_layout.glsl"
+layout(local_size_x=64) in;
+void main() {
+    uint index=gl_GlobalInvocationID.x;
+    if(index>=incident.counts.x)return;
+    IncidentMoments record=incidentRecords[index];
+    vec3 normal=incidentReceivers[index].normal.xyz;
+    IncidentEvaluation second=incidentEvaluate(record,normal,false);
+    IncidentEvaluation fourth=incidentEvaluate(record,normal,true);
+    IncidentResolved result;
+    result.second=vec4(second.value,float(second.valid));
+    result.fourth=vec4(fourth.value,float(fourth.valid));
+    result.lower=vec4(fourth.lower,0);result.upper=vec4(fourth.upper,0);result.raw=vec4(fourth.raw,0);
+    incidentResults[index]=result;
+}

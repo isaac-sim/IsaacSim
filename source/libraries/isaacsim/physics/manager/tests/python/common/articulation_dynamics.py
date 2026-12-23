@@ -615,6 +615,7 @@ class JointActuationForcesCommon(GridTestBase):
         """
         self.cartpoles = sim.create_articulation_view("/envs/*/cartpole")
         self.check_articulation_view(self.cartpoles, self.num_envs, 3, 2, True)
+        self.skip_if_unsupported(self.cartpoles, "dof-projected-joint-forces", "get")
         dof_forces = self.cartpoles.get_data("dof-projected-joint-forces").numpy()
         assert (abs(dof_forces) < 1e-3).all(), "initial projected DOF forces should be ~0"
 
@@ -814,7 +815,6 @@ class LinkAccelerationsCommon(GridTestBase):
         """
         if stepno > 1:
             dof_vel = self.pendulums.get_data("dof-velocities").numpy().reshape(self.pendulums.count)
-            dof_pos = self.pendulums.get_data("dof-positions").numpy().reshape(self.pendulums.count).copy()
             numerical_dof_acc = (dof_vel - self.pre_dof_vel) / dt
 
             # Validate that the `link-accelerations` binding returns a

@@ -70,6 +70,8 @@ class TestSmoke(unittest.TestCase):
             clean_mesh_operation,
             collision_from_visuals,
             create_robot_schema,
+            decimate_meshes_operation,
+            decimate_visual_meshes_operation,
             delete_scope,
             enable_self_collision,
             fix_articulation_root_for_fixed_base,
@@ -85,6 +87,7 @@ class TestSmoke(unittest.TestCase):
             run_asset_transformer_profile,
             save_stage,
             set_stage_time_code,
+            validate_mesh_decimation_max_mean_error_mm,
         )
 
     def test_usd_optimize_core_importable(self) -> None:
@@ -109,7 +112,7 @@ class TestSmoke(unittest.TestCase):
 
 
 class TestFunctional(unittest.TestCase):
-    """PhysX type enum correctness tests."""
+    """Schema compatibility and importer utility behavior tests."""
 
     def test_physx_attr_names(self) -> None:
         """Verify PhysxAttr enum values have correct attribute name format."""
@@ -119,13 +122,67 @@ class TestFunctional(unittest.TestCase):
             self.assertIn(":", attr.name, f"{attr} missing colon in name")
             self.assertIsNotNone(attr.type, f"{attr} has None type")
 
-    def test_physx_schema_values(self) -> None:
-        """Verify PhysxSchema enum values are correct API names."""
+    def test_schema_identifiers_used_by_importer_utils(self) -> None:
+        """Verify schema identifiers used by importer utility operations."""
         from isaacsim.asset.importer.utils.impl.physx_types import PhysxSchema
 
-        self.assertEqual(PhysxSchema.JOINT_API.value, "PhysxJointAPI")
+        self.assertEqual(PhysxSchema.JOINT_AXIS_API.value, "PhysxJointAxisAPI")
         self.assertEqual(PhysxSchema.ARTICULATION_API.value, "PhysxArticulationAPI")
         self.assertEqual(PhysxSchema.MIMIC_JOINT_API.value, "PhysxMimicJointAPI")
+        self.assertEqual(PhysxSchema.JOINT_STATE_API.value, "PhysicsJointStateAPI")
+
+    def test_physx_joint_axis_schema_available_for_d6(self) -> None:
+        """Verify the per-axis PhysX schema can be applied to a D6 joint."""
+        from isaacsim.asset.importer.utils.impl.physx_types import PhysxSchema
+        from pxr import Usd, UsdPhysics
+
+        stage = Usd.Stage.CreateInMemory()
+        joint = UsdPhysics.Joint.Define(stage, "/D6").GetPrim()
+
+        self.assertTrue(joint.ApplyAPI(PhysxSchema.JOINT_AXIS_API, "rotX"))
+        self.assertTrue(joint.HasAPI(PhysxSchema.JOINT_AXIS_API, "rotX"))
+
+    def test_physx_joint_axis_schema_fallback_matches_runtime_contract(self) -> None:
+        """Keep the codeless fallback aligned with the pinned per-axis PhysX schema."""
+        import json
+        from pathlib import Path
+
+        from isaacsim.asset.importer.utils.impl import physx_types
+
+        schemas_dir = Path(physx_types.__file__).parent / "schemas"
+        plugin_info = json.loads((schemas_dir / "plugInfo.json").read_text())
+        schema_type = plugin_info["Plugins"][0]["Info"]["Types"]["PhysxSchemaPhysxJointAxisAPI"]
+        self.assertEqual(schema_type["schemaIdentifier"], "PhysxJointAxisAPI")
+        self.assertEqual(schema_type["schemaKind"], "multipleApplyAPI")
+
+        generated_schema = (schemas_dir / "generatedSchema.usda").read_text()
+        self.assertIn('class "PhysxJointAxisAPI"', generated_schema)
+        for attribute in (
+            "armature",
+            "dynamicFrictionEffort",
+            "maxJointVelocity",
+            "staticFrictionEffort",
+            "viscousFrictionCoefficient",
+        ):
+            self.assertIn(f"physxJointAxis:__INSTANCE_NAME__:{attribute}", generated_schema)
+
+    def test_add_joint_schemas_applies_drive_and_state_apis(self) -> None:
+        """Apply drive and joint-state APIs to single-axis joints."""
+        from isaacsim.asset.importer.utils import add_joint_schemas
+        from isaacsim.asset.importer.utils.impl.physx_types import PhysxSchema
+        from pxr import Usd, UsdGeom, UsdPhysics
+
+        stage = Usd.Stage.CreateInMemory()
+        UsdGeom.Xform.Define(stage, "/World")
+        revolute = UsdPhysics.RevoluteJoint.Define(stage, "/World/Revolute").GetPrim()
+        prismatic = UsdPhysics.PrismaticJoint.Define(stage, "/World/Prismatic").GetPrim()
+
+        add_joint_schemas(stage)
+
+        self.assertTrue(revolute.HasAPI(UsdPhysics.DriveAPI, "angular"))
+        self.assertTrue(revolute.HasAPI(PhysxSchema.JOINT_STATE_API, "angular"))
+        self.assertTrue(prismatic.HasAPI(UsdPhysics.DriveAPI, "linear"))
+        self.assertTrue(prismatic.HasAPI(PhysxSchema.JOINT_STATE_API, "linear"))
 
     def test_physx_mimic_format(self) -> None:
         """Verify mimic attr/rel format methods produce correct strings."""
@@ -135,8 +192,8 @@ class TestFunctional(unittest.TestCase):
         self.assertEqual(PhysxMimicAttr.OFFSET.format("rotX"), "physxMimicJoint:rotX:offset")
         self.assertEqual(PhysxMimicRel.REFERENCE_JOINT.format("rotZ"), "physxMimicJoint:rotZ:referenceJoint")
 
-    def test_create_physx_attrs_on_stage(self) -> None:
-        """Verify PhysxAttr enums can create real USD attributes."""
+    def test_physx_attr_descriptors_author_values(self) -> None:
+        """Author USD attributes through PhysxAttr descriptors."""
         from isaacsim.asset.importer.utils.impl.physx_types import PhysxAttr
         from pxr import Usd, UsdGeom, UsdPhysics
 
@@ -162,6 +219,30 @@ class TestFunctional(unittest.TestCase):
         set_stage_time_code(stage, start_time_code=1.0, end_time_code=100.0, time_codes_per_second=30.0)
 
         self.assertEqual(get_stage_time_code(stage), (1.0, 100.0, 30.0))
+
+    def test_authored_physx_joint_metadata_migrates_to_newton(self) -> None:
+        """Migrate authored PhysX joint tuning through raw schema metadata."""
+        from isaacsim.asset.importer.utils.impl.physx_types import PhysxAttr
+        from isaacsim.asset.importer.utils.impl.urdf_to_mjc_physx_conversion_utils import convert_physx_to_mjc
+        from pxr import Usd, UsdPhysics
+
+        stage = Usd.Stage.CreateInMemory()
+        joint = UsdPhysics.RevoluteJoint.Define(stage, "/joint").GetPrim()
+        joint.AddAppliedSchema("PhysxJointAPI")
+        joint.CreateAttribute(PhysxAttr.JOINT_ARMATURE.name, PhysxAttr.JOINT_ARMATURE.type).Set(0.1)
+        joint.CreateAttribute(PhysxAttr.JOINT_FRICTION.name, PhysxAttr.JOINT_FRICTION.type).Set(0.2)
+        joint.CreateAttribute(PhysxAttr.JOINT_MAX_VELOCITY.name, PhysxAttr.JOINT_MAX_VELOCITY.type).Set(30.0)
+
+        self.assertIn("PhysxJointAPI", joint.GetMetadata("apiSchemas").GetAppliedItems())
+
+        convert_physx_to_mjc(joint, author_reference=False)
+
+        self.assertTrue(joint.HasAPI("NewtonJointAPI"))
+        self.assertAlmostEqual(joint.GetAttribute("newton:armature").Get(), 0.1)
+        self.assertAlmostEqual(joint.GetAttribute("newton:friction").Get(), 0.2)
+        self.assertAlmostEqual(joint.GetAttribute("newton:velocityLimit").Get(), 30.0)
+        api_schemas = joint.GetMetadata("apiSchemas")
+        self.assertTrue(api_schemas is None or "PhysxJointAPI" not in api_schemas.GetAppliedItems())
 
     def test_convert_joints_attributes_registers_mjc_and_newton_schemas(self) -> None:
         """Verify standalone URDF conversion registers MuJoCo and Newton schemas before applying them."""

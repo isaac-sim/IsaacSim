@@ -35,11 +35,15 @@ class MJCFImporterConfig:
             explicit value to keep import outputs out of the source tree.
         import_scene: If True, imports the MJCF simulation settings along with the model.
         merge_mesh: If True, merges meshes where possible to optimize the model.
+        decimate_meshes: If True, decimates visual meshes after optional mesh merging.
+        mesh_decimation_max_mean_error_mm: Maximum allowed mean geometric error in millimeters.
         debug_mode: If True, enables debug mode with additional logging and visualization.
         collision_from_visuals: If True, collision geometry is generated from visual geometries.
         collision_type: Type of collision geometry to use. Options: "Convex Hull",
             "Convex Decomposition", "Bounding Sphere", "Bounding Cube".
         allow_self_collision: If True, allows the model to collide with itself.
+        robot_type: Robot category token written to the robot schema. Must be one of
+            ``ROBOT_TYPE_TOKENS`` (e.g. ``"Manipulator"``, ``"Humanoid"``).
         fix_base: Tri-state base-type toggle.
 
             - ``True``: adds a fixed joint from the world to the root rigid-body link and
@@ -82,6 +86,8 @@ class MJCFImporterConfig:
     usd_path: str | None = None
     import_scene: bool = True
     merge_mesh: bool = False
+    decimate_meshes: bool = False
+    mesh_decimation_max_mean_error_mm: float = 1.0
     debug_mode: bool = False
     collision_from_visuals: bool = False
     collision_type: str = "Convex Hull"
@@ -89,8 +95,6 @@ class MJCFImporterConfig:
     robot_type: str = "Default"
     fix_base: bool | None = None
     link_density: float | None = None
-    joint_drive_type: str | dict[str, str] | None = None
-    joint_target_type: str | dict[str, str] | None = None
     override_gain_type: str | None = None
     override_bias_type: str | None = None
     override_gain_prm: list[float] | None = None

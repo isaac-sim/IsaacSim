@@ -1,0 +1,84 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: Validate Wheels
+
+# Installs the wheels produced by the library build into a clean environment and validates the result.
+
+on:
+  workflow_call:
+    inputs:
+      platform:
+        required: true
+        type: string
+      config:
+        required: true
+        type: string
+
+jobs:
+  validate-wheels:
+    name: "Validate Wheelhouse (${{ inputs.platform }} / ${{ inputs.config }})"
+    runs-on: [self-hosted, cpu]
+    timeout-minutes: 90
+    container:
+      image: ubuntu:24.04
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      PM_PACKAGES_ROOT: ${{ github.workspace }}/_build/cache/packman
+      OMNI_KIT_ALLOW_ROOT: 1
+      WHEEL_DIR: _build/isaacsim-libraries-artifacts/${{ inputs.config }}
+
+    steps:
+      - name: Install container prerequisites
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git git-lfs tar xz-utils unzip sudo libegl1 libgl1 binutils pkg-config libgomp1
+          git lfs install --system
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          lfs: true
+          persist-credentials: false
+
+      - name: Prepare checkout
+        run: |
+          set -euo pipefail
+          git lfs checkout
+          chmod -R u+w .
+          find . -type f -iname "*.sh" -exec chmod +x {} +
+          touch .eula_accepted
+          mkdir -p "${PM_PACKAGES_ROOT}"
+
+      - name: Download wheels
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: isaacsim-libraries-${{ inputs.platform }}-${{ inputs.config }}
+          path: _build/isaacsim-libraries-artifacts/
+
+      - name: Validate wheelhouse
+        env:
+          # Same public extra index as pixi.toml [workspace.pypi-options]. pip does not read pixi.toml, and pypi.org
+          # only serves a wheel-stub sdist for ovrtx; the real binary wheel is on pypi.nvidia.com.
+          PIP_EXTRA_INDEX_URL: https://pypi.nvidia.com
+        run: |
+          set -euo pipefail
+          ls -la "${WHEEL_DIR}"
+          ./build.sh libraries --validate-wheelhouse "${WHEEL_DIR}" \
+            --install-metrics-output "${WHEEL_DIR}/wheel_install_metrics.json"
+
+      - name: Upload wheel install metrics
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wheel-install-metrics-${{ inputs.platform }}-${{ inputs.config }}
+          path: ${{ env.WHEEL_DIR }}/wheel_install_metrics.json
+          if-no-files-found: ignore
+          retention-days: 7

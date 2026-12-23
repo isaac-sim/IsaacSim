@@ -31,7 +31,7 @@ regex = '''^(?P<value>[^\r\n]+)$'''
 [[tool.dynamic-metadata]]
 provider = { path = "../packaging", module = "isaacsim_libraries_metadata" }
 field = "dependencies"
-names = ["isaacsim-common", "isaacsim-foundation"]
+names = ["isaacsim-common", "isaacsim-usd", "isaacsim-client", "isaacsim-context"]
 
 [tool.scikit-build]
 minimum-version = "build-system.requires"

@@ -1,0 +1,2 @@
+# Keep bundled policy metadata line endings consistent across platforms.
+robot_policy/bundled/**/*.yaml text eol=lf

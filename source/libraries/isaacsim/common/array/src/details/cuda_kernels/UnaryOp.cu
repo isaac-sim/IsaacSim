@@ -67,23 +67,13 @@ __device__ T applyOperation(T source, UnaryOp operation)
     }
 }
 
-// `destination` is untyped because eLogicalNot narrows every input kind to a boolean result, while
-// the arithmetic operations keep the source kind.
 template <typename T>
-__global__ void unaryOpKernel(const T* source, void* destination, size_t count, UnaryOp operation)
+__global__ void unaryOpKernel(const T* source, T* destination, size_t count, UnaryOp operation)
 {
     const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (i >= count)
+    if (i < count)
     {
-        return;
-    }
-    if (operation == UnaryOp::eLogicalNot)
-    {
-        static_cast<bool*>(destination)[i] = !static_cast<bool>(source[i]);
-    }
-    else
-    {
-        static_cast<T*>(destination)[i] = applyOperation<T>(source[i], operation);
+        destination[i] = applyOperation<T>(source[i], operation);
     }
 }
 
@@ -96,8 +86,8 @@ cudaError_t launchKernel(const void* source, void* destination, size_t count, Un
     }
     constexpr int threadsPerBlock = 256;
     const int blocks = static_cast<int>((count + threadsPerBlock - 1) / threadsPerBlock);
-    unaryOpKernel<T>
-        <<<blocks, threadsPerBlock, 0, stream>>>(static_cast<const T*>(source), destination, count, operation);
+    unaryOpKernel<T><<<blocks, threadsPerBlock, 0, stream>>>(
+        static_cast<const T*>(source), static_cast<T*>(destination), count, operation);
     return cudaGetLastError();
 }
 

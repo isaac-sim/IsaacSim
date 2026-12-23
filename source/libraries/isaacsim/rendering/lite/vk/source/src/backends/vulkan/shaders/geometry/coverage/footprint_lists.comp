@@ -1,0 +1,63 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+#extension GL_GOOGLE_include_directive:require
+#include "footprint.glsl"
+layout(local_size_x=64)in;
+layout(constant_id=0)const uint phase=0;
+layout(set=0,binding=0,std430)readonly buffer Footprints {CoverageFootprint footprints[];};
+layout(set=0,binding=1,std430)buffer Control {uint sourceCount,footprintCount,flags,reserved;uvec4 dispatch;};
+layout(set=0,binding=2,std430)buffer Heads {uint heads[];};
+layout(set=0,binding=3,std430)writeonly buffer Entries {uvec2 entries[];};
+layout(set=0,binding=4,std430)buffer State {uint entryCount;};
+layout(push_constant)uniform Parameters {uvec4 sizes,work;}pc;
+shared uint prefix[64],firstEntry;
+void main() {
+    uint at=(gl_WorkGroupID.y*pc.work.x+gl_WorkGroupID.x)*64u+gl_LocalInvocationIndex;
+    if(phase==0u) {
+        if(at==0u)entryCount=0;
+        // No-footprint frames never consume heads. Avoid clearing the viewport
+        // when all selected work is source geometry or recovery already won.
+        if(footprintCount!=0u && at<pc.sizes.x*pc.sizes.y)heads[at]=0xffffffffu;
+        return;
+    }
+    uvec2 lower=uvec2(0),size=uvec2(0);
+    if(at<min(footprintCount,pc.sizes.z)) {
+        CoverageFootprint f=footprints[at];
+        vec2 radius=sqrt(6.0)*sqrt(vec2(f.shape.z,f.more.x));
+        // Clamp before conversion: finite projected centers can exceed int range.
+        lower=uvec2(clamp(floor(f.shape.xy-radius),vec2(0),vec2(pc.sizes.xy)));
+        uvec2 upper=uvec2(clamp(ceil(f.shape.xy+radius),vec2(0),vec2(pc.sizes.xy)));
+        size=upper-lower;
+    }
+    uint count=size.x*size.y,lane=gl_LocalInvocationIndex;
+    // Cooperatively reserve one range for the group. Independent retry loops
+    // in every lane serialize badly even with modest footprint inventories.
+    // Saturation at capacity+1 preserves overflow without wrapping a 32-bit
+    // sum; validated capacity <= 2^26 bounds each scan addition below 2^28.
+    prefix[lane]=min(count,pc.sizes.w+1u);barrier();
+    for(uint step=1u;step<64u;step*=2u) {
+        uint previous=lane>=step?prefix[lane-step]:0u;barrier();
+        prefix[lane]=min(prefix[lane]+previous,pc.sizes.w+1u);barrier();
+    }
+    if(lane==0u) {
+        uint total=prefix[63];firstEntry=0u;
+        if(total!=0u) {
+            uint first=atomicAdd(entryCount,0u);
+            for(;;) {
+                if(first>pc.sizes.w || total>pc.sizes.w-first) {
+                    firstEntry=0xffffffffu;atomicOr(flags,16u);break;
+                }
+                uint previous=atomicCompSwap(entryCount,first,first+total);
+                if(previous==first){firstEntry=first;break;}first=previous;
+            }
+        }
+    }
+    barrier();if(firstEntry==0xffffffffu || count==0u)return;
+    uint first=firstEntry+(lane==0u?0u:prefix[lane-1u]);
+    for(uint i=0u;i<count;++i) {
+        uvec2 pixel=lower+uvec2(i%size.x,i/size.x);
+        uint previous=atomicExchange(heads[pixel.y*pc.sizes.x+pixel.x],first+i);
+        entries[first+i]=uvec2(at,previous);
+    }
+}

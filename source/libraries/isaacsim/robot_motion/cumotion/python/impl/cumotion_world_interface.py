@@ -21,9 +21,10 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 import cumotion
-import isaacsim.robot_motion.experimental.motion_generation as mg
+import isaacsim.robot_motion.motion_generation as mg
 import numpy as np
 import warp as wp
+from isaacsim.common.profiling import ovpc
 
 from .cumotion_debug_visualizer import CumotionDebugVisualizer
 from .utils import (
@@ -157,7 +158,7 @@ class CumotionWorldInterface(mg.WorldInterface):
     Args:
         world_to_robot_base: Transform from world frame to robot base frame. Defaults
             to None (identity transform). This is a tuple of position and quaternion,
-            where the quaternion is in the form (w, x, y, z).
+            where the quaternion is in the form (x, y, z, w).
         debug_visualizer: Optional visualizer used to display collision geometry.
         device: Device used by the interface for internally-allocated warp
             arrays and for the per-frame collider transform composition.
@@ -198,7 +199,7 @@ class CumotionWorldInterface(mg.WorldInterface):
                 ],
                 dtype=wp.float32,
             )
-            self._quaternion_base_to_world: wp.array = wp.array([1.0, 0.0, 0.0, 0.0], dtype=wp.float32)
+            self._quaternion_base_to_world: wp.array = wp.array([0.0, 0.0, 0.0, 1.0], dtype=wp.float32)
             # Host mirrors of the base-to-world transform used by the CPU compute
             # path. Reset to None whenever the wp.arrays above are reassigned.
             self._position_base_to_world_np: np.ndarray | None = None
@@ -241,6 +242,11 @@ class CumotionWorldInterface(mg.WorldInterface):
         """Get the world_view associated with the cumotion.World object."""
         return self.__world_view
 
+    @ovpc.profile(
+        name="CumotionWorldInterface.add_spheres",
+        category="isaacsim.robot_motion.cumotion",
+        modes=ovpc.InstrumentationMode.NVTX,
+    )
     def add_spheres(
         self,
         prim_paths: list[str],
@@ -259,6 +265,10 @@ class CumotionWorldInterface(mg.WorldInterface):
             safety_tolerances: Safety margin around each sphere.
             poses: Tuple of (positions, orientations) arrays.
             enabled_array: Collision enabled state for each sphere.
+
+        Raises:
+            ValueError: If a radius is not positive, a scale is not uniform and positive, the input lengths differ,
+                ``prim_paths`` is empty, or a prim path is already in the world or duplicated.
         """
         positions, quaternions = poses
         positions_np = positions.numpy()
@@ -269,13 +279,13 @@ class CumotionWorldInterface(mg.WorldInterface):
         enabled_np = enabled_array.numpy()
 
         if np.any(radii_np <= 0.0):
-            raise ValueError(f"Radius values must be positive in cuMotion.")
+            raise ValueError("Radius values must be positive in cuMotion.")
 
         # For accuracy, we need to make sure that the scales are uniform. Otherwise,
         # these are ellipsoids, and should not be included in cumotion as a sphere.
         for scale in scales_np:
             if not np.allclose(scale, scale[0]) or np.any(scale <= 0.0):
-                raise ValueError(f"Scale on sphere objects must be uniform and positive in cuMotion.")
+                raise ValueError("Scale on sphere objects must be uniform and positive in cuMotion.")
 
         if not (
             len(prim_paths)
@@ -286,17 +296,17 @@ class CumotionWorldInterface(mg.WorldInterface):
             == len(safety_tolerances_np)
             == len(enabled_np)
         ):
-            raise ValueError(f"All input arrays must have the same length in cuMotion.")
+            raise ValueError("All input arrays must have the same length in cuMotion.")
 
         if len(prim_paths) == 0:
-            raise ValueError(f"No prim paths provided to add_sphere call.")
+            raise ValueError("No prim paths provided to add_sphere call.")
 
         prim_set = set(prim_paths)
         if not prim_set.isdisjoint(set(self._prim_path_to_collision_data.keys())):
-            raise ValueError(f"Tried to add a sphere with a prim path that already exists in the world.")
+            raise ValueError("Tried to add a sphere with a prim path that already exists in the world.")
 
         if len(prim_paths) != len(prim_set):
-            raise ValueError(f"Attempted to add duplicate prim paths in cuMotion.")
+            raise ValueError("Attempted to add duplicate prim paths in cuMotion.")
 
         for i in range(len(prim_paths)):
             prim_path = prim_paths[i]
@@ -334,7 +344,7 @@ class CumotionWorldInterface(mg.WorldInterface):
                         obstacle_handle=obstacle_handle,
                         debug_prim_path=debug_prim_path,
                         transform_object_to_collider_index=self._extend_objects_to_colliders_matrix(
-                            position=np.array([0.0, 0.0, 0.0]), quaternion=np.array([1.0, 0.0, 0.0, 0.0])
+                            position=np.array([0.0, 0.0, 0.0]), quaternion=np.array([0.0, 0.0, 0.0, 1.0])
                         ),
                     )
                 ],
@@ -351,6 +361,11 @@ class CumotionWorldInterface(mg.WorldInterface):
             poses=(positions, quaternions),
         )
 
+    @ovpc.profile(
+        name="CumotionWorldInterface.add_cubes",
+        category="isaacsim.robot_motion.cumotion",
+        modes=ovpc.InstrumentationMode.NVTX,
+    )
     def add_cubes(
         self,
         prim_paths: list[str],
@@ -369,6 +384,10 @@ class CumotionWorldInterface(mg.WorldInterface):
             safety_tolerances: Safety margin around each cube.
             poses: Tuple of (positions, orientations) arrays.
             enabled_array: Collision enabled state for each cube.
+
+        Raises:
+            ValueError: If a size is negative, a scale is not positive, the input lengths differ, ``prim_paths`` is
+                empty, or a prim path is already in the world or duplicated.
         """
         positions, quaternions = poses
         positions_np = positions.numpy()
@@ -379,10 +398,10 @@ class CumotionWorldInterface(mg.WorldInterface):
         enabled_np = enabled_array.numpy()
 
         if np.any(sizes_np < 0.0):
-            raise ValueError(f"Size values must be non-negative in cuMotion.")
+            raise ValueError("Size values must be non-negative in cuMotion.")
 
         if np.any(scales_np <= 0.0):
-            raise ValueError(f"Scale values for cube must be positive in cuMotion.")
+            raise ValueError("Scale values for cube must be positive in cuMotion.")
 
         if not (
             len(prim_paths)
@@ -393,17 +412,17 @@ class CumotionWorldInterface(mg.WorldInterface):
             == len(safety_tolerances_np)
             == len(enabled_np)
         ):
-            raise ValueError(f"All input arrays must have the same length in cuMotion.")
+            raise ValueError("All input arrays must have the same length in cuMotion.")
 
         if len(prim_paths) == 0:
-            raise ValueError(f"No prim paths provided to add_cube call.")
+            raise ValueError("No prim paths provided to add_cube call.")
 
         prim_set = set(prim_paths)
         if not prim_set.isdisjoint(set(self._prim_path_to_collision_data.keys())):
-            raise ValueError(f"Tried to add a cube with a prim path that already exists in the world.")
+            raise ValueError("Tried to add a cube with a prim path that already exists in the world.")
 
         if len(prim_paths) != len(prim_set):
-            raise ValueError(f"Attempted to add duplicate prim paths in cuMotion.")
+            raise ValueError("Attempted to add duplicate prim paths in cuMotion.")
 
         for i in range(len(prim_paths)):
             prim_path = prim_paths[i]
@@ -447,7 +466,7 @@ class CumotionWorldInterface(mg.WorldInterface):
                         obstacle_handle=obstacle_handle,
                         debug_prim_path=debug_prim_path,
                         transform_object_to_collider_index=self._extend_objects_to_colliders_matrix(
-                            position=np.array([0.0, 0.0, 0.0]), quaternion=np.array([1.0, 0.0, 0.0, 0.0])
+                            position=np.array([0.0, 0.0, 0.0]), quaternion=np.array([0.0, 0.0, 0.0, 1.0])
                         ),
                     )
                 ],
@@ -464,6 +483,11 @@ class CumotionWorldInterface(mg.WorldInterface):
             poses=(positions, quaternions),
         )
 
+    @ovpc.profile(
+        name="CumotionWorldInterface.add_triangulated_meshes",
+        category="isaacsim.robot_motion.cumotion",
+        modes=ovpc.InstrumentationMode.NVTX,
+    )
     def add_triangulated_meshes(
         self,
         prim_paths: list[str],
@@ -484,6 +508,11 @@ class CumotionWorldInterface(mg.WorldInterface):
             safety_tolerances: Safety margin around each mesh.
             poses: Tuple of (positions, orientations) arrays.
             enabled_array: Collision enabled state for each mesh.
+
+        Raises:
+            ValueError: If the input lengths differ, ``prim_paths`` is empty, a prim path is already in the world or
+                duplicated, or a points or face vertex indices array does not have 3 columns. The column check runs
+                per mesh, so meshes before the failing one stay added to the world.
         """
 
         def _to_cumotion_sphere_collider(
@@ -509,7 +538,7 @@ class CumotionWorldInterface(mg.WorldInterface):
 
             # Store the object-to-collider transform (sphere center offset)
             transform_object_to_collider_index = self._extend_objects_to_colliders_matrix(
-                position=sphere.center, quaternion=np.array([1.0, 0.0, 0.0, 0.0])
+                position=sphere.center, quaternion=np.array([0.0, 0.0, 0.0, 1.0])
             )
 
             # For debugging - we can optionally draw collision spheres:
@@ -545,17 +574,17 @@ class CumotionWorldInterface(mg.WorldInterface):
             == len(safety_tolerances_np)
             == len(enabled_array_np)
         ):
-            raise ValueError(f"All input arrays must have the same length in cuMotion.")
+            raise ValueError("All input arrays must have the same length in cuMotion.")
 
         if len(prim_paths) == 0:
-            raise ValueError(f"No prim paths provided to add_triangulated_meshes call.")
+            raise ValueError("No prim paths provided to add_triangulated_meshes call.")
 
         prim_set = set(prim_paths)
         if not prim_set.isdisjoint(set(self._prim_path_to_collision_data.keys())):
-            raise ValueError(f"Tried to add a triangulated mesh with a prim path that already exists in the world.")
+            raise ValueError("Tried to add a triangulated mesh with a prim path that already exists in the world.")
 
         if len(prim_paths) != len(prim_set):
-            raise ValueError(f"Attempted to add duplicate prim paths in cuMotion.")
+            raise ValueError("Attempted to add duplicate prim paths in cuMotion.")
 
         for i in range(len(prim_paths)):
             prim_path = prim_paths[i]
@@ -609,6 +638,11 @@ class CumotionWorldInterface(mg.WorldInterface):
             poses=(positions, quaternions),
         )
 
+    @ovpc.profile(
+        name="CumotionWorldInterface.add_planes",
+        category="isaacsim.robot_motion.cumotion",
+        modes=ovpc.InstrumentationMode.NVTX,
+    )
     def add_planes(
         self,
         prim_paths: list[str],
@@ -622,15 +656,23 @@ class CumotionWorldInterface(mg.WorldInterface):
     ) -> None:
         """Add plane collision obstacles to the cuMotion world as thin cuboids.
 
+        Planes are treated as infinite: each one becomes a 50,000 x 50,000 cuboid whose thickness is
+        ``1e-6`` plus its safety tolerance.
+
         Args:
             prim_paths: USD prim paths for each plane.
             axes: Plane normal axis for each plane.
-            lengths: Plane lengths.
-            widths: Plane widths.
-            scales: Local scale factors for each plane.
-            safety_tolerances: Safety margin around each plane.
+            lengths: Ignored; planes are treated as infinite.
+            widths: Ignored; planes are treated as infinite.
+            scales: Ignored except for the length check; planes are treated as infinite.
+            safety_tolerances: Thickness added to each plane.
             poses: Tuple of (positions, orientations) arrays.
             enabled_array: Collision enabled state for each plane.
+
+        Raises:
+            ValueError: If the input lengths differ, ``prim_paths`` is empty, a prim path is already in the world
+                or duplicated, or an axis is not ``"X"``, ``"Y"``, or ``"Z"``. The axis check runs per plane, so
+                planes before the failing one stay added to the world.
         """
         positions, quaternions = poses
         positions_np = positions.numpy()
@@ -647,17 +689,17 @@ class CumotionWorldInterface(mg.WorldInterface):
             == len(safety_tolerances_np)
             == len(enabled_array_np)
         ):
-            raise ValueError(f"All input arrays must have the same length in cuMotion.")
+            raise ValueError("All input arrays must have the same length in cuMotion.")
 
         if len(prim_paths) == 0:
-            raise ValueError(f"No prim paths provided to add_planes call.")
+            raise ValueError("No prim paths provided to add_planes call.")
 
         prim_set = set(prim_paths)
         if not prim_set.isdisjoint(set(self._prim_path_to_collision_data.keys())):
-            raise ValueError(f"Tried to add a plane with a prim path that already exists in the world.")
+            raise ValueError("Tried to add a plane with a prim path that already exists in the world.")
 
         if len(prim_paths) != len(prim_set):
-            raise ValueError(f"Attempted to add duplicate prim paths in cuMotion.")
+            raise ValueError("Attempted to add duplicate prim paths in cuMotion.")
 
         for i in range(len(prim_paths)):
             prim_path = prim_paths[i]
@@ -690,15 +732,15 @@ class CumotionWorldInterface(mg.WorldInterface):
             # If axis is "Y", rotate 90 degrees about X-axis
             if axis == "Z":
                 collider_position = np.array([0.0, 0.0, 0.0])
-                collider_quaternion = np.array([1.0, 0.0, 0.0, 0.0])
+                collider_quaternion = np.array([0.0, 0.0, 0.0, 1.0])
             elif axis == "X":
-                # 90 degree rotation about Y-axis: [cos(90/2), 0, sin(90/2), 0] (w, x, y, z)
+                # 90 degree rotation about Y-axis: [0, sin(90/2), 0, cos(90/2)] (x, y, z, w)
                 collider_position = np.array([0.0, 0.0, 0.0])
-                collider_quaternion = np.array([np.cos(np.pi / 4), 0.0, np.sin(np.pi / 4), 0.0])
+                collider_quaternion = np.array([0.0, np.sin(np.pi / 4), 0.0, np.cos(np.pi / 4)])
             elif axis == "Y":
-                # 90 degree rotation about X-axis: [cos(90/2), sin(90/2), 0, 0] (w, x, y, z)
+                # 90 degree rotation about X-axis: [sin(90/2), 0, 0, cos(90/2)] (x, y, z, w)
                 collider_position = np.array([0.0, 0.0, 0.0])
-                collider_quaternion = np.array([np.cos(np.pi / 4), np.sin(np.pi / 4), 0.0, 0.0])
+                collider_quaternion = np.array([np.sin(np.pi / 4), 0.0, 0.0, np.cos(np.pi / 4)])
             else:
                 raise ValueError(f"Invalid axis: {axis}. Expected 'X', 'Y', or 'Z'.")
 
@@ -741,6 +783,11 @@ class CumotionWorldInterface(mg.WorldInterface):
             poses=(positions, quaternions),
         )
 
+    @ovpc.profile(
+        name="CumotionWorldInterface.add_capsules",
+        category="isaacsim.robot_motion.cumotion",
+        modes=ovpc.InstrumentationMode.NVTX,
+    )
     def add_capsules(
         self,
         prim_paths: list[str],
@@ -763,6 +810,12 @@ class CumotionWorldInterface(mg.WorldInterface):
             safety_tolerances: Safety margin around each capsule.
             poses: Tuple of (positions, orientations) arrays.
             enabled_array: Collision enabled state for each capsule.
+
+        Raises:
+            ValueError: If a scale is not uniform and positive, a length or radius is not positive, the input lengths
+                differ, ``prim_paths`` is empty, a prim path is already in the world or duplicated, or an axis is
+                not ``"X"``, ``"Y"``, or ``"Z"``. The axis check runs per capsule, so capsules before the failing
+                one stay added to the world.
         """
         positions, quaternions = poses
         positions_np = positions.numpy()
@@ -777,13 +830,13 @@ class CumotionWorldInterface(mg.WorldInterface):
         # these would be ellipsoid capsules, which are not supported in cuMotion.
         for scale in scales_np:
             if not np.allclose(scale, scale[0]) or np.any(scale <= 0.0):
-                raise ValueError(f"Scale on capsule objects must be uniform and positive in cuMotion.")
+                raise ValueError("Scale on capsule objects must be uniform and positive in cuMotion.")
 
         if np.any(lengths_np <= 0.0):
-            raise ValueError(f"Length values must be positive in cuMotion.")
+            raise ValueError("Length values must be positive in cuMotion.")
 
         if np.any(radii_np <= 0.0):
-            raise ValueError(f"Radius values must be positive in cuMotion.")
+            raise ValueError("Radius values must be positive in cuMotion.")
 
         if not (
             len(prim_paths)
@@ -796,17 +849,17 @@ class CumotionWorldInterface(mg.WorldInterface):
             == len(safety_tolerances_np)
             == len(enabled_array_np)
         ):
-            raise ValueError(f"All input arrays must have the same length in cuMotion.")
+            raise ValueError("All input arrays must have the same length in cuMotion.")
 
         if len(prim_paths) == 0:
-            raise ValueError(f"No prim paths provided to add_capsules call.")
+            raise ValueError("No prim paths provided to add_capsules call.")
 
         prim_set = set(prim_paths)
         if not prim_set.isdisjoint(set(self._prim_path_to_collision_data.keys())):
-            raise ValueError(f"Tried to add a capsule with a prim path that already exists in the world.")
+            raise ValueError("Tried to add a capsule with a prim path that already exists in the world.")
 
         if len(prim_paths) != len(prim_set):
-            raise ValueError(f"Attempted to add duplicate prim paths in cuMotion.")
+            raise ValueError("Attempted to add duplicate prim paths in cuMotion.")
 
         for i in range(len(prim_paths)):
             prim_path = prim_paths[i]
@@ -826,7 +879,7 @@ class CumotionWorldInterface(mg.WorldInterface):
 
             # If the scaling isn't uniform, we cannot treat this as a capsule.
             if not np.allclose(scale, scale[0]):
-                raise ValueError(f"Scale on capsule objects must be uniform in cuMotion.")
+                raise ValueError("Scale on capsule objects must be uniform in cuMotion.")
 
             # Apply scale and safety tolerance to radius and height
             scaled_radius = float(scale[0] * radius.item() + safety_tolerance.item())
@@ -842,15 +895,15 @@ class CumotionWorldInterface(mg.WorldInterface):
             # If axis is "Y", rotate 90 degrees about X-axis
             if axis == "Z":
                 collider_position = np.array([0.0, 0.0, 0.0])
-                collider_quaternion = np.array([1.0, 0.0, 0.0, 0.0])
+                collider_quaternion = np.array([0.0, 0.0, 0.0, 1.0])
             elif axis == "X":
-                # 90 degree rotation about Y-axis: [cos(90/2), 0, sin(90/2), 0] (w, x, y, z)
+                # 90 degree rotation about Y-axis: [0, sin(90/2), 0, cos(90/2)] (x, y, z, w)
                 collider_position = np.array([0.0, 0.0, 0.0])
-                collider_quaternion = np.array([np.cos(np.pi / 4), 0.0, np.sin(np.pi / 4), 0.0])
+                collider_quaternion = np.array([0.0, np.sin(np.pi / 4), 0.0, np.cos(np.pi / 4)])
             elif axis == "Y":
-                # 90 degree rotation about X-axis: [cos(90/2), sin(90/2), 0, 0] (w, x, y, z)
+                # 90 degree rotation about X-axis: [sin(90/2), 0, 0, cos(90/2)] (x, y, z, w)
                 collider_position = np.array([0.0, 0.0, 0.0])
-                collider_quaternion = np.array([np.cos(np.pi / 4), np.sin(np.pi / 4), 0.0, 0.0])
+                collider_quaternion = np.array([np.sin(np.pi / 4), 0.0, 0.0, np.cos(np.pi / 4)])
             else:
                 raise ValueError(f"Invalid axis: {axis}. Expected 'X', 'Y', or 'Z'.")
 
@@ -894,6 +947,11 @@ class CumotionWorldInterface(mg.WorldInterface):
             poses=(positions, quaternions),
         )
 
+    @ovpc.profile(
+        name="CumotionWorldInterface.add_oriented_bounding_boxes",
+        category="isaacsim.robot_motion.cumotion",
+        modes=ovpc.InstrumentationMode.NVTX,
+    )
     def add_oriented_bounding_boxes(
         self,
         prim_paths: list[str],
@@ -916,6 +974,10 @@ class CumotionWorldInterface(mg.WorldInterface):
             safety_tolerances: Safety margin around each OBB.
             poses: Tuple of (positions, orientations) arrays.
             enabled_array: Collision enabled state for each OBB.
+
+        Raises:
+            ValueError: If a scale is not uniform and positive, a half side length is not positive, the input lengths
+                differ, ``prim_paths`` is empty, or a prim path is already in the world or duplicated.
         """
         positions, quaternions = poses
         positions_np = positions.numpy()
@@ -930,10 +992,10 @@ class CumotionWorldInterface(mg.WorldInterface):
 
         for scale in scales_np:
             if not np.allclose(scale, scale[0]) or np.any(scale <= 0.0):
-                raise ValueError(f"Scale on oriented bounding boxes must be uniform and positive in cuMotion.")
+                raise ValueError("Scale on oriented bounding boxes must be uniform and positive in cuMotion.")
 
         if np.any(half_side_lengths_np <= 0.0):
-            raise ValueError(f"Half side length values must be positive in cuMotion.")
+            raise ValueError("Half side length values must be positive in cuMotion.")
 
         if not (
             len(prim_paths)
@@ -946,19 +1008,17 @@ class CumotionWorldInterface(mg.WorldInterface):
             == safety_tolerances_np.shape[0]
             == enabled_array_np.shape[0]
         ):
-            raise ValueError(f"All input arrays must have the same length in cuMotion.")
+            raise ValueError("All input arrays must have the same length in cuMotion.")
 
         if len(prim_paths) == 0:
-            raise ValueError(f"No prim paths provided to add_oriented_bounding_boxes call.")
+            raise ValueError("No prim paths provided to add_oriented_bounding_boxes call.")
 
         prim_set = set(prim_paths)
         if not prim_set.isdisjoint(set(self._prim_path_to_collision_data.keys())):
-            raise ValueError(
-                f"Tried to add an oriented bounding box with a prim path that already exists in the world."
-            )
+            raise ValueError("Tried to add an oriented bounding box with a prim path that already exists in the world.")
 
         if len(prim_paths) != len(prim_set):
-            raise ValueError(f"Attempted to add duplicate prim paths in cuMotion.")
+            raise ValueError("Attempted to add duplicate prim paths in cuMotion.")
 
         for i in range(len(prim_paths)):
             prim_path = prim_paths[i]
@@ -985,7 +1045,7 @@ class CumotionWorldInterface(mg.WorldInterface):
             obstacle.set_attribute(cumotion.Obstacle.Attribute.SIDE_LENGTHS, side_lengths)
 
             # Store the constant offset between the OBB-frame and the object-frame:
-            # The rotation is already a quaternion (w, x, y, z)
+            # The rotation is already a quaternion (x, y, z, w)
             collider_translation = scale * center
 
             debug_prim_path = None
@@ -1035,7 +1095,7 @@ class CumotionWorldInterface(mg.WorldInterface):
         Args:
             prim_paths: List of prim paths identifying the obstacles to update.
             poses: Tuple of (positions, quaternions) where positions has shape (N, 3)
-                and quaternions has shape (N, 4) in (w, x, y, z) format.
+                and quaternions has shape (N, 4) in (x, y, z, w) format.
 
         Raises:
             RuntimeError: If any prim paths are not currently tracked.
@@ -1046,10 +1106,10 @@ class CumotionWorldInterface(mg.WorldInterface):
 
         positions, quaternions = poses
         if not (len(prim_paths) == positions.shape[0] == quaternions.shape[0]):
-            raise ValueError(f"All input arrays must have the same length in cuMotion.")
+            raise ValueError("All input arrays must have the same length in cuMotion.")
 
         if len(prim_paths) == 0:
-            raise ValueError(f"No prim paths provided to update_obstacle_transforms call.")
+            raise ValueError("No prim paths provided to update_obstacle_transforms call.")
 
         self._update_prim_world_to_object_transforms(prim_paths, poses)
 
@@ -1072,10 +1132,10 @@ class CumotionWorldInterface(mg.WorldInterface):
             raise RuntimeError("Not all prims being updated are currently tracked by the cumotion world.")
 
         if not (len(prim_paths) == enabled_array.shape[0]):
-            raise ValueError(f"All input arrays must have the same length in cuMotion.")
+            raise ValueError("All input arrays must have the same length in cuMotion.")
 
         if len(prim_paths) == 0:
-            raise ValueError(f"No prim paths provided to update_obstacle_enables call.")
+            raise ValueError("No prim paths provided to update_obstacle_enables call.")
 
         for i in range(len(prim_paths)):
             prim_path = prim_paths[i]
@@ -1092,7 +1152,7 @@ class CumotionWorldInterface(mg.WorldInterface):
 
         Returns:
             Tuple of (position, quaternion) as warp arrays where position has shape (3,)
-            and quaternion has shape (4,) in (w, x, y, z) format.
+            and quaternion has shape (4,) in (x, y, z, w) format.
         """
         if self._cached_world_to_robot_base_transform is None:
             with wp.ScopedDevice(self._device):
@@ -1112,7 +1172,7 @@ class CumotionWorldInterface(mg.WorldInterface):
 
         Args:
             poses: Tuple of (positions, quaternions) where positions has shape (1, 3)
-                and quaternions has shape (1, 4) in (w, x, y, z) format.
+                and quaternions has shape (1, 4) in (x, y, z, w) format.
 
         Raises:
             ValueError: If the number of transforms is not exactly 1.
@@ -1131,12 +1191,17 @@ class CumotionWorldInterface(mg.WorldInterface):
 
         if quaternions.shape[1] != 4:
             raise ValueError(
-                "Quaternions must have 4 elements (w, x, y, z) in update_world_to_robot_root_transforms call. "
+                "Quaternions must have 4 elements (x, y, z, w) in update_world_to_robot_root_transforms call. "
                 f"Got {quaternions.shape[1]} elements."
             )
 
         self._update_world_to_robot_root_transforms(poses)
 
+    @ovpc.profile(
+        name="CumotionWorldInterface._rebuild_transform_cache",
+        category="isaacsim.robot_motion.cumotion",
+        modes=ovpc.InstrumentationMode.NVTX,
+    )
     def _rebuild_transform_cache(
         self,
         prim_paths: list[str],
@@ -1226,6 +1291,11 @@ class CumotionWorldInterface(mg.WorldInterface):
             self._quaternion_base_to_world_np = np.asarray(self._quaternion_base_to_world.numpy(), dtype=np.float32)
         return self._position_base_to_world_np, self._quaternion_base_to_world_np
 
+    @ovpc.profile(
+        name="CumotionWorldInterface._update_prim_world_to_object_transforms",
+        category="isaacsim.robot_motion.cumotion",
+        modes=ovpc.InstrumentationMode.NVTX,
+    )
     def _update_prim_world_to_object_transforms(
         self,
         prim_paths: list[str],
@@ -1245,7 +1315,10 @@ class CumotionWorldInterface(mg.WorldInterface):
         Args:
             prim_paths: List of prim paths identifying the obstacles to update.
             poses: Tuple of (positions, quaternions) where positions has shape (N, 3)
-                and quaternions has shape (N, 4) in (w, x, y, z) format.
+                and quaternions has shape (N, 4) in (x, y, z, w) format.
+
+        Raises:
+            RuntimeError: If a debug visualizer is set and a collider has no debug prim path.
         """
         # SAFETY: the input data is validated before calling this function.
         collision_data_array = [self._prim_path_to_collision_data[p] for p in prim_paths]
@@ -1324,10 +1397,10 @@ class CumotionWorldInterface(mg.WorldInterface):
         for i, obstacle_handle in enumerate(cache.obstacle_handles):
             pose = cumotion.Pose3(
                 rotation=cumotion.Rotation3(
+                    quaternions_base_to_colliders_np[i, 3],
                     quaternions_base_to_colliders_np[i, 0],
                     quaternions_base_to_colliders_np[i, 1],
                     quaternions_base_to_colliders_np[i, 2],
-                    quaternions_base_to_colliders_np[i, 3],
                 ),
                 translation=positions_base_to_colliders_np[i, :],
             )
@@ -1352,6 +1425,11 @@ class CumotionWorldInterface(mg.WorldInterface):
                 orientations=quaternions_world_to_colliders_np,
             )
 
+    @ovpc.profile(
+        name="CumotionWorldInterface._update_world_to_robot_root_transforms",
+        category="isaacsim.robot_motion.cumotion",
+        modes=ovpc.InstrumentationMode.NVTX,
+    )
     def _update_world_to_robot_root_transforms(
         self,
         pose: tuple[wp.array, wp.array],
@@ -1363,7 +1441,7 @@ class CumotionWorldInterface(mg.WorldInterface):
 
         Args:
             pose: Tuple of (position, quaternion) where position has shape (1, 3)
-                and quaternion has shape (1, 4) in (w, x, y, z) format.
+                and quaternion has shape (1, 4) in (x, y, z, w) format.
         """
         # SAFETY: the input data is validated before calling this function.
 
@@ -1420,11 +1498,11 @@ class CumotionWorldInterface(mg.WorldInterface):
 
         # Write these results to the cumotion colliders:
         for obstacle_handle, transform_index in zip(
-            self._all_obstacle_handles, range(positions_base_to_colliders_np.shape[0])
+            self._all_obstacle_handles, range(positions_base_to_colliders_np.shape[0]), strict=True
         ):
 
             pose = cumotion.Pose3(
-                rotation=cumotion.Rotation3(*quaternions_base_to_colliders_np[transform_index, :]),
+                rotation=cumotion.Rotation3(*quaternions_base_to_colliders_np[transform_index, [3, 0, 1, 2]]),
                 translation=positions_base_to_colliders_np[transform_index, :],
             )
 
@@ -1437,6 +1515,9 @@ class CumotionWorldInterface(mg.WorldInterface):
         Args:
             prim_path: Prim path identifying the obstacle.
             enabled: Whether to enable (True) or disable (False) the obstacle.
+
+        Raises:
+            RuntimeError: If a debug visualizer is set and a collider has no debug prim path.
         """
         collision_data = self._prim_path_to_collision_data[prim_path]
         set_enable_function = self._world.enable_obstacle if enabled else self._world.disable_obstacle
@@ -1480,7 +1561,7 @@ class CumotionWorldInterface(mg.WorldInterface):
 
         Args:
             position: Position array of shape (3,) or (1, 3).
-            quaternion: Quaternion array of shape (4,) or (1, 4) in (w, x, y, z) format.
+            quaternion: Quaternion array of shape (4,) or (1, 4) in (x, y, z, w) format.
 
         Returns:
             Index where the transform is stored in the internal arrays.
@@ -1501,7 +1582,7 @@ class CumotionWorldInterface(mg.WorldInterface):
 
         Args:
             position: Position array of shape (3,) or (1, 3).
-            quaternion: Quaternion array of shape (4,) or (1, 4) in (w, x, y, z) format.
+            quaternion: Quaternion array of shape (4,) or (1, 4) in (x, y, z, w) format.
 
         Returns:
             Index where the transform is stored in the internal arrays.

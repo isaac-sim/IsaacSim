@@ -79,7 +79,7 @@ class TestRoundTrip(unittest.TestCase):
     """URDF export from programmatically built USD stages.
 
     These tests require ArticulationRootAPI and related physics schemas to be
-    fully registered.  In a minimal usd-core install the schema plugin discovery
+    fully registered. In a minimal usd-core install the schema plugin discovery
     may not register all applied API schemas, causing HasAPI() to return False.
     Set ``ISAACSIM_TEST_ROUNDTRIP=1`` to enable when running with a more
     complete USD environment.

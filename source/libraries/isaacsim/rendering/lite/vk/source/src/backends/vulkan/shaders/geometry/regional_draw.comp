@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+layout(local_size_x=64) in;
+layout(constant_id=0) const uint phase=0u;
+struct Cluster { vec4 sphere; uvec4 geometry; uvec4 ancestry; };
+layout(binding=0,std430) readonly buffer Clusters { Cluster clusters[]; };
+layout(binding=1,std430) readonly buffer Triangles { uint triangles[]; };
+struct Request { uvec4 region,original; };
+layout(binding=2,std430) readonly buffer Requests { Request requests[]; };
+layout(binding=3,std430) buffer Control { uint control[]; };
+layout(binding=4,std430) readonly buffer Work { uvec2 work[]; };
+layout(binding=5,std430) buffer Bins { uint bins[]; };
+layout(binding=6,std430) writeonly buffer Indices { uint indices[]; };
+layout(binding=7,std430) buffer Offsets { uint offsets[]; };
+layout(push_constant) uniform Parameters {
+    uvec4 limits; // requests, selected-work capacity, bins, index capacity
+    uint dispatchWidth,offsetBase;
+} p;
+bool rangeValid(uint first,uint count,uint length) {
+    return first<=length && count<=length-first;
+}
+void failBin(uint bin) { atomicOr(bins[bin*8u+6u],16u); }
+void main() {
+    uint id=gl_GlobalInvocationID.x;
+    uint count=min(control[3],p.limits.y);
+    if(phase==0u) {
+        if(id>=count)return;
+        uvec2 item=work[p.limits.y+id];
+        if(item.x>=p.limits.x){atomicOr(control[15],16u);return;}
+        uvec4 request=requests[item.x].region;
+        if(request.x>=p.limits.z){atomicOr(control[16u+item.x],16u);return;}
+        if(atomicAdd(control[16u+item.x],0u)!=0u)return;
+        if(item.y>=0x00ffffffu || item.y>=uint(clusters.length())){failBin(request.x);return;}
+        Cluster c=clusters[item.y];
+        uint words=(c.geometry.w*3u+3u)/4u;
+        if(c.geometry.y==0u || c.geometry.y>128u || c.geometry.w==0u || c.geometry.w>128u ||
+           !rangeValid(request.y,request.z,uint(triangles.length())) ||
+           (c.geometry.z<request.y || !rangeValid(c.geometry.z-request.y,words,request.z))) {failBin(request.x);return;}
+        offsets[id]=atomicAdd(bins[request.x*8u+5u],c.geometry.w*3u);
+    } else if(phase==1u) {
+        if(id==0u) {
+            uint width=max(1u,min(count,p.dispatchWidth));
+            control[12]=width;control[13]=(count+width-1u)/width;control[14]=1u;
+            if(control[3]>p.limits.y)atomicOr(control[15],16u);
+        }
+        if(id>=p.limits.z)return;
+        uint base=id*8u, n=bins[base+5u];
+        if(n==0u || bins[base+6u]!=0u)return;
+        // A failed oversized reservation must not starve smaller bins. This
+        // bounded CAS loop never waits for another workgroup: each failed CAS
+        // observes a successful reservation by one of the other bins.
+        uint first=atomicAdd(control[11],0u);
+        for(uint attempt=0u;attempt<p.limits.z;++attempt) {
+            if(!rangeValid(first,n,p.limits.w)){failBin(id);return;}
+            uint observed=atomicCompSwap(control[11],first,first+n);
+            if(observed==first) {
+                bins[base]=n;bins[base+1u]=1u;bins[base+2u]=first;
+                bins[base+7u]=p.offsetBase;
+                return;
+            }
+            first=observed;
+        }
+        failBin(id);
+        // vertexOffset and firstInstance remain zero from initialization.
+    } else if(phase==2u) {
+        // One workgroup per cluster provides contiguous index writes rather
+        // than making each lane serially expand an entire triangle cluster.
+        uint at=gl_WorkGroupID.y*p.dispatchWidth+gl_WorkGroupID.x;
+        if(at>=count || control[15]!=0u)return;
+        uvec2 item=work[p.limits.y+at];
+        if(item.x>=p.limits.x)return;
+        uvec4 request=requests[item.x].region;
+        if(request.x>=p.limits.z || control[16u+item.x]!=0u)return;
+        uint base=request.x*8u;
+        if(atomicAdd(bins[base+6u],0u)!=0u)return;
+        Cluster c=clusters[item.y];
+        uint start=bins[base+2u]+offsets[at];
+        for(uint i=gl_LocalInvocationID.x;i<c.geometry.w*3u;i+=64u) {
+            uint word=triangles[c.geometry.z+i/4u];
+            uint vertex=(word>>((i%4u)*8u))&255u;
+            if(vertex>=c.geometry.y){failBin(request.x);return;}
+            indices[start+i]=(at<<7u)|vertex;
+        }
+    } else if(phase==3u) {
+        if(id<p.limits.z && (bins[id*8u+6u]!=0u || control[15]!=0u))
+            bins[id*8u]=0u;
+        if(id<p.limits.x) {
+            uint bin=requests[id].region.x;
+            if(control[15]!=0u || bin>=p.limits.z || bins[bin*8u+6u]!=0u)
+                atomicOr(control[16u+id],16u);
+            // Every original command is rewritten, including zero-count ones:
+            // a recovered request must never retain last frame's fallback.
+            uint at=((p.limits.y+4u)/5u)*5u+id*5u;
+            uvec4 original=requests[id].original;
+            offsets[at]=control[16u+id]!=0u?original.y:0u;
+            offsets[at+1u]=1u;offsets[at+2u]=original.x;
+            offsets[at+3u]=0u;offsets[at+4u]=original.z;
+        }
+    }
+}

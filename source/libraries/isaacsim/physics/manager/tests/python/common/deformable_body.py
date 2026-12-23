@@ -20,7 +20,7 @@ from __future__ import annotations
 import os
 import sys
 
-import isaacsim.physics.manager.impl.tensors as tensors
+import isaacsim.physics.registration as registration
 import numpy as np
 import warp as wp
 
@@ -37,7 +37,7 @@ from _scenario import (  # noqa: E402
     Transform,
     get_asset_root,
 )
-from isaacsim.physics.manager.impl.tensors import EntityView  # noqa: E402
+from isaacsim.physics.manager import EntityView  # noqa: E402
 
 
 class _DeformableBodyCommon(GridTestBase):
@@ -93,7 +93,7 @@ class _DeformableBodyCommon(GridTestBase):
             Read-back tensor converted to NumPy.
 
         """
-        assert self.view.has_impl(impl, tensors.ImplKind.Get), f"missing GET impl {impl!r}"
+        assert self.view.has_implementation(impl, registration.ImplementationKind.Get), f"missing GET impl {impl!r}"
         value = self.view.get_data(impl)
         assert value is not None, f"{impl} returned no data"
         raw = value.numpy()
@@ -112,7 +112,7 @@ class _DeformableBodyCommon(GridTestBase):
             target: Values to write.
 
         """
-        assert self.view.has_impl(impl, tensors.ImplKind.Set), f"missing SET impl {impl!r}"
+        assert self.view.has_implementation(impl, registration.ImplementationKind.Set), f"missing SET impl {impl!r}"
         target = target.astype(np.float32)
         source = self.to_warp(target)
         indices = wp.array([0], dtype=wp.int32, device=self.wp_device)
@@ -132,7 +132,7 @@ class _DeformableBodyCommon(GridTestBase):
             expected: Optional expected connectivity and shape.
 
         """
-        assert self.view.has_impl(impl, tensors.ImplKind.Get), f"missing GET impl {impl!r}"
+        assert self.view.has_implementation(impl, registration.ImplementationKind.Get), f"missing GET impl {impl!r}"
         value = self.view.get_data(impl)
         assert value is not None, f"{impl} returned no data"
         assert value.dtype == wp.int32, f"{impl} must use int32 indices"
@@ -141,7 +141,9 @@ class _DeformableBodyCommon(GridTestBase):
         if expected is not None:
             assert actual.shape == expected.shape, f"{impl} shape mismatch"
             assert np.array_equal(actual, expected), f"{impl} connectivity mismatch"
-        assert not self.view.has_impl(impl, tensors.ImplKind.Set), f"{impl} must remain read-only"
+        assert not self.view.has_implementation(
+            impl, registration.ImplementationKind.Set
+        ), f"{impl} must remain read-only"
 
 
 class VolumeDeformableBodyCommon(_DeformableBodyCommon):
@@ -180,7 +182,8 @@ class VolumeDeformableBodyCommon(_DeformableBodyCommon):
 
         targets = np.zeros((1, 5, 4), dtype=np.float32)
         targets[:, :, :3] = positions
-        targets[:, :, 3] = 1.0
+        # w == 0 drives the node. A nonzero w leaves it free, and an undriven body is omitted from the column.
+        targets[:, :, 3] = 0.0
         self._assert_float_round_trip("sim-kinematic-targets", targets)
 
         expected_elements = np.array([[[0, 1, 2, 3], [1, 2, 3, 4]]], dtype=np.int32)
@@ -224,6 +227,6 @@ class SurfaceDeformableBodyCommon(_DeformableBodyCommon):
 
         expected_elements = np.array([[[0, 1, 2], [1, 3, 2]]], dtype=np.int32)
         self._assert_indices("sim-element-indices", expected_elements)
-        assert not self.view.has_impl(
-            "sim-kinematic-targets", tensors.ImplKind.Get
+        assert not self.view.has_implementation(
+            "sim-kinematic-targets", registration.ImplementationKind.Get
         ), "surface kinematic targets are unsupported and must not be advertised"

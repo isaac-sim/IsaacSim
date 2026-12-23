@@ -1,0 +1,20 @@
+{
+    "Plugins": [
+        {
+            "Info": {
+                "SdfMetadata": {
+                    "isaacsimTestWeights": {
+                        "appliesTo": [
+                            "attributes"
+                        ],
+                        "type": "float[]"
+                    }
+                }
+            },
+            "Name": "isaacsimTestMetadata",
+            "ResourcePath": ".",
+            "Root": ".",
+            "Type": "resource"
+        }
+    ]
+}

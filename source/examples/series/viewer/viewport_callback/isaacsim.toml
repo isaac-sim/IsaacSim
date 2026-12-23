@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+id = "viewer.viewport_callback"
+title = "Show Application-Drawn Images in a Viewport"
+summary = "Show an OpenGL viewport of a scene beside images the application draws itself, in one viewer."
+owners = ["isaacsim.viewports", "isaacsim.viewer", "isaacsim.rendering.lite.gl", "isaacsim.rendering.manager", "isaacsim.context.local"]
+topics = ["rendering", "python"]
+[build]
+adapter = "none"
+[run]
+adapter = "python"
+path = "main.py"
+[requirements]
+python_packages = ["numpy==2.5.3"]
+system = ["python"]
+[[requirements.modules]]
+name = "isaacsim_viewer"
+surfaces = ["python"]
+[[requirements.modules]]
+name = "isaacsim_viewports"
+surfaces = ["python"]
+[[requirements.modules]]
+name = "isaacsim_rendering_lite_gl"
+surfaces = ["python"]
+[[requirements.modules]]
+name = "isaacsim_rendering"
+surfaces = ["python"]
+[[requirements.modules]]
+name = "isaacsim_simulation"
+surfaces = ["python"]
+[[requirements.modules]]
+name = "isaacsim_client"
+surfaces = ["python"]
+[[requirements.modules]]
+name = "isaacsim_context"
+surfaces = ["python"]
+[[test]]
+name = "lite_gl"
+path = "test.py"
+arguments = ["--headless", "--frames", "3"]
+timeout_seconds = 600
+stdout_contains = ["Rendered a scene viewport and a callback viewport"]

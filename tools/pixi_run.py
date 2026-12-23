@@ -13,51 +13,44 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Bootstrap the repository-pinned Pixi executable and run standalone library workflows."""
+"""Run the standalone library build and the full build with isolated Pixi environments.
+
+Run this module in a Pixi environment through ``tools/pixi.sh`` or ``tools/pixi.bat``. They download and verify
+the pinned Pixi release.
+"""
 
 from __future__ import annotations
 
 import argparse
 import contextlib
 import hashlib
-import json
+import importlib.util
 import os
 import platform
 import re
-import stat
+import signal
 import subprocess
 import sys
-import tempfile
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
-from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any
 
 from pixi_licenses import PixiLicenseError, collect_python_licenses
 
-BOOTSTRAP_METADATA = "pixi-bootstrap.json"
-CACHE_DIRECTORY = Path(".cache") / "pixi"
-DOWNLOAD_TIMEOUT_SECONDS = 120
-LOCK_TIMEOUT_SECONDS = 120
-WINDOWS_CUDA_DRIVER_BLOCKER = (
-    b"Intentionally invalid DLL: prevent CPU-only Pixi builds from loading the system CUDA driver.\n"
+_WINDOWS_DIAGNOSTICS_SPEC = importlib.util.spec_from_file_location(
+    "isaacsim_windows_diagnostics", Path(__file__).resolve().parents[1] / "source/libraries/windows_diagnostics.py"
 )
-PIXI_LICENSE_DIRECTORY = Path("_cmake_build") / "PACKAGE-LICENSES"
+if _WINDOWS_DIAGNOSTICS_SPEC is None or _WINDOWS_DIAGNOSTICS_SPEC.loader is None:
+    raise RuntimeError("Cannot load Windows build diagnostics")
+_WINDOWS_DIAGNOSTICS = importlib.util.module_from_spec(_WINDOWS_DIAGNOSTICS_SPEC)
+_WINDOWS_DIAGNOSTICS_SPEC.loader.exec_module(_WINDOWS_DIAGNOSTICS)
+log_windows_diagnostics = _WINDOWS_DIAGNOSTICS.log_windows_diagnostics
+log_dependency_activation = _WINDOWS_DIAGNOSTICS.log_dependency_activation
+
+PIXI_LICENSE_DIRECTORY = Path("_build") / "PACKAGE-LICENSES"
 PIXI_LICENSE_FILENAME = "isaacsim-libraries-PIP-LICENSES.txt"
 PIXI_LICENSE_FILE_VARIABLE = "ISAACSIM_PIXI_LICENSE_FILE"
-SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
-VERSION_PATTERN = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
-APPROVED_REDIRECT_HOSTS = frozenset(
-    {
-        "github.com",
-        "objects.githubusercontent.com",
-        "release-assets.githubusercontent.com",
-    }
-)
 SCRUBBED_BUILD_VARIABLES = frozenset(
     {
         "CC",
@@ -82,40 +75,6 @@ class PixiBootstrapError(RuntimeError):
     """Error raised when the pinned Pixi executable cannot be used safely."""
 
 
-@dataclass(frozen=True)
-class PixiRelease:
-    """Pinned Pixi release artifact for one host.
-
-    Args:
-        version: Exact Pixi release version.
-        platform_name: Repository platform identifier.
-        url: Official release artifact URL.
-        sha256: Expected artifact digest.
-    """
-
-    version: str
-    platform_name: str
-    url: str
-    sha256: str
-
-
-class _OfficialRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """URL redirect handler restricted to official GitHub release hosts."""
-
-    def redirect_request(
-        self,
-        request: urllib.request.Request,
-        file_pointer: Any,
-        code: int,
-        message: str,
-        headers: Any,
-        new_url: str,
-    ) -> urllib.request.Request | None:
-        """Validate a redirect before following it."""
-        _validate_download_url(new_url, allow_release_asset_host=True)
-        return super().redirect_request(request, file_pointer, code, message, headers, new_url)
-
-
 def _repository_root() -> Path:
     """Return the repository root containing this launcher."""
     return Path(__file__).resolve().parents[1]
@@ -123,6 +82,9 @@ def _repository_root() -> Path:
 
 def _detect_platform() -> str:
     """Return the supported platform identifier for the current host.
+
+    Returns:
+        Platform identifier such as ``linux-x86_64``.
 
     Raises:
         PixiBootstrapError: If the host operating system or architecture is unsupported.
@@ -137,222 +99,39 @@ def _detect_platform() -> str:
     raise PixiBootstrapError(f"Unsupported Pixi host: {sys.platform}/{machine}")
 
 
-def _read_nonempty_string(table: dict[str, Any], key: str, context: str) -> str:
-    """Read a required nonempty string from bootstrap metadata."""
-    value = table.get(key)
-    if not isinstance(value, str) or not value:
-        raise PixiBootstrapError(f"{context}.{key} must be a nonempty string")
-    return value
+def ensure_pixi(*, repository_root: Path | None = None) -> Path:
+    """Return the Pixi executable that runs this checkout.
 
-
-def _validate_download_url(url: str, *, allow_release_asset_host: bool = False) -> None:
-    """Validate an official Pixi artifact or redirect URL."""
-    parsed = urllib.parse.urlparse(url)
-    allowed_hosts = APPROVED_REDIRECT_HOSTS if allow_release_asset_host else frozenset({"github.com"})
-    if parsed.scheme != "https" or parsed.hostname not in allowed_hosts or parsed.username or parsed.password:
-        raise PixiBootstrapError(f"Pixi download URL is not an approved official HTTPS URL: {url}")
-
-
-def _load_release(metadata_path: Path, platform_name: str) -> PixiRelease:
-    """Load and validate the pinned release for one platform."""
-    try:
-        document = json.loads(metadata_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
-        raise PixiBootstrapError(f"Cannot read Pixi bootstrap metadata {metadata_path}: {error}") from error
-    if not isinstance(document, dict) or set(document) != {"version", "platforms"}:
-        raise PixiBootstrapError(f"Pixi bootstrap metadata has invalid top-level fields: {metadata_path}")
-    version = _read_nonempty_string(document, "version", str(metadata_path))
-    if VERSION_PATTERN.fullmatch(version) is None:
-        raise PixiBootstrapError(f"Pixi bootstrap version must be exact: {version}")
-    platforms = document["platforms"]
-    if not isinstance(platforms, dict) or platform_name not in platforms:
-        raise PixiBootstrapError(f"Pixi {version} has no bootstrap artifact for {platform_name}")
-    artifact = platforms[platform_name]
-    if not isinstance(artifact, dict) or set(artifact) != {"url", "sha256"}:
-        raise PixiBootstrapError(f"Pixi bootstrap artifact has invalid fields for {platform_name}")
-    url = _read_nonempty_string(artifact, "url", platform_name)
-    sha256 = _read_nonempty_string(artifact, "sha256", platform_name)
-    _validate_download_url(url)
-    expected_prefix = f"https://github.com/prefix-dev/pixi/releases/download/v{version}/pixi-"
-    if not url.startswith(expected_prefix) or "/latest/" in url:
-        raise PixiBootstrapError(f"Pixi artifact URL does not name the pinned official release: {url}")
-    if SHA256_PATTERN.fullmatch(sha256) is None:
-        raise PixiBootstrapError(f"Pixi artifact SHA-256 is invalid for {platform_name}")
-    return PixiRelease(version, platform_name, url, sha256)
-
-
-def _compute_sha256(path: Path) -> str:
-    """Compute the SHA-256 digest of a file."""
-    digest = hashlib.sha256()
-    try:
-        with path.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
-    except OSError as error:
-        raise PixiBootstrapError(f"Cannot hash Pixi executable {path}: {error}") from error
-    return digest.hexdigest()
-
-
-def _ensure_safe_directory(path: Path, repository_root: Path) -> None:
-    """Create a cache directory without traversing symbolic links."""
-    try:
-        relative_parts = path.relative_to(repository_root).parts
-    except ValueError as error:
-        raise PixiBootstrapError(f"Pixi cache must remain inside the repository: {path}") from error
-    current = repository_root
-    for part in relative_parts:
-        current = current / part
-        try:
-            info = current.lstat()
-        except FileNotFoundError:
-            try:
-                current.mkdir(mode=0o700)
-            except FileExistsError:
-                pass
-            info = current.lstat()
-        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
-            raise PixiBootstrapError(f"Pixi cache path is not a real directory: {current}")
-
-
-@contextlib.contextmanager
-def _exclusive_lock(path: Path) -> Iterator[None]:
-    """Acquire an exclusive cross-process bootstrap lock."""
-    deadline = time.monotonic() + LOCK_TIMEOUT_SECONDS
-    descriptor = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        while True:
-            try:
-                if os.name == "nt":
-                    import msvcrt
-
-                    os.lseek(descriptor, 0, os.SEEK_SET)
-                    if os.fstat(descriptor).st_size == 0:
-                        os.write(descriptor, b"0")
-                    os.lseek(descriptor, 0, os.SEEK_SET)
-                    msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-
-                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except (BlockingIOError, OSError):
-                if time.monotonic() >= deadline:
-                    raise PixiBootstrapError(f"Timed out waiting for Pixi bootstrap lock: {path}") from None
-                time.sleep(0.1)
-        yield
-    finally:
-        if os.name == "nt":
-            import msvcrt
-
-            os.lseek(descriptor, 0, os.SEEK_SET)
-            with contextlib.suppress(OSError):
-                msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-
-            with contextlib.suppress(OSError):
-                fcntl.flock(descriptor, fcntl.LOCK_UN)
-        os.close(descriptor)
-
-
-def _download_release(release: PixiRelease, output: BinaryIO) -> None:
-    """Download one official Pixi release artifact into an exclusive file."""
-    opener = urllib.request.build_opener(_OfficialRedirectHandler())
-    request = urllib.request.Request(release.url, headers={"User-Agent": "isaac-sim-pixi-bootstrap/1"})
-    try:
-        with opener.open(request, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
-            _validate_download_url(response.geturl(), allow_release_asset_host=True)
-            while chunk := response.read(1024 * 1024):
-                output.write(chunk)
-            output.flush()
-            os.fsync(output.fileno())
-    except (OSError, urllib.error.URLError) as error:
-        raise PixiBootstrapError(
-            f"Cannot download official Pixi {release.version} from {release.url}: {error}"
-        ) from error
-
-
-def _install_windows_cuda_driver_blocker(cache_root: Path) -> None:
-    """Block Rattler's optional CUDA probe from loading a broken system driver."""
-    blocker = cache_root / "nvcuda.dll"
-    if blocker.is_file() and not blocker.is_symlink():
-        if blocker.read_bytes() != WINDOWS_CUDA_DRIVER_BLOCKER:
-            raise PixiBootstrapError(f"Unverified CUDA driver blocker exists at {blocker}")
-        return
-    if blocker.exists() or blocker.is_symlink():
-        raise PixiBootstrapError(f"Unverified CUDA driver blocker exists at {blocker}")
-    descriptor, temporary_name = tempfile.mkstemp(prefix="nvcuda-blocker-", dir=cache_root)
-    temporary = Path(temporary_name)
-    try:
-        with os.fdopen(descriptor, "wb") as output:
-            output.write(WINDOWS_CUDA_DRIVER_BLOCKER)
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(temporary, blocker)
-    except Exception:
-        with contextlib.suppress(OSError):
-            temporary.unlink()
-        raise
-
-
-def ensure_pixi(
-    *,
-    repository_root: Path | None = None,
-    platform_name: str | None = None,
-    metadata_path: Path | None = None,
-) -> Path:
-    """Return a verified repository-pinned Pixi executable.
+    Inside ``pixi run`` for this checkout, return ``PIXI_EXE``. Otherwise, ask ``tools/pixi.sh`` or
+    ``tools/pixi.bat`` to download and verify the pinned release.
 
     Args:
         repository_root: Repository root override used by tests.
-        platform_name: Host platform override used by tests.
-        metadata_path: Bootstrap metadata override used by tests.
 
     Returns:
         Path to the verified executable.
 
     Raises:
-        PixiBootstrapError: If metadata, cache safety, download, or verification fails.
+        PixiBootstrapError: The bootstrap script fails.
     """
     root = (repository_root or _repository_root()).resolve()
-    selected_platform = platform_name or _detect_platform()
-    selected_metadata = metadata_path or root / "tools" / BOOTSTRAP_METADATA
-    release = _load_release(selected_metadata, selected_platform)
-    cache_root = root / CACHE_DIRECTORY / release.version / selected_platform
-    _ensure_safe_directory(cache_root, root)
-    executable = cache_root / ("pixi.exe" if selected_platform.startswith("windows-") else "pixi")
-    lock_path = cache_root / "bootstrap.lock"
-    with _exclusive_lock(lock_path):
-        if executable.is_file() and not executable.is_symlink() and _compute_sha256(executable) == release.sha256:
-            if os.name != "nt" and not os.access(executable, os.X_OK):
-                executable.chmod(0o700)
-            if selected_platform.startswith("windows-"):
-                _install_windows_cuda_driver_blocker(cache_root)
-            return executable
-        if executable.exists() or executable.is_symlink():
-            raise PixiBootstrapError(
-                f"Unverified Pixi cache entry exists at {executable}. Remove it before bootstrapping again."
-            )
-        descriptor, temporary_name = tempfile.mkstemp(prefix="pixi-download-", dir=cache_root)
-        temporary = Path(temporary_name)
-        try:
-            with os.fdopen(descriptor, "wb") as output:
-                _download_release(release, output)
-            actual_digest = _compute_sha256(temporary)
-            if actual_digest != release.sha256:
-                raise PixiBootstrapError(
-                    f"Pixi {release.version} digest mismatch for {release.platform_name}: "
-                    f"expected {release.sha256}, received {actual_digest}"
-                )
-            temporary.chmod(0o700)
-            os.replace(temporary, executable)
-        except Exception:
-            with contextlib.suppress(OSError):
-                temporary.unlink()
-            raise
-        if selected_platform.startswith("windows-"):
-            _install_windows_cuda_driver_blocker(cache_root)
-    return executable
+    executable = os.environ.get("PIXI_EXE")
+    project = os.environ.get("PIXI_PROJECT_ROOT")
+    if executable and project and Path(project).resolve() == root:
+        return Path(executable)
+    script = root / "tools" / ("pixi.bat" if os.name == "nt" else "pixi.sh")
+    result = subprocess.run([str(script), "--path"], capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        raise PixiBootstrapError(f"{script} failed (exit code {result.returncode}):\n{result.stderr.strip()}")
+    return Path(result.stdout.strip().splitlines()[-1])
+
+
+def normalize_windows_path(environment: dict[str, str]) -> None:
+    """Remove PATH quotes that break Visual Studio batch activation."""
+    for name, value in environment.items():
+        if name.casefold() == "path":
+            # A quote can enclose several semicolon-separated directories on CI runners.
+            environment[name] = value.replace('"', "")
 
 
 def _create_pixi_environment() -> dict[str, str]:
@@ -363,12 +142,46 @@ def _create_pixi_environment() -> dict[str, str]:
     environment["PIXI_NO_CONFIG"] = "1"
     environment["PIXI_TLS_ROOT_CERTS"] = "webpki"
     if os.name == "nt":
+        normalize_windows_path(environment)
         # The CPU build pool has a stale NVIDIA driver whose nvcuda64.dll crashes during Rattler's host probes. Explicit
         # values are required: empty overrides are not preserved reliably by every Windows process launcher.
         environment["CONDA_OVERRIDE_CUDA"] = "0"
         environment["CONDA_OVERRIDE_CUDA_ARCH"] = "0.0"
     environment["PYTHONDONTWRITEBYTECODE"] = "1"
     return environment
+
+
+def _run_foreground(command: Sequence[str], **options: Any) -> int:
+    """Run a command in the caller's process group and forward SIGTERM and SIGHUP to it.
+
+    Terminal signals already reach the child through the shared foreground process group.
+    Other senders signal only this launcher, so forward the signal to let the child tear
+    down its own descendants. Pixi forwards it to the task it runs.
+
+    Args:
+        command: Command and arguments to run.
+        **options: Keyword arguments for ``subprocess.run`` and ``subprocess.Popen``.
+
+    Returns:
+        Exit status of the child, negative when it died from a signal.
+    """
+    if os.name == "nt":
+        return subprocess.run(command, **options, check=False).returncode
+    process = subprocess.Popen(command, **options)
+
+    def forward(signum: int, _frame: Any) -> None:
+        with contextlib.suppress(ProcessLookupError):
+            process.send_signal(signum)
+
+    previous = {sig: signal.signal(sig, forward) for sig in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        return process.wait()
+    except BaseException:
+        process.kill()
+        raise
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
 
 def _run_pixi(
@@ -378,22 +191,50 @@ def _run_pixi(
     repository_root: Path,
     environment: dict[str, str] | None = None,
 ) -> int:
-    """Run the verified Pixi executable with repository-controlled configuration."""
+    """Run the verified Pixi executable with repository-controlled configuration.
+
+    Args:
+        executable: Verified Pixi executable.
+        arguments: Pixi subcommand and arguments.
+        repository_root: Repository root.
+        environment: Environment for Pixi, or ``None`` for the default.
+
+    Returns:
+        Exit status of Pixi.
+
+    Raises:
+        PixiBootstrapError: ``arguments`` is empty.
+        OSError: The Pixi executable cannot be launched.
+    """
     if not arguments:
         raise PixiBootstrapError("Pixi arguments must include a subcommand")
-    completed = subprocess.run(
-        [
-            str(executable),
-            arguments[0],
-            "--manifest-path",
-            str(repository_root / "pixi.toml"),
-            *arguments[1:],
-        ],
-        cwd=repository_root,
-        env=environment if environment is not None else _create_pixi_environment(),
-        check=False,
-    )
-    return completed.returncode
+    command = [str(executable), arguments[0], "--manifest-path", str(repository_root / "pixi.toml"), *arguments[1:]]
+    options = {
+        "cwd": repository_root,
+        "env": environment if environment is not None else _create_pixi_environment(),
+    }
+    if os.name == "nt" and arguments[0] == "install":
+        log_windows_diagnostics(repository_root, "pixi-install-before", options["env"])
+    started = time.time()
+    try:
+        status = _run_foreground(command, **options)
+    except OSError as error:
+        if os.name == "nt":
+            log_windows_diagnostics(
+                repository_root,
+                "pixi-launch-failed",
+                options["env"],
+                context={"error": type(error).__name__, "winerror": getattr(error, "winerror", None)},
+                force=True,
+            )
+        raise
+    if os.name == "nt" and status:
+        log_windows_diagnostics(
+            repository_root, "pixi-failed", options["env"], context={"returncode": status}, force=True
+        )
+        if arguments[0] == "install":
+            log_dependency_activation(repository_root, options["env"], since=started)
+    return status
 
 
 def _read_option(arguments: Sequence[str], name: str, default: str) -> str:
@@ -404,6 +245,17 @@ def _read_option(arguments: Sequence[str], name: str, default: str) -> str:
     build starts. Abbreviated selectors are rejected here because accepting an
     abbreviation downstream can otherwise select a different dependency
     environment in this launcher.
+
+    Args:
+        arguments: Command-line arguments.
+        name: Option name.
+        default: Value returned when the option is absent.
+
+    Returns:
+        The option value.
+
+    Raises:
+        PixiBootstrapError: The option is abbreviated or has no value.
     """
     value = default
     for index, argument in enumerate(arguments):
@@ -433,7 +285,17 @@ def _has_option(arguments: Sequence[str], *names: str) -> bool:
 
 
 def _select_library_environments(arguments: Sequence[str]) -> tuple[str, ...]:
-    """Select the isolated dependency environments for a library command."""
+    """Select the isolated dependency environments for a library command.
+
+    Args:
+        arguments: Library command arguments.
+
+    Returns:
+        Names of the dependency environments to use.
+
+    Raises:
+        PixiBootstrapError: The dependency profile is ``latest``.
+    """
     if _has_option(arguments, "--pull-only"):
         return (
             "examples-runner",
@@ -458,10 +320,21 @@ def _select_library_environments(arguments: Sequence[str]) -> tuple[str, ...]:
     runtime_environment = "minimum-runtime" if minimum else "runtime"
     test_environment = "minimum-test" if minimum else "test"
     wheel_environment = "minimum-wheel-build" if minimum else "wheel-build"
+    if _has_option(arguments, "--test-only"):
+        if _read_option(arguments, "--test-regex", "") == "^tests-examples$" and python_enabled:
+            # Example installation copies native USD schemas from this isolated payload.
+            return ("build-driver", "native-runtime", runtime_environment)
+        return (
+            ("build-driver", "native-runtime", runtime_environment, test_environment)
+            if python_enabled
+            else ("build-driver", "native-runtime")
+        )
     selected = ["build-driver", "native-runtime"]
     if python_enabled:
         selected.extend((runtime_environment, "schema-build", test_environment))
-    if _has_option(arguments, "--wheel", "--stage-wheel"):
+    else:
+        selected.append("schema-build")
+    if _has_option(arguments, "--wheel"):
         selected.append(wheel_environment)
     return tuple(selected)
 
@@ -472,7 +345,17 @@ def _pixi_environment_prefix(repository_root: Path, environment_name: str) -> Pa
 
 
 def _python_site_packages(prefix: Path) -> Path:
-    """Return the site-packages directory in a Pixi environment prefix."""
+    """Return the site-packages directory in a Pixi environment prefix.
+
+    Args:
+        prefix: Pixi environment prefix.
+
+    Returns:
+        The ``site-packages`` directory.
+
+    Raises:
+        PixiBootstrapError: The site-packages directory is missing or ambiguous.
+    """
     if os.name == "nt":
         site_packages = prefix / "Lib" / "site-packages"
     else:
@@ -491,7 +374,17 @@ def _python_site_packages(prefix: Path) -> Path:
 
 
 def _license_output_path(repository_root: Path) -> Path:
-    """Return a lock- and platform-specific native-runtime aggregate path."""
+    """Return a lock- and platform-specific native-runtime aggregate path.
+
+    Args:
+        repository_root: Repository root.
+
+    Returns:
+        Path of the license aggregate.
+
+    Raises:
+        PixiBootstrapError: The Pixi lock file cannot be read.
+    """
     digest = hashlib.sha256()
     try:
         digest.update((repository_root / "pixi.lock").read_bytes())
@@ -504,7 +397,15 @@ def _license_output_path(repository_root: Path) -> Path:
 
 
 def _collect_native_runtime_licenses(prefix: Path, output_path: Path) -> None:
-    """Collect notices for the locked Python payload redistributed by native modules."""
+    """Collect notices for the locked Python payload redistributed by native modules.
+
+    Args:
+        prefix: Pixi environment prefix.
+        output_path: Path of the license aggregate to write.
+
+    Raises:
+        PixiBootstrapError: The Python license collection fails.
+    """
     try:
         collect_python_licenses([_python_site_packages(prefix)], output_path)
     except PixiLicenseError as error:
@@ -518,7 +419,17 @@ def _install_locked_environment(
     *,
     offline: bool,
 ) -> None:
-    """Install one named environment without permitting lock-file changes."""
+    """Install one named environment without permitting lock-file changes.
+
+    Args:
+        executable: Verified Pixi executable.
+        repository_root: Repository root.
+        environment_name: Environment to install.
+        offline: Whether to forbid network access.
+
+    Raises:
+        PixiBootstrapError: The Pixi install exits with a nonzero status.
+    """
     command = [
         "install",
         "--locked",
@@ -534,64 +445,18 @@ def _install_locked_environment(
         )
 
 
-def _install_internal_ovperf_collector(
-    executable: Path, repository_root: Path, runtime_prefix: Path, version: str, find_links: str
-) -> None:
-    """Install CI's optional collector after the locked runtime environment is synced."""
-    if _detect_platform() != "linux-x86_64" or VERSION_PATTERN.fullmatch(version) is None or not find_links:
-        raise PixiBootstrapError("Internal ovperf collector requires Linux x86_64, an exact version, and wheel source")
-    site_packages = _python_site_packages(runtime_prefix)
-    status = _run_pixi(
-        executable,
-        [
-            "run",
-            "--locked",
-            "--environment",
-            "build-driver",
-            "--",
-            "python",
-            "-m",
-            "pip",
-            "install",
-            "--disable-pip-version-check",
-            "--no-deps",
-            "--upgrade",
-            "--no-index",
-            "--find-links",
-            find_links,
-            "--target",
-            str(site_packages),
-            f"ovperf-collector=={version}",
-        ],
-        repository_root=repository_root,
-    )
-    if status != 0:
-        raise PixiBootstrapError(f"Internal ovperf-collector {version} installation failed (exit code {status})")
-    runtime_python = runtime_prefix / "bin" / "python"
-    try:
-        subprocess.run(
-            [
-                str(runtime_python),
-                "-I",
-                "-c",
-                "import ovperf_collector as collector\n"
-                f"if (collector.__version__ != {version!r}\n"
-                f"    or collector.get_version() != tuple(map(int, {version!r}.split('.')))\n"
-                "    or not collector.SUPPORTED):\n"
-                "    raise SystemExit('ovperf-collector verification failed: version or platform mismatch')",
-            ],
-            check=True,
-            cwd=repository_root,
-            env=_create_pixi_environment(),
-        )
-    except subprocess.CalledProcessError as error:
-        raise PixiBootstrapError(
-            f"Internal ovperf-collector {version} verification failed (exit code {error.returncode})"
-        ) from error
-
-
 def _run_libraries(arguments: Sequence[str]) -> int:
-    """Run the library build with isolated Pixi dependency prefixes."""
+    """Run the library build with isolated Pixi dependency prefixes.
+
+    Args:
+        arguments: Library command arguments.
+
+    Returns:
+        Exit status of the library build.
+
+    Raises:
+        PixiBootstrapError: The OVRTX schema resources cannot be prepared.
+    """
     repository_root = _repository_root()
     if _has_option(arguments, "-h", "--help", "-c", "--clean"):
         environment = os.environ.copy()
@@ -612,6 +477,22 @@ def _run_libraries(arguments: Sequence[str]) -> int:
     offline = _has_option(arguments, "--no-pull")
     for environment_name in selected_environments:
         _install_locked_environment(executable, repository_root, environment_name, offline=offline)
+    if not _has_option(arguments, "--test-only", "--validate-wheelhouse"):
+        status = _run_pixi(
+            executable,
+            [
+                "run",
+                "--locked",
+                "--no-install",
+                "--environment",
+                driver_environment,
+                "prepare-ovrtx-schemas",
+                *(["--offline"] if offline else []),
+            ],
+            repository_root=repository_root,
+        )
+        if status != 0:
+            raise PixiBootstrapError("Could not prepare the OVRTX schema resources")
     prefixes = {name: _pixi_environment_prefix(repository_root, name) for name in selected_environments}
     license_output = None
     if not _has_option(arguments, "--pull-only", "--test-only", "--validate-wheelhouse"):
@@ -635,15 +516,6 @@ def _run_libraries(arguments: Sequence[str]) -> int:
         runtime_name = "runtime"
         test_name = "test"
         wheel_name = "wheel-build"
-    internal_version = os.environ.get("ISAACSIM_CI_OVPERF_COLLECTOR_VERSION")
-    if internal_version and runtime_name in selected_environments:
-        _install_internal_ovperf_collector(
-            executable,
-            repository_root,
-            prefixes[runtime_name],
-            internal_version,
-            os.environ.get("ISAACSIM_CI_OVPERF_FIND_LINKS", ""),
-        )
     for variable, environment_name in (
         ("ISAACSIM_PIXI_RUNTIME_DEPS", runtime_name),
         ("ISAACSIM_PIXI_TEST_DEPS", test_name),
@@ -656,6 +528,7 @@ def _run_libraries(arguments: Sequence[str]) -> int:
         [
             "run",
             "--locked",
+            "--no-install",
             "--environment",
             driver_environment,
             "--",
@@ -668,84 +541,118 @@ def _run_libraries(arguments: Sequence[str]) -> int:
     )
 
 
-def _run_examples(arguments: Sequence[str]) -> int:
-    """Run source examples with the locked runner environment."""
-    repository_root = _repository_root()
-    executable = ensure_pixi(repository_root=repository_root)
-    if arguments and arguments[0] == "tui":
-        command = [str(repository_root / "source" / "installer" / "_run.py"), *arguments]
-    else:
-        command = [str(repository_root / "source" / "examples" / "examples.py"), "--dev", *arguments]
-    return _run_pixi(
-        executable,
-        [
-            "run",
-            "--locked",
-            "--environment",
-            "examples-runner",
-            "--",
-            "python",
-            *command,
-        ],
-        repository_root=repository_root,
-        environment=_create_pixi_environment(),
-    )
-
-
 def _run_installer(arguments: Sequence[str]) -> int:
-    """Build installer wheels with a locked, pure-Python tool environment."""
-    repository_root = _repository_root()
-    executable = ensure_pixi(repository_root=repository_root)
+    """Build or test the CLI package in its locked installer environment."""
+    root = _repository_root()
     return _run_pixi(
-        executable,
-        [
-            "run",
-            "--locked",
-            "--environment",
-            "installer-build",
-            "--",
-            "python",
-            str(repository_root / "source" / "installer" / "build.py"),
-            *arguments,
-        ],
-        repository_root=repository_root,
-        environment=_create_pixi_environment(),
+        ensure_pixi(repository_root=root),
+        ["run", "--locked", "-e", "installer-build", "--", "python", str(root / "source/cli/build.py"), *arguments],
+        repository_root=root,
     )
 
 
-def _create_argument_parser() -> argparse.ArgumentParser:
-    """Create the command-line parser."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    subparsers = parser.add_subparsers(dest="command", required=True)
-    subparsers.add_parser("bootstrap", help="Download or verify the pinned Pixi executable.")
-    examples_parser = subparsers.add_parser("examples", help="Run the published source examples.")
-    examples_parser.add_argument("arguments", nargs=argparse.REMAINDER)
-    libraries_parser = subparsers.add_parser("libraries", help="Run the standalone library build.")
-    libraries_parser.add_argument("arguments", nargs=argparse.REMAINDER)
-    installer_parser = subparsers.add_parser("installer", help="Build and test the installer wheel.")
-    installer_parser.add_argument("arguments", nargs=argparse.REMAINDER)
-    return parser
+def _run_all(arguments: Sequence[str]) -> int:
+    """Build libraries and examples, or run the selected root build target."""
+    if arguments and arguments[0] == "libraries":
+        return _run_libraries(arguments[1:])
+    if arguments and arguments[0] == "cli":
+        return _run_installer(arguments[1:])
+    parser = argparse.ArgumentParser(
+        prog="build.bat" if os.name == "nt" else "build.sh",
+        description="Build all standalone libraries and source examples.",
+        epilog="Use 'libraries --help' for library options or 'cli --help' for CLI packaging options.",
+    )
+    parser.add_argument("-r", "--release", action="store_true", help="Build Release (the default).")
+    parser.add_argument("-d", "--debug", action="store_true", help="Build Debug.")
+    parser.add_argument("-j", "--jobs", type=int, help="Maximum parallel library build jobs.")
+    parser.add_argument("-x", "--rebuild", action="store_true", help="Rebuild the libraries before building examples.")
+    parser.add_argument("--test", action="store_true", help="Also run the library CTest suites.")
+    parser.add_argument("--wheel", action="store_true", help="Also package library wheels.")
+    parser.add_argument("--coverage", action="store_true", help="Instrument native libraries for coverage.")
+    parser.add_argument("--no-pull", action="store_true", help="Use cached library dependencies.")
+    options = parser.parse_args(arguments)
+    status = _run_libraries(arguments)
+    if status:
+        return status
+    configurations = []
+    if options.release or not options.debug:
+        configurations.append("Release")
+    if options.debug:
+        configurations.append("Debug")
+    root = _repository_root()
+    cli = [sys.executable, "-B", str(root / "source" / "cli" / "_run.py"), "build", "--source-root", str(root)]
+    execution: dict[str, Any] = {"cwd": root}
+    if options.no_pull:
+        environment = _create_pixi_environment()
+        environment.update(
+            PIXI_OFFLINE="true",
+            PIXI_EXE=str(ensure_pixi(repository_root=root)),
+            PIP_NO_INDEX="1",
+            PIP_CONFIG_FILE=os.devnull,
+        )
+        environment.pop("PIP_FIND_LINKS", None)
+        execution["env"] = environment
+    for configuration in configurations:
+        status = _run_foreground([*cli, "--config", configuration], **execution)
+        if status:
+            return status
+    return 0
+
+
+def _run_cli(arguments: Sequence[str]) -> int:
+    """Run the checkout CLI in the caller's directory without a batch file reparsing its arguments.
+
+    Args:
+        arguments: CLI arguments.
+
+    Returns:
+        Exit status of the CLI.
+    """
+    repository_root = _repository_root()
+    command = [
+        str(ensure_pixi(repository_root=repository_root)),
+        "run",
+        "--manifest-path",
+        str(repository_root / "pixi.toml"),
+        "--locked",
+        "--environment",
+        "examples-runner",
+        "--",
+        "python",
+        "-B",
+        str(repository_root / "source" / "cli" / "_run.py"),
+        *arguments,
+    ]
+    return _run_foreground(command, cwd=Path.cwd(), env=_create_pixi_environment())
 
 
 def _main() -> int:
-    """Execute the bootstrap launcher."""
-    arguments = _create_argument_parser().parse_args()
-    if arguments.command == "bootstrap":
-        print(ensure_pixi())
-        return 0
+    """Run the ``libraries``, ``all``, or ``cli`` workflow."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    for name, description in (
+        ("all", "Build all libraries and source examples."),
+        ("libraries", "Run the standalone library build."),
+        ("cli", "Run isaacsim-cli from this checkout; the Windows completion adapter uses it."),
+    ):
+        subparsers.add_parser(name, help=description).add_argument("arguments", nargs=argparse.REMAINDER)
+    arguments = parser.parse_args()
     command = list(arguments.arguments)
     if command[:1] == ["--"]:
         command = command[1:]
-    if arguments.command == "examples":
-        return _run_examples(command)
-    if arguments.command == "installer":
-        return _run_installer(command)
+    if arguments.command == "all":
+        return _run_all(command)
+    if arguments.command == "cli":
+        return _run_cli(command)
     return _run_libraries(command)
 
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(_main())
+        status = _main()
+        raise SystemExit(128 - status if status < 0 else status)
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
     except PixiBootstrapError as error:
         print(f"Error: {error}", file=sys.stderr)
         raise SystemExit(1) from error

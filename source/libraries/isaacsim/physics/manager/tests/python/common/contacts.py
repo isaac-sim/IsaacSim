@@ -31,7 +31,7 @@ from __future__ import annotations
 import os
 import sys
 
-import isaacsim.physics.manager.impl.tensors as t
+import isaacsim.physics.registration as registration
 import numpy as np
 import pytest
 import warp as wp
@@ -145,6 +145,7 @@ class RigidContactsCommon(GridTestBase):
         """
         contacts = sim.create_rigid_contact_view("/envs/*/box")
         self.check_rigid_contact_view(contacts, self.num_envs, 0)
+        self.skip_if_unsupported(contacts, "net-contact-forces", "get")
         self.contacts = contacts
         self._settling = _PerSensorSettlingTracker(contacts.get_metadata("num-sensors"))
 
@@ -155,6 +156,9 @@ class RigidContactsCommon(GridTestBase):
             sim: Entity-view factory for the running simulation.
             stepno: Zero-based simulation step number.
             dt: Simulated time interval in seconds.
+
+        Raises:
+            AssertionError: If the net contact force never reaches the weight within the step budget.
 
         """
         del sim, dt
@@ -168,8 +172,7 @@ class RigidContactsCommon(GridTestBase):
             self.finish()
         elif stepno + 1 >= self.maxsteps:
             details = self._settling.format_unsettled(net_forces)
-            assert False, f"net contact force never reached weight m*g: {details}"
-            self.finish()
+            raise AssertionError(f"net contact force never reached weight m*g: {details}")
 
 
 class RigidContactMatrixCommon(GridTestBase):
@@ -231,6 +234,7 @@ class RigidContactMatrixCommon(GridTestBase):
             max_contact_data_count=self.num_envs * 6,
         )
         self.check_rigid_contact_view(self.box_contacts, self.num_envs, 2)
+        self.skip_if_unsupported(self.box_contacts, "contact-force-matrix", "get")
         self._settling = _PerSensorSettlingTracker(self.box_contacts.get_metadata("num-sensors"))
 
     def on_physics_step(self, sim: object, stepno: int, dt: float) -> None:
@@ -240,6 +244,9 @@ class RigidContactMatrixCommon(GridTestBase):
             sim: Entity-view factory for the running simulation.
             stepno: Zero-based simulation step number.
             dt: Simulated time interval in seconds.
+
+        Raises:
+            AssertionError: If the filtered ground reaction never settles within the step budget.
 
         """
         del sim, dt
@@ -257,11 +264,10 @@ class RigidContactMatrixCommon(GridTestBase):
         if self._settling.is_complete:
             self.finish()
         elif stepno + 1 >= self.maxsteps:
-            assert False, (
+            raise AssertionError(
                 f"box-vs-ground Z reaction never reached {expected}: "
                 f"{self._settling.format_unsettled(ground_z_force)}"
             )
-            self.finish()
 
 
 class ContactDataCommon(RigidContactMatrixCommon):
@@ -286,7 +292,7 @@ class ContactDataCommon(RigidContactMatrixCommon):
 
         """
         mask = np.zeros(capacity, dtype=bool)
-        for c, s in zip(flat_counts.tolist(), flat_starts.tolist()):
+        for c, s in zip(flat_counts.tolist(), flat_starts.tolist(), strict=True):
             if c > 0:
                 mask[s : s + c] = True
         return mask
@@ -309,7 +315,6 @@ class ContactDataCommon(RigidContactMatrixCommon):
             normal_force_index: Position of the normal-force tensor, if present.
 
         """
-        tc = self.test_case
         out = self.box_contacts.get_data_multi(impl)
         assert isinstance(out, list), f"{impl}: expected a list of tensors"
         assert len(out) == expected_len, f"{impl}: expected {expected_len} tensors, got {len(out)}"
@@ -337,7 +342,7 @@ class ContactDataCommon(RigidContactMatrixCommon):
         assert np.all(starts >= 0), f"{impl}: negative record start offset"
         flat_c = counts.reshape(-1)
         flat_s = starts.reshape(-1)
-        for c, s in zip(flat_c.tolist(), flat_s.tolist()):
+        for c, s in zip(flat_c.tolist(), flat_s.tolist(), strict=True):
             if c > 0:
                 assert s + c <= capacity, f"{impl}: record block [{s}:{s + c}] exceeds capacity {capacity}"
         populated = self._record_mask(flat_c, flat_s, capacity)
@@ -349,6 +354,50 @@ class ContactDataCommon(RigidContactMatrixCommon):
         if normal_force_index is not None and populated.any():
             forces = out[normal_force_index].numpy()[populated]
             assert float(np.max(np.abs(forces))) > 0.0, f"{impl}: all contact forces zero at populated records"
+
+    def on_start(self, sim: object) -> None:
+        """Create the inherited views and a second view with the filters reversed.
+
+        Args:
+            sim: Entity-view factory for the running simulation.
+
+        """
+        super().on_start(sim)
+        # The ground is the inherited view's first filter, so records that all land in
+        # the first column look correct there. Reversing the filters moves the ground
+        # to the second column, which only a per-filter count partition fills.
+        self.reversed_contacts = sim.create_rigid_contact_view(
+            "/envs/*/box",
+            filter_patterns=["/envs/*/ball", "/groundPlane"],
+            max_contact_data_count=self.num_envs * 6,
+        )
+
+    def _check_ground_partition(self, impl: str, expected_len: int, normal_force_index: int | None = None) -> None:
+        """Require every record of the reversed view to belong to the ground filter.
+
+        Args:
+            impl: Registered multi-buffer implementation name.
+            expected_len: Expected number of returned tensors.
+            normal_force_index: Position of the normal-force tensor, if present.
+
+        """
+        out = self.reversed_contacts.get_data_multi(impl)
+        counts = out[expected_len - 2].numpy().astype(np.int64)
+        starts = out[expected_len - 1].numpy().astype(np.int64)
+        # The ball is held aloft, so the box only touches the ground (second filter).
+        assert np.all(counts[:, 0] == 0), f"{impl}: records attributed to the hovering ball filter: {counts}"
+        assert np.all(counts[:, 1] > 0), f"{impl}: ground filter has no records on some sensor: {counts}"
+        # Records are packed sensor-major, filter-minor, so starts are the exclusive prefix sum of counts.
+        flat_counts = counts.reshape(-1)
+        expected_starts = np.concatenate(([0], np.cumsum(flat_counts)[:-1]))
+        assert np.array_equal(
+            starts.reshape(-1), expected_starts
+        ), f"{impl}: starts {starts} do not follow counts {counts}"
+        if normal_force_index is not None:
+            forces = out[normal_force_index].numpy().reshape(-1)
+            for sensor, (count, start) in enumerate(zip(counts[:, 1].tolist(), starts[:, 1].tolist(), strict=True)):
+                ground_forces = forces[start : start + count]
+                assert np.any(ground_forces != 0.0), f"{impl}: sensor {sensor} ground records carry no force"
 
     def on_physics_step(self, sim: object, stepno: int, dt: float) -> None:
         """Read and validate contact buffers after initial contact generation.
@@ -369,6 +418,8 @@ class ContactDataCommon(RigidContactMatrixCommon):
         # friction-data: forces[C,3] points[C,3] counts[S,F] starts[S,F]
         # (the box is static, so tangential friction is ~0 -- no non-zero-force assertion here)
         self._check_multi("friction-data", 4, vec3_indices=(0, 1))
+        self._check_ground_partition("contact-data", 6, normal_force_index=0)
+        self._check_ground_partition("friction-data", 4)
         # A partial out list violates the all-or-nothing multi-get contract -- a
         # clear error, not silent host-staging of the missing slots.
         partial = [wp.zeros((1,), dtype=wp.float32, device=self.wp_device)]
@@ -465,17 +516,124 @@ class RawContactDataCommon(GridTestBase):
         self.finish()
 
 
-class RawContactSignConventionCommon(GridTestBase):
-    """Pin the raw-contact A/B sign convention shared by two sensors.
+class RawContactOverflowCommon(RawContactDataCommon):
+    """Check that raw contact records past a view's capacity are dropped and the ranges stay inside the buffers.
 
-    Two boxes are placed in a *fixed penetrating overlap* with gravity disabled
-    and no ground, so collision detection reports exactly one box_a<->box_b
-    contact deterministically on the first frame -- no dropping, no settling, no
-    Newton-GPU nondeterminism. The contact is reported by BOTH sensors; the raw
-    kernel writes one side as ``(-normal, -separation)`` and the other as
-    ``(+normal, +separation)`` at the *same* world contact point. So the two
-    sensors' normals and separations for that contact must be exact negations.
-    The shared contact points are used to match records between sensors.
+    Four environments each report at least one contact, and the view holds fewer records than that, so the records do
+    not fit. The read must not fail, no sensor range may reach past the buffers, and the buffers must be full.
+
+    Args:
+        test_case: Test object that owns scenario assertions.
+        device_params: Simulation and tensor device selection.
+
+    """
+
+    capacity = 2
+
+    def on_start(self, sim: object) -> None:
+        """Create a view that is too small for the contacts of every environment.
+
+        Args:
+            sim: Entity-view factory for the running simulation.
+
+        """
+        self.top_contacts = sim.create_rigid_contact_view("/envs/*/top_box", max_contact_data_count=self.capacity)
+
+    def on_physics_step(self, sim: object, stepno: int, dt: float) -> None:
+        """Verify the counts and start indices of a read that overflows.
+
+        Args:
+            sim: Entity-view factory for the running simulation.
+            stepno: Zero-based simulation step number.
+            dt: Simulated time interval in seconds.
+
+        """
+        del sim, stepno, dt
+        if self.finished:
+            return
+        data = self.top_contacts.get_data_multi("raw-contact-data")
+        forces, counts, starts = data[0], data[4], data[5]
+        assert forces.shape[0] == self.capacity
+        counts_np = counts.numpy().flatten().astype(np.int64)
+        starts_np = starts.numpy().flatten().astype(np.int64)
+        assert (starts_np >= 0).all() and (starts_np <= self.capacity).all(), f"starts leave the buffer: {starts_np}"
+        assert (starts_np + counts_np <= self.capacity).all(), f"ranges leave the buffer: {starts_np}+{counts_np}"
+        assert int(counts_np.sum()) == self.capacity, f"records that fit were not all reported: {counts_np}"
+        self.finish()
+
+
+class RawContactOutCommon(RawContactDataCommon):
+    """Check that entity-view reads into caller arrays fill them in place and reject arrays that do not fit.
+
+    The caller's arrays come from an earlier read of the same view. Arrays the engine rejects fail the read with the
+    error that the engine raises for them, which each engine's tests state in ``bad_shape_error`` and
+    ``bad_dtype_error``.
+
+    Args:
+        test_case: Test object that owns scenario assertions.
+        device_params: Simulation and tensor device selection.
+
+    """
+
+    bad_shape_error: type[Exception] = RuntimeError
+    bad_dtype_error: type[Exception] = RuntimeError
+
+    def on_start(self, sim: object) -> None:
+        """Create a view that holds every contact.
+
+        Args:
+            sim: Entity-view factory for the running simulation.
+
+        """
+        self.roomy = sim.create_rigid_contact_view("/envs/*/top_box", max_contact_data_count=self.num_envs * 10)
+
+    def on_physics_step(self, sim: object, stepno: int, dt: float) -> None:
+        """Verify reads into the arrays of an earlier read and the rejection of bad arrays.
+
+        Args:
+            sim: Entity-view factory for the running simulation.
+            stepno: Zero-based simulation step number.
+            dt: Simulated time interval in seconds.
+
+        Raises:
+            AssertionError: If a read does not fill the caller's arrays in place, or a bad array is not rejected with
+                the error its engine raises.
+
+        """
+        del sim, stepno, dt
+        if self.finished:
+            return
+        first = self.roomy.get_data_multi("raw-contact-data")
+        again = self.roomy.get_data_multi("raw-contact-data", None, first)
+        for index, (before, after) in enumerate(zip(first, again, strict=True)):
+            assert after.ptr == before.ptr, f"record buffer {index} was not filled in place"
+        counts_np = again[4].numpy().flatten()
+        assert (counts_np > 0).all(), f"all top-box sensors should have contacts. Counts: {counts_np}"
+
+        forces = self.roomy.get_data("net-contact-forces")
+        into = self.roomy.get_data("net-contact-forces", None, forces)
+        assert into.ptr == forces.ptr, "the net forces were not filled in place"
+
+        wrong_shape = wp.zeros((forces.shape[0] + 1, 3), dtype=wp.float32, device=forces.device)
+        wrong_dtype = wp.zeros(forces.shape, dtype=wp.int32, device=forces.device)
+        for bad, expected in ((wrong_shape, self.bad_shape_error), (wrong_dtype, self.bad_dtype_error)):
+            try:
+                self.roomy.get_data("net-contact-forces", None, bad)
+            except expected:
+                continue
+            except Exception as error:  # noqa: BLE001 - the type is what is being checked
+                raise AssertionError(f"unexpected {type(error).__name__}: {error}") from error
+            raise AssertionError("an array of the wrong shape or type must be rejected")
+        self.finish()
+
+
+class RawContactConventionCommon(GridTestBase):
+    """Pin the raw contact record convention that every engine reports.
+
+    Two boxes in a fixed penetrating overlap, with gravity and ground disabled, give one box_a<->box_b contact on the
+    first frame, reported by both sensors at the same points. For every record the force is not negative, the normal is
+    along the force on the sensor's body (so the sum of ``force * normal`` is the net contact force, and the two
+    bodies' normals are negations), and the separation is negative and the same for both bodies.
 
     Args:
         test_case: Test object that owns scenario assertions.
@@ -485,20 +643,30 @@ class RawContactSignConventionCommon(GridTestBase):
 
     box_size = 0.3
     box_mass = 1.0
+    upper_body: str = "box_b"
+    tilt_degrees: float = 0.0
 
     def __init__(self, test_case: object, device_params: DeviceParams) -> None:
         grid_params = GridParams(num_envs=1, env_spacing=2.0)
         sim_params = SimParams()
-        sim_params.gravity_mag = 0.0  # nothing moves -> the contact is purely the initial overlap
+        sim_params.gravity_mag = 0.0  # Only the initial overlap generates contact forces.
         sim_params.add_default_ground = False
         super().__init__(test_case, grid_params, sim_params, device_params)
 
         # Center-to-center distance < box_size gives a fixed penetrating overlap.
         overlap = self.box_size / 3.0
+        rotation = Gf.Rotation(Gf.Vec3d(1.0, 2.0, 0.0), self.tilt_degrees)
+        orientation = Gf.Quatf(rotation.GetQuat())
+        axis = rotation.TransformDir(Gf.Vec3d(0.0, 0.0, 1.0))
+        lower = Gf.Vec3f(0.0, 0.0, 0.5)
+        upper = lower + Gf.Vec3f(axis) * (self.box_size - overlap)
+        a_position, b_position = (upper, lower) if self.upper_body == "box_a" else (lower, upper)
+        self._a_to_b = np.asarray(b_position - a_position, dtype=np.float64)
+        self._a_to_b /= np.linalg.norm(self._a_to_b)
         box_a_path = self.env_template_path.AppendChild("box_a")
         box_a = self.create_rigid_box(
             box_a_path,
-            Transform((0.0, 0.0, 0.5)),
+            Transform(a_position, orientation),
             Gf.Vec3f(self.box_size),
         )
         UsdPhysics.MassAPI(box_a).GetMassAttr().Set(self.box_mass)
@@ -506,7 +674,7 @@ class RawContactSignConventionCommon(GridTestBase):
         box_b_path = self.env_template_path.AppendChild("box_b")
         box_b = self.create_rigid_box(
             box_b_path,
-            Transform((0.0, 0.0, 0.5 + self.box_size - overlap)),
+            Transform(b_position, orientation),
             Gf.Vec3f(self.box_size),
         )
         UsdPhysics.MassAPI(box_b).GetMassAttr().Set(self.box_mass)
@@ -528,28 +696,39 @@ class RawContactSignConventionCommon(GridTestBase):
         self.b_contacts = sim.create_rigid_contact_view("/envs/*/box_b", max_contact_data_count=64)
 
     @staticmethod
-    def _sensor0_records(view: object) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Read populated raw-contact records for the first sensor.
+    def _sensor0_records(view: object) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Read the populated raw-contact records and the net force of the first sensor.
 
         Args:
             view: Rigid-contact view containing at least one sensor.
 
         Returns:
-            Contact points, normals, and separations for the first sensor.
+            Forces, contact points, normals and separations of the records of the first sensor, and its net contact
+            force.
 
         """
-        _forces, points, normals, separations, counts, starts, _actors = view.get_data_multi("raw-contact-data")
+        forces, points, normals, separations, counts, starts, _actors = view.get_data_multi("raw-contact-data")
         n = int(counts.numpy().flatten()[0])
         s = int(starts.numpy().flatten()[0])
-        return points.numpy()[s : s + n], normals.numpy()[s : s + n], separations.numpy()[s : s + n]
+        net = view.get_data("net-contact-forces").numpy().reshape(-1, 3)[0]
+        return (
+            forces.numpy()[s : s + n].reshape(-1),
+            points.numpy()[s : s + n],
+            normals.numpy()[s : s + n],
+            separations.numpy()[s : s + n].reshape(-1),
+            net,
+        )
 
     def on_physics_step(self, sim: object, stepno: int, dt: float) -> None:
-        """Match shared records and verify opposite normals and separations.
+        """Match shared records and verify the record convention.
 
         Args:
             sim: Entity-view factory for the running simulation.
             stepno: Zero-based simulation step number.
             dt: Simulated time interval in seconds.
+
+        Raises:
+            AssertionError: If a record breaks the convention.
 
         """
         del sim, stepno, dt
@@ -558,10 +737,40 @@ class RawContactSignConventionCommon(GridTestBase):
 
         # The overlap is fixed and gravity is zero, so the box_a<->box_b contact
         # is present on the first collide. Read once, validate, and stop.
-        a_points, a_normals, a_separations = self._sensor0_records(self.a_contacts)
-        b_points, b_normals, b_separations = self._sensor0_records(self.b_contacts)
+        a_forces, a_points, a_normals, a_separations, a_net = self._sensor0_records(self.a_contacts)
+        b_forces, b_points, b_normals, b_separations, b_net = self._sensor0_records(self.b_contacts)
         assert len(a_points) > 0, "box_a must report the overlap contact"
         assert len(b_points) > 0, "box_b must report the overlap contact"
+
+        for name, forces in (("box_a", a_forces), ("box_b", b_forces)):
+            assert not np.signbit(forces).any(), f"{name} forces must not be negative, got {forces}"
+
+        # Check direction against geometry, not just against the other record: flipping both normals is also wrong.
+        # Include zero-force records, whose normals must retain the body-relative direction too.
+        for name, normals, expected in (
+            ("box_a", a_normals, -self._a_to_b),
+            ("box_b", b_normals, self._a_to_b),
+        ):
+            np.testing.assert_allclose(np.linalg.norm(normals, axis=1), 1.0, atol=1e-5)
+            assert (normals @ expected > 0.99).all(), f"{name}: normals {normals} must point along {expected}"
+
+        # The sum of force * normal is the force on the body, whatever the engine: it is the net contact force.
+        for name, forces, normals, net in (
+            ("box_a", a_forces, a_normals, a_net),
+            ("box_b", b_forces, b_normals, b_net),
+        ):
+            np.testing.assert_allclose(
+                (forces[:, None] * normals).sum(axis=0),
+                net,
+                atol=1e-3 * max(1.0, float(np.linalg.norm(net))),
+                err_msg=f"{name}: the sum of force * normal over its records must be its net contact force",
+            )
+
+        # Repulsive forces push the bodies apart, whichever body the solver puts first in the pair.
+        if np.linalg.norm(a_net) > 1e-6:
+            assert (
+                np.dot(a_net, self._a_to_b) < 0.0 < np.dot(b_net, self._a_to_b)
+            ), f"the bodies must be pushed apart, got {a_net} and {b_net}"
 
         matched = 0
         for i in range(len(a_points)):
@@ -574,14 +783,15 @@ class RawContactSignConventionCommon(GridTestBase):
                 b_normals[j],
                 -a_normals[i],
                 atol=1e-5,
-                err_msg="raw-contact sensor A/B normals must be exact negations at the shared contact",
+                err_msg="the two bodies' normals must be negations at the shared contact",
             )
             np.testing.assert_allclose(
                 b_separations[j],
-                -a_separations[i],
+                a_separations[i],
                 atol=1e-5,
-                err_msg="raw-contact sensor A/B separations must be exact negations at the shared contact",
+                err_msg="the two bodies must report the same separation at the shared contact",
             )
+            assert a_separations[i] <= 1e-6, f"an overlap must have a separation of 0 or less, got {a_separations[i]}"
         assert matched > 0, "the box_a<->box_b contact must appear in both sensors"
         self.finish()
 
@@ -725,6 +935,7 @@ class ArticulationContactsCommon(GridTestBase):
         """
         self.cubes_contact = sim.create_rigid_contact_view("/envs/*/box")
         self.check_rigid_contact_view(self.cubes_contact, self.num_envs, 0)
+        self.skip_if_unsupported(self.cubes_contact, "net-contact-forces", "get")
         self._settling = _PerSensorSettlingTracker(self.cubes_contact.get_metadata("num-sensors"))
 
     def on_physics_step(self, sim: object, stepno: int, dt: float) -> None:
@@ -734,6 +945,9 @@ class ArticulationContactsCommon(GridTestBase):
             sim: Entity-view factory for the running simulation.
             stepno: Zero-based simulation step number.
             dt: Simulated time interval in seconds.
+
+        Raises:
+            AssertionError: If the net contact force never reaches the weight within the step budget.
 
         """
         del sim, dt
@@ -745,8 +959,7 @@ class ArticulationContactsCommon(GridTestBase):
             self.finish()
         elif stepno + 1 >= self.maxsteps:
             details = self._settling.format_unsettled(net_forces)
-            assert False, f"box net contact force never reached weight m*g: {details}"
-            self.finish()
+            raise AssertionError(f"box net contact force never reached weight m*g: {details}")
 
 
 class ContactCapacityResizeCommon(RawContactDataCommon):
@@ -800,7 +1013,7 @@ class ContactCapacityResizeCommon(RawContactDataCommon):
             First axis of that operation's first payload output.
 
         """
-        specs = self.contacts.get_impl_spec_multi(impl, t.ImplKind.Get)
+        specs = self.contacts.get_multi_implementation_specifications(impl, registration.ImplementationKind.Get)
         return int(specs[0].shape_hint[0])
 
     def _assert_all_reads_declare(self, capacity: int, label: str) -> None:

@@ -1,0 +1,301 @@
+
+### 1 before the first start: the reserved prim
+status: 11
+message: The simulation fixes its time-to-ordinal mapping at its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 2 before the first start: mixed with an ordinary prim
+status: 11
+message: The simulation fixes its time-to-ordinal mapping at its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 3 the reserved prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "__sp:timeZeroOrdinal"
+    columns {
+      packed_int64 {
+        values: [4]
+      }
+    }
+  }
+  result_sets {
+    attributes: "__sp:roleCount"
+    columns {
+      packed_int64 {
+        values: [3]
+      }
+    }
+  }
+  read_watermark_ns: 75000006
+  available_watermark_ns: 75000006
+
+### 4 mixed with an ordinary prim
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: unpublished
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "__sp:timeZeroOrdinal"
+    columns {
+      packed_string {
+        values: "/__sp"
+      }
+    }
+    columns {
+      packed_int64 {
+        values: [4]
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "f"
+    columns {
+      packed_string {
+        values: "/D/A"
+      }
+    }
+    columns {
+      packed_float {
+        values: [1.25]
+      }
+    }
+  }
+  read_watermark_ns: 75000006
+  available_watermark_ns: 75000006
+
+### 5 a descendant
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: unpublished
+response:
+  result_sets {
+    attributes: "usd-path"
+    columns {
+      packed_string {
+        values: "/D/A"
+      }
+    }
+  }
+  read_watermark_ns: 75000006
+  available_watermark_ns: 75000006
+
+### 6 repeated
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "__sp:timeZeroOrdinal"
+    columns {
+      packed_int64 {
+        values: [4]
+      }
+    }
+  }
+  result_sets {
+    attributes: "__sp:roleCount"
+    columns {
+      packed_int64 {
+        values: [3]
+      }
+    }
+  }
+  read_watermark_ns: 75000006
+  available_watermark_ns: 75000006
+
+### 7 an ordinary attribute of the reserved prim
+status: 0
+message:
+details:
+trailers:
+response:
+  read_watermark_ns: 75000006
+  available_watermark_ns: 75000006
+
+### 8 a reserved name on an ordinary prim
+status: 0
+message:
+details:
+trailers:
+response:
+  read_watermark_ns: 75000006
+  available_watermark_ns: 75000006
+
+### 9 a near-prefix prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "f"
+    columns {
+      packed_string {
+        values: "/D/A"
+      }
+    }
+    columns {
+      packed_float {
+        values: [1.25]
+      }
+    }
+  }
+  read_watermark_ns: 75000006
+  available_watermark_ns: 75000006
+
+### 10 a predicate on a reserved name
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    columns {
+      packed_string {
+      }
+    }
+  }
+  read_watermark_ns: 75000006
+  available_watermark_ns: 75000006
+
+### 11 paths only
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    columns {
+      packed_string {
+        values: "/D/A"
+      }
+    }
+  }
+  read_watermark_ns: 75000006
+  available_watermark_ns: 75000006
+
+### 12 paths and a live-only attribute
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: unpublished
+response:
+  result_sets {
+    attributes: "usd-path"
+    columns {
+      packed_string {
+        values: "/D/A"
+      }
+    }
+  }
+  read_watermark_ns: 75000006
+  available_watermark_ns: 75000006
+
+### 13 timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: 6
+    attributes: "__sp:timeZeroOrdinal"
+    columns {
+      packed_int64 {
+        values: [4]
+      }
+    }
+  }
+  result_sets {
+    simulation_time_ns: 6
+    attributes: "__sp:roleCount"
+    columns {
+      packed_int64 {
+        values: [3]
+      }
+    }
+  }
+  read_watermark_ns: 75000006
+  available_watermark_ns: 75000006
+
+### 14 a schema fallback
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "size"
+    columns {
+      packed_string {
+        values: "/D/C"
+      }
+    }
+    columns {
+      packed_double {
+        values: [2]
+      }
+    }
+  }
+  read_watermark_ns: 75000006
+  available_watermark_ns: 75000006
+
+### 15 at an end
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "__sp:roleCount"
+    columns {
+      packed_string {
+        values: "/__sp"
+      }
+    }
+    columns {
+      packed_int64 {
+        values: [3]
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "f"
+    columns {
+      packed_string {
+        values: "/D/A"
+      }
+    }
+    columns {
+      packed_float {
+        values: [1.25]
+      }
+    }
+  }
+  read_watermark_ns: 60000006
+  available_watermark_ns: 75000006

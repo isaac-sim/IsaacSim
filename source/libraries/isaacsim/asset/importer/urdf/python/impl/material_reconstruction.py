@@ -211,7 +211,7 @@ def reconstruct_source_udims(
         template = (relative_dir / f"udim_{group}.<UDIM>{extension}").as_posix()
         if absolute_paths:
             template = (Path(output_dir).resolve() / template).as_posix()
-        for material, inputs in zip(variants, attributes):
+        for material, inputs in zip(variants, attributes, strict=True):
             for attribute in inputs:
                 attribute.Set(Sdf.AssetPath(template))
             replacements[material.GetPath()] = variants[0].GetPath()

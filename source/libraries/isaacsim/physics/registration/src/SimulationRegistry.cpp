@@ -15,9 +15,22 @@
 
 #include "SimulationRegistry.hpp"
 
-#include <isaacsim/common/logging/Logging.hpp>
+#include "NoDestructor.hpp"
 
+#include <isaacsim/common/logging/Logging.hpp>
+#include <isaacsim/physics/registration/Physics.hpp>
+#include <isaacsim/physics/registration/simulator/Simulation.hpp>
+#include <isaacsim/physics/registration/simulator/Simulator.hpp>
+
+#include <cstddef>
 #include <exception>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <shared_mutex>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace
 {
@@ -33,27 +46,35 @@ namespace registration
 
 SimulationRegistry& getSimulationRegistry()
 {
-    static SimulationRegistry s_registry;
-    return s_registry;
+    // Process-lifetime singleton, intentionally never destroyed. Registered simulations hold callbacks that own
+    // Python objects, and at process exit this destructor would run after Py_Finalize(), where releasing them
+    // calls into the finalized interpreter. The destructor has no other side effects (no events are emitted).
+    static details::NoDestructor<SimulationRegistry> s_registry;
+    return *s_registry;
 }
 
 SimulationRegistry::SimulationRegistry() : m_nextSimulationId(0), m_nextSubscriptionId(0)
 {
 }
 
-void SimulationRegistry::_notifyEvent(SimulationRegistryEventType eventType,
-                                      const SimulationId& simulationId,
-                                      const std::string& simulationName)
+std::vector<std::shared_ptr<const OnSimulationRegistryEventFunction>> SimulationRegistry::_snapshotSubscriptions() const
 {
-    // Snapshot subscriptions so callbacks can safely add or remove subscriptions.
-    // Subscribers present at notification start receive the current event once.
-    const SimulationRegistryEventSubscribersMap subscriptions = m_simulationRegistryEventCallbacks;
-    for (const auto& subscription : subscriptions)
+    std::vector<std::shared_ptr<const OnSimulationRegistryEventFunction>> subscriptions;
+    subscriptions.reserve(m_simulationRegistryEventCallbacks.size());
+    for (const auto& subscription : m_simulationRegistryEventCallbacks)
+    {
+        subscriptions.push_back(subscription.second);
+    }
+    return subscriptions;
+}
+
+void SimulationRegistry::_deliver(const Delivery& delivery)
+{
+    for (const auto& subscription : delivery.subscriptions)
     {
         try
         {
-            // Call the callback function for each subscriber, passing the stored user data pointer.
-            subscription.second.first(eventType, simulationId, simulationName, subscription.second.second);
+            (*subscription)(delivery.type, delivery.simulationId, delivery.simulationName);
         }
         catch (const std::exception& error)
         {
@@ -66,97 +87,199 @@ void SimulationRegistry::_notifyEvent(SimulationRegistryEventType eventType,
     }
 }
 
-SimulationId SimulationRegistry::registerSimulation(const Simulation& simulation, const std::string& simulationName)
+SimulationId SimulationRegistry::registerSimulation(const SimulationBackend& simulation, const std::string& simulationName)
 {
-    const SimulationId simulationId = m_nextSimulationId++;
-    m_simulations[simulationId] = SimulationRecord{ simulation, simulationName, true };
-    _notifyEvent(SimulationRegistryEventType::eSimulationRegistered, simulationId, simulationName);
-    return simulationId;
+    // Copied before the lock is taken, as copying a Python-backed table takes the interpreter lock, and kept here too,
+    // so a failed insertion releases only a reference under the lock.
+    const auto table = std::make_shared<const SimulationBackend>(simulation);
+    Delivery delivery{ SimulationRegistryEventType::eSimulationRegistered, g_kInvalidSimulationId, simulationName, {} };
+    {
+        std::unique_lock<std::shared_mutex> lock(m_mutex);
+        // Everything that can throw comes before the change, so a change always reports its event.
+        delivery.subscriptions = _snapshotSubscriptions();
+        const SimulationId simulationId = m_nextSimulationId;
+        m_simulations.emplace(simulationId, SimulationRecord{ table, simulationName, true });
+        ++m_nextSimulationId;
+        delivery.simulationId = simulationId;
+    }
+    _deliver(delivery);
+    return delivery.simulationId;
 }
 
 void SimulationRegistry::unregisterSimulation(const SimulationId& simulationId)
 {
-    const SimulationMap::const_iterator simulationIterator = m_simulations.find(simulationId);
-    if (simulationIterator == m_simulations.end())
+    Delivery delivery{ SimulationRegistryEventType::eSimulationUnregistered, simulationId, {}, {} };
+    std::optional<SimulationRecord> removed;
+    {
+        std::unique_lock<std::shared_mutex> lock(m_mutex);
+        const SimulationMap::iterator simulationIterator = m_simulations.find(simulationId);
+        if (simulationIterator != m_simulations.end())
+        {
+            delivery.subscriptions = _snapshotSubscriptions();
+            removed.emplace(std::move(simulationIterator->second));
+            m_simulations.erase(simulationIterator);
+            delivery.simulationName = std::move(removed->simulationName);
+        }
+    }
+    if (!removed)
     {
         ISAACSIM_LOG_ERROR(g_kLogger, "SimulationRegistry::unregisterSimulation: simulation not found");
         return;
     }
-
-    // Copy to temporary string to be able to send the notice after the erasure.
-    const std::string simulationName(simulationIterator->second.simulationName);
-
-    m_simulations.erase(simulationIterator);
-    _notifyEvent(SimulationRegistryEventType::eSimulationUnregistered, simulationId, simulationName);
+    _deliver(delivery);
 }
 
-const Simulation* SimulationRegistry::getSimulation(const SimulationId& simulationId) const
+const SimulationBackend* SimulationRegistry::getSimulation(const SimulationId& simulationId) const
 {
-    const SimulationMap::const_iterator simulationIterator = m_simulations.find(simulationId);
-    if (simulationIterator == m_simulations.end())
     {
-        ISAACSIM_LOG_ERROR(g_kLogger, "SimulationRegistry::getSimulation: simulation not found");
-        return nullptr;
+        std::shared_lock<std::shared_mutex> lock(m_mutex);
+        const SimulationMap::const_iterator simulationIterator = m_simulations.find(simulationId);
+        if (simulationIterator != m_simulations.end())
+        {
+            return simulationIterator->second.simulation.get();
+        }
     }
-    return &simulationIterator->second.simulation;
+    // Logged without the lock, as a host's log consumer may take the interpreter lock.
+    ISAACSIM_LOG_ERROR(g_kLogger, "SimulationRegistry::getSimulation: simulation not found");
+    return nullptr;
 }
 
 std::string SimulationRegistry::getSimulationName(const SimulationId& simulationId) const
 {
+    {
+        std::shared_lock<std::shared_mutex> lock(m_mutex);
+        const SimulationMap::const_iterator simulationIterator = m_simulations.find(simulationId);
+        if (simulationIterator != m_simulations.end())
+        {
+            return simulationIterator->second.simulationName;
+        }
+    }
+    ISAACSIM_LOG_ERROR(g_kLogger, "SimulationRegistry::getSimulationName: simulation not found");
+    return {};
+}
+
+size_t SimulationRegistry::getSimulationCount() const
+{
+    std::shared_lock<std::shared_mutex> lock(m_mutex);
+    return m_simulations.size();
+}
+
+std::vector<SimulationId> SimulationRegistry::getSimulationIds() const
+{
+    std::shared_lock<std::shared_mutex> lock(m_mutex);
+    std::vector<SimulationId> simulationIds;
+    simulationIds.reserve(m_simulations.size());
+    for (const SimulationMap::value_type& simulation : m_simulations)
+    {
+        simulationIds.push_back(simulation.first);
+    }
+    return simulationIds;
+}
+
+std::vector<SimulationEntry> SimulationRegistry::getSimulationEntries() const
+{
+    std::shared_lock<std::shared_mutex> lock(m_mutex);
+    std::vector<SimulationEntry> entries;
+    entries.reserve(m_simulations.size());
+    for (const SimulationMap::value_type& simulation : m_simulations)
+    {
+        entries.push_back(
+            SimulationEntry{ { simulation.first, simulation.second.simulationName, simulation.second.isActive },
+                             simulation.second.simulation });
+    }
+    return entries;
+}
+
+std::optional<SimulationEntry> SimulationRegistry::getSimulationEntry(const SimulationId& simulationId) const
+{
+    std::shared_lock<std::shared_mutex> lock(m_mutex);
     const SimulationMap::const_iterator simulationIterator = m_simulations.find(simulationId);
     if (simulationIterator == m_simulations.end())
     {
-        ISAACSIM_LOG_ERROR(g_kLogger, "SimulationRegistry::getSimulation: simulation not found");
-        return {};
+        return std::nullopt;
     }
-    return simulationIterator->second.simulationName;
+    return SimulationEntry{ { simulationIterator->first, simulationIterator->second.simulationName,
+                              simulationIterator->second.isActive },
+                            simulationIterator->second.simulation };
+}
+
+std::vector<SimulationInfo> SimulationRegistry::getSimulationInfos() const
+{
+    std::shared_lock<std::shared_mutex> lock(m_mutex);
+    std::vector<SimulationInfo> infos;
+    infos.reserve(m_simulations.size());
+    for (const SimulationMap::value_type& simulation : m_simulations)
+    {
+        infos.push_back(SimulationInfo{ simulation.first, simulation.second.simulationName, simulation.second.isActive });
+    }
+    return infos;
 }
 
 void SimulationRegistry::activateSimulation(const SimulationId& simulationId)
 {
-    const SimulationMap::iterator simulationIterator = m_simulations.find(simulationId);
-    if (simulationIterator == m_simulations.end())
-    {
-        ISAACSIM_LOG_ERROR(g_kLogger, "SimulationRegistry::activateSimulation: simulation not found");
-        return;
-    }
-    simulationIterator->second.isActive = true;
-    _notifyEvent(SimulationRegistryEventType::eSimulationActivated, simulationId, getSimulationName(simulationId));
+    _setActive(simulationId, true);
 }
 
 void SimulationRegistry::deactivateSimulation(const SimulationId& simulationId)
 {
-    const SimulationMap::iterator simulationIterator = m_simulations.find(simulationId);
-    if (simulationIterator == m_simulations.end())
+    _setActive(simulationId, false);
+}
+
+void SimulationRegistry::_setActive(const SimulationId& simulationId, bool active)
+{
+    Delivery delivery{ active ? SimulationRegistryEventType::eSimulationActivated :
+                                SimulationRegistryEventType::eSimulationDeactivated,
+                       simulationId,
+                       {},
+                       {} };
+    bool found = false;
     {
-        ISAACSIM_LOG_ERROR(g_kLogger, "SimulationRegistry::deactivateSimulation: simulation not found");
+        std::unique_lock<std::shared_mutex> lock(m_mutex);
+        if (const auto simulationIterator = m_simulations.find(simulationId); simulationIterator != m_simulations.end())
+        {
+            // Everything that can throw comes before the change, so a change always reports its event.
+            delivery.simulationName = simulationIterator->second.simulationName;
+            delivery.subscriptions = _snapshotSubscriptions();
+            simulationIterator->second.isActive = active;
+            found = true;
+        }
+    }
+    if (!found)
+    {
+        ISAACSIM_LOG_ERROR(g_kLogger, active ? "SimulationRegistry::activateSimulation: simulation not found" :
+                                               "SimulationRegistry::deactivateSimulation: simulation not found");
         return;
     }
-    simulationIterator->second.isActive = false;
-    _notifyEvent(SimulationRegistryEventType::eSimulationDeactivated, simulationId, getSimulationName(simulationId));
+    _deliver(delivery);
 }
 
 bool SimulationRegistry::isSimulationActive(const SimulationId& simulationId) const
 {
-    const SimulationMap::const_iterator simulationIterator = m_simulations.find(simulationId);
-    if (simulationIterator == m_simulations.end())
     {
-        ISAACSIM_LOG_ERROR(g_kLogger, "SimulationRegistry::isSimulationActive: simulation not found");
-        return false;
+        std::shared_lock<std::shared_mutex> lock(m_mutex);
+        const SimulationMap::const_iterator simulationIterator = m_simulations.find(simulationId);
+        if (simulationIterator != m_simulations.end())
+        {
+            return simulationIterator->second.isActive;
+        }
     }
-    return simulationIterator->second.isActive;
+    ISAACSIM_LOG_ERROR(g_kLogger, "SimulationRegistry::isSimulationActive: simulation not found");
+    return false;
 }
 
-SubscriptionId SimulationRegistry::subscribeSimulationRegistryEvents(OnSimulationRegistryEventFunction onEvent,
-                                                                     void* userData)
+SubscriptionId SimulationRegistry::subscribeSimulationRegistryEvents(OnSimulationRegistryEventFunction onEvent)
 {
     if (!onEvent)
     {
         ISAACSIM_LOG_ERROR(g_kLogger, "SimulationRegistry::subscribeSimulationRegistryEvents: onEvent is empty");
         return g_kInvalidSubscriptionId;
     }
-    const SubscriptionId subscriptionId = SubscriptionId(m_nextSubscriptionId++);
-    m_simulationRegistryEventCallbacks.emplace(subscriptionId, std::make_pair(onEvent, userData));
+    // Kept here too, so a failed insertion releases only a reference under the lock.
+    const auto subscription = std::make_shared<const OnSimulationRegistryEventFunction>(std::move(onEvent));
+    std::unique_lock<std::shared_mutex> lock(m_mutex);
+    const SubscriptionId subscriptionId = SubscriptionId(m_nextSubscriptionId);
+    m_simulationRegistryEventCallbacks.emplace(subscriptionId, subscription);
+    ++m_nextSubscriptionId;
     return subscriptionId;
 }
 
@@ -168,7 +291,18 @@ void SimulationRegistry::unsubscribeSimulationRegistryEvents(SubscriptionId subs
             g_kLogger, "SimulationRegistry::unsubscribeSimulationRegistryEvents: subscriptionId is invalid");
         return;
     }
-    m_simulationRegistryEventCallbacks.erase(subscriptionId);
+    // Destroyed after the lock is released, as a Python-backed callback takes the interpreter lock to be released.
+    std::shared_ptr<const OnSimulationRegistryEventFunction> removed;
+    {
+        std::unique_lock<std::shared_mutex> lock(m_mutex);
+        const auto subscription = m_simulationRegistryEventCallbacks.find(subscriptionId);
+        if (subscription == m_simulationRegistryEventCallbacks.end())
+        {
+            return;
+        }
+        removed = std::move(subscription->second);
+        m_simulationRegistryEventCallbacks.erase(subscription);
+    }
 }
 
 } // namespace registration

@@ -2,7 +2,9 @@ Package: winreg
 Version: 0.52.0
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/gentoo90/winreg-rs
+Homepage: https://crates.io/crates/winreg/0.52.0
+
+[LICENSE]
 
 Copyright (c) 2015 Igor Shaula
 

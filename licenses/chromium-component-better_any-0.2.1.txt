@@ -1,0 +1,9 @@
+Package: better_any
+Version: 0.2.1
+Ecosystem: chromium-component
+License: MIT OR Apache-2.0
+Homepage: https://crates.io/crates/better_any
+
+../LICENCE-Apache
+
+Component source declaration: https://chromium.googlesource.com/chromium/src/+/92a6f15143569cf59b340472d0b5030465d95722/third_party/rust/chromium_crates_io/Cargo.lock?format=TEXT

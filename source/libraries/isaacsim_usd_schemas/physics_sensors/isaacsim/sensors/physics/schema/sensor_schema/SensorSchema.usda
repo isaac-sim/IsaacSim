@@ -1,0 +1,120 @@
+#usda 1.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+(
+    subLayers = [@usd/schema.usda@]
+)
+
+over "GLOBAL" (
+    customData = {
+        string libraryName = "isaacSensorSchema"
+        string libraryPath = "./"
+        string libraryPrefix = "IsaacSensor"
+        bool skipCodeGeneration = true
+    }
+) {}
+
+class "IsaacPhysicsSensorAPI" (
+    inherits = </APISchemaBase>
+    prepend apiSchemas = ["OmniSensorAPI"]
+    customData = {
+        token apiSchemaType = "singleApply"
+        token[] apiSchemaCanOnlyApplyTo = ["IsaacContactSensor", "IsaacImuSensor", "IsaacJointStateSensor", "IsaacRaycastSensor"]
+    }
+    doc = "Common API of contact, IMU, joint state, and physics raycast sensor prims. A sensor participant serves a sensor's RenderProduct while its isaac:sensor:enabled is true."
+)
+{
+}
+
+class "IsaacContactSensorAPI" (
+    inherits = </APISchemaBase>
+    prepend apiSchemas = ["IsaacPhysicsSensorAPI"]
+    customData = {
+        token apiSchemaType = "singleApply"
+        token[] apiSchemaCanOnlyApplyTo = ["IsaacContactSensor"]
+    }
+    doc = "Contact-force sensor configuration. Forces use stage mass and length units per second squared."
+)
+{
+    string omni:sensor:modelName = "IsaacContactSensor"
+    float2 threshold = (0.01, 100000.0) (doc = "Minimum and maximum detected force.")
+    float radius = -1 (doc = "Contact region radius in stage length units; -1 includes all contacts on the body.")
+    float4 color = (1, 1, 1, 1) (doc = "Contact region display color as RGBA.")
+}
+
+class "IsaacImuSensorAPI" (
+    inherits = </APISchemaBase>
+    prepend apiSchemas = ["IsaacPhysicsSensorAPI"]
+    customData = {
+        token apiSchemaType = "singleApply"
+        token[] apiSchemaCanOnlyApplyTo = ["IsaacImuSensor"]
+    }
+    doc = "Inertial measurement sensor configuration. Filter widths are positive measurement counts."
+)
+{
+    string omni:sensor:modelName = "IsaacImuSensor"
+    int linearAccelerationFilterWidth = 1 (doc = "Linear acceleration rolling-average measurement count.")
+    int angularVelocityFilterWidth = 1 (doc = "Angular velocity rolling-average measurement count.")
+    int orientationFilterWidth = 1 (doc = "Orientation rolling-average measurement count.")
+}
+
+class "IsaacJointStateSensorAPI" (
+    inherits = </APISchemaBase>
+    prepend apiSchemas = ["IsaacPhysicsSensorAPI"]
+    customData = {
+        token apiSchemaType = "singleApply"
+        token[] apiSchemaCanOnlyApplyTo = ["IsaacJointStateSensor"]
+    }
+    doc = "Joint state sensor configuration. The sensor reads the articulation that is the parent of its prim and reports the position, velocity, and effort of each degree of freedom in articulation order."
+)
+{
+    string omni:sensor:modelName = "IsaacJointStateSensor"
+}
+
+class "IsaacRaycastSensorAPI" (
+    inherits = </APISchemaBase>
+    prepend apiSchemas = ["IsaacPhysicsSensorAPI"]
+    customData = {
+        token apiSchemaType = "singleApply"
+        token[] apiSchemaCanOnlyApplyTo = ["IsaacRaycastSensor"]
+    }
+    doc = "Physics raycast configuration. Origins and directions are in the sensor local frame."
+)
+{
+    string omni:sensor:modelName = "IsaacRaycastSensor"
+    uint numRays = 1 (doc = "Ray count. Origins and directions must each contain this many elements.")
+    float minRange = 0.4 (doc = "Minimum hit range in stage length units.")
+    float maxRange = 100.0 (doc = "Maximum hit range in stage length units.")
+    float3[] rayOrigins = [(0, 0, 0)] (doc = "Per-ray origin offsets in stage length units.")
+    float3[] rayDirections = [(1, 0, 0)] (doc = "Per-ray nonzero direction vectors, normalized during evaluation.")
+    float[] rayTimeOffsets = [] (doc = "Per-ray time offsets in seconds. Empty means zero for every ray.")
+    token outputFrameOfReference = "SENSOR" (
+        allowedTokens = ["SENSOR", "WORLD"]
+        doc = "Coordinate frame for hit positions and normals."
+    )
+    bool reportHitPrimPaths = false (doc = "Include each hit surface's USD prim path in the reading.")
+}
+
+class IsaacContactSensor "IsaacContactSensor" (
+    inherits = </OmniSensor>
+    prepend apiSchemas = ["IsaacContactSensorAPI"]
+    doc = "Contact sensor prim retaining the type name used by existing USD assets."
+) {}
+
+class IsaacImuSensor "IsaacImuSensor" (
+    inherits = </OmniSensor>
+    prepend apiSchemas = ["IsaacImuSensorAPI"]
+    doc = "Imu sensor prim retaining the type name used by existing USD assets."
+) {}
+
+class IsaacJointStateSensor "IsaacJointStateSensor" (
+    inherits = </OmniSensor>
+    prepend apiSchemas = ["IsaacJointStateSensorAPI"]
+    doc = "Joint state sensor prim of an articulation."
+) {}
+
+class IsaacRaycastSensor "IsaacRaycastSensor" (
+    inherits = </OmniSensor>
+    prepend apiSchemas = ["IsaacRaycastSensorAPI"]
+    doc = "Raycast sensor prim retaining the type name used by existing USD assets."
+) {}

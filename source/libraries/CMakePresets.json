@@ -10,7 +10,7 @@
       "name": "base",
       "hidden": true,
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/../../_cmake_build/isaacsim-libraries-${presetName}",
+      "binaryDir": "${sourceDir}/../../_build/isaacsim-libraries-${presetName}",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }

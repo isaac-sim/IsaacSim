@@ -1,8 +1,8 @@
 Package: toml
 Version: 0.10.2
 Ecosystem: pypi
-License: MIT
-Homepage: https://github.com/uiri/toml
+License: NOASSERTION
+Homepage: Not provided
 
 The MIT License
 

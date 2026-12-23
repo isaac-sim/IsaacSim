@@ -1,0 +1,94 @@
+#version 450
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+layout(local_size_x=64) in;
+layout(constant_id=0) const uint phase=0u;
+struct Request { uvec4 region,original; };
+layout(binding=0,std430) readonly buffer Requests { Request requests[]; };
+layout(binding=1,std430) readonly buffer Control { uint control[]; };
+layout(binding=2,std430) readonly buffer Specifications { uvec4 specs[]; };
+layout(binding=3,std430) readonly buffer MeshBins { uvec4 bins[]; };
+layout(binding=4,std430) buffer Statistics { uint stats[]; };
+layout(binding=5,std430) writeonly buffer Pairs { uvec2 pairs[]; };
+layout(binding=6,std430) writeonly buffer Dispatches { uint dispatches[]; };
+layout(binding=7,std430) buffer IndexedCounts { uint indexedCounts[]; };
+layout(push_constant) uniform Parameters {
+    uint requests,bins,maskWords,pairs;
+    uint dispatches,indexedCounts,maxGroups,classes;
+    uint gpuRequestCount,pad0,pad1,pad2;
+} p;
+bool validRange(uint first,uint count,uint length) {return first<=length && count<=length-first;}
+uint requestCount() {return p.gpuRequestCount!=0u?min(control[14],p.requests):p.requests;}
+uint maskFirst() {return 16u+p.requests*(p.classes!=0u?2u:1u);}
+uint requestBin(uint request,uvec4 mapping) {
+    uint bin=requests[request].region.x;
+    if(p.classes==0u)return bin;
+    if((mapping.w!=1u && mapping.w!=3u) || !validRange(bin,mapping.w,p.bins))return p.bins;
+    uint flags=control[16u+p.requests+request];
+    return bin+(mapping.w==3u?((flags&8u)!=0u?2u:(flags&4u)!=0u?1u:0u):0u);
+}
+void fail(uint bin,uint reason) {atomicOr(stats[4u+bin*4u+1u],reason);}
+void emit() {
+    if(control[15]!=0u)return;
+    for(uint request=gl_WorkGroupID.x;request<requestCount();request+=gl_NumWorkGroups.x) {
+        if(control[16u+request]!=0u)continue;
+        uvec4 m=specs[p.bins+request];
+        uint bin=requestBin(request,m);
+        if(bin>=p.bins) {if(gl_LocalInvocationIndex==0u)atomicOr(stats[1],2u);continue;}
+        uvec4 b=bins[bin];
+        if(b.y==0u)continue;
+        uint words=m.y/32u+uint(m.y%32u!=0u);
+        if(!validRange(m.x,m.y,0x01000000u) || !validRange(m.z,words,p.maskWords) ||
+           requests[request].original.z>=0x80000000u) {
+            if(gl_LocalInvocationIndex==0u)fail(bin,2u);
+            continue;
+        }
+        for(uint w=gl_LocalInvocationIndex;w<words;w+=gl_WorkGroupSize.x) {
+            uint bits=control[maskFirst()+m.z+w];
+            uint remaining=m.y-w*32u;
+            if(remaining<32u && (bits>>remaining)!=0u) {fail(bin,2u);continue;}
+            uint count=uint(bitCount(bits));
+            if(count==0u)continue;
+            // Admission owns disjoint mask spans: at most maskWords*32 bits
+            // can be reserved globally, so this counter cannot wrap uint32.
+            uint at=atomicAdd(stats[4u+bin*4u],count);
+            if(at>b.y || count>b.y-at) {fail(bin,1u);continue;}
+            uint next=b.x+at;
+            while(bits!=0u) {
+                uint bit=uint(findLSB(bits));bits&=bits-1u;
+                pairs[next++]=uvec2(requests[request].original.z,m.x+w*32u+bit);
+            }
+        }
+    }
+}
+void finalize(uint bin) {
+    if(bin>=p.bins)return;
+    uvec4 b=bins[bin];
+    if(b.y==0u)return;
+    uvec4 original=specs[bin];
+    uint count=stats[4u+bin*4u];
+    uint failure=stats[4u+bin*4u+1u]|stats[1];
+    if(control[15]!=0u)failure|=4u;
+    bool validCounts=validRange(original.z,original.w,p.indexedCounts);
+    bool hasIndexed=false;
+    if(validCounts) for(uint i=0u;i<original.w;++i) hasIndexed=hasIndexed || indexedCounts[original.z+i]!=0u;
+    if(!validCounts || (count!=0u)!=hasIndexed)failure|=2u;
+    uint emitted=failure==0u?count:0u;
+    stats[4u+bin*4u+1u]=failure;
+    stats[4u+bin*4u+2u]=emitted;
+    uint nonempty=0u;
+    for(uint i=0u;i<b.w;++i) {
+        uint n=min(emitted,p.maxGroups);emitted-=n;
+        uint at=(b.z+i)*3u;
+        dispatches[at]=n;dispatches[at+1u]=dispatches[at+2u]=1u;
+        nonempty+=uint(n!=0u);
+    }
+    stats[4u+bin*4u+3u]=nonempty;
+    // The work list and all failure flags are visible after the phase barrier.
+    // Only then may this complete bin take ownership from indexed rendering.
+    if(failure==0u)for(uint i=0u;i<original.w;++i)indexedCounts[original.z+i]=0u;
+}
+void main() {
+    if(phase==0u)emit();
+    else finalize(gl_GlobalInvocationID.x);
+}

@@ -1,0 +1,54 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "orchestration.falling_cube"
+title = "Schedule Physics and Monitoring at Different Rates"
+summary = "Step a falling cube with a PhysicsParticipant while an application participant monitors it."
+owners = [
+    "isaacsim.client.prims",
+    "isaacsim.client.stage",
+    "isaacsim.context.local",
+    "isaacsim.simulation",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+    "isaacsim.physics_engines.newton",
+]
+topics = ["orchestration", "physics", "usd"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+system = ["python"]
+modules = [
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_newton", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_common", surfaces = ["python"] },
+]
+
+[[test]]
+name = "default"
+path = "test.py"
+stdout_contains = ["Orchestrated falling cube test passed."]
+
+[[test]]
+name = "newton_cpu"
+path = "test.py"
+arguments = ["--engine", "newton", "--device", "cpu"]
+timeout_seconds = 600
+stdout_contains = ["Orchestrated falling cube test passed."]
+
+[[test]]
+name = "newton_after_physx_cpu"
+path = "test.py"
+arguments = ["--engine", "newton", "--device", "cpu", "--after-other-engine", "--repeat"]
+timeout_seconds = 600
+stdout_contains = ["Orchestrated falling cube test passed."]

@@ -45,14 +45,14 @@ def save_stage(stage: Usd.Stage, usd_path: str) -> bool:
 
     .. code-block:: python
 
-        >>> import os
-        >>> import tempfile
-        >>> import isaacsim.asset.importer.utils.stage_utils as stage_utils
+        >>> from pathlib import Path
+        >>> from tempfile import TemporaryDirectory
+        >>> from isaacsim.asset.importer.utils import stage_utils
+        >>> from pxr import Usd
         >>>
-        >>> # save the stage to a USD file
         >>> stage = Usd.Stage.CreateInMemory()
-        >>> usd_path = os.path.join(tempfile.gettempdir(), "test.usd")
-        >>> stage_utils.save_stage(stage, usd_path)
+        >>> with TemporaryDirectory() as directory:
+        ...     stage_utils.save_stage(stage, str(Path(directory) / "scene.usda"))
         True
     """
     if not Usd.Stage.IsSupportedFile(usd_path):
@@ -75,21 +75,28 @@ def open_stage(usd_path: str) -> Usd.Stage:
         Opened USD stage instance.
 
     Raises:
-        ValueError: If the USD file does not exist or is not a valid (shallow check).
+        ValueError: If the file extension is not a supported USD format, or ``Usd.Stage.Open`` returns ``None``.
+        pxr.Tf.ErrorException: If the file does not exist or cannot be read. It is a ``RuntimeError`` subclass.
 
     Example:
 
     .. code-block:: python
 
-        >>> import isaacsim.asset.importer.utils.stage_utils as stage_utils
-        >>> from isaacsim.storage.native import get_assets_root_path
+        >>> from pathlib import Path
+        >>> from tempfile import TemporaryDirectory
+        >>> from isaacsim.asset.importer.utils import stage_utils
+        >>> from pxr import Usd
         >>>
-        >>> # open a USD file
-        >>> stage = stage_utils.open_stage(
-        ...     get_assets_root_path() + "/Isaac/Robots_Multiphysics/FrankaRobotics/FrankaPanda/franka/franka.usda"
-        ... )
-        >>> stage
-        Usd.Stage.Open(rootLayer=Sdf.Find('...'), ...)
+        >>> with TemporaryDirectory() as directory:
+        ...     path = str(Path(directory) / "scene.usda")
+        ...     original = Usd.Stage.CreateInMemory()
+        ...     _ = original.DefinePrim("/World", "Xform")
+        ...     _ = stage_utils.save_stage(original, path)
+        ...     reopened = stage_utils.open_stage(path)
+        ...     prim_type = reopened.GetPrimAtPath("/World").GetTypeName()
+        ...     del reopened
+        >>> prim_type
+        'Xform'
     """
     if not Usd.Stage.IsSupportedFile(usd_path):
         raise ValueError(f"The file ({usd_path}) is not USD open-able")
@@ -170,11 +177,13 @@ def get_stage_id(stage: Usd.Stage) -> int:
 
     .. code-block:: python
 
-        >>> import isaacsim.core.experimental.utils.stage as stage_utils
+        >>> from isaacsim.asset.importer.utils import stage_utils
+        >>> from pxr import Usd
         >>>
-        >>> stage = stage_utils.get_current_stage()
-        >>> stage_utils.get_stage_id(stage)  # doctest: +NO_CHECK
-        9223006
+        >>> stage = Usd.Stage.CreateInMemory()
+        >>> stage_id = stage_utils.get_stage_id(stage)
+        >>> stage_id >= 0
+        True
     """
     stage_cache = UsdUtils.StageCache.Get()
     stage_id = stage_cache.GetId(stage).ToLongInt()

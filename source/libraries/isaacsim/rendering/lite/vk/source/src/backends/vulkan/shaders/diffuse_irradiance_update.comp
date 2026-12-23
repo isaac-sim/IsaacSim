@@ -1,0 +1,674 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_GOOGLE_include_directive : require
+#ifdef OVR_DIFFUSE_RAY_STAGE
+layout(local_size_x=32) in;
+#else
+layout(local_size_x=64) in;
+#endif
+layout(constant_id=50) const bool diffuseProfile=false;
+#ifdef OVR_DIFFUSE_FIXED_EXECUTION
+const uint diffuseExecution=OVR_DIFFUSE_FIXED_EXECUTION;
+const bool diffuseStagedUpdates=true;
+#else
+layout(constant_id=54) const uint diffuseExecution=0u;
+layout(constant_id=56) const bool diffuseStagedUpdates=false;
+#endif
+layout(constant_id=57) const bool diffuseCellsEnabled=false;
+layout(constant_id=58) const uint diffuseCellCapacity=64u;
+layout(constant_id=60) const bool diffuseCellHierarchy=false;
+layout(constant_id=62) const bool diffuseReuseRays=true;
+layout(constant_id=63) const bool diffuseQueuedRays=false;
+#ifdef OVR_DIFFUSE_TRANSPORT
+layout(constant_id=64) const uint diffuseBounceCount=2u;
+// Cap of the per-probe ratio that extrapolates orders past the last
+// (diffuse_transport.glsl); 0 disables the tail.
+layout(constant_id=69) const float diffuseBounceTail=0.0;
+#else
+const uint diffuseBounceCount=1u;
+#endif
+#include "lighting.glsl"
+#ifndef OVR_MATERIAL_TEXTURES_DECLARED
+layout(set=1,binding=3) uniform sampler2D textures[];
+#endif
+#include "diffuse_source_surface.glsl"
+#include "../../../shaders/cluster.h"
+#define OVR_AREA_DIFFUSE_ONLY
+#include "../../../shaders/area_light.h"
+#include "../../../shaders/diffuse_light.h"
+#include "environment_sampling.glsl"
+layout(set=0,binding=8,std430) readonly buffer LightData { LightRecord lights[]; };
+layout(set=0,binding=11,std140) uniform Parameters { ClusterParams clusters; };
+// The far-field light grid (light_far_field.h) carries lights beyond their
+// near range; probe sources add it so those lights also bounce.
+#include "photometric_light.glsl"
+#include "far_field_light.glsl"
+#define OVR_DIFFUSE_FIELD_WRITE
+#include "diffuse_irradiance.glsl"
+// OVR_GI_SUN_MAPS=1: sun visibility from the cascade maps (H25, opt-in).
+layout(constant_id=66) const bool diffuseSunMaps=false;
+layout(push_constant) uniform Update {
+    layout(offset=80) uint phase;
+    layout(offset=84) uint budget;
+    layout(offset=88) uint changed;
+    layout(offset=92) uint axis;
+    layout(offset=96) vec4 focusLow;   // w > 0: clip placement (DiffuseIrradianceField::focus)
+    layout(offset=112) vec4 focusHigh;
+} update;
+#ifdef OVR_DIFFUSE_TRANSPORT
+bool diffuseTransportAffected(uint probe,uint capture,uint lane,vec3 hit,SoftwareNode bounds);
+#endif
+#include "diffuse_dependencies.glsl"
+#include "diffuse_cell_candidates.glsl"
+shared vec3 rayRadiance[64];
+shared vec3 rayDirection[64];
+shared float raySolidAngle[64];
+shared float rayDistance[64];
+shared uint rayBackface[64];
+shared uint rayQueries[64];
+shared uvec2 rayEvaluations[64];
+uint diffuseConnections=0u;
+// Retained light visibility state (diffuseRetainedLightVisibility).
+uint diffuseRecordedSlot=0xffffffffu;
+uint diffuseLightBits=0u;
+uint diffuseLightStamp=0xffffffffu; // Unset: this update's serial.
+bool diffuseLightsRetained=false;
+uvec4 diffuseRetainedIds=uvec4(65535u);
+uint diffuseRetainedBits=0u,diffuseRetainedStamp=0u;
+// Retained sky connection of a reused hit (xyz direction, w visibility; w < 0:
+// none). Its direction and visibility are geometric, so a light edit reuses
+// them instead of tracing the connection again (guide H15).
+vec4 diffuseSkyCache=vec4(0,0,0,-1);
+// The hit's surface-to-probe transport links are geometric as well.
+bool diffuseTransportRetained=false;
+vec4 diffuseSkyRecord(uint record,uint flags,bool hitReused) {
+    diffuseTransportRetained=hitReused && (flags&128u)!=0u && !diffuseResetRays();
+    diffuseLightsRetained=hitReused && (flags&256u)!=0u && !diffuseResetRays();
+    if(diffuseLightsRetained) {
+        uint a=diffuseDependencies[record+1u].w,b=diffuseDependencies[record+3u].w;
+        diffuseRetainedIds=uvec4(a&65535u,a>>16u,b&65535u,b>>16u);
+        diffuseRetainedBits=(flags>>9u)&255u;diffuseRetainedStamp=flags>>17u;
+    }
+    if(!hitReused || (flags&64u)==0u || diffuseResetRays())return vec4(0,0,0,-1);
+    vec3 sky=uintBitsToFloat(diffuseDependencies[record+2u].xyz);
+    // Length 2 + visibility: an occluded connection (length 1 + 0) used to
+    // round below 1 about half the time and be traced again on every relight
+    // (H40: ~70% of Moore Lane's relight cost).
+    float length_=length(sky);
+    return length_>=1.5?vec4(sky/length_,clamp(length_-2.0,0,1)):vec4(0,0,0,-1);
+}
+uvec4 diffuseSourceIds=uvec4(65535u);
+uint diffuseSourceCount=0u;
+bool diffuseAllSourceIds=false;
+#ifdef OVR_DIFFUSE_TRANSPORT
+#include "diffuse_transport.glsl"
+#endif
+// Retained shadow visibility of the recorded source lights (guide H20): two
+// bits per recorded slot (0 unknown, 1 occluded, 2 visible) and the update
+// serial they were computed at, in the ray record's flag word above bit 8.
+void diffuseRecordSource(uint id) {
+    diffuseRecordedSlot=0xffffffffu;
+    if(id>=65535u || diffuseSourceCount>=4u) {diffuseAllSourceIds=true;return;}
+    diffuseRecordedSlot=diffuseSourceCount;
+    diffuseSourceIds[diffuseSourceCount++]=id;
+}
+uint diffuseHash(uint x) {x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;return x^(x>>16);}
+vec3 diffuseRay(uint ray,uint iteration,uint probe) {
+    uint seed=diffuseHash(probe*64u+ray+iteration*1031u);
+    vec2 jitter=vec2(float(seed&65535u),float(diffuseHash(seed)&65535u))/65536-.5;
+    return diffuseDirection((vec2(ray%8u,ray/8u)+.5+jitter*.8)*.25-1);
+}
+float diffuseSourceVisibility(vec3 position,vec3 normal,vec3 direction,float maximum) {
+    if(lighting.renderControl.w<.5)return 1;
+    if(diffuseProfile)++diffuseConnections;
+    float bias=min(min(diffuseSpacing.x,diffuseSpacing.y),diffuseSpacing.z)*.0001;
+    return raySegmentVisibilityWorld(position+normal*bias,direction,max(maximum-bias,0));
+}
+vec3 diffuseSky(vec3 direction) {
+    if(lighting.environmentControl.w<.5 || lighting.environmentLobes.x<=0)return vec3(0);
+    return environmentSourceIncoming(environmentSource(0u),environmentSourceUv(direction))*
+        lighting.environmentDiffuseRadiance.y*lighting.environmentTint.rgb*lighting.environmentLobes.x;
+}
+#define OVR_DIFFUSE_SOURCE_RECORD(i) diffuseRecordSource(i)
+// Sun visibility at a probe hit from this frame's cascade maps (guide H25).
+// A moving sun otherwise traced one ray per hit through the whole scene
+// every frame (~32 ms on Moore Lane). The update runs after the shadow pass;
+// hits outside every cascade (behind the camera, beyond its range) keep the
+// ray. Same bias form as the colour pass's ordinary sun PCF.
+#include "../../../../include/ovr/detail/shadow_metadata.h"
+layout(set=0,binding=13,std140) uniform ShadowParameters { mat4 lightShadowMatrices[256]; };
+layout(set=0,binding=14) uniform sampler2DShadow lightShadowAtlas;
+bool diffuseSunMapVisibility(LightRecord light,vec3 position,vec3 geometric,out float visibility) {
+    visibility=1;
+    if(light.axisU.w<=0 || light.intensityType.w>.5)return false;
+    uint first=uint(light.axisU.w)-1u,count=uint(light.axisV.w)&OVR_SHADOW_VIEW_MASK;
+    float resolution=float(uint(light.axisV.w)>>OVR_SHADOW_VIEW_BITS);
+    if(count==0u || !(resolution>0))return false;
+    float depth=dot(clusters.depthRow,vec4(position,1));
+    if(!(depth>0))return false;
+    uint cascade=uint(depth>light.axisU.x)+uint(depth>light.axisU.y)+uint(depth>light.axisU.z);
+    if(cascade>=count)return false;
+    uint view=first+cascade;
+    mat4 m=lightShadowMatrices[view];
+    vec4 clip=m*vec4(position,1);
+    vec3 row=vec3(m[0][0],m[1][0],m[2][0]);
+    float texel=2*abs(clip.w)/(resolution*max(length(row),1e-12));
+    clip=m*vec4(position+geometric*texel,1);
+    if(!(clip.w>1e-8))return false;
+    vec3 ndc=clip.xyz/clip.w;
+    if(any(greaterThan(abs(ndc.xy),vec2(1))) || ndc.z<0 || ndc.z>1)return false;
+    uint grid=uint(float(OVR_SHADOW_ATLAS_SIDE)/resolution);
+    vec2 uv=(vec2(view%grid,view/grid)*resolution+(ndc.xy*.5+.5)*resolution)/float(OVR_SHADOW_ATLAS_SIDE);
+    float b=lighting.shadowParams.x;
+    float cosine=max(dot(geometric,-light.directionOuter.xyz),0);
+    visibility=textureLod(lightShadowAtlas,vec3(uv,ndc.z-max(b*(1-cosine),b*.35)),0);
+    return true;
+}
+// Where a rectangle's shadow ray aims from a probe-ray hit. Its centre stood
+// for all of it: the robot demo's 55 m ceiling panel lit a hit by the racks
+// fully or not at all by whether the one ray to its middle cleared them, and
+// the upper warehouse walls got about half of RTX's one-bounce light (72% with
+// this target; 109% with those rays forced visible). A point drawn uniformly
+// over the emitter's area overweights its far, grazing parts, whose rays cross
+// the racks. The irradiance's own weight is projected solid angle: draw
+// uniformly in solid angle over the spherical rectangle (Urena et al. 2013) and
+// keep a draw with probability n.l, else the best of four. The draws hash the
+// hit's position, so a reused hit keeps its point and its retained visibility.
+vec3 diffuseLightTarget(LightRecord light,vec3 position,vec3 normal) {
+    vec3 center=light.positionRange.xyz;
+    if(light.intensityType.w<=2.5)return center;
+    vec3 ex=2*light.axisU.xyz,ey=2*light.axisV.xyz;
+    float exl=length(ex),eyl=length(ey);
+    if(!(exl>0) || !(eyl>0))return center;
+    vec3 x=ex/exl,y=ey/eyl,z=cross(x,y);
+    vec3 d=center-light.axisU.xyz-light.axisV.xyz-position;
+    float z0=dot(d,z);
+    if(z0>0){z=-z;z0=-z0;}
+    if(!(z0<-1e-6*max(exl,eyl)))return center;
+    float x0=dot(d,x),y0=dot(d,y),x1=x0+exl,y1=y0+eyl;
+    vec3 v00=vec3(x0,y0,z0),v01=vec3(x0,y1,z0),v10=vec3(x1,y0,z0),v11=vec3(x1,y1,z0);
+    vec3 n0=normalize(cross(v00,v10)),n1=normalize(cross(v10,v11));
+    vec3 n2=normalize(cross(v11,v01)),n3=normalize(cross(v01,v00));
+    float g0=acos(clamp(-dot(n0,n1),-1,1)),g1=acos(clamp(-dot(n1,n2),-1,1));
+    float g2=acos(clamp(-dot(n2,n3),-1,1)),g3=acos(clamp(-dot(n3,n0),-1,1));
+    float b0=n0.z,b1=n2.z,k=6.283185307179586-g2-g3,area=g0+g1-k;
+    if(!(area>1e-6))return center;
+    uvec3 h=floatBitsToUint(position)*1664525u+1013904223u;
+    vec3 best=center;float bestCosine=-2;
+    for(uint i=0u;i<4u;++i) {
+        h.x+=h.y*h.z;h.y+=h.z*h.x;h.z+=h.x*h.y;h^=h>>16u;
+        h.x+=h.y*h.z;h.y+=h.z*h.x;h.z+=h.x*h.y;
+        vec3 u=vec3(h>>8u)*(1.0/16777216.0);
+        float au=u.x*area+k,su=sin(au);
+        float fu=(cos(au)*b0-b1)/(abs(su)>1e-7?su:1e-7);
+        float cu=clamp((fu>0?1.0:-1.0)/sqrt(fu*fu+b0*b0),-1,1);
+        float xu=clamp(-(cu*z0)/max(sqrt(1-cu*cu),1e-7),x0,x1);
+        float dd=sqrt(xu*xu+z0*z0);
+        float h0=y0/sqrt(dd*dd+y0*y0),h1=y1/sqrt(dd*dd+y1*y1);
+        float hv=h0+u.y*(h1-h0),hv2=hv*hv;
+        float yv=hv2<1-1e-6?hv*dd/sqrt(1-hv2):y1;
+        vec3 local=xu*x+yv*y+z0*z;
+        float cosine=dot(normal,local)/max(length(local),1e-20);
+        if(cosine>bestCosine){bestCosine=cosine;best=position+local;}
+        if(u.z<cosine)break;
+    }
+    return best;
+}
+float diffuseRetainedLightVisibility(LightRecord light,vec3 position,vec3 geometric) {
+    if(light.axisU.w==0)return 1;
+    float mapped;
+    if(diffuseSunMaps && lighting.renderControl.w>=.5 && diffuseSunMapVisibility(light,position,geometric,mapped)) {
+        diffuseRecordedSlot=0xffffffffu;
+        return mapped;
+    }
+    vec3 delta=diffuseLightTarget(light,position,geometric)-position;
+    float maximum=light.intensityType.w>.5?length(delta):diffuseSpacing.w;
+    vec3 direction=light.intensityType.w>.5?delta/max(maximum,1e-20):-light.directionOuter.xyz;
+    uint slot=diffuseRecordedSlot;diffuseRecordedSlot=0xffffffffu;
+    if(slot>=4u || lighting.renderControl.w<.5)
+        return diffuseSourceVisibility(position,geometric,direction,maximum);
+    uint id=diffuseSourceIds[slot];
+    if(diffuseLightsRetained && diffuseLightCurrent(id,diffuseRetainedStamp))
+        for(uint k=0u;k<4u;++k)if(diffuseRetainedIds[k]==id) {
+            uint state=(diffuseRetainedBits>>(2u*k))&3u;
+            if(state!=0u) {
+                diffuseLightBits|=state<<(2u*slot);
+                return state==2u?1.0:0.0;
+            }
+            break;
+        }
+    float visibility=diffuseSourceVisibility(position,geometric,direction,maximum);
+    if(visibility==0.0 || visibility==1.0)diffuseLightBits|=(visibility==1.0?2u:1u)<<(2u*slot);
+    return visibility;
+}
+#define OVR_DIFFUSE_SOURCE_VISIBILITY(light,p,g) diffuseRetainedLightVisibility(light,p,g)
+// The hit's lobe and view for diffuseHitLight, set by diffuseSource.
+SoftwareReflection diffuseHitReflection;
+vec3 diffuseHitView=vec3(0,0,1);
+bool diffuseHitSpecular=false;
+uint diffuseHitSeed=0u;
+// A source's light at a probe ray's hit, reflected toward the probe: the
+// diffuse base, plus the lobe evaluated toward the probe rather than as its
+// albedo. The albedo holds for isotropic light only: a floor under a ceiling
+// panel reflects it mostly upward, and spread evenly it lit the robot demo
+// table's side 1.4 times RTX. A rectangle takes one visible-normal sample of
+// the lobe per hit and light, tested against the emitter; the many hits a
+// probe gathers average it. Other lights take the GGX BRDF toward the source.
+vec3 diffuseHitLight(LightRecord light,vec3 position,vec3 N,vec3 base) {
+    vec3 irradiance=diffuseSceneLight(light,position,N,vec3(1)); // Irradiance / pi.
+    vec3 result=base*irradiance;
+    if(!diffuseHitSpecular || !(light.params.w>0))return result;
+    if(light.intensityType.w>2.5) {
+        vec3 center=light.positionRange.xyz-position;
+        float distance=length(center);
+        if(distance>=light.positionRange.w)return result;
+        uint random=diffuseHash(diffuseHitSeed^diffuseHash(floatBitsToUint(light.positionRange.x)+
+                                                           floatBitsToUint(light.positionRange.z)*0x27d4eb2du));
+        vec2 u=vec2(float(random&65535u),float(diffuseHash(random)&65535u))/65536;
+        vec3 L;
+        vec3 throughput=swSpecularSample(diffuseHitReflection,N,diffuseHitView,u,L);
+        // The rectangle emits along directionOuter: L must run against it.
+        float facing=dot(L,light.directionOuter.xyz);
+        if(!any(greaterThan(throughput,vec3(0))) || facing>=0)return result;
+        float t=dot(center,light.directionOuter.xyz)/facing;
+        vec3 q=position+L*t-light.positionRange.xyz;
+        vec3 axisU=light.axisU.xyz,axisV=light.axisV.xyz;
+        if(!(t>0) || abs(dot(q,axisU))>dot(axisU,axisU) || abs(dot(q,axisV))>dot(axisV,axisV))return result;
+        float ratio=distance/light.positionRange.w,window=1-ratio*ratio*ratio*ratio;
+        return result+throughput*light.intensityType.rgb*(window*window*light.params.w)*lightShaping(light,-L);
+    }
+    if(!(light.params.z>0) || !any(greaterThan(irradiance,vec3(0))))return result;
+    vec3 L=light.intensityType.w>.5?normalize(light.positionRange.xyz-position):-light.directionOuter.xyz;
+    return result+swSpecularDirection(diffuseHitReflection,N,diffuseHitView,L)*irradiance*(light.params.w/light.params.z);
+}
+#define OVR_DIFFUSE_SOURCE_RESPONSE(light,p,n,base) diffuseHitLight(light,p,n,base)
+#include "diffuse_source_lights.glsl"
+vec3 diffuseSource(SoftwareSurface surface,vec3 direction,uint seed,out vec3 skyConnection) {
+    skyConnection=vec3(0);
+    vec3 position=surface.worldPosition;
+    vec3 response=vec3(0);
+    SoftwareInputInstance instance=swInstance(surface.instance);
+    // Unlit display colors are not physical emissive materials.
+    if(instance.surface.z<.5)return vec3(0);
+    SoftwareReflection reflection=swSurfaceReflection(surface,direction);
+    vec3 base=reflection.diffuse,isotropic=reflection.diffuse+reflection.albedo;
+    diffuseHitReflection=reflection;diffuseHitView=-direction;diffuseHitSeed=seed;
+    diffuseHitSpecular=any(greaterThan(reflection.albedo,vec3(0)));
+    response=diffuseSampledDirectLights(position,surface.normal,surface.geometric,base,seed);
+    // Far part of the unshadowed local lights (shading adds it per pixel).
+    response+=farFieldLightRadiance(position,surface.normal)*isotropic;
+    for(uint i=0u;i<2u;++i) {
+        vec3 intensity=i==0u?lighting.keyRadiance.rgb:lighting.fillRadiance.rgb;
+        vec3 direction=i==0u?lighting.keyDirection.xyz:lighting.fillDirection.xyz;
+        direction=dot(direction,direction)>1e-20?normalize(direction):surface.normal;
+        float cosine=max(dot(surface.normal,direction),0);
+        if(cosine>0 && any(greaterThan(intensity,vec3(0))))
+            response+=(base+swSpecularDirection(reflection,surface.normal,diffuseHitView,direction))*
+                      intensity*(cosine/3.141592653589793)*
+                      (i==0u && lighting.shadowParams.z>.5?
+                       diffuseSourceVisibility(position,surface.geometric,direction,diffuseSpacing.w):1);
+    }
+    // With transport orders (diffuseBounceCount > 1) the second order carries the sky's light at the hit: it
+    // gathers the field's irradiance there, which holds the sky that probe rays reach. A connection here as well
+    // counted that bounce twice (a vertical face under a constant dome read 1.33 times an RTX reference).
+    if(lighting.environmentControl.w>.5 && lighting.environmentLobes.x>0 && diffuseBounceCount<2u) {
+        // One cosine-weighted environment connection at the hit surface.
+        // Irradiance/pi divided by its cosine PDF leaves incoming radiance.
+        // Probe accumulation amortizes this second visibility query.
+        float u=float(diffuseHash(seed)&65535u)/65536;
+        float angle=float(diffuseHash(seed+179u)&65535u)*.00009587379924;
+        vec3 tangent=normalize(cross(abs(surface.normal.z)<.9?vec3(0,0,1):vec3(0,1,0),surface.normal));
+        vec3 direction=sqrt(u)*(tangent*cos(angle)+cross(surface.normal,tangent)*sin(angle))+
+                       sqrt(1-u)*surface.normal;
+        if(dot(direction,surface.geometric)>0) {
+            int source=environmentSource(0u);
+            if(source>=0) {
+                float visibility=diffuseSkyCache.w>=0 && dot(diffuseSkyCache.xyz,direction)>.99999
+                    ? diffuseSkyCache.w
+                    : diffuseSourceVisibility(position,surface.geometric,direction,diffuseSpacing.w);
+                // The retained vector's length carries 2 + visibility.
+                if(lighting.renderControl.w>.5)skyConnection=normalize(direction)*(2+visibility);
+                response+=isotropic*diffuseSky(direction)*visibility;
+            }
+        }
+    }
+    return max(surface.emission+response,vec3(0));
+}
+vec3 diffuseRadiance(SoftwareSurfaceHit hit,vec3 direction,uint seed,
+                     uint probe,uint capture,uint lane,
+                     out vec3 skyConnection,out uint backface) {
+    vec3 radiance=vec3(0);skyConnection=vec3(0);backface=0u;
+    if(hit.instance!=0xffffffffu) {
+        SoftwareSurface surface=swSurface(hit,direction);
+        radiance=diffuseSource(surface,direction,seed,skyConnection);backface=uint(surface.backface);
+#ifdef OVR_DIFFUSE_TRANSPORT
+        if(!diffuseTransportRetained)diffuseBuildTransport(probe,capture,lane,surface,direction);
+#endif
+    }
+#ifdef OVR_DIFFUSE_TRANSPORT
+    else if(!diffuseTransportRetained)diffuseClearTransport(probe,capture,lane);
+#endif
+    if(hit.instance==0xffffffffu || lighting.renderControl.w<.5)
+        radiance+=diffuseSky(direction);
+    return radiance;
+}
+#ifndef OVR_WGSL
+layout(constant_id=78) const bool classifyCameraWitness=false;
+#endif
+uvec4 diffuseCameraWitness(uvec4 key) {
+#ifndef OVR_WGSL
+    if(!classifyCameraWitness)return key;
+    // Cache the mesh classification when a probe captures this direction.
+    // The dependency table also supplies hits during a staged relight.
+    if(key.w<swScene[0]) {
+        uvec4 object=swObject(key.w);
+        SoftwareMesh mesh=swMesh(object.x);
+        if(mesh.count>6u) {
+            SoftwareNode root=swGeometryNode(mesh.node);
+            vec3 size=root.high-root.low;
+            if(min(size.x,min(size.y,size.z))<=max(size.x,max(size.y,size.z))*.00001)
+                return key;
+        }
+    }
+    key.z|=diffuseTriangleOnly;
+#endif
+    return key;
+}
+void diffuseStoreCapture(uint probe,uint iteration,uint lane,SoftwareSurfaceHit hit,
+                         vec3 radiance,vec3 skyConnection,uint backface) {
+    // Witnesses (the fast mode's connectivity) come from the first capture
+    // after an invalidation only: later iterations jitter the same texel's
+    // ray, and a converged fresh render would otherwise keep a different
+    // witness than a sequence frame that is still refining.
+    if(iteration==0u)
+        diffuseProbes[probe].candidates[lane]=diffuseCameraWitness(uvec4(hit.firstIndex,hit.instance,hit.flags,hit.object));
+    uint connection=diffuseConnection(probe,iteration%4u,lane);
+    diffuseDependencies[connection]=uvec4(hit.firstIndex,hit.instance,hit.flags,hit.object);
+    diffuseDependencies[connection+1u]=uvec4(floatBitsToUint(hit.barycentric),floatBitsToUint(hit.distance),
+        diffuseSourceIds.x|(diffuseSourceIds.y<<16u));
+    diffuseDependencies[connection+2u]=uvec4(floatBitsToUint(skyConnection),11u|(backface<<2u)|(uint(diffuseAllSourceIds)<<4u)|
+        (diffuseBounceCount>1u?32u|128u:0u)|(dot(skyConnection,skyConnection)>0?64u:0u)|
+        (diffuseAllSourceIds?0u:256u|((diffuseLightBits&255u)<<9u)|
+            ((diffuseLightStamp==0xffffffffu?diffuseUpdateSerial():diffuseLightStamp&0x7fffu)<<17u)));
+    diffuseDependencies[connection+3u]=uvec4(floatBitsToUint(radiance),diffuseSourceIds.z|(diffuseSourceIds.w<<16u));
+}
+void diffuseLoadSourceIds(uint cached,uint flags) {
+    uint a=diffuseDependencies[cached+1u].w,b=diffuseDependencies[cached+3u].w;
+    diffuseSourceIds=uvec4(a&65535u,a>>16u,b&65535u,b>>16u);
+    diffuseAllSourceIds=(flags&16u)!=0u;
+    // Reused radiance keeps the visibility it was computed with.
+    diffuseLightBits=(flags&256u)!=0u?(flags>>9u)&255u:0u;
+    diffuseLightStamp=(flags&256u)!=0u?flags>>17u:0xffffffffu;
+}
+bool diffuseCachedPrimary(uint probe,uint iteration,uint ray,out SoftwareSurfaceHit hit) {
+    uint p=diffuseConnection(probe,iteration%4u,ray);
+    if(!diffuseReuseRays || iteration>=4u || diffuseResetRays() || (diffuseDependencies[p+2u].w&1u)==0u)return false;
+    uvec4 key=diffuseDependencies[p];
+    uvec4 data=diffuseDependencies[p+1u];
+    hit=SoftwareSurfaceHit(uintBitsToFloat(data.z),key.y,key.x,uintBitsToFloat(data.xy),key.z,key.w);
+    return true;
+}
+#ifndef OVR_WGSL
+void diffusePrepareRayJobs(uint index) {
+    uint group=index/64u,ray=index%64u;
+    if(group>=diffuseDispatch.x)return;
+    uint probe=diffuseDependencies[diffuseQueue(group)].x;
+    uint generation=diffuseDependencies[diffuseRequest(probe)].y;
+    uvec4 state=diffuseProbes[probe].state;
+    uint iteration=state.y==generation?state.z:0u;
+    uint cached=diffuseConnection(probe,iteration%4u,ray);
+    uint flags=diffuseDependencies[cached+2u].w;
+    SoftwareSurfaceHit hit;
+    bool primary=diffuseCachedPrimary(probe,iteration,ray,hit);
+    bool radiance=primary && (flags&2u)!=0u;
+    uint p=diffuseScratchRay(group,ray);
+    diffuseDependencies[p+2u]=uvec4(0,0,0,uint(!primary));
+    diffuseDependencies[p+3u]=uvec4(0);
+    if(primary) {
+        diffuseDependencies[p]=diffuseDependencies[cached];
+        diffuseDependencies[p+1u]=floatBitsToUint(vec4(diffuseRay(ray,iteration,probe),hit.distance));
+        diffuseDependencies[p+2u].xy=floatBitsToUint(hit.barycentric);
+        if(iteration==0u)diffuseProbes[probe].candidates[ray]=diffuseCameraWitness(diffuseDependencies[cached]);
+    } else diffuseEnqueueRay(0u,index);
+    if(radiance) {
+        diffuseDependencies[p+2u].z=(flags>>2u)&1u;
+        diffuseDependencies[p+3u].xyz=diffuseDependencies[cached+3u].xyz;
+    } else diffuseEnqueueRay(1u,index);
+}
+#endif
+#ifndef OVR_WGSL // WebGPU builds run the fused update only.
+// The staged ray executions (1: trace, 2: source) of one queued ray.
+void diffuseRayStage() {
+    // A workgroup follows one angular bin across neighboring requested
+    // probes. Unlike the fused pass, unrelated directions do not share
+    // its traversal/material instruction stream or register lifetimes.
+    uint group=gl_GlobalInvocationID.x,ray=gl_GlobalInvocationID.y;
+    if(diffuseQueuedRays) {
+        uint kind=diffuseExecution-1u;
+        uint grain=diffuseDependencies[diffuseRayQueue()+1u+kind].w;
+        if(gl_LocalInvocationID.x>=grain)return;
+        uint index=gl_WorkGroupID.x*grain+gl_LocalInvocationID.x;
+        if(index>=diffuseDependencies[diffuseRayQueue()][kind])return;
+        uint job=diffuseDependencies[diffuseRayJobWord(kind,index)][index%4u];
+        group=job/64u;ray=job%64u;
+    }
+    if(group>=diffuseDispatch.x)return;
+    uint probe=diffuseDependencies[diffuseQueue(group)].x;
+    uint generation=diffuseDependencies[diffuseRequest(probe)].y;
+    uvec4 state=diffuseProbes[probe].state;
+    uint iteration=state.y==generation?state.z:0u;
+    uint p=diffuseScratchRay(group,ray);
+    if(diffuseExecution==1u) {
+        vec3 direction=diffuseRay(ray,iteration,probe);
+        SoftwareSurfaceHit hit;
+        bool reused=!diffuseQueuedRays && diffuseCachedPrimary(probe,iteration,ray,hit);
+        if(!reused)hit=swNearestSurfaceWorld(diffuseProbePosition(probe),direction,diffuseSpacing.w);
+        diffuseDependencies[p]=uvec4(hit.firstIndex,hit.instance,hit.flags,hit.object);
+        diffuseDependencies[p+1u]=floatBitsToUint(vec4(direction,hit.distance));
+        diffuseDependencies[p+2u]=uvec4(floatBitsToUint(hit.barycentric),0,uint(!reused));
+    } else {
+        uvec4 key=diffuseDependencies[p];
+        vec4 direction=uintBitsToFloat(diffuseDependencies[p+1u]);
+        SoftwareSurfaceHit hit=SoftwareSurfaceHit(direction.w,key.y,key.x,
+            uintBitsToFloat(diffuseDependencies[p+2u].xy),key.z,key.w);
+        uint cached=diffuseConnection(probe,iteration%4u,ray);
+        uint flags=diffuseDependencies[cached+2u].w;
+        bool reused=!diffuseQueuedRays && diffuseDependencies[p+2u].w==0u && (flags&2u)!=0u && !diffuseResetRays();
+        if(reused)diffuseLoadSourceIds(cached,flags);
+        vec3 skyConnection=uintBitsToFloat(diffuseDependencies[cached+2u].xyz);uint backface=(flags>>2u)&1u;
+        diffuseSkyCache=diffuseSkyRecord(cached,flags,diffuseDependencies[p+2u].w==0u);
+        vec3 radiance=reused?uintBitsToFloat(diffuseDependencies[cached+3u].xyz):
+            diffuseRadiance(hit,direction.xyz,
+                diffuseHash(probe*64u+ray+iteration*4099u),probe,iteration%4u,ray,skyConnection,backface);
+        uint primaryQueries=diffuseDependencies[p+2u].w;
+        diffuseStoreCapture(probe,iteration,ray,hit,radiance,skyConnection,backface);
+        diffuseDependencies[p+2u].zw=uvec2(backface,primaryQueries+diffuseConnections);
+        diffuseDependencies[p+3u]=uvec4(floatBitsToUint(radiance),0);
+        if(diffuseProfile)diffuseDependencies[p+3u].w=primaryQueries|(uint(!reused)<<1u);
+    }
+}
+#endif
+// Scheduling phases of the fused and schedule pipelines (every phase but the probe update, 1). WGSL requires
+// barriers in workgroup-uniform control flow, and Tint lowers an early return into a flag that guards everything
+// after it: a lane-dependent return must not precede a barrier, here or in main.
+void diffuseSchedulePhase(uint lane) {
+    if(update.phase==0u) {
+        if(lane==0u) {
+            diffuseWork=uvec4(0);
+            diffuseDependencyStats=uvec4(0);
+            diffuseChangeReset();
+            uint recipe=diffuseDependencies[4].w;
+            // Captured hits, source positions and transport are world-space data.
+            // A camera-relative acceleration origin must not restart the capture
+            // budget while the camera moves. Scene changes still invalidate below.
+            // A light edit (changed bit 2) keeps the hits: only radiance changes.
+            bool relight=(update.changed&5u)==5u;
+            bool reset=((update.changed&1u)!=0u && !relight) || diffuseDependencies[recipe].w==0u;
+            diffuseDependencies[recipe]=uvec4(0,0,0,1u|(uint(reset)<<1u)|(uint(relight && !reset)<<2u));
+            if(diffuseQueuedRays)diffuseDependencies[diffuseRayQueue()]=uvec4(0);
+            if(diffuseCellsEnabled) {
+                uint scratch=diffuseStagedUpdates?4u+update.axis*update.axis*update.axis*288u:0u;
+                diffuseCells.x=diffuseScratch()+scratch;
+                diffuseCells.y=diffuseCellCapacity;diffuseCells.z=0u;
+                if(diffuseProfile)diffuseDependencies[diffuseCells.x]=uvec4(0);
+            }
+            uint total=diffuseCounts.x*diffuseCounts.y*diffuseCounts.z;
+            if(update.changed!=0u && diffuseSchedule.z!=0u)++diffuseSchedule.w;
+        }
+        return;
+    }
+    if(update.phase==3u){diffuseCompareObject(gl_GlobalInvocationID.x);return;}
+    if(update.phase==6u){diffuseUnionChanges(lane);return;}
+#ifndef OVR_WGSL
+    if(update.phase==7u){diffuseBuildCell();return;}
+    if(update.phase==8u){diffuseBuildCellHierarchy();return;}
+#endif
+    if(update.phase==9u){diffuseBuildChangeLeaf(gl_GlobalInvocationID.x);return;}
+#ifndef OVR_WGSL
+    if(update.phase==64u){diffusePrepareRayJobs(gl_GlobalInvocationID.x);return;}
+    if(update.phase==65u) {
+        if(lane==0u)for(uint kind=0u;kind<2u;++kind) {
+            uint count=diffuseDependencies[diffuseRayQueue()][kind],grain=1u;
+            // Keep sparse work distributed rather than serializing a handful
+            // of expensive rays in one or two workgroups. Large queues pack
+            // densely, without any device/vendor or scene-specific contract.
+            while(grain<32u && count>128u*grain)grain*=2u;
+            diffuseDependencies[diffuseRayQueue()+1u+kind]=uvec4((count+grain-1u)/grain,1,1,grain);
+        }
+        return;
+    }
+#endif
+#ifdef OVR_DIFFUSE_TRANSPORT
+    if(update.phase==66u || update.phase==67u) {diffusePropagateTransport(lane);return;}
+#endif
+    if(update.phase>=40u && update.phase<64u){diffuseBuildChangeTail(update.phase-40u,lane);return;}
+    if(update.phase>=10u){diffuseBuildChangeParent(update.phase-10u,gl_GlobalInvocationID.x);return;}
+    if(update.phase==4u){diffuseClassifyProbe(gl_GlobalInvocationID.x);return;}
+    if(update.phase==5u){diffuseCompact(lane);return;}
+    if(update.phase==2u) {
+        if(lane==0u) {
+            uint total=diffuseCounts.x*diffuseCounts.y*diffuseCounts.z;
+            diffuseSchedule.x=total>0u?diffuseDependencies[2].w:0u;
+            diffuseSchedule.y-=diffuseDispatch.x;
+            if(diffuseCellsEnabled)diffuseCells.w=1u;
+        }
+        return;
+    }
+}
+void main() {
+    uint lane=gl_LocalInvocationID.x;
+#ifndef OVR_WGSL
+    if(diffuseExecution==1u || diffuseExecution==2u) {
+        diffuseRayStage();
+        return;
+    }
+#endif
+    if(diffuseExecution==0u && update.phase!=1u) {
+        diffuseSchedulePhase(lane);
+        return;
+    }
+    // Staged scheduling never evaluates a capture in this pipeline. Keep its
+    // specialization from retaining the entire fused material/light evaluator;
+    // the ray stages and execution 3 own capture work in the staged path.
+    if(diffuseStagedUpdates && diffuseExecution==0u)return;
+    uint total=diffuseCounts.x*diffuseCounts.y*diffuseCounts.z;
+    uint probe=diffuseDependencies[diffuseQueue(gl_WorkGroupID.x)].x;
+    uint request=diffuseRequest(probe);
+    uvec4 state=diffuseProbes[probe].state;
+    uint generation=diffuseDependencies[request].y;
+    uint iteration=state.y==generation?state.z:0u;
+    vec3 direction=diffuseRay(lane,iteration,probe);
+    if(diffuseExecution==3u) {
+        uint p=diffuseScratchRay(gl_WorkGroupID.x,lane);
+        vec4 captured=uintBitsToFloat(diffuseDependencies[p+1u]);
+        rayDirection[lane]=captured.xyz;rayDistance[lane]=captured.w;
+        rayRadiance[lane]=uintBitsToFloat(diffuseDependencies[p+3u].xyz);
+        rayBackface[lane]=diffuseDependencies[p+2u].z;
+        if(diffuseProfile)rayQueries[lane]=diffuseDependencies[p+2u].w;
+        if(diffuseProfile) {
+            uint work=diffuseDependencies[p+3u].w;
+            rayEvaluations[lane]=uvec2(work&1u,(work>>1u)&1u);
+        }
+    } else {
+        SoftwareSurfaceHit hit;
+        bool primaryReused=diffuseCachedPrimary(probe,iteration,lane,hit);
+        if(!primaryReused)hit=swNearestSurfaceWorld(diffuseProbePosition(probe),direction,diffuseSpacing.w);
+        uint cached=diffuseConnection(probe,iteration%4u,lane);
+        uint flags=diffuseDependencies[cached+2u].w;
+        bool reused=primaryReused && (flags&2u)!=0u && !diffuseResetRays();
+        if(reused)diffuseLoadSourceIds(cached,flags);
+        vec3 skyConnection=uintBitsToFloat(diffuseDependencies[cached+2u].xyz);uint backface=(flags>>2u)&1u;
+        diffuseSkyCache=diffuseSkyRecord(cached,flags,primaryReused);
+        rayRadiance[lane]=reused?uintBitsToFloat(diffuseDependencies[cached+3u].xyz):
+            diffuseRadiance(hit,direction,
+                diffuseHash(probe*64u+lane+iteration*4099u),probe,iteration%4u,lane,skyConnection,backface);
+        rayDirection[lane]=direction;rayDistance[lane]=hit.distance;rayBackface[lane]=backface;
+        diffuseStoreCapture(probe,iteration,lane,hit,rayRadiance[lane],skyConnection,backface);
+        if(diffuseProfile)rayQueries[lane]=uint(!primaryReused)+diffuseConnections;
+        if(diffuseProfile)rayEvaluations[lane]=uvec2(uint(!primaryReused),uint(!reused));
+    }
+    // Octahedral cells have unequal spherical areas. Their Jacobian is the
+    // cube of the unit direction's L1 norm; cosine integration includes it.
+    direction=rayDirection[lane];
+    raySolidAngle[lane]=pow(abs(direction.x)+abs(direction.y)+abs(direction.z),3);
+    barrier();
+    float blend=1/float(min(iteration+1u,4u));
+    {
+        // One irradiance texel per lane (8x8, diffuse_irradiance.glsl).
+        vec3 normal=diffuseDirection((vec2(lane%8u,lane/8u)+.5)*.25-1);
+        // .a: the luminance of the part the escaped rays (the sky) carried, so a reflection can tell the sky the
+        // probe saw from the scene (probe_reflection.glsl).
+        vec3 value=vec3(0);float weight=0,sky=0;
+        for(uint i=0u;i<64u;++i) {
+            float cosine=max(dot(normal,rayDirection[i]),0)*raySolidAngle[i];
+            value+=rayRadiance[i]*cosine;weight+=cosine;
+            if(rayDistance[i]>=diffuseSpacing.w)sky+=dot(rayRadiance[i],vec3(.2126,.7152,.0722))*cosine;
+        }
+        vec4 texel=vec4(value,sky)/max(weight,1e-20);
+#ifdef OVR_DIFFUSE_TRANSPORT
+        {
+            uint at=diffuseTransportDirect()+probe*64u+lane;
+            vec4 direct=texel;
+            // A newly allocated transport buffer has no initialized direct term.
+            if(iteration!=0u)direct=mix(uintBitsToFloat(diffuseTransport[at]),direct,blend);
+            diffuseTransport[at]=floatBitsToUint(direct);
+        }
+#else
+        diffuseProbes[probe].irradiance[lane]=mix(diffuseProbes[probe].irradiance[lane],texel,blend);
+#endif
+    }
+    vec3 target=diffuseDirection((vec2(lane%8u,lane/8u)+.5)*.25-1);
+    vec2 distance=vec2(0);float weights=0;
+    for(uint i=0u;i<64u;++i) {
+        float weight=pow(max(dot(target,rayDirection[i]),0),32)*raySolidAngle[i];
+        distance+=vec2(rayDistance[i],rayDistance[i]*rayDistance[i])*weight;weights+=weight;
+    }
+    diffuseProbes[probe].distance[lane]=mix(diffuseProbes[probe].distance[lane],distance/max(weights,1e-20),blend);
+    if(lane==0u) {
+        uint inside=0u,enclosed=0u,hits=0u,queries=0u;uvec2 evaluations=uvec2(0);
+        float near=min(min(diffuseSpacing.x,diffuseSpacing.y),diffuseSpacing.z)*.5;
+        for(uint i=0u;i<64u;++i) {
+            inside+=rayBackface[i];
+            enclosed+=uint(rayBackface[i]!=0u && rayDistance[i]<near);
+            if(diffuseProfile){hits+=uint(rayDistance[i]<diffuseSpacing.w);queries+=rayQueries[i];evaluations+=rayEvaluations[i];}
+        }
+        // A thin two-sided sheet does not define an occupied half-space.
+        // Reject only nearly all-backfacing support; the broad 25% test erased
+        // legitimate room probes behind shared/two-sided walls. Back faces
+        // alone do not prove a solid: Moore Lane's rooms are single-sided
+        // shells facing outward, so every probe inside the house saw only back
+        // faces and was rejected. A probe in a wall or cabinet meets them close
+        // by; require half its rays to end within half a probe spacing.
+        diffuseProbes[probe].state=uvec4(uint(inside<61u || enclosed<32u),generation,iteration+1u,inside);
+        --diffuseDependencies[request].x;
+        if(diffuseProfile) {
+            diffuseWorkAdd(0u,1u);diffuseWorkAdd(1u,queries);
+            diffuseWorkAdd(2u,hits);diffuseWorkAdd(3u,uint(inside>=61u && enclosed>=32u));
+            diffuseStatsAdd(2u,evaluations.x);
+            diffuseStatsAdd(3u,evaluations.y);
+        }
+    }
+}

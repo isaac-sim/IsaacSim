@@ -403,7 +403,7 @@ class HeterogeneousFixedTendonPropertiesCommon(GridTestBase):
         self._hands_max = hands_max
 
         # Pre-compute the write data (CPU-only, no engine calls yet).
-        ftt, hands = self._ftt, self._hands
+        ftt = self._ftt
         n_ftt = ftt.count * ftt_max
         ftt_props = {
             "fixed-tendon-stiffnesses": (10.0 * wp_utils.arange(n_ftt, device="cpu").numpy().astype("float32")).reshape(
@@ -442,7 +442,7 @@ class HeterogeneousFixedTendonPropertiesCommon(GridTestBase):
 
     def _do_tendon_write_and_verify(self) -> None:
         ftt, hands = self._ftt, self._hands
-        ftt_max, hands_max = self._ftt_max, self._hands_max
+        hands_max = self._hands_max
         ftt_props = self._ftt_props
         all_indices = self._ftt_all_indices
         hands_indices_np = self._hands_indices_np
@@ -580,7 +580,7 @@ class HeterogeneousSpatialTendonPropertiesCommon(GridTestBase):
 
     def _do_spatial_tendon_write_and_verify(self) -> None:
         single, multi = self._single, self._multi
-        single_max, multi_max = self._single_max, self._multi_max
+        multi_max = self._multi_max
         single_props = self._single_props
         all_indices = self._single_all_indices
         multi_indices_np = self._multi_indices_np

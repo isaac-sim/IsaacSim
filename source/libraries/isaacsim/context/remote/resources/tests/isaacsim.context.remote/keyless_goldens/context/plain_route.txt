@@ -1,0 +1,2412 @@
+
+### 1 host: created, before the first start
+simulation: paused at 0
+
+### 2 simulation time before the first start
+rpc: ReadSimulationTime
+request metadata:
+request:
+  simulation_id: "sim"
+status: 0
+message:
+details:
+trailers:
+response:
+  simulation_time_ns: -1
+simulation: paused at 0
+
+### 3 untimed multi-attribute read before the first start
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "mass"
+    select: "velocity"
+    select: "ids"
+    select: "mode"
+    select: "label"
+    select: "xformOp:translate"
+    select: "xformOp:orient"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "mass"
+    columns {
+      packed_float {
+        values: [2.5]
+      }
+    }
+  }
+  result_sets {
+    attributes: "velocity"
+    columns {
+      packed_float3 {
+        values {
+          x: 0.5
+          z: -1
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "ids"
+    columns {
+      packed_int_array {
+        values {
+          values: [1, 2, 3]
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "mode"
+    columns {
+      packed_token {
+        values: "idle"
+      }
+    }
+  }
+  result_sets {
+    attributes: "label"
+    columns {
+      packed_uint64_array {
+        values {
+          values: [4294967423]
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "xformOp:translate"
+    columns {
+      packed_double3 {
+        values {
+          x: 1
+          y: 2
+          z: 3
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "xformOp:orient"
+    columns {
+      packed_quatd {
+        values {
+          r: 1
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+simulation: paused at 0
+
+### 4 mapping before the first start
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "__sp:timeZeroOrdinal"
+    select: "__sp:roleCount"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/__sp"
+          }
+        }
+      }
+    }
+  }
+status: 11
+message: The simulation fixes its time-to-ordinal mapping at its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+simulation: paused at 0
+
+### 5 read at an explicit end before the first start
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "mass"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+    simulation_time_range {
+      simulation_time_ns: 2
+    }
+  }
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+simulation: paused at 0
+
+### 6 untimed write before the first start
+rpc: WriteWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/World/Crate"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "mass"
+        }
+        values {
+          packed_float {
+            values: [5]
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+simulation: paused at 0
+
+### 7 host: step 25 ms
+simulation: paused at 25000000
+
+### 8 simulation time
+rpc: ReadSimulationTime
+request metadata:
+request:
+  simulation_id: "sim"
+status: 0
+message:
+details:
+trailers:
+response:
+  simulation_time_ns: 75000007
+simulation: paused at 25000000
+
+### 9 simulation time with metadata of a participant that is not attached
+rpc: ReadSimulationTime
+request metadata:
+  participant_id: remote
+request:
+  simulation_id: "sim"
+status: 0
+message:
+details:
+trailers:
+response:
+  simulation_time_ns: 75000007
+simulation: paused at 25000000
+
+### 10 simulation time of an attribute
+rpc: ReadSimulationTime
+request metadata:
+request:
+  simulation_id: "sim"
+  attributes: "ticks"
+status: 12
+message: Per-attribute simulation times are not supported
+details:
+trailers:
+  isaacsim-status-code: 7
+response:
+simulation: paused at 25000000
+
+### 11 mapping
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "__sp:timeZeroOrdinal"
+    select: "__sp:roleCount"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/__sp"
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "__sp:timeZeroOrdinal"
+    columns {
+      packed_int64 {
+        values: [5]
+      }
+    }
+  }
+  result_sets {
+    attributes: "__sp:roleCount"
+    columns {
+      packed_int64 {
+        values: [3]
+      }
+    }
+  }
+  read_watermark_ns: 75000007
+  available_watermark_ns: 75000007
+simulation: paused at 25000000
+
+### 12 untimed multi-attribute read
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "mass"
+    select: "velocity"
+    select: "ids"
+    select: "mode"
+    select: "label"
+    select: "xformOp:translate"
+    select: "xformOp:orient"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+            values: "/World/Crate"
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "mass"
+    columns {
+      packed_float {
+        values: [2.5, 5]
+      }
+    }
+  }
+  result_sets {
+    attributes: "velocity"
+    columns {
+      packed_float3 {
+        values {
+          x: 0.5
+          z: -1
+        }
+        values {
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "ids"
+    columns {
+      packed_int_array {
+        values {
+          values: [1, 2, 3]
+        }
+        values {
+          values: [4]
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "mode"
+    columns {
+      packed_token {
+        values: "idle"
+      }
+    }
+  }
+  result_sets {
+    attributes: "label"
+    columns {
+      packed_uint64_array {
+        values {
+          values: [4294967423]
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "xformOp:translate"
+    columns {
+      packed_double3 {
+        values {
+          x: 1
+          y: 2
+          z: 3
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "xformOp:orient"
+    columns {
+      packed_quatd {
+        values {
+          r: 1
+        }
+      }
+    }
+  }
+  read_watermark_ns: 75000007
+  available_watermark_ns: 75000007
+simulation: paused at 25000000
+
+### 13 untimed read of the clock
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "usd-path"
+    select: "ticks"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Clock"
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "ticks"
+    columns {
+      packed_string {
+        values: "/World/Clock"
+      }
+    }
+    columns {
+      packed_int64 {
+        values: [3]
+      }
+    }
+  }
+  read_watermark_ns: 75000007
+  available_watermark_ns: 75000007
+simulation: paused at 25000000
+
+### 14 read at an explicit end
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "ticks"
+    select: "mass"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Clock"
+          }
+        }
+      }
+    }
+    simulation_time_range {
+      simulation_time_ns: 60000007
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "ticks"
+    columns {
+      packed_int64 {
+        values: [3]
+      }
+    }
+  }
+  read_watermark_ns: 60000007
+  available_watermark_ns: 75000007
+simulation: paused at 25000000
+
+### 15 read at an explicit end of the latest step
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "ticks"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Clock"
+          }
+        }
+      }
+    }
+    simulation_time_range {
+      simulation_time_ns: 75000007
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "ticks"
+    columns {
+      packed_int64 {
+        values: [3]
+      }
+    }
+  }
+  read_watermark_ns: 75000007
+  available_watermark_ns: 75000007
+simulation: paused at 25000000
+
+### 16 read at the initial world after time zero
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "mass"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+    simulation_time_range {
+      simulation_time_ns: 4
+    }
+  }
+status: 11
+message: The initial world is not readable once the simulation can read time zero
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+simulation: paused at 25000000
+
+### 17 read beyond progress without a wait
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "ticks"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Clock"
+          }
+        }
+      }
+    }
+    simulation_time_range {
+      simulation_time_ns: 270000007
+    }
+  }
+status: 9
+message: The simulation has not progressed through 90000000 ns
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+simulation: paused at 25000000
+
+### 18 read beyond progress that idles out
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "ticks"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Clock"
+          }
+        }
+      }
+    }
+    simulation_time_range {
+      simulation_time_ns: 270000007
+    }
+  }
+  max_wait_ms: 50
+status: 4
+message: The simulation did not progress through 90000000 ns within the wait budget
+details:
+trailers:
+  isaacsim-status-code: 6
+response:
+simulation: paused at 25000000
+
+### 19 latest timestamped read
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "ticks"
+    select: "mass"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Clock"
+            values: "/World/Box"
+            values: "/World/Crate"
+          }
+        }
+      }
+    }
+    history: LATEST_TIMESTAMPED
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: 60000007
+    attributes: "ticks"
+    columns {
+      packed_int64 {
+        values: [3]
+      }
+    }
+  }
+  result_sets {
+    simulation_time_ns: 7
+    attributes: "mass"
+    columns {
+      packed_float {
+        values: [2.5, 5]
+      }
+    }
+  }
+  read_watermark_ns: 75000007
+  available_watermark_ns: 75000007
+simulation: paused at 25000000
+
+### 20 latest timestamped read with paths
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "usd-path"
+    select: "mass"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+            values: "/World/Crate"
+          }
+        }
+      }
+    }
+    history: LATEST_TIMESTAMPED
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: 7
+    attributes: "usd-path"
+    attributes: "mass"
+    columns {
+      packed_string {
+        values: "/World/Box"
+        values: "/World/Crate"
+      }
+    }
+    columns {
+      packed_float {
+        values: [2.5, 5]
+      }
+    }
+  }
+  read_watermark_ns: 75000007
+  available_watermark_ns: 75000007
+simulation: paused at 25000000
+
+### 21 read from a start ordinal without a history
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "ticks"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Clock"
+          }
+        }
+      }
+    }
+    simulation_time_range {
+      start_simulation_time_ns: 30000005
+    }
+  }
+status: 12
+message: Reading the full change history is not supported
+details:
+trailers:
+  isaacsim-status-code: 7
+response:
+simulation: paused at 25000000
+
+### 22 read from a start ordinal
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "usd-path"
+    select: "ticks"
+    select: "mass"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Clock"
+            values: "/World/Crate"
+          }
+        }
+      }
+    }
+    simulation_time_range {
+      start_simulation_time_ns: 30000005
+    }
+    history: LATEST_TIMESTAMPED
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: 60000007
+    attributes: "usd-path"
+    attributes: "ticks"
+    columns {
+      packed_string {
+        values: "/World/Clock"
+      }
+    }
+    columns {
+      packed_int64 {
+        values: [3]
+      }
+    }
+  }
+  read_watermark_ns: 75000007
+  available_watermark_ns: 75000007
+simulation: paused at 25000000
+
+### 23 read from a start ordinal to an end
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "ticks"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Clock"
+          }
+        }
+      }
+    }
+    simulation_time_range {
+      simulation_time_ns: 60000007
+      start_simulation_time_ns: 5
+    }
+    history: LATEST_TIMESTAMPED
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: 60000007
+    attributes: "ticks"
+    columns {
+      packed_int64 {
+        values: [3]
+      }
+    }
+  }
+  read_watermark_ns: 60000007
+  available_watermark_ns: 75000007
+simulation: paused at 25000000
+
+### 24 predicate selection with paths
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "usd-path"
+    select: "mass"
+    filter {
+      predicates {
+        attribute: "mass"
+        op: HAS
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "mass"
+    columns {
+      packed_string {
+        values: "/World/Box"
+        values: "/World/Crate"
+      }
+    }
+    columns {
+      packed_float {
+        values: [2.5, 5]
+      }
+    }
+  }
+  read_watermark_ns: 75000007
+  available_watermark_ns: 75000007
+simulation: paused at 25000000
+
+### 25 predicate selection without paths
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "velocity"
+    filter {
+      predicates {
+        attribute: "ids"
+        op: HAS
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "velocity"
+    columns {
+      packed_float3 {
+        values {
+          x: 0.5
+          z: -1
+        }
+        values {
+        }
+      }
+    }
+  }
+  read_watermark_ns: 75000007
+  available_watermark_ns: 75000007
+simulation: paused at 25000000
+
+### 26 usd-path listing of a predicate
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "usd-path"
+    filter {
+      predicates {
+        attribute: "mode"
+        op: HAS
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    columns {
+      packed_string {
+        values: "/World/Box"
+      }
+    }
+  }
+  read_watermark_ns: 75000007
+  available_watermark_ns: 75000007
+simulation: paused at 25000000
+
+### 27 usd-path listing of a path list with a missing path
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "usd-path"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+            values: "/World/Missing"
+            values: "/World/Cube"
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    columns {
+      packed_string {
+        values: "/World/Box"
+        values: "/World/Cube"
+      }
+    }
+  }
+  read_watermark_ns: 75000007
+  available_watermark_ns: 75000007
+simulation: paused at 25000000
+
+### 28 missing path
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "mass"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Missing"
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  read_watermark_ns: 75000007
+  available_watermark_ns: 75000007
+simulation: paused at 25000000
+
+### 29 path list with a missing path
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "usd-path"
+    select: "mass"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+            values: "/World/Missing"
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "mass"
+    columns {
+      packed_string {
+        values: "/World/Box"
+      }
+    }
+    columns {
+      packed_float {
+        values: [2.5]
+      }
+    }
+  }
+  read_watermark_ns: 75000007
+  available_watermark_ns: 75000007
+simulation: paused at 25000000
+
+### 30 prims without the attribute listed by path
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "usd-path"
+    select: "mode"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+            values: "/World/Crate"
+            values: "/World/Cube"
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "mode"
+    columns {
+      packed_string {
+        values: "/World/Box"
+      }
+    }
+    columns {
+      packed_token {
+        values: "idle"
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    columns {
+      packed_string {
+        values: "/World/Crate"
+        values: "/World/Cube"
+      }
+    }
+  }
+  read_watermark_ns: 75000007
+  available_watermark_ns: 75000007
+simulation: paused at 25000000
+
+### 31 duplicate paths
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "mass"
+    select: "mass"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+            values: "/World/Box"
+            values: "/World/Crate"
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "mass"
+    columns {
+      packed_float {
+        values: [2.5, 5]
+      }
+    }
+  }
+  read_watermark_ns: 75000007
+  available_watermark_ns: 75000007
+simulation: paused at 25000000
+
+### 32 ragged rows
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "usd-path"
+    select: "ids"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+            values: "/World/Crate"
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "ids"
+    columns {
+      packed_string {
+        values: "/World/Box"
+        values: "/World/Crate"
+      }
+    }
+    columns {
+      packed_int_array {
+        values {
+          values: [1, 2, 3]
+        }
+        values {
+          values: [4]
+        }
+      }
+    }
+  }
+  read_watermark_ns: 75000007
+  available_watermark_ns: 75000007
+simulation: paused at 25000000
+
+### 33 values of two types
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "usd-path"
+    select: "value"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+            values: "/World/Crate"
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "value"
+    columns {
+      packed_string {
+        values: "/World/Box"
+      }
+    }
+    columns {
+      packed_double {
+        values: [1.5]
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "value"
+    columns {
+      packed_string {
+        values: "/World/Crate"
+      }
+    }
+    columns {
+      packed_int {
+        values: [7]
+      }
+    }
+  }
+  read_watermark_ns: 75000007
+  available_watermark_ns: 75000007
+simulation: paused at 25000000
+
+### 34 schema fallbacks of unauthored attributes
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "usd-path"
+    select: "size"
+    select: "visibility"
+    select: "purpose"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Cube"
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "size"
+    columns {
+      packed_string {
+        values: "/World/Cube"
+      }
+    }
+    columns {
+      packed_double {
+        values: [2]
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "visibility"
+    columns {
+      packed_string {
+        values: "/World/Cube"
+      }
+    }
+    columns {
+      packed_token {
+        values: "inherited"
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "purpose"
+    columns {
+      packed_string {
+        values: "/World/Cube"
+      }
+    }
+    columns {
+      packed_token {
+        values: "geometry"
+      }
+    }
+  }
+  read_watermark_ns: 75000007
+  available_watermark_ns: 75000007
+simulation: paused at 25000000
+
+### 35 schema fallback on an Xform
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "visibility"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+            values: "/World/Crate"
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "visibility"
+    columns {
+      packed_token {
+        values: "inherited"
+        values: "inherited"
+      }
+    }
+  }
+  read_watermark_ns: 75000007
+  available_watermark_ns: 75000007
+simulation: paused at 25000000
+
+### 36 unknown attribute
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "noSuchAttribute"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  read_watermark_ns: 75000007
+  available_watermark_ns: 75000007
+simulation: paused at 25000000
+
+### 37 selecting every attribute
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "*"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+  }
+status: 12
+message: Selecting every attribute is not supported
+details:
+trailers:
+  isaacsim-status-code: 7
+response:
+simulation: paused at 25000000
+
+### 38 invalid attribute name
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "ma*ss"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+  }
+status: 3
+message: Invalid attribute name 'ma*ss'
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+simulation: paused at 25000000
+
+### 39 full history
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "mass"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+    history: FULL
+  }
+status: 12
+message: Reading the full change history is not supported
+details:
+trailers:
+  isaacsim-status-code: 7
+response:
+simulation: paused at 25000000
+
+### 40 start after end
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "mass"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+    simulation_time_range {
+      simulation_time_ns: 60000007
+      start_simulation_time_ns: 60000008
+    }
+  }
+status: 3
+message: The time range starts after it ends
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+simulation: paused at 25000000
+
+### 41 negative ordinal
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "mass"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+    simulation_time_range {
+      simulation_time_ns: -5
+    }
+  }
+status: 11
+message: Ordinals are not negative
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+simulation: paused at 25000000
+
+### 42 continuation
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  iterator: "next"
+status: 3
+message: This server returns no iterators to continue
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+simulation: paused at 25000000
+
+### 43 another simulation
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "other"
+  read {
+    select: "mass"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+  }
+status: 5
+message: Simulation 'other' does not exist
+details:
+trailers:
+  isaacsim-status-code: 1
+response:
+simulation: paused at 25000000
+
+### 44 untimed multi-column write
+rpc: WriteWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/World/Box"
+            values: "/World/Crate"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "mass"
+        }
+        values {
+          packed_float {
+            values: [6, 7]
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "velocity"
+        }
+        values {
+          packed_float3 {
+            values {
+              x: 1
+              y: 2
+              z: 3
+            }
+            values {
+              x: 4
+              y: 5
+              z: 6
+            }
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+simulation: paused at 25000000
+
+### 45 untimed single-column write
+rpc: WriteWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/World/Cube"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "size"
+        }
+        values {
+          packed_double {
+            values: [3]
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+simulation: paused at 25000000
+
+### 46 untimed write of a prim written at the same input position
+rpc: WriteWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "mass"
+        }
+        values {
+          packed_float {
+            values: [3]
+          }
+        }
+      }
+    }
+  }
+status: 10
+message: Repeated or non-monotonic write at '/World/Box'
+details:
+trailers:
+  isaacsim-status-code: 3
+response:
+simulation: paused at 25000000
+
+### 47 write at a time
+rpc: WriteWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/World/Crate"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "label"
+        }
+        values {
+          packed_string {
+            values: "crate"
+          }
+        }
+      }
+      simulation_time_ns: 90000005
+    }
+  }
+status: 3
+message: A write without participant identity sets no simulation time: write without a time, which the simulation takes at its next input, or write a participant's output through its view
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+simulation: paused at 25000000
+
+### 48 write at a request time
+rpc: WriteWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  simulation_time_ns: 90000005
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "value"
+        }
+        values {
+          packed_double {
+            values: [2.5]
+          }
+        }
+      }
+    }
+  }
+status: 3
+message: A write without participant identity sets no simulation time: write without a time, which the simulation takes at its next input, or write a participant's output through its view
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+simulation: paused at 25000000
+
+### 49 write at a past time
+rpc: WriteWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "mass"
+        }
+        values {
+          packed_float {
+            values: [1]
+          }
+        }
+      }
+      simulation_time_ns: 30000005
+    }
+  }
+status: 3
+message: A write without participant identity sets no simulation time: write without a time, which the simulation takes at its next input, or write a participant's output through its view
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+simulation: paused at 25000000
+
+### 50 write at the initial world
+rpc: WriteWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "mass"
+        }
+        values {
+          packed_float {
+            values: [1]
+          }
+        }
+      }
+      simulation_time_ns: 4
+    }
+  }
+status: 3
+message: A write without participant identity sets no simulation time: write without a time, which the simulation takes at its next input, or write a participant's output through its view
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+simulation: paused at 25000000
+
+### 51 write at an ordinal past position zero
+rpc: WriteWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "mass"
+        }
+        values {
+          packed_float {
+            values: [1]
+          }
+        }
+      }
+      simulation_time_ns: 60000010
+    }
+  }
+status: 3
+message: A write without participant identity sets no simulation time: write without a time, which the simulation takes at its next input, or write a participant's output through its view
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+simulation: paused at 25000000
+
+### 52 write with too few rows
+rpc: WriteWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/World/Box"
+            values: "/World/Crate"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "mass"
+        }
+        values {
+          packed_float {
+            values: [1]
+          }
+        }
+      }
+    }
+  }
+status: 3
+message: The 'mass' column has 1 values for 2 keys
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+simulation: paused at 25000000
+
+### 53 write keyed by another column
+rpc: WriteWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "name"
+        }
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "mass"
+        }
+        values {
+          packed_float {
+            values: [1]
+          }
+        }
+      }
+    }
+  }
+status: 3
+message: Update keys must be the 'usd-path' column
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+simulation: paused at 25000000
+
+### 54 write without operations
+rpc: WriteWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+status: 3
+message: The write request has no operations
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+simulation: paused at 25000000
+
+### 55 write with mixed times
+rpc: WriteWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "mass"
+        }
+        values {
+          packed_float {
+            values: [1]
+          }
+        }
+      }
+      simulation_time_ns: 90000005
+    }
+  }
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/World/Crate"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "mass"
+        }
+        values {
+          packed_float {
+            values: [1]
+          }
+        }
+      }
+    }
+  }
+status: 3
+message: A write without participant identity sets no simulation time: write without a time, which the simulation takes at its next input, or write a participant's output through its view
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+simulation: paused at 25000000
+
+### 56 insert write
+rpc: WriteWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "mass"
+        }
+        values {
+          packed_float {
+            values: [1]
+          }
+        }
+      }
+      write_mode: INSERT
+    }
+  }
+status: 12
+message: Create-only writes are not supported
+details:
+trailers:
+  isaacsim-status-code: 7
+response:
+simulation: paused at 25000000
+
+### 57 delete
+rpc: WriteWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  write {
+    delete {
+      delete: "mass"
+    }
+  }
+status: 12
+message: Deleting attributes is not supported
+details:
+trailers:
+  isaacsim-status-code: 7
+response:
+simulation: paused at 25000000
+
+### 58 advancing the time
+rpc: WriteWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  write {
+    update_simulation_time_ns {
+      simulation_time_ns: 60000007
+    }
+  }
+status: 12
+message: The simulation advances its own time; it cannot be advanced by a write
+details:
+trailers:
+  isaacsim-status-code: 7
+response:
+simulation: paused at 25000000
+
+### 59 write of the reserved root prim
+rpc: WriteWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/__sp"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "__sp:roleCount"
+        }
+        values {
+          packed_int64 {
+            values: [9]
+          }
+        }
+      }
+    }
+  }
+status: 3
+message: '/__sp' and '__sp:' are reserved for simulation progression
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+simulation: paused at 25000000
+
+### 60 write of a missing prim
+rpc: WriteWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/World/Missing"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "mass"
+        }
+        values {
+          packed_float {
+            values: [1]
+          }
+        }
+      }
+    }
+  }
+status: 12
+message: Prim not found: '/World/Missing'
+details:
+trailers:
+  isaacsim-status-code: 7
+response:
+simulation: paused at 25000000
+
+### 61 write of a mismatched type
+rpc: WriteWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "mode"
+        }
+        values {
+          packed_float {
+            values: [1]
+          }
+        }
+      }
+    }
+  }
+status: 3
+message: Write of 'mode' at '/World/Box' does not match its stored value type
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+simulation: paused at 25000000
+
+### 62 host: step 10 ms
+simulation: paused at 35000000
+
+### 63 written values
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "usd-path"
+    select: "mass"
+    select: "velocity"
+    select: "mode"
+    select: "label"
+    select: "value"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+            values: "/World/Crate"
+          }
+        }
+      }
+    }
+    history: LATEST_TIMESTAMPED
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: 75000010
+    attributes: "usd-path"
+    attributes: "mass"
+    columns {
+      packed_string {
+        values: "/World/Box"
+        values: "/World/Crate"
+      }
+    }
+    columns {
+      packed_float {
+        values: [6, 7]
+      }
+    }
+  }
+  result_sets {
+    simulation_time_ns: 75000010
+    attributes: "usd-path"
+    attributes: "velocity"
+    columns {
+      packed_string {
+        values: "/World/Box"
+        values: "/World/Crate"
+      }
+    }
+    columns {
+      packed_float3 {
+        values {
+          x: 1
+          y: 2
+          z: 3
+        }
+        values {
+          x: 4
+          y: 5
+          z: 6
+        }
+      }
+    }
+  }
+  result_sets {
+    simulation_time_ns: 7
+    attributes: "usd-path"
+    attributes: "mode"
+    columns {
+      packed_string {
+        values: "/World/Box"
+      }
+    }
+    columns {
+      packed_token {
+        values: "idle"
+      }
+    }
+  }
+  result_sets {
+    simulation_time_ns: 7
+    attributes: "usd-path"
+    attributes: "label"
+    columns {
+      packed_string {
+        values: "/World/Box"
+      }
+    }
+    columns {
+      packed_uint64 {
+        values: [4294967423]
+      }
+    }
+  }
+  result_sets {
+    simulation_time_ns: 7
+    attributes: "usd-path"
+    attributes: "value"
+    columns {
+      packed_string {
+        values: "/World/Box"
+      }
+    }
+    columns {
+      packed_double {
+        values: [1.5]
+      }
+    }
+  }
+  result_sets {
+    simulation_time_ns: 7
+    attributes: "usd-path"
+    attributes: "value"
+    columns {
+      packed_string {
+        values: "/World/Crate"
+      }
+    }
+    columns {
+      packed_int {
+        values: [7]
+      }
+    }
+  }
+  read_watermark_ns: 105000007
+  available_watermark_ns: 105000007
+simulation: paused at 35000000
+
+### 64 written values from the write's ordinal
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "usd-path"
+    select: "label"
+    select: "value"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+            values: "/World/Crate"
+          }
+        }
+      }
+    }
+    simulation_time_range {
+      start_simulation_time_ns: 90000005
+    }
+    history: LATEST_TIMESTAMPED
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  read_watermark_ns: 105000007
+  available_watermark_ns: 105000007
+simulation: paused at 35000000

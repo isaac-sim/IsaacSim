@@ -2,7 +2,9 @@ Package: http-body
 Version: 1.0.1
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/hyperium/http-body
+Homepage: https://crates.io/crates/http-body/1.0.1
+
+[LICENSE]
 
 Copyright (c) 2019-2024 Sean McArthur & Hyper Contributors
 

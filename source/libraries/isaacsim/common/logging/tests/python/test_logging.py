@@ -51,7 +51,7 @@ def test_logger_requires_and_exposes_an_immutable_channel() -> None:
     assert logger.is_enabled(logging.LogLevel.WARNING)
 
     with pytest.raises(AttributeError):
-        setattr(logger, "channel", "replacement")
+        logger.channel = "replacement"
     with pytest.raises(ValueError):
         logging.Logger("")
 
@@ -255,3 +255,25 @@ def test_concurrent_submission_is_safe() -> None:
     with ThreadPoolExecutor(max_workers=4) as executor:
         list(executor.map(produce, range(4)))
     logging.flush()
+
+
+def test_source_capture_ignores_unencodable_code_metadata(capfd: pytest.CaptureFixture[str]) -> None:
+    """Preserve the log record when Python code metadata cannot be encoded as UTF-8."""
+    logger = logging.Logger("isaacsim.python.invalid_metadata")
+    code = compile('logger.error("unencodable-source-metadata", capture_source=True)', "valid.py", "exec")
+    code = code.replace(co_filename="\ud800", co_name="\ud800")
+    # coverage.py resolves the file name of each new code object and cannot encode this one.
+    coverage = sys.modules.get("coverage")
+    measurement = coverage.Coverage.current() if coverage is not None else None
+    if measurement is not None:
+        measurement.stop()
+    try:
+        exec(code, {"logger": logger})
+    finally:
+        if measurement is not None:
+            measurement.start()
+    if measurement is not None:
+        assert coverage.Coverage.current() is measurement
+    logging.flush()
+    captured = capfd.readouterr()
+    assert "unencodable-source-metadata" in captured.out + captured.err

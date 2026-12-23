@@ -22,7 +22,12 @@ from typing import Any
 
 import numpy as np
 import warp as wp
-from isaacsim.robot_motion.experimental.motion_generation import BaseController, JointState, RobotState
+from isaacsim.robot_motion.motion_generation import (
+    BaseController,
+    RobotSpec,
+    RobotState,
+    check_robot_state_specs,
+)
 
 from ._impl.controller_ackermann import ControllerAckermann
 from ._impl.utils import _normalize
@@ -112,24 +117,24 @@ class AckermannController(BaseController):
     89.9 degrees apart.
 
     Args:
-        robot_joint_space: Ordered list of all joint names in the robot.
+        robot_spec: Shared joint and site interface for states and controllers.
         left_steerable_wheel_joint: Name of the left steerable wheel joint in
-            ``robot_joint_space`` (velocity target).
+            ``robot_spec.joint_space`` (velocity target).
         right_steerable_wheel_joint: Name of the right steerable wheel joint in
-            ``robot_joint_space`` (velocity target).
-        left_steering_joint: Name of the left steering joint in ``robot_joint_space``
+            ``robot_spec.joint_space`` (velocity target).
+        left_steering_joint: Name of the left steering joint in ``robot_spec.joint_space``
             (position target — the physical steering angle of the wheel).
-        right_steering_joint: Name of the right steering joint in ``robot_joint_space``
+        right_steering_joint: Name of the right steering joint in ``robot_spec.joint_space``
             (position target).
         steerable_wheel_radius: Radius of the steerable wheels [m].
         wheel_base: Axle-to-axle distance, front to rear [m].
         track_width: Lateral wheel-to-wheel distance [m].
         left_non_steerable_wheel_joint: Name of the left non-steerable wheel joint in
-            ``robot_joint_space`` (velocity target). Must be provided together with
+            ``robot_spec.joint_space`` (velocity target). Must be provided together with
             ``right_non_steerable_wheel_joint``. Its lateral offset is derived
             automatically as ``+non_steerable_track_width / 2``.
         right_non_steerable_wheel_joint: Name of the right non-steerable wheel joint in
-            ``robot_joint_space`` (velocity target). Must be provided together with
+            ``robot_spec.joint_space`` (velocity target). Must be provided together with
             ``left_non_steerable_wheel_joint``. Its lateral offset is derived
             automatically as ``-non_steerable_track_width / 2``.
         non_steerable_wheel_radius: Radius of the non-steerable wheels [m]. When
@@ -171,13 +176,13 @@ class AckermannController(BaseController):
         ValueError: If exactly one of ``left_non_steerable_wheel_joint`` /
             ``right_non_steerable_wheel_joint`` is provided (both or neither required).
         ValueError: If any two of the required joint names are identical.
-        ValueError: If any required joint name is not in ``robot_joint_space``.
+        ValueError: If any required joint name is not in ``robot_spec.joint_space``.
     """
 
     def __init__(
         self,
         *,
-        robot_joint_space: list[str],
+        robot_spec: RobotSpec,
         left_steerable_wheel_joint: str,
         right_steerable_wheel_joint: str,
         left_steering_joint: str,
@@ -200,6 +205,10 @@ class AckermannController(BaseController):
         rotation_direction: list[float] | np.ndarray | wp.array = (0.0, 0.0, 1.0),
         device: wp.DeviceLike = None,
     ) -> None:
+        self._robot_spec = robot_spec
+        if not isinstance(robot_spec, RobotSpec):
+            raise ValueError("robot_spec must be a RobotSpec.")
+        robot_joint_space = robot_spec.joint_space
         # --- All guards first ---
 
         fwd = _normalize(forward_direction, "forward_direction")
@@ -348,6 +357,11 @@ class AckermannController(BaseController):
                     self._run_kernels(self._linear_velocity_buf)
                 self._graph = capture.graph
 
+    @property
+    def robot_spec(self) -> RobotSpec:
+        """Return the shared robot interface."""
+        return self._robot_spec
+
     def _run_kernels(self, linear_velocity: wp.array) -> None:
         """Launch the stateful projection kernel then the Ackermann compute kernel.
 
@@ -381,8 +395,9 @@ class AckermannController(BaseController):
 
     def reset(
         self,
-        estimated_state: RobotState,
-        setpoint_state: RobotState | None,
+        *,
+        estimated_state: RobotState | None = None,
+        setpoint_state: RobotState | None = None,
         t: float,
         **kwargs: object,
     ) -> bool:
@@ -398,16 +413,19 @@ class AckermannController(BaseController):
             **kwargs: Unused; accepted for interface compatibility.
 
         Returns:
-            Always ``True``.
+            True if supplied states have compatible specs; False otherwise.
         """
+        if not check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return False
         if self._prev_theta is not None:
             wp.copy(self._prev_theta, self._prev_theta_zero)
         return True
 
     def forward(
         self,
-        estimated_state: RobotState,
-        setpoint_state: RobotState | None,
+        *,
+        estimated_state: RobotState | None = None,
+        setpoint_state: RobotState | None = None,
         t: float,
         **kwargs: object,
     ) -> RobotState | None:
@@ -433,6 +451,8 @@ class AckermannController(BaseController):
             targets for the two steering joints ``[left_steering, right_steering]``.
             ``None`` if required inputs are absent.
         """
+        if not check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return None
         if self._direct_command:
             return self._forward_direct(**kwargs)
         return self._forward_site(setpoint_state)
@@ -505,10 +525,8 @@ class AckermannController(BaseController):
         Returns:
             The resulting value.
         """
-        return RobotState(
-            joints=JointState.from_name(
-                robot_joint_space=self._robot_joint_space,
-                velocities=(self._all_wheel_joints, self._output.joint_target_qd),
-                positions=(self._steering_joints, self._output.joint_target_q),
-            )
+        return self.robot_spec.joint_state(
+            velocities=(self._all_wheel_joints, self._output.joint_target_qd),
+            positions=(self._steering_joints, self._output.joint_target_q),
+            as_robot_state=True,
         )

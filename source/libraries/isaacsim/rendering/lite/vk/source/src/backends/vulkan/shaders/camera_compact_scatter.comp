@@ -1,0 +1,21 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// One group per source block. Source and destination are separate arenas:
+// stable prefixes may overlap an earlier block's original allocation.
+layout(local_size_x=64) in;
+layout(binding=0,std430) readonly buffer Source { uint source[]; };
+layout(binding=1,std430) writeonly buffer Destination { uint destination[]; };
+layout(binding=2,std430) readonly buffer Counts { uint counts[]; };
+layout(push_constant) uniform Settings {
+    uint runs, groupOffset, prefixOffset, firstBlock;
+} settings;
+void main() {
+    uint block=settings.firstBlock+gl_WorkGroupID.x;
+    uint count=counts[block]*5u;
+    uint from=block*64u*settings.runs*5u;
+    uint to=counts[settings.prefixOffset+block]*5u;
+    for(uint i=gl_LocalInvocationID.x;i<count;i+=64u)
+        destination[to+i]=source[from+i];
+}

@@ -24,16 +24,19 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest.mock import patch
 
 from isaacsim.asset.exporter.urdf import UsdToUrdfConverter
+from isaacsim.asset.exporter.urdf.converter.geometry_reader import GeometryData
 from isaacsim.asset.exporter.urdf.converter.joint_reader import (
     JointData,
     _collect_source_drive_breadcrumb,
     _expand_multi_dof_joint,
     _read_limits,
 )
-from isaacsim.asset.exporter.urdf.converter.link_reader import LinkData
+from isaacsim.asset.exporter.urdf.converter.link_reader import LinkData, VisualData
 from isaacsim.asset.exporter.urdf.converter.urdf_writer import write_urdf
+from isaacsim.asset.exporter.urdf.converter.usd_to_urdf import _convert_stage_units
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
 
 
@@ -115,28 +118,257 @@ class TestUnitsAndLimits(unittest.TestCase):
         _read_limits(prim, data)
         self.assertEqual(data.limit_velocity, 3)
 
-    def test_incomplete_limits_preserve_existing_export(self) -> None:
-        """Verify incomplete limits preserve existing export."""
+    def test_authored_urdf_1_2_extended_limits(self) -> None:
+        """Preserve explicitly authored acceleration, deceleration, and jerk limits."""
+        stage = Usd.Stage.CreateInMemory()
+        prim = UsdPhysics.RevoluteJoint.Define(stage, "/hinge").GetPrim()
+        expected = {"acceleration": 2.0, "deceleration": 3.0, "jerk": 4.0}
+        for name, value in expected.items():
+            prim.CreateAttribute(f"urdf:limit:{name}", Sdf.ValueTypeNames.Double).Set(value)
+        prim.CreateAttribute("urdf:limit:effort", Sdf.ValueTypeNames.Double).Set(5.0)
+        prim.CreateAttribute("urdf:limit:velocity", Sdf.ValueTypeNames.Double).Set(6.0)
+
+        joint = JointData(
+            name="hinge",
+            joint_type="continuous",
+            parent_link="a",
+            child_link="b",
+        )
+        _read_limits(prim, joint)
+        with tempfile.TemporaryDirectory() as directory:
+            output = str(Path(directory) / "robot.urdf")
+            write_urdf("robot", [LinkData(name="a"), LinkData(name="b")], [joint], [], output)
+            limit = ET.parse(output).find("./joint/limit")
+
+        self.assertIsNotNone(limit)
+        for name, value in expected.items():
+            self.assertEqual(getattr(joint, f"limit_{name}"), value)
+            self.assertEqual(float(limit.get(name)), value)
+
+    def test_urdf_1_0_defaults_required_limits_and_omits_extended_limits(self) -> None:
+        """Adapt optional URDF 1.2 limits for a URDF 1.0 consumer."""
+        joint = JointData(
+            name="hinge",
+            joint_type="revolute",
+            parent_link="a",
+            child_link="b",
+            limit_lower=-1.0,
+            limit_upper=1.0,
+            limit_acceleration=2.0,
+            limit_deceleration=3.0,
+            limit_jerk=4.0,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            output = str(Path(directory) / "robot.urdf")
+            with patch("isaacsim.asset.exporter.urdf.converter.urdf_writer._logger", autospec=True) as captured:
+                write_urdf(
+                    "robot",
+                    [LinkData(name="a"), LinkData(name="b")],
+                    [joint],
+                    [],
+                    output,
+                    urdf_version="1.0",
+                )
+                captured.warning.assert_called()
+            root = ET.parse(output).getroot()
+            limit = root.find("./joint/limit")
+
+        self.assertEqual(root.get("version"), "1.0")
+        self.assertEqual(limit.get("effort"), "100000")
+        self.assertEqual(limit.get("velocity"), "100000")
+        for name in ("acceleration", "deceleration", "jerk"):
+            self.assertIsNone(limit.get(name))
+        self.assertTrue(any("compatibility defaults" in call.args[0] for call in captured.warning.call_args_list))
+        self.assertTrue(any("unsupported by URDF 1.0" in call.args[0] for call in captured.warning.call_args_list))
+
+    def test_urdf_1_0_approximates_capsule_as_bounding_cylinder(self) -> None:
+        """Approximate a capsule with a cylinder preserving its radius and total length."""
+        capsule = GeometryData(geom_type="capsule", capsule_radius=0.2, capsule_length=1.0)
+        link = LinkData(name="base", visuals=[VisualData(name="capsule", geometry=capsule)])
+        with tempfile.TemporaryDirectory() as directory:
+            output = str(Path(directory) / "robot.urdf")
+            with patch("isaacsim.asset.exporter.urdf.converter.urdf_writer._logger", autospec=True) as captured:
+                write_urdf("robot", [link], [], [], output, urdf_version="1.0")
+                captured.warning.assert_called()
+            root = ET.parse(output).getroot()
+            geometry = root.find("./link/visual/geometry")
+
+        self.assertIsNone(geometry.find("capsule"))
+        cylinder = geometry.find("cylinder")
+        self.assertIsNotNone(cylinder)
+        self.assertEqual(cylinder.get("radius"), "0.2")
+        self.assertEqual(cylinder.get("length"), "1.4")
+        self.assertTrue(any("Approximating capsule" in call.args[0] for call in captured.warning.call_args_list))
+
+    def test_capsule_stage_units_are_converted_before_urdf_1_0_approximation(self) -> None:
+        """Convert capsule dimensions to meters before creating the compatibility cylinder."""
+        stage = Usd.Stage.CreateInMemory()
+        UsdGeom.SetStageMetersPerUnit(stage, 0.01)
+        capsule = GeometryData(geom_type="capsule", capsule_radius=0.2, capsule_length=1.0)
+        link = LinkData(name="base", visuals=[VisualData(name="capsule", geometry=capsule)])
+
+        _convert_stage_units(stage, [link], [], [])
+
+        self.assertAlmostEqual(capsule.capsule_radius, 0.002)
+        self.assertAlmostEqual(capsule.capsule_length, 0.01)
+        with tempfile.TemporaryDirectory() as directory:
+            output = str(Path(directory) / "robot.urdf")
+            write_urdf("robot", [link], [], [], output, urdf_version="1.0")
+            cylinder = ET.parse(output).find("./link/visual/geometry/cylinder")
+        self.assertAlmostEqual(float(cylinder.get("radius")), 0.002)
+        self.assertAlmostEqual(float(cylinder.get("length")), 0.014)
+
+    def test_urdf_1_0_replaces_nonfinite_effort_and_velocity(self) -> None:
+        """Replace nonfinite legacy limits with finite compatibility defaults."""
+        joint = JointData(
+            name="hinge",
+            joint_type="continuous",
+            parent_link="a",
+            child_link="b",
+            limit_effort=math.nan,
+            limit_velocity=math.inf,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            output = str(Path(directory) / "robot.urdf")
+            write_urdf(
+                "robot",
+                [LinkData(name="a"), LinkData(name="b")],
+                [joint],
+                [],
+                output,
+                urdf_version="1.0",
+            )
+            limit = ET.parse(output).find("./joint/limit")
+        self.assertEqual(limit.get("effort"), "100000")
+        self.assertEqual(limit.get("velocity"), "100000")
+
+    def test_urdf_1_0_postprocess_cannot_remove_required_limits(self) -> None:
+        """Reject postprocessing that removes limits required by a URDF 1.0 consumer."""
+        joint = JointData(
+            name="hinge",
+            joint_type="continuous",
+            parent_link="a",
+            child_link="b",
+        )
+
+        def remove_effort(root: ET.Element) -> None:
+            root.find("./joint/limit").attrib.pop("effort")
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = str(Path(directory) / "robot.urdf")
+            with self.assertRaisesRegex(ValueError, "hinge: effort"):
+                write_urdf(
+                    "robot",
+                    [LinkData(name="a"), LinkData(name="b")],
+                    [joint],
+                    [],
+                    output,
+                    postprocess=remove_effort,
+                    urdf_version="1.0",
+                )
+
+    def test_unsupported_urdf_version_is_rejected(self) -> None:
+        """Reject versions outside the explicitly supported exporter contract."""
+        with tempfile.TemporaryDirectory() as directory:
+            output = str(Path(directory) / "robot.urdf")
+            with self.assertRaisesRegex(ValueError, "Unsupported URDF version '1.1'"):
+                write_urdf("robot", [], [], [], output, urdf_version="1.1")
+
+    def test_missing_optional_limits_use_urdf_1_2_defaults(self) -> None:
+        """Verify omitted effort and velocity limits use URDF 1.2 infinity defaults."""
         for joint_type in ("revolute", "prismatic", "continuous"):
             for missing in ("effort", "velocity"):
-                with (
-                    self.subTest(joint_type=joint_type, missing=missing),
-                    tempfile.TemporaryDirectory() as directory,
-                ):
+                for unavailable in (None, math.inf):
+                    with (
+                        self.subTest(joint_type=joint_type, missing=missing, unavailable=unavailable),
+                        tempfile.TemporaryDirectory() as directory,
+                    ):
+                        output = Path(directory) / "robot.urdf"
+                        joint = JointData(
+                            name="hinge",
+                            joint_type=joint_type,
+                            parent_link="a",
+                            child_link="b",
+                            limit_lower=-1,
+                            limit_upper=1,
+                            limit_effort=3,
+                            limit_velocity=4,
+                        )
+                        setattr(joint, f"limit_{missing}", unavailable)
+                        with patch("isaacsim.asset.exporter.urdf.converter.urdf_writer._logger", autospec=True) as logs:
+                            write_urdf(
+                                "robot",
+                                [LinkData(name="a"), LinkData(name="b")],
+                                [joint],
+                                [],
+                                str(output),
+                            )
+                            logs.warning.assert_called()
+                        root = ET.parse(output).getroot()
+                        self.assertEqual(root.get("version"), "1.2")
+                        self.assertIsNone(root.find("joint/limit").get(missing))
+                        self.assertTrue(
+                            any(f"hinge: {missing}" in call.args[0] for call in logs.warning.call_args_list)
+                        )
+
+    def test_negative_optional_limit_is_rejected(self) -> None:
+        """Verify provided URDF 1.2 optional limits are non-negative."""
+        for name in ("effort", "velocity", "acceleration", "deceleration", "jerk"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                output = str(Path(directory) / "robot.urdf")
+                joint = JointData(
+                    name="hinge",
+                    joint_type="continuous",
+                    parent_link="a",
+                    child_link="b",
+                )
+                setattr(joint, f"limit_{name}", -1)
+                with self.assertRaisesRegex(ValueError, f"hinge: {name}"):
+                    write_urdf(
+                        "robot",
+                        [LinkData(name="a"), LinkData(name="b")],
+                        [joint],
+                        [],
+                        output,
+                    )
+
+    def test_non_finite_extended_limit_is_rejected(self) -> None:
+        """Verify explicitly authored URDF 1.2 extended limits are finite."""
+        for name in ("acceleration", "deceleration", "jerk"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                output = str(Path(directory) / "robot.urdf")
+                joint = JointData(
+                    name="hinge",
+                    joint_type="continuous",
+                    parent_link="a",
+                    child_link="b",
+                )
+                setattr(joint, f"limit_{name}", math.inf)
+                with self.assertRaisesRegex(ValueError, f"hinge: {name}"):
+                    write_urdf(
+                        "robot",
+                        [LinkData(name="a"), LinkData(name="b")],
+                        [joint],
+                        [],
+                        output,
+                    )
+
+    def test_non_finite_effort_and_velocity_are_omitted(self) -> None:
+        """Warn and omit NaN or negative-infinity effort and velocity."""
+        for name in ("effort", "velocity"):
+            for value in (math.nan, -math.inf):
+                with self.subTest(name=name, value=value), tempfile.TemporaryDirectory() as directory:
                     output = Path(directory) / "robot.urdf"
-                    output.write_text("previous export")
                     joint = JointData(
                         name="hinge",
-                        joint_type=joint_type,
+                        joint_type="continuous",
                         parent_link="a",
                         child_link="b",
-                        limit_lower=-1,
-                        limit_upper=1,
                         limit_effort=3,
                         limit_velocity=4,
                     )
-                    setattr(joint, f"limit_{missing}", None)
-                    with self.assertRaisesRegex(ValueError, f"hinge: {missing}"):
+                    setattr(joint, f"limit_{name}", value)
+                    with patch("isaacsim.asset.exporter.urdf.converter.urdf_writer._logger", autospec=True) as logs:
                         write_urdf(
                             "robot",
                             [LinkData(name="a"), LinkData(name="b")],
@@ -144,7 +376,11 @@ class TestUnitsAndLimits(unittest.TestCase):
                             [],
                             str(output),
                         )
-                    self.assertEqual(output.read_text(), "previous export")
+                        logs.warning.assert_called()
+                    limit = ET.parse(output).find("./joint/limit")
+                    self.assertIsNotNone(limit)
+                    self.assertIsNone(limit.get(name))
+                    self.assertTrue(any(f"hinge: {name}" in call.args[0] for call in logs.warning.call_args_list))
 
     def test_fixed_joint_requires_no_limits(self) -> None:
         """Verify fixed joint requires no limits."""
@@ -157,7 +393,34 @@ class TestUnitsAndLimits(unittest.TestCase):
                 [],
                 output,
             )
-            self.assertIsNone(ET.parse(output).find(".//limit"))
+            root = ET.parse(output).getroot()
+            self.assertEqual(root.get("version"), "1.2")
+            self.assertIsNone(root.find(".//limit"))
+
+    def test_origins_use_rpy_for_compatibility(self) -> None:
+        """Verify standard origins use broadly compatible RPY rotations."""
+        with tempfile.TemporaryDirectory() as directory:
+            output = str(Path(directory) / "robot.urdf")
+            joint = JointData(
+                name="fixed",
+                parent_link="a",
+                child_link="b",
+                origin_rpy=(0.0, math.pi / 2.0, 0.0),
+            )
+            write_urdf(
+                "robot",
+                [LinkData(name="a"), LinkData(name="b")],
+                [joint],
+                [],
+                output,
+            )
+            origin = ET.parse(output).find("./joint/origin")
+
+        self.assertIsNotNone(origin)
+        self.assertIsNone(origin.get("quat_xyzw"))
+        rotation = [float(value) for value in origin.get("rpy").split()]
+        for actual, expected in zip(rotation, (0.0, math.pi / 2.0, 0.0), strict=True):
+            self.assertAlmostEqual(actual, expected, places=6)
 
     def test_continuous_without_limits(self) -> None:
         """URDF permits an omitted limit element for continuous joints."""

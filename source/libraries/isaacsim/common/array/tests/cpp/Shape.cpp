@@ -16,14 +16,20 @@
 #include <doctest/doctest.h>
 #include <isaacsim/common/array/Shape.hpp>
 
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <initializer_list>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
+#include <type_traits>
+#include <vector>
 
 using namespace isaacsim::common::array;
 
 template <typename T>
-void ScalarConstructorTest(int64_t dimension)
+void scalarConstructorTest(int64_t dimension)
 {
     Shape shape;
     shape = Shape(static_cast<T>(dimension));
@@ -34,17 +40,7 @@ void ScalarConstructorTest(int64_t dimension)
 }
 
 template <typename T>
-void VectorConstructorTest(std::vector<T> dimensions)
-{
-    Shape shape;
-    shape = Shape(dimensions);
-    CHECK_EQ(shape.ndim(), dimensions.size());
-    CHECK_EQ(shape.size(), std::accumulate(dimensions.begin(), dimensions.end(), size_t{ 1 }, std::multiplies<size_t>()));
-    CHECK_EQ(shape.shape(), std::vector<int64_t>(dimensions.begin(), dimensions.end()));
-}
-
-template <typename T>
-void ListInitializerConstructorTest(std::initializer_list<T> dimensions)
+void vectorConstructorTest(std::vector<T> dimensions)
 {
     Shape shape;
     shape = Shape(dimensions);
@@ -70,39 +66,74 @@ TEST_SUITE("Shape")
 
         SUBCASE("Scalar constructor")
         {
-            ScalarConstructorTest<int8_t>(1);
-            ScalarConstructorTest<int16_t>(2);
-            ScalarConstructorTest<int32_t>(3);
-            ScalarConstructorTest<int64_t>(4);
-            ScalarConstructorTest<uint8_t>(5);
-            ScalarConstructorTest<uint16_t>(6);
-            ScalarConstructorTest<uint32_t>(7);
-            ScalarConstructorTest<uint64_t>(8);
+            scalarConstructorTest<int8_t>(1);
+            scalarConstructorTest<int16_t>(2);
+            scalarConstructorTest<int32_t>(3);
+            scalarConstructorTest<int64_t>(4);
+            scalarConstructorTest<uint8_t>(5);
+            scalarConstructorTest<uint16_t>(6);
+            scalarConstructorTest<uint32_t>(7);
+            scalarConstructorTest<uint64_t>(8);
         }
 
         SUBCASE("Vector constructor")
         {
-            VectorConstructorTest<int8_t>(std::vector<int8_t>{ 1 });
-            VectorConstructorTest<int16_t>(std::vector<int16_t>{ 1, 2 });
-            VectorConstructorTest<int32_t>(std::vector<int32_t>{ 1, 2, 3 });
-            VectorConstructorTest<int64_t>(std::vector<int64_t>{ 1, 2, 3, 4 });
-            VectorConstructorTest<uint8_t>(std::vector<uint8_t>{ 1, 2, 3, 4, 5 });
-            VectorConstructorTest<uint16_t>(std::vector<uint16_t>{ 1, 2, 3, 4, 5, 6 });
-            VectorConstructorTest<uint32_t>(std::vector<uint32_t>{ 1, 2, 3, 4, 5, 6, 7 });
-            VectorConstructorTest<uint64_t>(std::vector<uint64_t>{ 1, 2, 3, 4, 5, 6, 7, 8 });
+            vectorConstructorTest<int8_t>(std::vector<int8_t>{ 1 });
+            vectorConstructorTest<int16_t>(std::vector<int16_t>{ 1, 2 });
+            vectorConstructorTest<int32_t>(std::vector<int32_t>{ 1, 2, 3 });
+            vectorConstructorTest<int64_t>(std::vector<int64_t>{ 1, 2, 3, 4 });
+            vectorConstructorTest<uint8_t>(std::vector<uint8_t>{ 1, 2, 3, 4, 5 });
+            vectorConstructorTest<uint16_t>(std::vector<uint16_t>{ 1, 2, 3, 4, 5, 6 });
+            vectorConstructorTest<uint32_t>(std::vector<uint32_t>{ 1, 2, 3, 4, 5, 6, 7 });
+            vectorConstructorTest<uint64_t>(std::vector<uint64_t>{ 1, 2, 3, 4, 5, 6, 7, 8 });
         }
 
         SUBCASE("List initializer constructor")
         {
-            ListInitializerConstructorTest<int8_t>({ 1 });
-            ListInitializerConstructorTest<int16_t>({ 1, 2 });
-            ListInitializerConstructorTest<int32_t>({ 1, 2, 3 });
-            ListInitializerConstructorTest<int64_t>({ 1, 2, 3, 4 });
-            ListInitializerConstructorTest<uint8_t>({ 1, 2, 3, 4, 5 });
-            ListInitializerConstructorTest<uint16_t>({ 1, 2, 3, 4, 5, 6 });
-            ListInitializerConstructorTest<uint32_t>({ 1, 2, 3, 4, 5, 6, 7 });
-            ListInitializerConstructorTest<uint64_t>({ 1, 2, 3, 4, 5, 6, 7, 8 });
+            CHECK_EQ(Shape({ int8_t{ 1 } }).shape(), std::vector<int64_t>{ 1 });
+            CHECK_EQ(Shape({ int16_t{ 1 }, int16_t{ 2 } }).shape(), std::vector<int64_t>{ 1, 2 });
+            CHECK_EQ(Shape({ 1, 2, 3 }).shape(), std::vector<int64_t>{ 1, 2, 3 });
+            CHECK_EQ(Shape({ int64_t{ 1 }, int64_t{ 2 } }).shape(), std::vector<int64_t>{ 1, 2 });
+            CHECK_EQ(Shape({ uint8_t{ 1 }, uint8_t{ 5 } }).shape(), std::vector<int64_t>{ 1, 5 });
+            CHECK_EQ(Shape({ uint16_t{ 6 } }).shape(), std::vector<int64_t>{ 6 });
+            CHECK_EQ(Shape({ 1u, 7u }).shape(), std::vector<int64_t>{ 1, 7 });
+            CHECK_EQ(Shape({ uint64_t{ 8 }, uint64_t{ 2 } }).shape(), std::vector<int64_t>{ 8, 2 });
+            CHECK_EQ(Shape({ -1, 3 }).shape(), std::vector<int64_t>{ -1, 3 });
         }
+
+        SUBCASE("List initializer constructor accepts mixed integral types")
+        {
+            const int64_t count = 4;
+            const size_t size = 6;
+            const uint32_t width = 2;
+            CHECK_EQ(Shape({ count, 3 }).shape(), std::vector<int64_t>{ 4, 3 });
+            CHECK_EQ(Shape({ size, 1 }).shape(), std::vector<int64_t>{ 6, 1 });
+            CHECK_EQ(Shape({ -1, width, size }).shape(), std::vector<int64_t>{ -1, 2, 6 });
+        }
+
+        SUBCASE("List initializer constructor rejects unsigned dimensions beyond int64")
+        {
+            const auto largest = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
+            CHECK_EQ(Shape({ largest }).shape(), std::vector<int64_t>{ std::numeric_limits<int64_t>::max() });
+            CHECK_THROWS_AS(Shape({ largest + 1, uint64_t{ 1 } }), std::overflow_error);
+        }
+
+        SUBCASE("List initializer constructor accepts only integral dimensions")
+        {
+            static_assert(std::is_constructible_v<Shape, std::initializer_list<details::ShapeDimension>>);
+            static_assert(!std::is_convertible_v<bool, details::ShapeDimension>);
+            static_assert(!std::is_convertible_v<double, details::ShapeDimension>);
+            static_assert(!std::is_constructible_v<Shape, std::initializer_list<bool>>);
+            static_assert(!std::is_constructible_v<Shape, std::initializer_list<double>>);
+        }
+    }
+
+    TEST_CASE("Shape braced lists convert implicitly")
+    {
+        const auto toShape = [](const Shape& shape) { return shape; };
+        const size_t rows = 3;
+        CHECK_EQ(toShape({ rows, 1 }), Shape({ 3, 1 }));
+        CHECK_EQ(toShape({}), Shape());
     }
 
     TEST_CASE("Shape::size()")
@@ -115,12 +146,6 @@ TEST_SUITE("Shape")
         SUBCASE("A zero dimension yields an empty shape")
         {
             CHECK_EQ(Shape({ 8, 0, 4 }).size(), 0);
-        }
-
-        SUBCASE("A zero after an overflowing prefix is empty")
-        {
-            CHECK_EQ(Shape({ std::numeric_limits<int64_t>::max(), int64_t{ 3 }, int64_t{ 0 } }).size(), 0);
-            CHECK_THROWS_AS(Shape({ int64_t{ 0 }, int64_t{ -1 } }).size(), std::invalid_argument);
         }
 
         SUBCASE("A negative dimension is rejected")
@@ -151,6 +176,10 @@ TEST_SUITE("Shape")
         CHECK_EQ(shape[-1], 4);
         CHECK_EQ(shape[-2], 3);
         CHECK_EQ(shape[-3], 2);
+        CHECK_THROWS_AS(shape[-4], std::out_of_range);
+        CHECK_THROWS_AS(shape[3], std::out_of_range);
+        CHECK_THROWS_AS(Shape()[0], std::out_of_range);
+        CHECK_THROWS_AS(Shape()[-1], std::out_of_range);
     }
 
     TEST_CASE("Shape::operator==() | Shape::operator!=()")

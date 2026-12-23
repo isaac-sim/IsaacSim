@@ -1,0 +1,115 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+#extension GL_GOOGLE_include_directive:require
+#include "footprint.glsl"
+layout(local_size_x=64)in;
+layout(constant_id=0)const uint phase=0;
+struct Node {vec4 lower,upper;uvec4 range;};
+struct Cut {uvec4 identity,views;vec4 weights;vec4 moments[7];};
+struct Draw {uint indexCount,instanceCount,firstIndex;int vertexOffset;uint firstInstance,node;};
+layout(set=0,binding=0,std430)readonly buffer Candidates {uvec4 candidates[];};
+layout(set=0,binding=1,std430)readonly buffer Nodes {Node nodes[];};
+layout(set=0,binding=2,std430)readonly buffer Instances {float instances[];};
+layout(set=0,binding=3,std430)readonly buffer Cuts {Cut cuts[];};
+layout(set=0,binding=4,std430)readonly buffer Selection {uvec4 selected;};
+layout(set=0,binding=5,std430)writeonly buffer Commands {Draw commands[];};
+layout(set=0,binding=6,std430)writeonly buffer Footprints {CoverageFootprint footprints[];};
+layout(set=0,binding=7,std430)buffer Control {uint sourceCount,footprintCount,flags,reserved;uvec4 dispatch,recoveryDispatch;uint sourceBatches[];};
+layout(set=0,binding=8,std430)buffer Accepted {uint accepted[];};
+layout(set=0,binding=9,std430)readonly buffer Outcomes {uint outcomes[];};
+layout(push_constant)uniform Parameters {mat4 matrix;vec4 viewport;uvec4 inputs,outputs;}pc;
+bool finite4(vec4 x){return !any(isnan(x))&&!any(isinf(x));}
+bool finiteMatrix(mat4 x){return finite4(x[0])&&finite4(x[1])&&finite4(x[2])&&finite4(x[3]);}
+uvec4 groups(uint count){uint n=(count+63u)/64u;return uvec4(min(n,pc.outputs.z),max(1u,(n+pc.outputs.z-1u)/pc.outputs.z),1,0);}
+uint reserve(bool footprint) {
+    // Counts are bounded by the validated cut capacity, so this addition cannot
+    // wrap. Overflow is recovered before either source or aggregate is drawn.
+    uint at=footprint?atomicAdd(footprintCount,1u):atomicAdd(sourceCount,1u);
+    uint capacity=footprint?pc.outputs.y:pc.outputs.x;
+    if(at>=capacity){atomicOr(flags,footprint?4u:2u);return 0xffffffffu;}
+    return at;
+}
+void source(uint instance,uint nodeId) {
+    Node n=nodes[nodeId];
+    uint at=reserve(false);if(at!=0xffffffffu)commands[at]=Draw(n.range.y,1,n.range.x,0,instance,nodeId);
+}
+bool project(uint cutId,uint instance,uint nodeId,out CoverageFootprint f) {
+    Node node=nodes[nodeId];mat4 model;
+    for(uint c=0u;c<4u;++c)for(uint r=0u;r<4u;++r)model[c][r]=instances[instance*16u+c*4u+r];
+    mat4 transform=pc.matrix*model;
+    if(!finiteMatrix(transform)||model[0].w!=0||model[1].w!=0||model[2].w!=0||model[3].w!=1)return false;
+    vec3 lower=vec3(3.402823e38),upper=-lower;
+    for(uint k=0u;k<8u;++k) {
+        vec3 p=mix(node.lower.xyz,node.upper.xyz,bvec3((k&1u)!=0u,(k&2u)!=0u,(k&4u)!=0u));
+        vec4 q=transform*vec4(p,1);
+        if(!finite4(q)||q.w<=0||q.z<=0||q.z>q.w)return false;
+        vec3 ndc=q.xyz/q.w;if(!finite4(vec4(ndc,0)))return false;
+        lower=min(lower,ndc);upper=max(upper,ndc);
+    }
+    Cut cut=cuts[cutId];
+    for(uint k=0u;k<7u;++k)if(!finite4(cut.moments[k]))return false;
+    if(cut.moments[0].w<0)return false;
+    vec3 center=node.lower.xyz*.5+node.upper.xyz*.5;
+    vec4 clip=transform*vec4(center,1);
+    vec3 w=vec3(transform[0].w,transform[1].w,transform[2].w);
+    vec3 a=(vec3(transform[0].x,transform[1].x,transform[2].x)-w*(clip.x/clip.w))*(.5*pc.viewport.x/clip.w);
+    vec3 b=(vec3(transform[0].y,transform[1].y,transform[2].y)-w*(clip.y/clip.w))*(.5*pc.viewport.y*pc.viewport.z/clip.w);
+    vec3 z=(vec3(transform[0].z,transform[1].z,transform[2].z)-w*(clip.z/clip.w))/clip.w;
+    mat3 jacobian=transpose(mat3(a,b,z));vec3 mean=jacobian*cut.moments[0].xyz;
+    vec3 c0=cut.moments[1].xyz,c1=cut.moments[2].xyz;
+    mat3 covariance=jacobian*mat3(c0.x,c0.y,c0.z,c0.y,c1.x,c1.y,c0.z,c1.y,c1.z)*transpose(jacobian);
+    covariance[0][0]=max(0,covariance[0][0])+pc.viewport.w;
+    covariance[1][1]=max(0,covariance[1][1])+pc.viewport.w;
+    float determinant=covariance[0][0]*covariance[1][1]-covariance[0][1]*covariance[0][1];
+    float mass=cut.moments[0].w*length(cross(a,b));
+    if(!(determinant>0))return false;
+    vec2 pixel=(clip.xy*vec2(1,pc.viewport.z)/clip.w+1)*pc.viewport.xy*.5;
+    f=CoverageFootprint(vec4(pixel+mean.xy,covariance[0][0],covariance[0][1]),
+        vec4(covariance[1][1],mass/(6.283185307179586*sqrt(determinant)),determinant,clip.z/clip.w+mean.z),
+        vec4(covariance[0][2],covariance[1][2],max(0,covariance[2][2]),0),vec4(lower.z,upper.z,0,0),
+        uvec4(instance,nodeId,cutId,0),cut.moments[3]);
+    return finite4(f.shape)&&finite4(f.more)&&finite4(f.depth)&&finite4(f.bounds)&&f.more.y>=0;
+}
+void main() {
+    uint at=(gl_WorkGroupID.y*pc.outputs.z+gl_WorkGroupID.x)*64u+gl_LocalInvocationIndex;
+    if(phase==0u) {
+        if(at<pc.inputs.x)accepted[at]=0u;
+        if(at!=0u)return;
+        sourceCount=0;footprintCount=0;reserved=0;
+        flags=selected.x>pc.inputs.w?1u:0u;
+        dispatch=groups(flags==0u?selected.x:0u);recoveryDispatch=groups(0u);return;
+    }
+    if(phase==1u) {
+        if(at>=selected.x)return;
+        uvec4 id=cuts[at].identity;
+        if(id.x>=pc.inputs.x){atomicOr(flags,8u);return;}
+        if(outcomes[id.x]!=1u)return;
+        if(candidates[id.x].w==2u)return;
+        if(id.y>=pc.inputs.y){atomicOr(flags,8u);return;}
+        if(id.z>1u){atomicOr(flags,8u);return;}
+        uint instance=candidates[id.x].x;
+        if(instance>=pc.inputs.z){atomicOr(flags,8u);return;}
+        atomicOr(accepted[id.x],1u);
+        if(id.z!=1u){source(instance,id.y);return;}
+        CoverageFootprint f;
+        if(!project(at,instance,id.y,f)){source(instance,id.y);return;}
+        if(f.more.y==0)return;
+        uint row=reserve(true);if(row!=0xffffffffu)footprints[row]=f;return;
+    }
+    if(phase==2u) {
+        if(at!=0u)return;
+        // Restore the ordinary renderer's regional LOD on downstream failure.
+        // Reconstructing full source ranges here can be much more expensive.
+        if(flags!=0u){sourceCount=0;footprintCount=0;flags|=8u;}
+        for(uint first=0u,batch=0u;first<pc.outputs.x;first+=pc.outputs.w,++batch)
+            sourceBatches[batch]=min(pc.outputs.w,sourceCount-min(sourceCount,first));
+        dispatch=groups(footprintCount);dispatch.w=uint(flags!=0u);
+        recoveryDispatch=groups(0u);return;
+    }
+    if(phase==4u) {
+        if(at>=pc.inputs.x)return;
+        if((flags&8u)!=0u)accepted[at]=0u;
+        return;
+    }
+}

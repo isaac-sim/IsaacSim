@@ -6,7 +6,53 @@ alwaysApply: true
 ---
 # Documentation Update Policy
 
-- Avoid creating new documentation files (README, CHANGELOG, API refs, etc.) when refactoring, adding features, or fixing bugs unless the user explicitly asks for them.
-- Update existing documentation as needed to keep current files accurate, but avoid introducing new documentation unless specifically requested.
-- If documentation changes are required, limit edits to the relevant existing files and describe any need for additional docs and request approval before creating them.
-- Exception: when creating a brand-new extension, required baseline files mandated by `extension_structure.mdc` (for example extension metadata/docs scaffolding) are allowed.
+- Keep documentation accurate as part of the feature, fix, or refactor that changes its subject.
+- Prefer updating the canonical page. Create a necessary topic page in the established documentation location when
+  the content does not fit an existing page, and link it into the site's navigation. This is part of the owning task;
+  a separate request to create documentation is not required.
+- Keep documentation within the task's scope. Avoid duplicate guides, speculative documentation, and standalone
+  reports that the user did not request.
+- Keep task-specific decisions, deferrals, and review status in MR or issue discussions, not in permanent
+  documentation, rules, or skills. Document current behavior and lasting requirements.
+- For library work, follow [modules_docs.mdc](modules_docs.mdc). Library READMEs are short entry points;
+  usage, architecture, configuration, build, and test documentation belongs in the library's `docs/` directory.
+  Short runtime setup or recovery instructions may also appear in the README; keep that limited duplication
+  consistent with the docs.
+- Library, application, and example pages explain existing behavior and how to use, configure, build, test, and
+  diagnose it. Describe architecture as facts. Do not tell contributors where to put code or prescribe how to
+  implement a particular feature. Keep code-placement policies and contribution procedures in shared repository
+  guidance. Preserve API usage examples, extension contracts, and runtime requirements.
+- Write user and contributor guides without assuming employee access.
+  Keep employee-only CI, runner, private package-index, and publication
+  instructions in maintainer-only documentation outside the public export. Do not include private service links
+  in published pages.
+- Keep shared technical guidance in one owning page. Use the [root README](../../README.md),
+  [TESTING.md](../../TESTING.md), and [CONTRIBUTING.md](../../CONTRIBUTING.md) for public checkout workflows.
+  Preserve contribution terms, licensing, and security reporting instructions in their required repository files.
+- Check whether the checkout contains the site sources and build tooling. When they are available, build the
+  site and inspect the changed pages. If they are absent, review source and links, report the missing build inputs,
+  and ask a maintainer to validate rendering. Source review does not replace an available site build.
+
+## Write for the reader
+
+- Use [ASD-STE100 Simplified Technical English](https://www.asd-ste100.org/) for documentation prose.
+  Follow its writing rules and dictionary, including its provisions for technical names and technical verbs.
+  Keep API identifiers, commands, paths, UI labels, and quoted text exact. ASD-STE100 takes precedence if other
+  repository language advice conflicts with the standard; markup and documentation structure rules still apply.
+- Organize guides around what the reader needs to accomplish. Introduce the purpose and expected result before
+  explaining implementation details.
+- Use familiar words, active voice, and descriptive headings. Name the actor, action, and result.
+  Replace abstract terms such as "capability", "workflow", or "payload" with
+  the specific feature, task, or data when that makes the meaning clearer. Keep precise domain terms, such as a
+  USD payload. Explain them at first use and use the same term in related guides, examples, and diagrams.
+- Give each paragraph one main idea. Aim for two to four sentences. Revisit paragraphs over 100 words, including
+  those in tables. These are prompts for review. Keep a condition with its consequence even if that takes more space.
+- Show the common case before variants. Put prerequisites and warnings before the actions they affect. Use
+  numbered steps for a procedure, bullets for independent choices, and tables to compare behavior across cases.
+- Show a working example when it helps the reader complete the task. Put detailed contracts and implementation
+  references after the workflow, and link to their owning page instead of repeating them.
+- Check the revised explanation against the implementation and tests. Preserve defaults, units, supported platforms,
+  prerequisites, ownership, lifetimes, timing, and errors. Check whether behavior depends on run state or process.
+  If you cannot verify a claim, flag the uncertainty in your review instead of guessing.
+- Read the result as someone unfamiliar with the implementation. Remove repetition and wording that does not
+  help the reader understand, decide, or act. See the [style guide](docs_style_guide.mdc#plain-english) for examples.

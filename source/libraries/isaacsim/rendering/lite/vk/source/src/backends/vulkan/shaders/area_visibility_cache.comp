@@ -1,0 +1,545 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_GOOGLE_include_directive : require
+#ifdef OVR_AREA_PACKET_TRAVERSAL
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_vote : require
+#endif
+#include "../../../shaders/cluster.h"
+#include "area_visibility_cache.glsl"
+#include "surface_identity.glsl"
+layout(set=0,binding=8,std430) readonly buffer AreaLights { LightRecord lights[]; };
+layout(set=1,binding=3) uniform sampler2D textures[];
+#define OVR_SOFTWARE_OPAQUE_COVERAGE
+#define OVR_SOFTWARE_OCCLUSION_WITNESS
+#include "software_visibility.glsl"
+#ifdef OVR_AREA_PACKET_TRAVERSAL
+#include "software_packet_visibility.glsl"
+#endif
+#include "../../../shaders/emitter_sampling.h"
+layout(local_size_x=64) in;
+layout(constant_id=512) const uint operation=0u;
+shared EmitterProposal proposal;
+// Prepare each inverse-map triangle once per patch, not once per connection.
+// Deterministic proposals regenerate the exact quantized source endpoints for
+// both tracing and dependency tests without a per-connection coordinate pool.
+shared EmitterTriangle proposalTriangles[5];
+shared vec2 contributions[64];
+shared vec2 removedWeights[64];
+shared float proposalWeights[64];
+shared uint connections[64];
+shared vec4 sourceGram;
+shared vec3 sourceDualU,sourceDualV;
+bool areaFinite(vec3 x){return !any(isnan(x)) && !any(isinf(x));}
+void snapshotObject(uint id) {
+    if(id>=areaParams.scene.x)return;
+    uvec4 object=swObject(id);
+    SoftwareInputInstance instance=swInstance(object.y);
+    uint p=areaParams.offsets.x+id*32u;
+    uint current[24];
+    for(uint c=0u;c<4u;++c)for(uint r=0u;r<4u;++r)current[c*4u+r]=floatBitsToUint(instance.transform[c][r]);
+    current[16]=floatBitsToUint(instance.tint.a);current[17]=floatBitsToUint(instance.factors.y);
+    current[18]=floatBitsToUint(instance.factors.z);current[19]=uint(instance.extraTextures.z);
+    current[20]=uint(instance.extraTextures.w);current[21]=object.z;current[22]=object.x;current[23]=object.y;
+    bool previous=areaWords[p+31u]!=0u,changed=false;
+    for(uint i=0u;i<24u;++i)changed=changed || areaWords[p+i]!=current[i];
+    SoftwareNode root=swGeometryNode(swMesh(object.x).node);
+    vec3 lo=vec3(0),hi=vec3(0);uint valid=0u;
+    bool affine=instance.transform[0].w==0 && instance.transform[1].w==0 && instance.transform[2].w==0 && instance.transform[3].w==1;
+    if(root.valid!=0u && affine) {
+        vec3 center=root.low*.5+root.high*.5,radius=root.high*.5-root.low*.5;
+        vec3 world=(instance.transform*vec4(center,1)).xyz;
+        vec3 extent=abs(instance.transform[0].xyz)*radius.x+abs(instance.transform[1].xyz)*radius.y+abs(instance.transform[2].xyz)*radius.z;
+        lo=world-extent;hi=world+extent;
+        if(areaFinite(lo) && areaFinite(hi))valid=1u;
+        else atomicOr(areaWords[4],1u);
+    } else if(root.valid!=0u)atomicOr(areaWords[4],1u); // Unknown influence: conservative full retirement.
+    if(previous && changed) {
+        uint at=atomicAdd(areaWords[5],1u);
+        if(at>=areaParams.frame.y)atomicOr(areaWords[4],1u);
+        else {
+            uint q=areaParams.offsets.z+at*16u;
+            areaStore(q,uvec4(areaLoad(p+24u).xyz,object.y));
+            areaStore(q+4u,uvec4(areaLoad(p+27u).xyz,areaWords[p+30u]));
+            areaStore(q+8u,uvec4(floatBitsToUint(lo),object.y));
+            areaStore(q+12u,uvec4(floatBitsToUint(hi),valid));
+        }
+        areaEvent(6u);
+    }
+    for(uint i=0u;i<24u;++i)areaWords[p+i]=current[i];
+    areaStore(p+24u,uvec4(floatBitsToUint(lo),floatBitsToUint(hi.x)));
+    areaWords[p+28u]=floatBitsToUint(hi.y);areaWords[p+29u]=floatBitsToUint(hi.z);
+    areaWords[p+30u]=valid;areaWords[p+31u]=1u;
+}
+void snapshotLight(uint id) {
+    if(id>=areaParams.scene.z)return;
+    LightRecord light=lights[id];
+    // Raster-atlas view offsets/counts change when scene bounds change. They
+    // are not source visibility dependencies. Retain exact emitter geometry,
+    // type and enabled state; radiance/lobe weights are applied by shading.
+    uvec4 data[6]=uvec4[6](floatBitsToUint(light.positionRange),
+        floatBitsToUint(vec4(0,0,0,light.intensityType.w)),
+        floatBitsToUint(vec4(light.directionOuter.xyz,0)),
+        floatBitsToUint(vec4(light.axisU.xyz,light.axisU.w>0?1:0)),
+        floatBitsToUint(vec4(light.axisV.xyz,0)),uvec4(0));
+    uint p=areaParams.offsets.y+id*32u;bool changed=areaWords[p+24u]==0u;
+    for(uint j=0u;j<6u;++j)for(uint i=0u;i<4u;++i)changed=changed || areaWords[p+j*4u+i]!=data[j][i];
+    if(changed) {
+        // The epoch and exact source snapshot are GPU state, not hash claims.
+        areaWords[p+24u]=areaWords[p+24u]+1u;
+        if(areaWords[p+24u]==0u){areaWords[p+24u]=1u;atomicOr(areaWords[4],1u);}
+        for(uint j=0u;j<6u;++j)areaStore(p+j*4u,data[j]);
+    }
+}
+bool outsidePlane(vec3 normal,vec3 point,vec3 center,vec3 radius,float support) {
+    float magnitude=length(normal);
+    if(!(magnitude>1e-12) || !areaFinite(normal))return false;
+    normal/=magnitude;
+    float top=dot(normal,center-point)+dot(abs(normal),radius);
+    float scale=dot(abs(normal),abs(center)+abs(point)+radius);
+    return top < -(support+2e-5*max(1,scale));
+}
+bool affected(vec4 receiver,LightRecord light,vec3 low,vec3 high,uint valid) {
+    if(valid==0u)return false;
+    if(!areaFinite(low) || !areaFinite(high) || any(greaterThan(low,high)))return true;
+    vec3 center=low*.5+high*.5,radius=high*.5-low*.5;
+    vec3 c=light.positionRange.xyz,u=light.axisU.xyz,v=light.axisV.xyz,p=receiver.xyz;
+    vec3 direction=light.directionOuter.xyz;
+    if(outsidePlane(direction,c,center,radius,receiver.w) || outsidePlane(-direction,p,center,radius,receiver.w))return false;
+    vec3 corners[4]=vec3[4](c-u-v,c+u-v,c+u+v,c-u+v);
+    vec3 inside=p*.5+c*.5;
+    for(uint i=0u;i<4u;++i) {
+        vec3 normal=cross(corners[(i+1u)&3u]-corners[i],p-corners[i]);
+        if(dot(normal,inside-corners[i])<0)normal=-normal;
+        if(outsidePlane(normal,corners[i],center,radius,receiver.w))return false;
+    }
+    return true;
+}
+// The indirect dispatch describes workgroups, not invocations. Split large
+// compact queues over two dimensions without reading their size on the CPU.
+void dispatchSize(uint offset,uint count) {
+    uint x=min(count,areaParams.frame.w);
+    areaWords[offset]=x;
+    areaWords[offset+1u]=count==0u?1u:(count+x-1u)/x;
+    areaWords[offset+2u]=1u;
+}
+uint groupIndex(){return gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x;}
+void maintain(uint id) {
+    uint previous=(areaParams.frame.x^1u)&1u;
+    if(id>=areaWords[areaActiveCounter(previous)])return;
+    uint index=areaWords[areaActiveList(previous)+id],p=areaEntry(index),state=areaWords[p+16u];
+    if(state<areaResident)return;
+    if(areaWords[4]!=0u || areaParams.frame.x-areaWords[p+17u]>120u) {
+        areaWords[p+16u]=areaEmpty;areaEvent(15u);return;
+    }
+    uvec4 key=areaLoad(p);uint lightIndex=key.w>>17u;
+    if(lightIndex>=areaParams.scene.z){areaWords[p+16u]=areaEmpty;areaEvent(15u);return;}
+    vec4 anchor=uintBitsToFloat(areaLoad(p+4u));LightRecord light=lights[lightIndex];
+    if(light.intensityType.w<=2.5 || light.axisU.w<=0) {
+        areaWords[p+16u]=areaEmpty;areaEvent(15u);return;
+    }
+    bool changedSource=areaWords[p+19u]!=areaLightEpoch(lightIndex),changedCaster=false;
+    for(uint i=0u;i<min(areaWords[5],areaParams.frame.y);++i) {
+        uint q=areaParams.offsets.z+i*16u;
+        uvec4 oldLow=areaLoad(q),oldHigh=areaLoad(q+4u),newLow=areaLoad(q+8u),newHigh=areaLoad(q+12u);
+        if(surfaceInstanceIndex(key.xy)==oldLow.w) {
+            areaWords[p+16u]=areaEmpty;areaEvent(15u);return;
+        }
+        changedCaster=changedCaster || affected(anchor,light,uintBitsToFloat(oldLow.xyz),uintBitsToFloat(oldHigh.xyz),oldHigh.w)
+                    || affected(anchor,light,uintBitsToFloat(newLow.xyz),uintBitsToFloat(newHigh.xyz),newHigh.w);
+    }
+    if(changedSource) {
+        for(uint i=0u;i<2u*areaMaskWords();++i)areaWords[p+24u+i]=0u;
+        areaStore(p+20u,uvec4(0));
+        areaStore(p+12u,uvec4(0));areaWords[p+18u]=0u;
+        areaWords[p+19u]=areaLightEpoch(lightIndex);areaEvent(7u);
+    }
+    areaWords[p+16u]=changedCaster && !changedSource?areaDirty:areaSettled;
+    if(!changedCaster)areaPublish(p);
+    areaKeep(index);
+    // Validate all affected history even if it is not recently visible. Only
+    // recent demand gets new finite connections; invisible dirty bits persist.
+    bool recent=areaParams.frame.x-areaWords[p+17u]<=32u;
+    if(areaCurrentDemand && !changedCaster)return;
+    if(!changedCaster && (areaWords[p+18u]>=areaParams.config.w || areaWithinTolerance(p) || !recent))return;
+    uint at=atomicAdd(areaWords[0],1u);
+    if(at<areaParams.config.x)areaWords[areaParams.offsets.w+at]=index;
+}
+vec2 patchRotation(uvec4 key) {
+    uint seed=areaHash(key.x^areaHash(key.y)^areaHash(key.z)^areaHash(key.w));
+    return vec2(float(seed>>8u),float(areaHash(seed)>>8u))*(1.0/16777216.0);
+}
+void preparePatchProposal(vec3 point,vec3 normal,LightRecord light) {
+    proposal=prepareEmitterProposal(light.positionRange.xyz-point,light.axisU.xyz,light.axisV.xyz,normal);
+    if(proposal.solidAngle)for(uint i=0u;i<proposal.count;++i) {
+        vec3 a=proposal.wide?proposal.centerVertex:proposal.vertices[0];
+        vec3 b=proposal.vertices[proposal.wide?i:i+1u];
+        vec3 c=proposal.vertices[proposal.wide?(i+1u)%proposal.vertexCount:i+2u];
+        proposalTriangles[i]=prepareEmitterTriangle(a,b,c);
+    }
+    float uu=dot(light.axisU.xyz,light.axisU.xyz),vv=dot(light.axisV.xyz,light.axisV.xyz),uv=dot(light.axisU.xyz,light.axisV.xyz);
+    float determinant=uu*vv-uv*uv,inverse=determinant>0 && !isinf(determinant)?1/determinant:0;
+    sourceGram=vec4(uu,vv,uv,isinf(inverse)?0:inverse);
+}
+vec3 patchIncident(uint sampleIndex,vec2 rotation) {
+    vec2 uv=fract(vec2((float(sampleIndex)+.5)/float(areaParams.config.w),float(bitfieldReverse(sampleIndex))*2.3283064365386963e-10)+rotation);
+    float target=uv.x*proposal.area;
+    uint selected=0u;
+    for(uint i=0u;i<proposal.count;++i) {
+        if(proposal.triangleAreas[i]<=0)continue;
+        selected=i;
+        if(target<=proposal.triangleAreas[i])break;
+        target-=proposal.triangleAreas[i];
+    }
+    float u=clamp(target/proposal.triangleAreas[selected],0.0,1.0);
+    if(!proposal.solidAngle) {
+        vec3 a=proposal.wide?proposal.centerVertex:proposal.vertices[0];
+        vec3 b=proposal.vertices[proposal.wide?selected:selected+1u];
+        vec3 c=proposal.vertices[proposal.wide?(selected+1u)%proposal.vertexCount:selected+2u];
+        float root=sqrt(u);
+        return (1-root)*a+root*(1-uv.y)*b+root*uv.y*c;
+    }
+    vec3 direction=sampleEmitterDirection(proposalTriangles[selected],vec2(u,uv.y));
+    return direction*(proposal.planeDistance/dot(proposal.plane,direction));
+}
+uint encodeCoordinate(vec3 incident,vec3 point,LightRecord light) {
+    vec3 delta=incident-(light.positionRange.xyz-point);
+    float u=dot(delta,light.axisU.xyz),v=dot(delta,light.axisV.xyz);
+    vec2 coordinate=vec2(u*sourceGram.y-v*sourceGram.z,v*sourceGram.x-u*sourceGram.z)*sourceGram.w;
+    return packUnorm2x16(clamp(coordinate*.5+.5,vec2(0),vec2(1)));
+}
+vec2 patchCoordinate(uint sampleIndex,vec2 rotation,vec3 point,LightRecord light) {
+    return unpackUnorm2x16(encodeCoordinate(patchIncident(sampleIndex,rotation),point,light))*2-1;
+}
+vec3 retainedIncident(uint sampleIndex,vec2 rotation,vec3 point,LightRecord light) {
+    vec2 coordinate=patchCoordinate(sampleIndex,rotation,point,light);
+    return (light.positionRange.xyz-point)+light.axisU.xyz*coordinate.x+light.axisV.xyz*coordinate.y;
+}
+vec3 patchBias(vec3 point,vec3 normal) {
+    float magnitude=max(max(abs(point.x),abs(point.y)),abs(point.z));
+    return normal*max(1e-6,2e-6*magnitude);
+}
+// Perspective projection of the changed AABB onto the emitter plane. Bound
+// each linear numerator and positive depth over the box independently, then
+// divide their intervals. Every finite connection intersecting the box lies
+// inside this conservative source-UV box, including tilted emitter planes.
+// Crossing the receiver plane or uncertain arithmetic retains the whole source.
+// Integration can over-invalidate; it must never preserve an affected segment.
+vec4 fullSourceBounds(){areaEvent(28u);return vec4(-2,-2,2,2);}
+vec4 sourceBounds(vec3 origin,LightRecord light,vec3 low,vec3 high,uint valid) {
+    const vec4 empty=vec4(2,2,-2,-2);
+    if(valid==0u)return empty;
+    if(!areaFinite(low) || !areaFinite(high) || any(greaterThan(low,high)))return fullSourceBounds();
+    vec3 margin=vec3(1e-5)+max(abs(low),abs(high))*4e-6;
+    low-=margin;high+=margin;
+    vec3 n=cross(light.axisU.xyz,light.axisV.xyz),center=light.positionRange.xyz;
+    float height=dot(center-origin,n);
+    if(height<0){n=-n;height=-height;}
+    float tolerance=max(1e-6,height*8e-6);
+    if(!(height>tolerance) || isinf(height) || sourceGram.w==0)return fullSourceBounds();
+    vec3 middle=low*.5+high*.5,radius=high*.5-low*.5;
+    float depth=dot(middle-origin,n),extent=dot(abs(n),radius);
+    if(depth+extent< -tolerance || depth-extent>height+tolerance)return empty;
+    if(!(depth-extent>tolerance))return fullSourceBounds();
+    vec2 numerator=vec2(dot(middle-origin,sourceDualU),dot(middle-origin,sourceDualV));
+    vec2 support=vec2(dot(radius,abs(sourceDualU)),dot(radius,abs(sourceDualV)));
+    vec2 base=vec2(dot(origin-center,sourceDualU),dot(origin-center,sourceDualV));
+    vec2 lower=numerator-support,upper=numerator+support;
+    vec2 lowUV=base+height*min(lower/(depth-extent),lower/(depth+extent));
+    vec2 highUV=base+height*max(upper/(depth-extent),upper/(depth+extent));
+    vec4 result=vec4(lowUV,highUV);
+    if(any(isnan(result)) || any(isinf(result)))return fullSourceBounds();
+    // Covers projection rounding, including large-world cancellation. The
+    // same decoded UNORM16 endpoints are used for dependency and visibility.
+    vec2 guard=vec2(4e-5)*(vec2(1)+max(abs(result.xy),abs(result.zw)));
+    return result+vec4(-guard,guard);
+}
+// Projected UV intervals deliberately lose depth/numerator correlations. A
+// box touching the receiver plane even covers the whole source. Refine only
+// candidates against the actual quantized finite segment and old/new world
+// boxes, retaining history only when both can be conservatively excluded.
+bool segmentAffected(vec3 point,vec3 normal,vec3 incident,LightRecord light,
+                     vec3 low,vec3 high,uint valid) {
+    if(valid==0u)return false;
+    if(!areaFinite(low) || !areaFinite(high) || any(greaterThan(low,high)))return true;
+    vec3 relative=point-swOrigin(),origin=relative+patchBias(point,normal);
+    vec3 direction=relative+incident-origin;
+    if(!areaFinite(origin) || !areaFinite(direction))return true;
+    // Cover world/relative subtraction and endpoint reconstruction rounding.
+    // Use the same receiver bias and relative segment as the actual tracer.
+    vec3 scale=max(max(abs(low),abs(high)),max(abs(point),
+        abs(light.positionRange.xyz)+abs(light.axisU.xyz)+abs(light.axisV.xyz)));
+    vec3 margin=vec3(1e-5)+scale*4e-6;
+    SoftwareNode box;box.low=(low-margin)-swOrigin();box.high=(high+margin)-swOrigin();box.valid=1u;
+    if(!areaFinite(box.low) || !areaFinite(box.high))return true;
+    return swBox(box,origin,direction,1.0);
+}
+shared uint removedCounts[64],validCounts[64],priorCounts[64],selected[64];
+shared uvec3 refinementCounts[64];
+shared uint certifiedCounts[64],sampledWitnesses[64],patchWitness;
+shared uint validMasks[128],visibleMasks[128],witnessMasks[128];
+shared vec4 projectedChanges[256];
+float patchWeight(vec3 incident,vec3 normal,vec3 point,LightRecord light,uint format);
+void revalidatePatch() {
+    uint group=groupIndex();if(group>=areaWords[0])return;
+    uint index=areaWords[areaParams.offsets.w+group],p=areaEntry(index),lane=gl_LocalInvocationIndex;
+    uvec4 key=areaLoad(p);LightRecord light=lights[key.w>>17u];
+    vec3 point=uintBitsToFloat(areaLoad(p+4u).xyz),normal=uintBitsToFloat(areaLoad(p+8u).xyz);
+    bool changedCaster=areaWords[p+16u]==areaDirty && areaWords[p+15u]!=0u;
+    uint changes=min(areaWords[5],areaParams.frame.y);
+    if(lane==0u) {
+        // One exact blocking-instance identity plus a sample mask per node.
+        // A different moving caster cannot make an unchanged opaque blocker
+        // disappear. Source/receiver/membership changes retire their history
+        // separately; any edit to the witness withdraws its certificate.
+        patchWitness=areaWords[p+13u];
+        for(uint i=0u;i<changes && patchWitness!=0u;++i)
+            if(areaWords[areaParams.offsets.z+i*16u+3u]+1u==patchWitness)patchWitness=0u;
+    }
+    if(lane==0u && changedCaster) {
+        preparePatchProposal(point,normal,light);
+        sourceDualU=(light.axisU.xyz*sourceGram.y-light.axisV.xyz*sourceGram.z)*sourceGram.w;
+        sourceDualV=(light.axisV.xyz*sourceGram.x-light.axisU.xyz*sourceGram.z)*sourceGram.w;
+    }
+    uint prior=0u;
+    for(uint word=lane;word<areaMaskWords();word+=64u) {
+        uint a=areaWords[p+24u+word],b=areaWords[p+24u+areaMaskWords()+word];
+        validMasks[word]=a|b;
+        visibleMasks[word]=validMasks[word]; // Immutable initialized-mask snapshot.
+        witnessMasks[word]=b&~a;
+        prior+=bitCount(visibleMasks[word]);
+    }
+    barrier();
+    if(changedCaster)for(uint i=lane;i<changes;i+=64u) {
+        uint q=areaParams.offsets.z+i*16u;
+        uvec4 oldLow=areaLoad(q),oldHigh=areaLoad(q+4u),newLow=areaLoad(q+8u),newHigh=areaLoad(q+12u);
+        vec3 origin=point+patchBias(point,normal);
+        projectedChanges[i*2u]=sourceBounds(origin,light,uintBitsToFloat(oldLow.xyz),uintBitsToFloat(oldHigh.xyz),oldHigh.w);
+        projectedChanges[i*2u+1u]=sourceBounds(origin,light,uintBitsToFloat(newLow.xyz),uintBitsToFloat(newHigh.xyz),newHigh.w);
+    }
+    barrier();
+    vec2 rotation=patchRotation(key);
+    uvec3 refinements=uvec3(0);
+    uint certified=0u;vec2 removed=vec2(0);
+    for(uint sampleIndex=lane;sampleIndex<areaParams.config.w;sampleIndex+=64u) {
+        uint mask=1u<<(sampleIndex&31u),word=sampleIndex/32u;
+        bool initialized=(visibleMasks[word]&mask)!=0u;
+        if(!initialized)continue;
+        bool dirty=false;vec3 incident=vec3(0);
+        if(changedCaster) {
+            if(patchWitness!=0u && (witnessMasks[word]&mask)!=0u) {
+                if(areaProfile)certified++;
+                continue;
+            }
+            vec2 coordinate=patchCoordinate(sampleIndex,rotation,point,light);
+            incident=(light.positionRange.xyz-point)+light.axisU.xyz*coordinate.x+light.axisV.xyz*coordinate.y;
+            bool candidate=false;
+            for(uint i=0u;i<changes*2u && !dirty;++i) {
+                vec4 bounds=projectedChanges[i];
+                if(all(greaterThanEqual(coordinate,bounds.xy)) && all(lessThanEqual(coordinate,bounds.zw))) {
+                    candidate=true;
+                    uint q=areaParams.offsets.z+(i/2u)*16u+(i&1u)*8u;
+                    uvec4 low=areaLoad(q),high=areaLoad(q+4u);
+                    dirty=segmentAffected(point,normal,incident,light,uintBitsToFloat(low.xyz),uintBitsToFloat(high.xyz),high.w);
+                    if(areaProfile){refinements.x++;if(!dirty)refinements.y++;}
+                }
+            }
+            if(areaProfile && candidate && !dirty)refinements.z++;
+        }
+        if(dirty) {
+            atomicAnd(validMasks[word],~mask);
+            // Incident regeneration was already required for this dependency
+            // check. Subtract only retired contributions; unchanged witness
+            // samples still skip regeneration. No extra visibility queries.
+            float weight=patchWeight(incident,normal,point,light,areaWords[p+15u]);
+            bool wasVisible=(areaWords[p+24u+word]&areaWords[p+24u+areaMaskWords()+word]&mask)!=0u;
+            removed+=vec2(wasVisible?weight:0,weight);
+        }
+    }
+    removedWeights[lane]=removed;
+    barrier();
+    uint retained=0u;
+    for(uint word=lane;word<areaMaskWords();word+=64u) {
+        uint visible=areaWords[p+24u+word]&areaWords[p+24u+areaMaskWords()+word]&validMasks[word];
+        uint certified=patchWitness==0u?0u:witnessMasks[word]&validMasks[word];
+        areaWords[p+24u+word]=validMasks[word]&~certified;
+        areaWords[p+24u+areaMaskWords()+word]=visible|certified;
+        retained+=bitCount(validMasks[word]);
+    }
+    removedCounts[lane]=prior-retained;priorCounts[lane]=prior;validCounts[lane]=retained;
+    if(areaProfile){refinementCounts[lane]=refinements;certifiedCounts[lane]=certified;}
+    memoryBarrierBuffer();barrier();
+    if(lane==0u) {
+        uint valid=0u,discarded=0u,examined=0u;
+        for(uint i=0u;i<64u;++i){valid+=validCounts[i];discarded+=removedCounts[i];examined+=priorCounts[i];}
+        areaWords[p+18u]=valid;areaWords[p+14u]=0u;areaWords[p+13u]=patchWitness;
+        if(discarded>0u) {
+            vec2 removed=vec2(0);
+            for(uint i=0u;i<64u;++i)removed+=removedWeights[i];
+            vec4 weights=uintBitsToFloat(areaLoad(p+20u));
+            // Positive reductions plus two subtractions. Repair recomputes
+            // known sums in fixed order and resets this error; a missing bit
+            // cannot be subtracted again before it has been freshly repaired.
+            weights.w+=abs(removed.y)*float(areaParams.config.w+64u)*1.1920929e-7
+                +(abs(weights.x)+abs(weights.y)+abs(removed.x)+abs(removed.y))*2.3841858e-7;
+            weights.xy=max(vec2(0),weights.xy-removed);
+            areaStore(p+20u,floatBitsToUint(weights));
+        }
+        areaPublish(p);
+        if(discarded>0u)areaEvent(7u);
+        if(areaProfile && changedCaster) {
+            atomicAdd(areaWords[24],discarded);atomicAdd(areaWords[25],valid);atomicAdd(areaWords[26],examined);
+            uvec3 totals=uvec3(0);
+            for(uint i=0u;i<64u;++i)totals+=refinementCounts[i];
+            atomicAdd(areaWords[29],totals.x);atomicAdd(areaWords[30],totals.y);atomicAdd(areaWords[31],totals.z);
+            uint certificates=0u;
+            for(uint i=0u;i<64u;++i)certificates+=certifiedCounts[i];
+            atomicAdd(areaWords[17],certificates);
+        }
+        uint missing=areaParams.config.w-valid;
+        // Current-demand mode validates history here, then grants fresh work
+        // only for current visible requests in the following demand dispatch.
+        if(areaCurrentDemand)return;
+        // Current error already meets the selected quality target: leave the
+        // missing bits unknown and reserve repair work for wider intervals.
+        // Caster validation still happens before this decision. Selecting zero
+        // tolerance resumes full repair without discarding retained samples.
+        if(missing==0u || areaWithinTolerance(p) || areaParams.frame.x-areaWords[p+17u]>32u)return;
+        uint ticket=atomicAdd(areaWords[16],min(missing,areaParams.config.z));
+        if(ticket>=areaParams.config.y)return;
+        uint at=atomicAdd(areaWords[23],1u);
+        uint q=areaFreshQueue()+at*2u;areaWords[q]=index;areaWords[q+1u]=ticket;
+    }
+}
+float patchWeight(vec3 incident,vec3 normal,vec3 point,LightRecord light,uint format) {
+    float cosine=max(dot(normal,incident),0),distance2=dot(incident,incident);
+    float height=dot(point-light.positionRange.xyz,light.directionOuter.xyz);
+    return max(0,format==1u?cosine*inversesqrt(distance2):cosine*height/max(distance2*distance2,1e-20));
+}
+void samplePatch() {
+    uint group=groupIndex();if(group>=areaWords[23])return;
+    uint q=areaFreshQueue()+group*2u,index=areaWords[q],ticket=areaWords[q+1u];
+    uint budget=areaParams.config.y;
+    if(ticket>=budget)return;
+    uint p=areaEntry(index),lane=gl_LocalInvocationIndex;
+    uvec4 key=areaLoad(p);LightRecord light=lights[key.w>>17u];
+    vec3 point=uintBitsToFloat(areaLoad(p+4u).xyz),normal=uintBitsToFloat(areaLoad(p+8u).xyz);
+    uint count=min(min(areaParams.config.z,areaParams.config.w-areaWords[p+18u]),budget-ticket);
+    for(uint word=lane;word<areaMaskWords();word+=64u) {
+        uint a=areaWords[p+24u+word],b=areaWords[p+24u+areaMaskWords()+word];
+        validMasks[word]=a|b;visibleMasks[word]=a&b;
+        witnessMasks[word]=areaWords[p+13u]==0u?0u:b&~a;
+    }
+    if(lane==0u) {
+        preparePatchProposal(point,normal,light);
+        patchWitness=areaWords[p+13u];
+        bool certified=false;
+        for(uint word=0u;word<areaMaskWords();++word)
+            certified=certified || (areaWords[p+24u+areaMaskWords()+word]&~areaWords[p+24u+word])!=0u;
+        if(!certified)patchWitness=0u;
+        uint assigned=0u;
+        for(uint word=0u;word<areaMaskWords() && assigned<count;++word) {
+            uint missing=~(areaWords[p+24u+word]|areaWords[p+24u+areaMaskWords()+word]),remaining=min(32u,areaParams.config.w-word*32u);
+            if(remaining<32u)missing&=(1u<<remaining)-1u;
+            while(missing!=0u && assigned<count) {
+                uint bit=uint(findLSB(missing));selected[assigned++]=word*32u+bit;missing&=missing-1u;
+            }
+        }
+    }
+    barrier();
+    // Invalid source coordinates keep raster fallback; never certify guessed
+    // finite connections for a degenerate/nonrepresentable emitter basis.
+    if(proposal.count>0u && sourceGram.w==0)return;
+    vec2 rotation=patchRotation(key);uint actual=0u;
+    uint format=proposal.count>0u?(proposal.solidAngle?1u:2u):0u;
+    uint sampleIndex=0u,mask=0u,word=0u,witness=0u;bool visible=true;
+#ifdef OVR_AREA_PACKET_TRAVERSAL
+    vec3 origin=point-swOrigin()+patchBias(point,normal),direction=vec3(0);
+    if(lane<count) {
+        sampleIndex=selected[lane];mask=1u<<(sampleIndex&31u);word=sampleIndex/32u;
+        if(proposal.count>0u) {
+            vec3 incident=retainedIncident(sampleIndex,rotation,point,light);
+            if(patchWeight(incident,normal,point,light,format)>0) {
+                direction=point-swOrigin()+incident-origin;
+                actual=1u;
+            }
+        }
+    }
+    visible=packetSegmentVisibility(origin,direction,uintBitsToFloat(0x3f7fffffu),actual!=0u,witness)>0;
+#else
+    if(lane<count) {
+        sampleIndex=selected[lane];mask=1u<<(sampleIndex&31u);word=sampleIndex/32u;
+        if(proposal.count>0u) {
+            vec3 incident=retainedIncident(sampleIndex,rotation,point,light);
+            if(patchWeight(incident,normal,point,light,format)>0) {
+                vec3 origin=point-swOrigin()+patchBias(point,normal);
+                vec3 direction=point-swOrigin()+incident-origin;
+                visible=raySegmentVisibility(origin,direction,uintBitsToFloat(0x3f7fffffu),witness)>0;
+                actual=1u;
+            }
+        }
+    }
+#endif
+    sampledWitnesses[lane]=witness;barrier();
+    // Prefer the existing certificate. If none remains, choose the first new
+    // exact blocker deterministically; other blockers retain ordinary validity
+    // but do not acquire this certificate. No per-connection ID array is needed.
+    if(lane==0u && patchWitness==0u)
+        for(uint i=0u;i<count;++i)if(sampledWitnesses[i]!=0u){patchWitness=sampledWitnesses[i];break;}
+    barrier();
+    if(lane<count) {
+        if(visible)atomicOr(visibleMasks[word],mask);
+        else atomicAnd(visibleMasks[word],~mask);
+        if(!visible && witness!=0u && witness==patchWitness)atomicOr(witnessMasks[word],mask);
+        else atomicAnd(witnessMasks[word],~mask);
+        atomicOr(validMasks[word],mask);
+    }
+    memoryBarrierBuffer();barrier();
+    // Recompute the weighted sum in a fixed order. Incremental and full-pose
+    // rebuilds therefore use the same estimator without subtraction drift.
+    vec2 contribution=vec2(0);float total=0;
+    bool newTotal=uintBitsToFloat(areaWords[p+22u])<=0;
+    if(format!=0u)for(uint sampleIndex=lane;sampleIndex<areaParams.config.w;sampleIndex+=64u) {
+        uint mask=1u<<(sampleIndex&31u);
+        bool initialized=(validMasks[sampleIndex/32u]&mask)!=0u;
+        if(!initialized && !newTotal)continue;
+        float weight=patchWeight(retainedIncident(sampleIndex,rotation,point,light),normal,point,light,format);
+        bool visible=(visibleMasks[sampleIndex/32u]&mask)!=0u;
+        if(initialized)contribution+=vec2(visible?weight:0,weight);
+        if(newTotal)total+=weight;
+    }
+    contributions[lane]=contribution;proposalWeights[lane]=total;connections[lane]=actual;barrier();
+    for(uint word=lane;word<areaMaskWords();word+=64u) {
+        areaWords[p+24u+word]=validMasks[word]&~witnessMasks[word];
+        areaWords[p+24u+areaMaskWords()+word]=visibleMasks[word]|witnessMasks[word];
+    }
+    if(lane==0u) {
+        vec2 sum=vec2(0);uint queries=0u;total=0;
+        for(uint i=0u;i<64u;++i){sum+=contributions[i];total+=proposalWeights[i];queries+=connections[i];}
+        if(!newTotal)total=uintBitsToFloat(areaWords[p+22u]);
+        float mean=sum.y>0?clamp(sum.x/sum.y,0,1):1;
+        areaWords[p+18u]+=count;
+        if(areaWords[p+18u]>=areaParams.config.w)areaWords[p+12u]=floatBitsToUint(mean);
+        areaWords[p+13u]=patchWitness;areaWords[p+14u]=0u;areaWords[p+15u]=format;
+        float guard=total*float(areaParams.config.w+64u)*2.3841858e-7;
+        areaStore(p+20u,floatBitsToUint(vec4(sum,total,guard)));
+        areaPublish(p);
+        if(areaProfile){atomicAdd(areaWords[8],queries);atomicAdd(areaWords[13],1u);atomicAdd(areaWords[27],count);}
+    }
+}
+void main() {
+    uint id=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*64u;
+    if(operation==0u) {
+        snapshotObject(id);snapshotLight(id);
+        if(id==0u)dispatchSize(20u,(areaWords[areaActiveCounter((areaParams.frame.x^1u)&1u)]+63u)/64u);
+    }
+    else if(operation==1u)maintain(id);
+    else if(operation==2u && id==0u)dispatchSize(1u,areaWords[0]);
+    else if(operation==3u)revalidatePatch();
+    else if(operation==4u && id==0u)dispatchSize(1u,areaWords[23]);
+    else if(operation==5u)samplePatch();
+    else if(operation==6u && id==0u)dispatchSize(1u,(min(areaWords[0],areaParams.config.x)+63u)/64u);
+}

@@ -1,0 +1,49 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+layout(local_size_x=64) in;
+layout(push_constant) uniform Dispatch { uint groupsX; } dispatch;
+// The retained instance table begins with N contiguous matrices; material
+// records follow in a separate range and are never read by this pass.
+layout(binding=0,std430) readonly buffer Instances { mat4 instances[]; };
+layout(binding=1,std430) readonly buffer PreviousWorlds { mat4 previousWorlds[]; };
+layout(binding=2,std430) writeonly buffer CurrentWorlds { mat4 currentWorlds[]; };
+struct MotionTransform { mat4 previousClip; uvec4 flags; };
+layout(binding=3,std430) writeonly buffer Output {
+    mat4 outputCamera; uvec4 outputExtent; MotionTransform outputTransforms[];
+};
+layout(binding=4,std430) readonly buffer Parameters {
+    mat4 camera, previousCamera; uvec4 extentGeometry, counts; uint matches[];
+};
+bool finiteMatrix(mat4 value) {
+    for(uint c=0;c<4;++c) if(any(isnan(value[c])) || any(isinf(value[c])))return false;
+    return true;
+}
+mat4 product(mat4 a,mat4 b) {
+    precise mat4 result=mat4(0);
+    for(uint c=0;c<4;++c)for(uint r=0;r<4;++r)for(uint k=0;k<4;++k)
+        result[c][r]+=a[k][r]*b[c][k];
+    return result;
+}
+void main() {
+    uint index=(gl_WorkGroupID.y*dispatch.groupsX+gl_WorkGroupID.x)*64u+gl_LocalInvocationID.x;
+    if(index==0){outputCamera=camera;outputExtent=extentGeometry;}
+    if(index>=counts.x)return;
+    mat4 world=instances[index];
+    currentWorlds[index]=world;
+    MotionTransform result=MotionTransform(mat4(0),uvec4(0));
+    uint previous=matches[index];
+    if(counts.z!=0 && previous<counts.y && finiteMatrix(world) && finiteMatrix(camera) &&
+       finiteMatrix(product(camera,world))) {
+        mat4 old=previousWorlds[previous];
+        if(finiteMatrix(old) && finiteMatrix(previousCamera)) {
+            mat4 clip=product(previousCamera,old);
+            if(finiteMatrix(clip)) {
+                bool identical=true;
+                for(uint c=0;c<4;++c)identical=identical && all(equal(floatBitsToUint(world[c]),floatBitsToUint(old[c])));
+                result=MotionTransform(clip,uvec4(1,previous,uint(identical),0));
+            }
+        }
+    }
+    outputTransforms[index]=result;
+}

@@ -20,7 +20,8 @@
 #include <doctest/doctest.h>
 
 #include <cstddef>
-#include <cstdint>
+// Provides UINT64_C.
+#include <cstdint> // IWYU pragma: keep
 
 TEST_SUITE("C API")
 {
@@ -105,6 +106,65 @@ TEST_SUITE("C API")
         configuration.channelConfigs = &channel;
         channel.structSize = 0;
         CHECK(isaacsimCommonLoggingConfigureGlobal(&configuration) == ISAACSIM_COMMON_LOGGING_CONFIGURE_INVALID_ARGUMENT);
+    }
+
+    TEST_CASE("Selected invalid levels and boolean settings are rejected")
+    {
+        IsaacSimCommonLoggingGlobalConfig configuration = ISAACSIM_COMMON_LOGGING_GLOBAL_CONFIG_INIT;
+        const struct
+        {
+            uint64_t field;
+            uint32_t* value;
+        } booleans[] = {
+            { ISAACSIM_COMMON_LOGGING_CONFIG_ENABLED, &configuration.enabled },
+            { ISAACSIM_COMMON_LOGGING_CONFIG_ASYNCHRONOUS, &configuration.asynchronous },
+            { ISAACSIM_COMMON_LOGGING_CONFIG_STANDARD_STREAM_ENABLED, &configuration.standardStreamEnabled },
+            { ISAACSIM_COMMON_LOGGING_CONFIG_STANDARD_STREAM_FLUSH, &configuration.standardStreamFlush },
+            { ISAACSIM_COMMON_LOGGING_CONFIG_DEBUG_CONSOLE_ENABLED, &configuration.debugConsoleEnabled },
+            { ISAACSIM_COMMON_LOGGING_CONFIG_FILE_APPEND, &configuration.fileAppend },
+            { ISAACSIM_COMMON_LOGGING_CONFIG_FILENAME_INCLUDED, &configuration.filenameIncluded },
+            { ISAACSIM_COMMON_LOGGING_CONFIG_LINE_NUMBER_INCLUDED, &configuration.lineNumberIncluded },
+            { ISAACSIM_COMMON_LOGGING_CONFIG_FUNCTION_NAME_INCLUDED, &configuration.functionNameIncluded },
+            { ISAACSIM_COMMON_LOGGING_CONFIG_TIMESTAMP_INCLUDED, &configuration.timestampIncluded },
+            { ISAACSIM_COMMON_LOGGING_CONFIG_UTC_TIMESTAMPS, &configuration.utcTimestamps },
+            { ISAACSIM_COMMON_LOGGING_CONFIG_MICROSECOND_TIMESTAMPS, &configuration.microsecondTimestamps },
+            { ISAACSIM_COMMON_LOGGING_CONFIG_THREAD_ID_INCLUDED, &configuration.threadIdIncluded },
+            { ISAACSIM_COMMON_LOGGING_CONFIG_SOURCE_INCLUDED, &configuration.sourceIncluded },
+            { ISAACSIM_COMMON_LOGGING_CONFIG_PROCESS_ID_INCLUDED, &configuration.processIdIncluded },
+            { ISAACSIM_COMMON_LOGGING_CONFIG_TRACE_ID_INCLUDED, &configuration.traceIdIncluded },
+            { ISAACSIM_COMMON_LOGGING_CONFIG_COLOR_INCLUDED, &configuration.colorIncluded },
+            { ISAACSIM_COMMON_LOGGING_CONFIG_FORCE_ANSI_COLOR, &configuration.forceAnsiColor },
+        };
+        for (const auto& boolean : booleans)
+        {
+            configuration.fields = boolean.field;
+            *boolean.value = 2;
+            CHECK(isaacsimCommonLoggingConfigureGlobal(&configuration) ==
+                  ISAACSIM_COMMON_LOGGING_CONFIGURE_INVALID_ARGUMENT);
+        }
+        const struct
+        {
+            uint64_t field;
+            int32_t* value;
+        } enumerations[] = {
+            { ISAACSIM_COMMON_LOGGING_CONFIG_MINIMUM_LEVEL, &configuration.minimumLevel },
+            { ISAACSIM_COMMON_LOGGING_CONFIG_STANDARD_STREAM_LEVEL, &configuration.standardStreamLevel },
+            { ISAACSIM_COMMON_LOGGING_CONFIG_DEBUG_CONSOLE_LEVEL, &configuration.debugConsoleLevel },
+            { ISAACSIM_COMMON_LOGGING_CONFIG_FILE_LEVEL, &configuration.fileLevel },
+            { ISAACSIM_COMMON_LOGGING_CONFIG_FILE_FLUSH_LEVEL, &configuration.fileFlushLevel },
+            { ISAACSIM_COMMON_LOGGING_CONFIG_OUTPUT_STREAM, &configuration.outputStream },
+            { ISAACSIM_COMMON_LOGGING_CONFIG_ELAPSED_TIME, &configuration.elapsedTime },
+        };
+        for (const auto& enumeration : enumerations)
+        {
+            configuration.fields = enumeration.field;
+            *enumeration.value = 99;
+            CHECK(isaacsimCommonLoggingConfigureGlobal(&configuration) ==
+                  ISAACSIM_COMMON_LOGGING_CONFIGURE_INVALID_ARGUMENT);
+        }
+        // Every field above now holds an invalid value; unselected fields are not validated.
+        configuration.fields = 0;
+        CHECK(isaacsimCommonLoggingConfigureGlobal(&configuration) == ISAACSIM_COMMON_LOGGING_CONFIGURE_SUCCESS);
     }
 
     TEST_CASE("Flush drains the process backend")

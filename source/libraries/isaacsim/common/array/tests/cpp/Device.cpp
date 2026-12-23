@@ -13,15 +13,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "details/CudaRuntime.hpp"
-
 #include <doctest/doctest.h>
 #include <isaacsim/common/array/Device.hpp>
+#include <isaacsim/common/cuda/CudaRuntime.hpp>
 #include <isaacsim/common/exceptions/Exceptions.hpp>
 
+#include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <stdexcept>
 
 using namespace isaacsim::common::array;
+using isaacsim::common::cuda::CudaRuntime;
 
 TEST_SUITE("Device")
 {
@@ -96,6 +99,40 @@ TEST_SUITE("Device")
             CHECK_THROWS_AS(Device("cuda:abc"), std::invalid_argument);
             CHECK_THROWS_AS(Device("unknown"), std::invalid_argument);
         }
+
+        SUBCASE("cuda:<N> requires only decimal digits")
+        {
+            CHECK_THROWS_AS(Device("cuda:"), std::invalid_argument);
+            CHECK_THROWS_AS(Device("cuda:1abc"), std::invalid_argument);
+            CHECK_THROWS_AS(Device("cuda: 1"), std::invalid_argument);
+            CHECK_THROWS_AS(Device("cuda:1 "), std::invalid_argument);
+            CHECK_THROWS_AS(Device("cuda:+1"), std::invalid_argument);
+            CHECK_THROWS_AS(Device("cuda:2147483648"), std::invalid_argument);
+            CHECK_EQ(Device("cuda:2147483647").ordinal(), std::numeric_limits<int32_t>::max());
+            CHECK_EQ(Device("cuda:01").ordinal(), 1);
+        }
+
+        SUBCASE("Any negative integer is the CPU")
+        {
+            for (const Device& device : { Device(int32_t(-5)), Device(int8_t(-128)),
+                                          Device(std::numeric_limits<int64_t>::min()), Device(int64_t(-1)) })
+            {
+                CHECK_EQ(device.ordinal(), -1);
+                CHECK_EQ(device, Device::Cpu());
+                CHECK_EQ(device.toString(), "cpu");
+            }
+        }
+
+        SUBCASE("Integer ordinals beyond int32_t are rejected")
+        {
+            // Previously wrapped: uint32_t max became the CPU, and 2^32 became cuda:0.
+            CHECK_THROWS_AS(Device{ std::numeric_limits<uint32_t>::max() }, std::invalid_argument);
+            CHECK_THROWS_AS(Device(int64_t(1) << 32), std::invalid_argument);
+            CHECK_THROWS_AS(Device{ std::numeric_limits<uint64_t>::max() }, std::invalid_argument);
+            CHECK_EQ(
+                Device(uint32_t(std::numeric_limits<int32_t>::max())).ordinal(), std::numeric_limits<int32_t>::max());
+            CHECK_EQ(Device(uint8_t(255)).ordinal(), 255);
+        }
     }
 
     TEST_CASE("Device::isAvailable()")
@@ -108,13 +145,13 @@ TEST_SUITE("Device")
         SUBCASE("CUDA(0) availability matches runtime")
         {
             bool hasGpu = CudaRuntime::getInstance(/*throwIfInvalid=*/false).isLoaded() &&
-                          CudaRuntime::getInstance(/*throwIfInvalid=*/false).cudaGetDeviceCount() > 0;
+                          CudaRuntime::getInstance(/*throwIfInvalid=*/false).getDeviceCount() > 0;
             CHECK_EQ(Device::Cuda(0).isAvailable(), hasGpu);
         }
 
         SUBCASE("CUDA ordinal at device count is unavailable")
         {
-            int count = CudaRuntime::getInstance(/*throwIfInvalid=*/false).cudaGetDeviceCount();
+            int count = CudaRuntime::getInstance(/*throwIfInvalid=*/false).getDeviceCount();
             CHECK_UNARY_FALSE(Device::Cuda(count).isAvailable()); // count is always one past the last device
             for (int i = 0; i < count; ++i)
             {
@@ -126,7 +163,7 @@ TEST_SUITE("Device")
     TEST_CASE("DeviceGuard::DeviceGuard()")
     {
         auto& runtime = CudaRuntime::getInstance(/*throwIfInvalid=*/false);
-        const size_t deviceCount = runtime.cudaGetDeviceCount();
+        const size_t deviceCount = runtime.getDeviceCount();
         const bool hasGpu = runtime.isLoaded() && deviceCount > 0;
 
         SUBCASE("Throws when the runtime is unavailable")
@@ -141,15 +178,15 @@ TEST_SUITE("Device")
         {
             if (hasGpu)
             {
-                CHECK_UNARY(runtime.cudaSetDevice(0));
+                CHECK_UNARY(runtime.setDevice(0));
                 {
                     DeviceGuard guard(deviceCount - 1);
                     int current = -1;
-                    CHECK_UNARY(runtime.cudaGetDevice(&current));
+                    CHECK_UNARY(runtime.getDevice(&current));
                     CHECK_EQ(current, deviceCount - 1);
                 }
                 int restored = -1;
-                CHECK_UNARY(runtime.cudaGetDevice(&restored));
+                CHECK_UNARY(runtime.getDevice(&restored));
                 CHECK_EQ(restored, 0);
             }
         }

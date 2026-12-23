@@ -1,0 +1,2 @@
+# The patch series is source, not scratch output.
+!*.patch

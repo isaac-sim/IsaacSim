@@ -1,0 +1,44 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#include "../../../shaders/cluster.h"
+#include "../../../shaders/visibility_work.h"
+layout(local_size_x=64) in;
+layout(constant_id=11) const bool profileShadowSamples=false;
+layout(constant_id=20) const uint receiverColumns=8u;
+layout(constant_id=21) const uint receiverRows=8u;
+layout(push_constant) uniform LightRange {
+    layout(offset=80) uint firstLight; uint endLight; uint workOffset;
+};
+layout(set=0,binding=8,std430) readonly buffer LightData { LightRecord lights[]; };
+layout(set=0,binding=11,std140) uniform Parameters { ClusterParams clusters; };
+layout(set=0,binding=12,std430) buffer Visibility { uint visibility[]; };
+void main() {
+    uint i=firstLight+gl_GlobalInvocationID.x;
+    if(i>=endLight)return;
+    LightRecord light=lights[i];
+    if(light.intensityType.w<2.5 || light.axisU.w<=0 || light.directionOuter.w<1)return;
+    uint work=workOffset+(uint(light.directionOuter.w)-1u)*OVR_VISIBILITY_WORK_WORDS;
+    ClusterBounds bounds=clusterBounds(light,clusters);
+    uvec2 origin=uvec2(0),extent=uvec2(0);
+    if(bounds.intersects && dot(light.intensityType.rgb,vec3(1))>0 &&
+       (light.params.z>0 || light.params.w>0)) {
+        // Cluster cells partition the viewport proportionally, including its
+        // partial edge tiles. Round outward so scheduling is conservative.
+        origin=bounds.lo.xy*clusters.counts.zw/clusters.grid.xy;
+        uvec2 end=min(((bounds.hi.xy+1u)*clusters.counts.zw+clusters.grid.xy-1u)
+                      /clusters.grid.xy,clusters.counts.zw);
+        extent=end-origin;
+    }
+    visibility[work+0u]=(extent.x+receiverColumns-1u)/receiverColumns;
+    visibility[work+1u]=(extent.y+receiverRows-1u)/receiverRows;
+    visibility[work+2u]=1u;
+    visibility[work+3u]=0u;
+    visibility[work+4u]=origin.x;visibility[work+5u]=origin.y;
+    visibility[work+6u]=extent.x;visibility[work+7u]=extent.y;
+    if(profileShadowSamples)
+        for(uint j=OVR_SHADOW_SAMPLE_COUNTER_OFFSET;j<OVR_VISIBILITY_WORK_WORDS;++j)
+            visibility[work+j]=0u;
+}

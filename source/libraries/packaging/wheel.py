@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import argparse
+import email.message
 import email.parser
 import importlib.util
 import json
@@ -33,10 +34,18 @@ import tomllib
 import uuid
 import zipfile
 from collections import defaultdict
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from packaging.requirements import InvalidRequirement, Requirement
+
+_BUILD_RESOURCES_PATH = Path(__file__).resolve().parents[1] / "build_resources.py"
+_BUILD_RESOURCES_SPEC = importlib.util.spec_from_file_location("isaacsim_build_resources", _BUILD_RESOURCES_PATH)
+if _BUILD_RESOURCES_SPEC is None or _BUILD_RESOURCES_SPEC.loader is None:
+    raise RuntimeError(f"Cannot load build resources from {_BUILD_RESOURCES_PATH}")
+_BUILD_RESOURCES = importlib.util.module_from_spec(_BUILD_RESOURCES_SPEC)
+_BUILD_RESOURCES_SPEC.loader.exec_module(_BUILD_RESOURCES)
 
 _MANIFEST_CONTRACT_PATH = Path(__file__).resolve().parents[1] / "package_manifest.py"
 _MANIFEST_CONTRACT_SPEC = importlib.util.spec_from_file_location("isaacsim_package_manifest", _MANIFEST_CONTRACT_PATH)
@@ -44,6 +53,21 @@ if _MANIFEST_CONTRACT_SPEC is None or _MANIFEST_CONTRACT_SPEC.loader is None:
     raise RuntimeError(f"Cannot load package manifest contract: {_MANIFEST_CONTRACT_PATH}")
 _MANIFEST_CONTRACT = importlib.util.module_from_spec(_MANIFEST_CONTRACT_SPEC)
 _MANIFEST_CONTRACT_SPEC.loader.exec_module(_MANIFEST_CONTRACT)
+
+_NOTICES_PATH = Path(__file__).resolve().parents[1] / "package_notices.py"
+_NOTICES_SPEC = importlib.util.spec_from_file_location("isaacsim_package_notices", _NOTICES_PATH)
+if _NOTICES_SPEC is None or _NOTICES_SPEC.loader is None:
+    raise RuntimeError(f"Cannot load package notices from {_NOTICES_PATH}")
+_NOTICES = importlib.util.module_from_spec(_NOTICES_SPEC)
+_NOTICES_SPEC.loader.exec_module(_NOTICES)
+
+_ALIASES_SPEC = importlib.util.spec_from_file_location(
+    "isaacsim_wheel_aliases", Path(__file__).with_name("wheel_aliases.py")
+)
+if _ALIASES_SPEC is None or _ALIASES_SPEC.loader is None:
+    raise RuntimeError("Cannot load wheel alias builder")
+_ALIASES = importlib.util.module_from_spec(_ALIASES_SPEC)
+_ALIASES_SPEC.loader.exec_module(_ALIASES)
 
 _DISTRIBUTION_NAME_PATTERN = re.compile(r"[a-z][a-z0-9_]*")
 _PIP_LICENSE_FILENAME = "isaacsim-libraries-PIP-LICENSES.txt"
@@ -63,6 +87,7 @@ class _WheelArguments:
     cmake: str
     build_dependencies: Path
     variants: tuple[tuple[str, str], ...] = ()
+    jobs: int = field(default_factory=lambda: _BUILD_RESOURCES.resolve_jobs(default_limit=4))
 
 
 def _parse_arguments() -> _WheelArguments:
@@ -80,6 +105,13 @@ def _parse_arguments() -> _WheelArguments:
     parser.add_argument("--cmake", default="cmake")
     parser.add_argument("--build-deps-dir", type=Path, required=True)
     parser.add_argument(
+        "-j",
+        "--jobs",
+        type=int,
+        default=None,
+        help="Maximum concurrent wheel assemblies, capped by the CPU allocation (default: up to four).",
+    )
+    parser.add_argument(
         "--variant",
         action="append",
         default=[],
@@ -87,6 +119,12 @@ def _parse_arguments() -> _WheelArguments:
         help="Select a declared wheel payload variant for one distribution.",
     )
     parsed = parser.parse_args()
+    if parsed.jobs is not None and parsed.jobs < 1:
+        parser.error("--jobs must be at least 1")
+    try:
+        jobs = _BUILD_RESOURCES.resolve_jobs(parsed.jobs, default_limit=4)
+    except ValueError as error:
+        parser.error(str(error))
     variants: list[tuple[str, str]] = []
     for value in parsed.variant:
         group, separator, variant = value.partition("=")
@@ -108,6 +146,7 @@ def _parse_arguments() -> _WheelArguments:
         cmake=parsed.cmake,
         build_dependencies=parsed.build_deps_dir.resolve(),
         variants=tuple(variants),
+        jobs=jobs,
     )
 
 
@@ -123,30 +162,49 @@ def _canonicalize_distribution_name(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def _read_requirements(requirements: list[str]) -> dict[str, Requirement]:
-    """Parse unconditional distribution requirements by normalized name.
+def _read_requirements(requirements: list[str]) -> dict[str, list[Requirement]]:
+    """Group dependency clauses by normalized distribution name.
 
     Args:
         requirements: Python requirement specifications.
 
     Returns:
-        The resulting value.
+        Clauses grouped by distribution. Different markers and requested extras may
+        legitimately produce multiple clauses for the same distribution.
+
+    Raises:
+        RuntimeError: A requirement is invalid or listed more than once.
     """
-    parsed_requirements: dict[str, Requirement] = {}
+    parsed_requirements: dict[str, list[Requirement]] = {}
     for value in requirements:
         try:
             requirement = Requirement(value)
         except InvalidRequirement as error:
             raise RuntimeError(f"Wheel contains an invalid requirement: {value}") from error
         name = _canonicalize_distribution_name(requirement.name)
-        if name in parsed_requirements:
+        clauses = parsed_requirements.setdefault(name, [])
+        if requirement in clauses:
             raise RuntimeError(f"Wheel contains duplicate requirements for {requirement.name}")
-        parsed_requirements[name] = requirement
+        clauses.append(requirement)
     return parsed_requirements
 
 
+def _declared_extra_marker(requirement: Requirement, provided_extras: list[str]) -> bool:
+    """Check whether a requirement is gated solely by one declared extra.
+
+    Args:
+        requirement: Dependency clause to validate.
+        provided_extras: Extras advertised by the wheel.
+
+    Returns:
+        Whether the marker selects exactly one declared extra.
+    """
+    match = re.fullmatch(r'extra == "([a-z0-9-]+)"', str(requirement.marker))
+    return match is not None and match[1] in provided_extras
+
+
 def _discover_groups(repo_root: Path) -> dict[str, Path]:
-    """Discover distribution groups from flat and two-component CMake package roots.
+    """Discover distribution groups from CMake package roots.
 
     The authoritative distribution name comes from each ``[project].name`` rather
     than the source directory, so schema distributions whose package boundary
@@ -158,6 +216,9 @@ def _discover_groups(repo_root: Path) -> dict[str, Path]:
 
     Returns:
         The resulting value.
+
+    Raises:
+        RuntimeError: A project has no ``[project].name``, an invalid distribution name, or a duplicate package group.
     """
     modules_root = repo_root / "source" / "libraries"
     groups: dict[str, Path] = {}
@@ -165,6 +226,13 @@ def _discover_groups(repo_root: Path) -> dict[str, Path]:
     pyprojects = (
         *modules_root.glob("*/pyproject.toml"),
         *modules_root.glob("*/*/pyproject.toml"),
+        *modules_root.glob("isaacsim/*/*/pyproject.toml"),
+        # A four-directory root has a plain parent; a pyproject.toml inside a three-directory root is no root.
+        *(
+            path
+            for path in modules_root.glob("isaacsim/*/*/*/pyproject.toml")
+            if not (path.parent.parent / "pyproject.toml").is_file()
+        ),
     )
     for pyproject in sorted(pyprojects):
         metadata = tomllib.loads(pyproject.read_text(encoding="utf-8"))
@@ -196,6 +264,9 @@ def _read_cmake_cache(build_directory: Path) -> dict[str, str]:
 
     Returns:
         The resulting value.
+
+    Raises:
+        RuntimeError: ``CMakeCache.txt`` is missing from the build directory.
     """
     path = build_directory / "CMakeCache.txt"
     if not path.is_file():
@@ -229,6 +300,9 @@ def _validate_cmake_build(arguments: _WheelArguments) -> None:
 
     Args:
         arguments: Parsed command-line arguments.
+
+    Raises:
+        RuntimeError: The CMake build is incompatible with wheel assembly.
     """
     cache = _read_cmake_cache(arguments.build_directory)
     expected_source = arguments.repo_root / "source" / "libraries"
@@ -291,12 +365,18 @@ def _strip_release_elf_files(arguments: _WheelArguments, stage: Path) -> tuple[P
 
     Returns:
         Files that were stripped.
+
+    Raises:
+        RuntimeError: The build does not define ``CMAKE_STRIP`` or the strip executable does not exist.
     """
     if arguments.configuration != "release":
         return ()
 
     elf_files: list[Path] = []
     for path in sorted(stage.rglob("*")):
+        # Preserve the upstream Electron distribution byte-for-byte.
+        if "/isaacsim/application_runtime/runtime/electron/" in f"/{path.relative_to(stage).as_posix()}":
+            continue
         if path.is_symlink() or not path.is_file():
             continue
         with path.open("rb") as stream:
@@ -330,8 +410,56 @@ def _load_package_manifest(path: Path, group: str) -> dict[str, object]:
     return _MANIFEST_CONTRACT.load_package_manifest(path, group)
 
 
+def _read_library_options(project_directory: Path) -> dict[str, object]:
+    """Read and validate the distribution's wheel tool options.
+
+    Args:
+        project_directory: Python project directory.
+
+    Returns:
+        Options declared in ``[tool.isaacsim-library]``.
+
+    Raises:
+        RuntimeError: The options table or runtime-only flag is invalid.
+    """
+    pyproject = project_directory / "pyproject.toml"
+    metadata = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    tool = metadata.get("tool", {})
+    options = tool.get("isaacsim-library", {}) if isinstance(tool, dict) else {}
+    if not isinstance(options, dict):
+        raise RuntimeError(f"[tool.isaacsim-library] must be a table in {pyproject}")
+    for option in ("wheel-runtime-only", "optional", "sdk-only"):
+        if not isinstance(options.get(option, False), bool):
+            raise RuntimeError(f"{option} must be a boolean in {pyproject}")
+    return options
+
+
+def _is_runtime_only(project_directory: Path) -> bool:
+    """Return whether a project builds a wheel without Python imports.
+
+    Args:
+        project_directory: Python project directory.
+
+    Returns:
+        True when ``[tool.isaacsim-library]`` sets ``wheel-runtime-only``.
+    """
+    return bool(_read_library_options(project_directory).get("wheel-runtime-only", False))
+
+
+def _is_optional(project_directory: Path) -> bool:
+    """Return whether a build may leave a project out when its CMake does not configure it.
+
+    Args:
+        project_directory: Python project directory.
+
+    Returns:
+        True when ``[tool.isaacsim-library]`` sets ``optional``.
+    """
+    return bool(_read_library_options(project_directory).get("optional", False))
+
+
 def _select_groups(arguments: _WheelArguments, discovered_groups: dict[str, Path]) -> tuple[str, ...]:
-    """Select requested packages that own Python import modules.
+    """Select requested Python packages and explicitly enabled runtime-only wheels.
 
     Args:
         arguments: Parsed command-line arguments.
@@ -339,6 +467,10 @@ def _select_groups(arguments: _WheelArguments, discovered_groups: dict[str, Path
 
     Returns:
         The resulting value.
+
+    Raises:
+        RuntimeError: No package groups were discovered, a requested group is unknown, variants are selected for
+            unrequested groups, or a selected group is missing.
     """
     if not discovered_groups:
         raise RuntimeError("No module package pyproject.toml files were discovered")
@@ -353,27 +485,43 @@ def _select_groups(arguments: _WheelArguments, discovered_groups: dict[str, Path
     selected_groups: list[str] = []
     for group in requested_groups:
         manifest_path = arguments.build_directory / "packages" / group / "package.json"
+        if not arguments.groups and not manifest_path.is_file() and _is_optional(discovered_groups[group]):
+            # A group that sets ``optional`` and whose CMake skips itself, such as one that needs an optional package
+            # this build lacks, never writes a manifest. Building every group then leaves it out. Any other group
+            # without a manifest, or an optional one asked for by name, fails below.
+            print(f"Skipping module package {group}: this build did not configure it", file=sys.stderr)
+            continue
         manifest = _load_package_manifest(manifest_path, group)
-        if manifest["python_imports"]:
+        options = _read_library_options(discovered_groups[group])
+        if options.get("sdk-only") and (manifest["python_imports"] or options.get("wheel-runtime-only")):
+            raise RuntimeError(f"SDK-only package {group} declares Python imports or a runtime wheel")
+        if manifest["python_imports"] or options.get("wheel-runtime-only"):
             selected_groups.append(group)
         elif arguments.groups:
-            raise RuntimeError(f"Module package {group} has no Python imports and does not produce a wheel")
+            raise RuntimeError(
+                f"Module package {group} has no Python imports and does not set "
+                "[tool.isaacsim-library].wheel-runtime-only, so it does not produce a wheel"
+            )
     return tuple(selected_groups)
 
 
-def _load_staged_manifest(stage: Path, group: str) -> dict[str, object]:
+def _load_staged_manifest(stage: Path, group: str, *, allow_empty_payload: bool = False) -> dict[str, object]:
     """Load and validate the package manifest installed by CMake.
 
     Args:
         stage: Stage used by the test.
         group: Wheel distribution group.
+        allow_empty_payload: Permit a runtime-only wheel with no Python payload.
 
     Returns:
         The resulting value.
+
+    Raises:
+        RuntimeError: The staged package has no Python payload or no license aggregate.
     """
     path = stage / "share" / "isaacsim" / "packages" / group / "package.json"
     manifest = _load_package_manifest(path, group)
-    if not (stage / "python").is_dir():
+    if not (stage / "python").is_dir() and (manifest["python_imports"] or not allow_empty_payload):
         raise RuntimeError(f"CMake Python component for {group} did not install a payload")
     license_path = stage / "share" / "licenses" / group / _PIP_LICENSE_FILENAME
     if not license_path.is_file() or not license_path.read_bytes().strip():
@@ -395,6 +543,9 @@ def _build_environment(
 
     Returns:
         The resulting value.
+
+    Raises:
+        RuntimeError: The wheel build dependencies are missing or a staging path contains ``;`` or ``=``.
     """
     environment = os.environ.copy()
     backend_path = arguments.build_dependencies
@@ -428,12 +579,12 @@ def _select_wheel_variant(arguments: _WheelArguments, group: str, project_direct
 
     Returns:
         The resulting value.
+
+    Raises:
+        RuntimeError: ``wheel-variants`` or ``default-wheel-variant`` is invalid, or the requested variant is not
+            declared.
     """
-    metadata = tomllib.loads((project_directory / "pyproject.toml").read_text(encoding="utf-8"))
-    tool = metadata.get("tool", {})
-    isaacsim_library = tool.get("isaacsim-library", {}) if isinstance(tool, dict) else {}
-    if not isinstance(isaacsim_library, dict):
-        raise RuntimeError(f"[tool.isaacsim-library] must be a table in {project_directory / 'pyproject.toml'}")
+    isaacsim_library = _read_library_options(project_directory)
     declared = isaacsim_library.get("wheel-variants", [])
     default = isaacsim_library.get("default-wheel-variant")
     if not isinstance(declared, list) or not all(
@@ -454,6 +605,9 @@ def _validate_wheel(
     manifest: dict[str, object],
     internal_groups: frozenset[str] = frozenset(),
     variant: str | None = None,
+    *,
+    notices: bytes | None = None,
+    staged_project_license: bytes | None = None,
 ) -> None:
     """Validate wheel metadata and package contents.
 
@@ -463,6 +617,13 @@ def _validate_wheel(
         manifest: Wheel manifest metadata.
         internal_groups: Internal wheel groups.
         variant: Variant values.
+        notices: Consolidated attribution to verify against the staged bytes.
+        staged_project_license: Expected license bytes if the project has no metadata license file.
+
+    Raises:
+        RuntimeError: The wheel does not match the staged manifest or violates packaging rules (wrong file name,
+            forbidden files, symbolic links, missing manifest, license, Python packages or typing markers, bad
+            metadata, or bad requirements).
     """
     version = manifest.get("version")
     if variant is not None:
@@ -504,6 +665,16 @@ def _validate_wheel(
             raise RuntimeError(f"Wheel must contain exactly one {license_suffix}, found {len(license_paths)}")
         if not wheel.read(license_paths[0]).strip():
             raise RuntimeError(f"Wheel contains an empty license aggregate: {license_paths[0]}")
+        if notices is not None:
+            notice_suffix = f"share/licenses/{group}/{_NOTICES.NOTICE_FILENAME}"
+            notice_paths = [name for name in names if name.endswith(notice_suffix)]
+            if len(notice_paths) != 1 or wheel.read(notice_paths[0]) != notices:
+                raise RuntimeError(f"Wheel is missing the expected staged notices: {notice_suffix}")
+        if staged_project_license is not None:
+            project_license_suffix = f".data/data/share/licenses/{group}/LICENSE"
+            project_license_paths = [name for name in names if name.endswith(project_license_suffix)]
+            if len(project_license_paths) != 1 or wheel.read(project_license_paths[0]) != staged_project_license:
+                raise RuntimeError(f"Wheel is missing the expected project license: {project_license_suffix}")
 
         imports = manifest.get("python_imports", [])
         if not isinstance(imports, list):
@@ -518,16 +689,15 @@ def _validate_wheel(
                 raise RuntimeError(f"Wheel is missing the typing marker for {import_name}")
             import_parts = import_name.split(".")
             namespace_initializers = [
-                "/".join(import_parts[:depth]) + "/__init__.py" for depth in range(1, len(import_parts))
+                "/".join(import_parts[:depth]) + "/__init__.py"
+                for depth in range(1, len(import_parts))
+                if ".".join(import_parts[:depth]) not in imports
             ]
             unexpected_initializers = [name for name in namespace_initializers if name in names]
             if unexpected_initializers:
                 raise RuntimeError(f"Wheel contains namespace package initializers: {unexpected_initializers}")
 
-        metadata_paths = [name for name in names if name.endswith(".dist-info/METADATA")]
-        if len(metadata_paths) != 1:
-            raise RuntimeError(f"Wheel must contain exactly one METADATA file, found {len(metadata_paths)}")
-        metadata = email.parser.BytesParser().parsebytes(wheel.read(metadata_paths[0]))
+        metadata = _read_wheel_metadata(wheel)
         if _canonicalize_distribution_name(metadata.get("Name", "")) != _canonicalize_distribution_name(group):
             raise RuntimeError(f"Wheel metadata has the wrong distribution name: {metadata.get('Name')!r}")
         if not isinstance(version, str) or metadata.get("Version") != version:
@@ -538,6 +708,11 @@ def _validate_wheel(
         if not isinstance(dependencies, dict):
             raise RuntimeError("Staged package manifest has invalid dependencies")
         declared_dependency_names = {_canonicalize_distribution_name(name) for name in dependencies}
+        provided_extras = metadata.get_all("Provides-Extra", [])
+        if len(provided_extras) != len(set(provided_extras)) or any(
+            re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", extra) is None for extra in provided_extras
+        ):
+            raise RuntimeError("Wheel must declare unique normalized extra names")
         for internal_group in internal_groups:
             normalized_group = _canonicalize_distribution_name(internal_group)
             if (
@@ -545,18 +720,26 @@ def _validate_wheel(
                 and normalized_group in requirements
                 and normalized_group not in declared_dependency_names
             ):
-                raise RuntimeError(
-                    f"Wheel requires internal package {internal_group}, but the native package manifest does not"
-                )
+                for requirement in requirements[normalized_group]:
+                    # Optional providers are outside the mandatory native dependency closure.
+                    if (
+                        _declared_extra_marker(requirement, provided_extras)
+                        and requirement.url is None
+                        and str(requirement.specifier) == f"=={version}"
+                    ):
+                        continue
+                    raise RuntimeError(
+                        f"Wheel requires internal package {internal_group}, but the native package manifest does not"
+                    )
         for dependency_name, dependency_specifier in dependencies.items():
             if not isinstance(dependency_name, str) or not isinstance(dependency_specifier, str):
                 raise RuntimeError("Staged package manifest has an invalid dependency")
             if dependency_specifier != f"=={version}":
                 raise RuntimeError(f"Staged package manifest must require {dependency_name}=={version}")
-            requirement = requirements.get(_canonicalize_distribution_name(dependency_name))
-            if requirement is None:
+            clauses = requirements.get(_canonicalize_distribution_name(dependency_name))
+            if clauses is None:
                 continue
-            if requirement.extras or requirement.marker is not None or requirement.url is not None:
+            if not any(requirement.marker is None and requirement.url is None for requirement in clauses):
                 raise RuntimeError(f"Wheel requirement for {dependency_name} must be unconditional")
             try:
                 expected = Requirement(f"{dependency_name}{dependency_specifier}")
@@ -564,11 +747,14 @@ def _validate_wheel(
                 raise RuntimeError(
                     f"Staged package manifest has an invalid dependency: {dependency_name}{dependency_specifier}"
                 ) from error
-            if requirement.specifier != expected.specifier:
-                raise RuntimeError(
-                    f"Wheel metadata must require {dependency_name}{expected.specifier}, "
-                    f"found {requirement.name}{requirement.specifier}"
-                )
+            for requirement in clauses:
+                if requirement.marker is not None:
+                    if not _declared_extra_marker(requirement, provided_extras):
+                        raise RuntimeError(f"Wheel requirement for {dependency_name} must reference a declared extra")
+                if requirement.url is not None or requirement.specifier != expected.specifier:
+                    raise RuntimeError(
+                        f"Wheel metadata must require {dependency_name}{expected.specifier}, found {requirement}"
+                    )
 
 
 def _publish_wheel(source: Path, output_directory: Path) -> Path:
@@ -592,30 +778,54 @@ def _publish_wheel(source: Path, output_directory: Path) -> Path:
     return destination
 
 
+def _read_wheel_metadata(wheel: zipfile.ZipFile) -> email.message.Message:
+    """Read the unique metadata document from an open wheel archive.
+
+    Args:
+        wheel: Open wheel archive.
+
+    Returns:
+        Parsed ``METADATA`` document.
+
+    Raises:
+        RuntimeError: The wheel does not contain exactly one ``METADATA`` file.
+    """
+    metadata_paths = [name for name in wheel.namelist() if name.endswith(".dist-info/METADATA")]
+    if len(metadata_paths) != 1:
+        raise RuntimeError(f"Wheel must contain exactly one METADATA file, found {len(metadata_paths)}")
+    return email.parser.BytesParser().parsebytes(wheel.read(metadata_paths[0]))
+
+
 def _build_wheel_size_manifest(output_directory: Path, configuration: str) -> dict[str, object]:
-    """Build size metadata from the completed wheel artifacts.
+    """Build size and dependency metadata from the completed wheel artifacts.
 
     Args:
         output_directory: Directory containing wheel artifacts.
         configuration: Wheel build configuration.
 
     Returns:
-        Versioned wheel size manifest.
+        Versioned wheel size manifest with each wheel's declared requirements.
 
     Raises:
-        RuntimeError: If the output directory contains no wheels.
+        RuntimeError: If the output directory contains no wheels or a wheel lacks its metadata identity.
     """
     wheels = sorted(output_directory.glob("*.whl"))
     if not wheels:
         raise RuntimeError(f"No wheels found in {output_directory}")
 
-    rows: list[dict[str, int | str]] = []
+    rows: list[dict[str, object]] = []
     content_groups: dict[tuple[int, int], list[int]] = defaultdict(list)
     for path in wheels:
         with zipfile.ZipFile(path) as wheel:
             entries = [entry for entry in wheel.infolist() if not entry.is_dir()]
+            metadata = _read_wheel_metadata(wheel)
+            if not metadata.get("Name") or not metadata.get("Version"):
+                raise RuntimeError(f"Wheel metadata must declare Name and Version: {path}")
         rows.append(
             {
+                "name": metadata["Name"],
+                "version": metadata["Version"],
+                "requires_dist": metadata.get_all("Requires-Dist", []),
                 "filename": path.name,
                 "size_bytes": path.stat().st_size,
                 "installed_size_bytes": sum(entry.file_size for entry in entries),
@@ -627,7 +837,7 @@ def _build_wheel_size_manifest(output_directory: Path, configuration: str) -> di
 
     duplicate_compressed_size = sum(sum(sizes) - min(sizes) for sizes in content_groups.values() if len(sizes) > 1)
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "configuration": configuration,
         "wheels": rows,
         "totals": {
@@ -662,6 +872,9 @@ def _print_wheel_sizes(manifest: dict[str, object]) -> None:
 
     Args:
         manifest: Wheel size manifest to print.
+
+    Raises:
+        RuntimeError: The wheel size manifest has an invalid structure.
     """
     wheels = manifest["wheels"]
     totals = manifest["totals"]
@@ -696,8 +909,11 @@ def _assemble_group(
 
     Returns:
         The resulting value.
+
+    Raises:
+        RuntimeError: The wheel backend does not produce exactly one wheel.
     """
-    work_root = arguments.repo_root / "_cmake_build" / "isaacsim-libraries-wheel-stage"
+    work_root = arguments.repo_root / "_build" / "isaacsim-libraries-wheel-stage"
     work_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f"{group}-", dir=work_root) as temporary_directory:
         temporary_root = Path(temporary_directory)
@@ -709,7 +925,18 @@ def _assemble_group(
         variant = _select_wheel_variant(arguments, group, project_directory)
         _run_install(arguments, group, stage, variant)
         _strip_release_elf_files(arguments, stage)
-        manifest = _load_staged_manifest(stage, group)
+        manifest = _load_staged_manifest(stage, group, allow_empty_payload=_is_runtime_only(project_directory))
+        project = tomllib.loads((project_directory / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+        wheel_licenses = {
+            path.relative_to(project_directory).as_posix(): path
+            for pattern in project.get("license-files", [])
+            for path in project_directory.glob(pattern)
+            if path.is_file()
+        }
+        notices = _NOTICES.write_package_notices(stage, group, wheel_licenses)
+        # Projects that declare LICENSE already carry it through the wheel backend.
+        staged_project_license = None if "LICENSE" in wheel_licenses else _NOTICES.write_project_license(stage, group)
+        (stage / "python").mkdir(exist_ok=True)
         command = [
             sys.executable,
             "-s",
@@ -725,8 +952,104 @@ def _assemble_group(
         wheels = list(backend_output.glob("*.whl"))
         if len(wheels) != 1:
             raise RuntimeError(f"Wheel backend produced {len(wheels)} wheels for {group}, expected one")
-        _validate_wheel(wheels[0], group, manifest, internal_groups, variant)
+        _validate_wheel(
+            wheels[0],
+            group,
+            manifest,
+            internal_groups,
+            variant,
+            notices=notices,
+            staged_project_license=staged_project_license,
+        )
         return _publish_wheel(wheels[0], arguments.output_directory)
+
+
+def _assemble_groups(
+    arguments: _WheelArguments, groups: tuple[str, ...], discovered_groups: dict[str, Path]
+) -> tuple[Path, ...]:
+    """Assemble independent packages concurrently and return paths in selection order.
+
+    Args:
+        arguments: Validated wheel assembly options.
+        groups: Unique selected package names in reporting order.
+        discovered_groups: Project directories for every internal package.
+
+    Returns:
+        Published wheels in the requested package order.
+
+    Raises:
+        RuntimeError: An alternative name collides with another distribution.
+        Exception: If an assembly fails, after pending work is cancelled and active stages are cleaned up.
+    """
+    internal_groups = frozenset(discovered_groups)
+    aliases = {group: _ALIASES.read_wheel_aliases(discovered_groups[group]) for group in groups}
+    occupied = set(discovered_groups)
+    for names in aliases.values():
+        for name in names:
+            if name in occupied:
+                raise RuntimeError(f"Duplicate wheel distribution or alias: {name}")
+            occupied.add(name)
+    if arguments.jobs == 1 or len(groups) < 2:
+        wheels = {
+            group: _assemble_group(arguments, group, discovered_groups[group], internal_groups) for group in groups
+        }
+        return _assemble_aliases(arguments, groups, wheels, aliases, internal_groups)
+
+    # Each group owns its staging prefix, backend process, component install manifest,
+    # and published filename. Only final reporting is shared between workers.
+    executor = ThreadPoolExecutor(max_workers=min(arguments.jobs, len(groups)))
+    try:
+        futures = {
+            executor.submit(_assemble_group, arguments, group, discovered_groups[group], internal_groups): group
+            for group in groups
+        }
+        wheels = {futures[future]: future.result() for future in as_completed(futures)}
+    finally:
+        # Wait for active subprocesses and their temporary-directory cleanup even
+        # when one worker fails; queued packages need not start after that failure.
+        executor.shutdown(wait=True, cancel_futures=True)
+    return _assemble_aliases(arguments, groups, wheels, aliases, internal_groups)
+
+
+def _assemble_aliases(
+    arguments: _WheelArguments,
+    groups: tuple[str, ...],
+    wheels: dict[str, Path],
+    aliases: dict[str, tuple[str, ...]],
+    internal_groups: frozenset[str],
+) -> tuple[Path, ...]:
+    """Validate and publish alternative names beside their primary wheels.
+
+    Args:
+        arguments: Wheel assembly configuration.
+        groups: Primary groups in reporting order.
+        wheels: Built primary wheels.
+        aliases: Alternative names for each primary group.
+        internal_groups: Known internal distributions.
+
+    Returns:
+        Primary and alternative artifacts in reporting order.
+    """
+    result = []
+    for group in groups:
+        result.append(wheels[group])
+        for alias in aliases[group]:
+            with tempfile.TemporaryDirectory(prefix=f"{alias}-", dir=arguments.output_directory) as directory:
+                wheel = _ALIASES.build_wheel_alias(wheels[group], alias, Path(directory))
+                with zipfile.ZipFile(wheel) as archive:
+                    path = next(name for name in archive.namelist() if name.endswith(f"/packages/{alias}/package.json"))
+                    manifest = json.loads(archive.read(path))
+                    notices = None
+                    if not _NOTICES.package_notices_skipped():
+                        notice_path = next(
+                            name
+                            for name in archive.namelist()
+                            if name.endswith(f"/licenses/{alias}/{_NOTICES.NOTICE_FILENAME}")
+                        )
+                        notices = archive.read(notice_path)
+                _validate_wheel(wheel, alias, manifest, internal_groups, notices=notices)
+                result.append(_publish_wheel(wheel, arguments.output_directory))
+    return tuple(result)
 
 
 def _main() -> int:
@@ -739,9 +1062,8 @@ def _main() -> int:
     _validate_cmake_build(arguments)
     discovered_groups = _discover_groups(arguments.repo_root)
     groups = _select_groups(arguments, discovered_groups)
-    internal_groups = frozenset(discovered_groups)
-    for group in groups:
-        print(_assemble_group(arguments, group, discovered_groups[group], internal_groups))
+    for wheel in _assemble_groups(arguments, groups, discovered_groups):
+        print(wheel)
     manifest = _write_wheel_size_manifest(arguments.output_directory, arguments.configuration)
     _print_wheel_sizes(manifest)
     return 0

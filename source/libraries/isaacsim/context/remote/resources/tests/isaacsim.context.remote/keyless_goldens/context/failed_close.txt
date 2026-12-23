@@ -1,0 +1,271 @@
+
+### 1 host: step 25 ms
+simulation: paused at 25000000
+
+### 2 host: close fails: the clock cannot close yet
+simulation: completed at 25000000
+
+### 3 simulation time after the close
+rpc: ReadSimulationTime
+request metadata:
+request:
+  simulation_id: "sim"
+status: 9
+message: The simulation is not running
+details: \x0a\x1disaac.world_state.termination\x10\x01\x18\x01 \x01
+trailers:
+  grpc-status-details-bin: \x0a\x1disaac.world_state.termination\x10\x01\x18\x01 \x01
+  isaacsim-status-code: 15
+  isaacsim-status-details: run_retired
+response:
+simulation: completed at 25000000
+
+### 4 untimed read after the close
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "mass"
+    select: "ticks"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+            values: "/World/Clock"
+          }
+        }
+      }
+    }
+  }
+status: 9
+message: The simulation is not running
+details: \x0a\x1disaac.world_state.termination\x10\x01\x18\x01 \x01
+trailers:
+  grpc-status-details-bin: \x0a\x1disaac.world_state.termination\x10\x01\x18\x01 \x01
+  isaacsim-status-code: 15
+  isaacsim-status-details: run_retired
+response:
+simulation: completed at 25000000
+
+### 5 read at an end after the close
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "ticks"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Clock"
+          }
+        }
+      }
+    }
+    simulation_time_range {
+      simulation_time_ns: 60000006
+    }
+  }
+status: 9
+message: The simulation is not running
+details: \x0a\x1disaac.world_state.termination\x10\x01\x18\x01 \x01
+trailers:
+  grpc-status-details-bin: \x0a\x1disaac.world_state.termination\x10\x01\x18\x01 \x01
+  isaacsim-status-code: 15
+  isaacsim-status-details: run_retired
+response:
+simulation: completed at 25000000
+
+### 6 timestamped read after the close
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "ticks"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Clock"
+          }
+        }
+      }
+    }
+    history: LATEST_TIMESTAMPED
+  }
+status: 9
+message: The simulation is not running
+details: \x0a\x1disaac.world_state.termination\x10\x01\x18\x01 \x01
+trailers:
+  grpc-status-details-bin: \x0a\x1disaac.world_state.termination\x10\x01\x18\x01 \x01
+  isaacsim-status-code: 15
+  isaacsim-status-details: run_retired
+response:
+simulation: completed at 25000000
+
+### 7 untimed write after the close
+rpc: WriteWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "mass"
+        }
+        values {
+          packed_float {
+            values: [1]
+          }
+        }
+      }
+    }
+  }
+status: 9
+message: The simulation is not running
+details: \x0a\x1disaac.world_state.termination\x10\x01\x18\x01 \x02
+trailers:
+  grpc-status-details-bin: \x0a\x1disaac.world_state.termination\x10\x01\x18\x01 \x02
+  isaacsim-status-code: 15
+  isaacsim-status-details: run_retired
+response:
+simulation: completed at 25000000
+
+### 8 change-wait read after the close
+rpc: ReadWorldState
+request metadata:
+  participant_id: __cp
+  isaac-component-change-wait: 9223372036854775807
+request:
+  simulation_id: "sim"
+  read {
+  }
+status: 9
+message: the simulation run stopped
+details:
+trailers:
+  isaac-component-run-state: stopped
+  isaacsim-status-code: 15
+response:
+simulation: completed at 25000000
+
+### 9 command after the close
+rpc: WriteWorldState
+request metadata:
+  participant_id: __cp
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/__sp"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "__sp:requestedState"
+        }
+        values {
+          packed_token {
+            values: "running"
+          }
+        }
+      }
+    }
+  }
+status: 9
+message: the simulation run stopped
+details:
+trailers:
+  isaac-component-run-state: stopped
+  isaacsim-status-code: 15
+response:
+simulation: completed at 25000000
+
+### 10 run barrier after the close
+rpc: ReadWorldState
+request metadata:
+  participant_id: remote
+  isaac-component-run-barrier: 1
+request:
+  simulation_id: "sim"
+  read {
+    select: "usd-path"
+    select: "__sp:timeZeroOrdinal"
+    select: "__sp:roleCount"
+    select: "__sp:position"
+    select: "__sp:reactive"
+    select: "__sp:latencyMinNs"
+    select: "__sp:latencyMinDivisor"
+    select: "__sp:initOrdinal"
+    select: "__sp:rateNumerator"
+    select: "__sp:rateDenominator"
+    select: "__sp:outputRateNumerator"
+    select: "__sp:outputRateDenominator"
+    select: "__sp:inputs"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/__sp"
+            values: "/__sp/remote"
+          }
+        }
+      }
+    }
+  }
+  max_wait_ms: 50
+status: 9
+message: Bind views on a nonterminal simulation
+details:
+trailers:
+  isaacsim-status-code: 5
+response:
+simulation: completed at 25000000
+
+### 11 host: close again
+simulation: completed at 25000000
+
+### 12 simulation time after the second close
+rpc: ReadSimulationTime
+request metadata:
+request:
+  simulation_id: "sim"
+status: 9
+message: The simulation is not running
+details: \x0a\x1disaac.world_state.termination\x10\x01\x18\x01 \x01
+trailers:
+  grpc-status-details-bin: \x0a\x1disaac.world_state.termination\x10\x01\x18\x01 \x01
+  isaacsim-status-code: 15
+  isaacsim-status-details: run_retired
+response:
+simulation: completed at 25000000

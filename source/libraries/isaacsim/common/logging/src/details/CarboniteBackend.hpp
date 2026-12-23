@@ -101,10 +101,11 @@ void emitToCarbonite(LogLevel severity, std::string_view message, const char* ch
 void reportToStandardOutputAndCarbonite(std::string_view message, const char* channel, SourceLocation location) noexcept;
 
 /**
- * @brief Apply a validated process-wide Carbonite configuration patch.
+ * @brief Validate and apply a process-wide Carbonite configuration patch.
  *
  * @param[in] configuration Configuration patch to apply.
- * @return Configuration result.
+ * @return The result documented for `isaacsimCommonLoggingConfigureGlobal`, including
+ *         ISAACSIM_COMMON_LOGGING_CONFIGURE_INVALID_ARGUMENT for an invalid patch.
  */
 IsaacSimCommonLoggingConfigureResult configureCarboniteGlobal(const IsaacSimCommonLoggingGlobalConfig& configuration) noexcept;
 

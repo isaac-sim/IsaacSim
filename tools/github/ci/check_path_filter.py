@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""
-PR Path Filter Check
-====================
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+r"""Check that PR changes comply with the external contribution path policy.
+
 Validates that files changed in a PR comply with the external contribution
 path policy defined in tools/github/ci/path_filter.yml.
 
@@ -57,10 +59,16 @@ def load_config(config_path: str | None = None) -> dict:
         return yaml.safe_load(f)
 
 
-def check_path(filepath: str, allowed_root: str, allowed_suffixes: list) -> tuple:
-    """
-    Check a single file path against the policy.
-    Returns (allowed: bool, reason: str).
+def check_path(filepath: str, allowed_root: str, allowed_suffixes: list[str]) -> tuple[bool, str]:
+    """Check a single file path against the policy.
+
+    Args:
+        filepath: Path to check.
+        allowed_root: Required path prefix.
+        allowed_suffixes: Permitted file suffixes.
+
+    Returns:
+        Tuple of (allowed: bool, reason: str).
     """
     if not filepath.startswith(allowed_root):
         return False, f"Path is outside the allowed root ({allowed_root})"
@@ -90,10 +98,20 @@ def _blob_content(blob_sha: str, max_bytes: int = 8192) -> bytes | None:
         return None
 
 
-def check_file(blob_sha: str, mode: str, filepath: str, allowed_root: str, allowed_suffixes: list) -> tuple:
-    """
-    Check a file against path policy and content rules.
-    Returns (allowed: bool, reason: str).
+def check_file(
+    blob_sha: str, mode: str, filepath: str, allowed_root: str, allowed_suffixes: list[str]
+) -> tuple[bool, str]:
+    """Check a file against path policy and content rules.
+
+    Args:
+        blob_sha: Git blob SHA of the file content.
+        mode: Git file mode.
+        filepath: Path to check.
+        allowed_root: Required path prefix.
+        allowed_suffixes: Permitted file suffixes.
+
+    Returns:
+        Tuple of (allowed: bool, reason: str).
     """
     ok, reason = check_path(filepath, allowed_root, allowed_suffixes)
     if not ok:
@@ -118,7 +136,8 @@ def check_file(blob_sha: str, mode: str, filepath: str, allowed_root: str, allow
     return True, "Matches allowed root and suffix"
 
 
-def main():
+def main() -> None:
+    """Check the changed-file list and exit non-zero if any path is denied."""
     if len(sys.argv) < 2:
         print("Usage: check_path_filter.py <file_list_or_dash_for_stdin>")
         print("  Pass '-' to read from stdin, or provide a file path")

@@ -1,0 +1,52 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#include "../../../../include/ovr/detail/shadow_metadata.h"
+layout(local_size_x=8,local_size_y=8) in;
+#ifndef OVR_AREA_MOMENT_DOWNSAMPLE
+layout(set=0,binding=0) uniform sampler2D sourceDepth;
+#else
+layout(set=0,binding=2) uniform sampler2DArray sourceMoments;
+#endif
+layout(set=0,binding=1,rgba16f) uniform writeonly image2DArray destination;
+struct MomentView {
+    uint view; uint side; uint unused; float exponent;
+    float A; float B; float inverseFar; float padding;
+};
+layout(set=0,binding=3,std430) readonly buffer Views { MomentView work[]; };
+layout(push_constant) uniform Work { uint level; };
+void main() {
+    MomentView w=work[gl_WorkGroupID.z];
+    uint view=w.view,side=w.side;float exponent=w.exponent,A=w.A,B=w.B,inverseFar=w.inverseFar;
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    int extent=int(side>>level);
+    if(any(greaterThanEqual(p,ivec2(extent))))return;
+    vec4 moments=vec4(0);
+#ifndef OVR_AREA_MOMENT_DOWNSAMPLE
+    {
+        uint grid=OVR_SHADOW_ATLAS_SIDE/side;
+        ivec2 origin=ivec2(view%grid,view/grid)*int(side);
+        float depth=texelFetch(sourceDepth,origin+p,0).r;
+        // Rectangle depth is forward Z. Decode in light-local coordinates to
+        // avoid loss from translated world matrices and perspective far depth.
+        float linearDepth=depth>=1.0?1.0:clamp(B/(depth-A)*inverseFar,0.0,1.0);
+        // Shift both warps into [-1,1] to keep fp16 storage bounded. Receiver
+        // evaluation uses the same shift; exponent is capped by the owner.
+        float positive=exp(exponent*(linearDepth-1.0));
+        float negative=-exp(-exponent*linearDepth);
+        moments=vec4(positive,positive*positive,negative,negative*negative);
+    }
+#else
+    {
+        // Each view is an independent layer. No atlas/light/face bleeding.
+        ivec2 q=p*2;
+        moments=(texelFetch(sourceMoments,ivec3(q,view),0)+
+                 texelFetch(sourceMoments,ivec3(q+ivec2(1,0),view),0)+
+                 texelFetch(sourceMoments,ivec3(q+ivec2(0,1),view),0)+
+                 texelFetch(sourceMoments,ivec3(q+ivec2(1,1),view),0))*.25;
+    }
+#endif
+    imageStore(destination,ivec3(p,view),moments);
+}

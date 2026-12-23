@@ -1,0 +1,58 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Isaac Sim CLI: worktree-aware command and completion. Turn completion off and on with
+# isaacsim_cli_completion_off and isaacsim_cli_completion_on. Nothing is changed when an
+# isaacsim-cli alias, function or completion that this adapter does not own already exists.
+# Bash looks up a quoted launcher path under its basename plus the closing quote, so register those names too.
+_ISAACSIM_CLI_NAMES=(isaacsim-cli isaacsim-cli.sh 'isaacsim-cli.sh"' "isaacsim-cli.sh'")
+_isaacsim_cli_conflict() {
+    local name spec found=
+    if [[ -n ${BASH_ALIASES[isaacsim-cli]+x} ]]; then
+        found='alias isaacsim-cli'
+    elif declare -F isaacsim-cli >/dev/null && [[ $(declare -f isaacsim-cli) != *_ISAACSIM_CLI_DISPATCHER* ]]; then
+        found='function isaacsim-cli'
+    else
+        for name in "${_ISAACSIM_CLI_NAMES[@]}"; do
+            spec=$(complete -p "$name" 2>/dev/null)
+            [[ -z $spec || $spec == *" -F _isaacsim_cli_complete "* ]] || found="completion for $name"
+        done
+    fi
+    [[ -z $found ]] && return 1
+    echo "isaacsim-cli: completion not enabled; a $found already exists" >&2
+}
+if ! _isaacsim_cli_conflict; then
+    _ISAACSIM_CLI_PYTHON=@PYTHON@
+    _ISAACSIM_CLI_DISPATCHER=@DISPATCHER@
+    function isaacsim-cli {
+        if [[ ! -x $_ISAACSIM_CLI_PYTHON ]]; then
+            echo "isaacsim-cli: $_ISAACSIM_CLI_PYTHON is missing; run './isaacsim-cli.sh completion install' from the checkout root, or 'command isaacsim-cli completion install' for a pip install" >&2
+            return 1
+        fi
+        "$_ISAACSIM_CLI_PYTHON" -I -S -B "$_ISAACSIM_CLI_DISPATCHER" run "$_ISAACSIM_CLI_PYTHON" '' "$@"
+    }
+    _isaacsim_cli_complete() {
+        COMPREPLY=()
+        [[ -x $_ISAACSIM_CLI_PYTHON ]] || return 0
+        local line=${COMP_LINE:0:COMP_POINT} launcher='' word lead candidate
+        word=${line##*[[:space:]]}
+        lead=${word%"${word##*[=:]}"}
+        while IFS= read -r candidate; do
+            [[ -n $candidate ]] && COMPREPLY+=("${candidate#"$lead"}")
+        done < <("$_ISAACSIM_CLI_PYTHON" -I -S -B "$_ISAACSIM_CLI_DISPATCHER" complete "$_ISAACSIM_CLI_PYTHON" \
+            "$launcher" "--prefix=$word" "--line=$line" 2>/dev/null)
+        return 0
+    }
+    isaacsim_cli_completion_on() {
+        _isaacsim_cli_conflict && return 1
+        complete -o bashdefault -o default -F _isaacsim_cli_complete "${_ISAACSIM_CLI_NAMES[@]}"
+    }
+    isaacsim_cli_completion_off() {
+        local name
+        for name in "${_ISAACSIM_CLI_NAMES[@]}"; do
+            [[ $(complete -p "$name" 2>/dev/null) == *" -F _isaacsim_cli_complete "* ]] && complete -r "$name"
+        done
+        return 0
+    }
+    isaacsim_cli_completion_on
+fi

@@ -1,0 +1,210 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_nonuniform_qualifier : require
+#define OVR_SURFACE_COMPUTE
+#define OVR_SOFTWARE_OPAQUE_COVERAGE
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=1,binding=3) uniform sampler2D textures[];
+#include "lighting.glsl"
+#include "surface_reconstruct.glsl"
+#include "software_visibility.glsl"
+layout(set=5,binding=1,rgba32f) uniform writeonly image2D skyOutput;
+layout(set=5,binding=2) uniform sampler2D skyPrevious;
+layout(set=5,binding=3,std140) uniform SkyHistory {
+    mat4 previousCamera;
+    vec4 changedLower;
+    vec4 changedUpper;
+    uvec4 state; // valid, partial caster change, frame sequence, steady frames
+} skyHistory;
+layout(push_constant) uniform SkyCamera {
+    mat4 viewProjection;
+    uvec4 geometry;
+} skyCamera;
+
+#ifdef OVR_PROFILE_SKY_VISIBILITY
+#include "../sky_visibility_statistics.h"
+layout(set=5,binding=4,std430) buffer SkyStatistics {
+    uint skyStatistics[];
+};
+shared uint skyWorkgroup[OVR_SKY_STATISTICS_COUNT];
+#define skyEvent(index, count) atomicAdd(skyWorkgroup[index], uint(count))
+#else
+#define skyEvent(index, count)
+#endif
+
+// Continuous cosine-weighted sky lighting. Stable world-space receivers reuse
+// prior visibility through camera motion. Changed geometry increases fresh
+// sampling and blend weight inside its angular footprint; new/disoccluded
+// receivers receive a full estimate immediately.
+float previousSky(ivec2 texel,vec3 position,vec3 normal,out bool changed) {
+    changed=false;
+    // With an identical camera and unchanged scene, this pixel's previous
+    // record is its exact correspondence. The first stable frame reseeds it.
+    if(skyHistory.state.w>=2u)
+        return texelFetch(skyPrevious,texel,0).x;
+    if(skyHistory.state.x==0u) return -1;
+    if(skyHistory.state.y!=0u) {
+        vec3 nearest=clamp(position,skyHistory.changedLower.xyz,skyHistory.changedUpper.xyz);
+        vec3 center=.5*(skyHistory.changedLower.xyz+skyHistory.changedUpper.xyz);
+        float radius=.5*length(skyHistory.changedUpper.xyz-skyHistory.changedLower.xyz);
+        vec3 toCenter=center-position;
+        float distance2=dot(toCenter,toCenter);
+        // Caster motion changes the blend gain and fresh sample count, not
+        // the geometric correspondence. This avoids throwing away all sky
+        // samples for a moving articulated model's broad change bounds.
+        changed=length(nearest-position)<.001 ||
+            (dot(normal,toCenter)+radius>0 &&
+             radius*radius>distance2*.02);
+    }
+    vec4 clip=skyHistory.previousCamera*vec4(position,1);
+    if(clip.w<=0) return -1;
+    vec2 uv=clip.xy/clip.w*vec2(.5,-.5)+.5;
+    if(any(lessThan(uv,vec2(0))) || any(greaterThanEqual(uv,vec2(1)))) return -1;
+    ivec2 extent=textureSize(skyPrevious,0);
+    ivec2 center=ivec2(uv*vec2(extent));
+    float tolerance=max(.02,.0015*length(position-lighting.eye.xyz));
+    float best=tolerance*tolerance;
+    float value=-1;
+    for(int y=-1;y<=1;++y) for(int x=-1;x<=1;++x) {
+        ivec2 q=center+ivec2(x,y);
+        if(any(lessThan(q,ivec2(0))) || any(greaterThanEqual(q,extent))) continue;
+        vec4 old=texelFetch(skyPrevious,q,0);
+        if(old.x<0) continue;
+        float d=dot(old.yzw-position,old.yzw-position);
+        if(d<best) {best=d;value=old.x;}
+    }
+    return value;
+}
+// Compact fresh rays from 32 receivers into workgroup-local jobs. Reused
+// receivers consume no traversal lanes; sample positions and reduction order
+// remain unchanged. No persistent queues or subgroup-width assumptions.
+shared vec4 skyPosition[32];
+shared vec4 skyNormal[32];
+shared vec4 skyParameters[32]; // history, gain, phase, unused
+shared uint skyCount[32];
+shared float skySamples[512];
+shared uint skyOffset[33];
+ivec2 skyTexel(uint receiver) {
+    return ivec2(gl_WorkGroupID.xy)*ivec2(8,4)+ivec2(receiver&7u,receiver>>3u);
+}
+void prepareSky(uint receiver) {
+    skyCount[receiver]=0u;
+    ivec2 texel=skyTexel(receiver);
+    ivec2 size=imageSize(skyOutput);
+    if(any(greaterThanEqual(texel,size)))return;
+    ivec2 pixel=min(texel*2+ivec2(1),textureSize(surfaceIds,0)-1);
+    if(texelFetch(surfaceIds,pixel,0).x==0xffffffffu) {
+        skyEvent(OVR_SKY_BACKGROUND, 1);
+        // Negative visibility marks absent history and is ignored by the
+        // final position-guided gather. A real receiver may lie at (0,0,0).
+        imageStore(skyOutput,texel,vec4(-1,0,0,0));return;
+    }
+    surfaceCamera.viewProjection=skyCamera.viewProjection;
+    surfaceCamera.vertexCount=skyCamera.geometry.y;
+    surfaceCamera.splitVertices=skyCamera.geometry.z;
+    reconstructSurfaceAt(vec2(pixel)+.5);
+    vec3 geometric=cross(surfaceDx[surfaceLane>>1u],surfaceDy[surfaceLane&1u]);
+    vec3 N=dot(geometric,geometric)>1e-20?normalize(geometric):normalize(worldNormal);
+    if(dot(N,lighting.eye.xyz-worldPosition)<0)N=-N;
+    bool changed=false;
+    float history=skyHistory.state.w==1u?-1:previousSky(texel,worldPosition,N,changed);
+    // During partial caster changes, alternate which history-valid pixels
+    // trace fresh sky rays. Reprojection still rejects disocclusions, and
+    // every pixel is refreshed within two frames during continuous motion.
+    if(history>=0 && skyHistory.state.y!=0u &&
+       ((uint(texel.x)+uint(texel.y)+skyHistory.state.z)&1u)!=0u) {
+        skyEvent(OVR_SKY_REUSED_CASTER, 1);
+        imageStore(skyOutput,texel,vec4(history,worldPosition));
+        return;
+    }
+    // Sky visibility is a world-space property. A camera move changes the
+    // receiver sample but does not change an unchanged scene's occluders.
+    // Reprojected, position-matched receivers can retain their estimate while
+    // one quarter of the screen is refreshed on each moving frame. History
+    // misses still take the full fresh estimate; partial caster edits use the
+    // faster two-frame cadence above.
+    if(history>=0 && skyHistory.state.y==0u && skyHistory.state.w==0u &&
+       ((uint(texel.x)&1u)|((uint(texel.y)&1u)<<1u)) !=
+           (skyHistory.state.z&3u)) {
+        skyEvent(OVR_SKY_REUSED_CAMERA, 1);
+        imageStore(skyOutput,texel,vec4(history,worldPosition));
+        return;
+    }
+    uint seed=uint(texel.x)*0x9e3779b9u ^ uint(texel.y)*0x85ebca6bu;
+    if(history>=0) seed^=skyHistory.state.z*0xc2b2ae35u;
+    seed^=seed>>16u;seed*=0x7feb352du;seed^=seed>>15u;
+    float phase=6.28318530718*float(seed&65535u)/65536.0;
+    int samples=history<0?16:changed?8:4;
+    skyEvent(history>=0 ? (changed ? OVR_SKY_FRESH_CHANGED : OVR_SKY_FRESH_MATCHED) :
+             skyHistory.state.w==1u ? OVR_SKY_MISS_RESEED :
+             skyHistory.state.x==0u ? OVR_SKY_MISS_NO_HISTORY : OVR_SKY_MISS_REPROJECT, 1);
+    skyEvent(OVR_SKY_RAYS, samples);
+    float gain=skyHistory.state.w>=2u?1.0/float(skyHistory.state.w+3u):(changed?.5:.125);
+    skyPosition[receiver]=vec4(worldPosition,0);
+    skyNormal[receiver]=vec4(N,0);
+    skyParameters[receiver]=vec4(history,gain,phase,0);
+    skyCount[receiver]=uint(samples);
+}
+
+void main() {
+    uint lane=gl_LocalInvocationIndex;
+#ifdef OVR_PROFILE_SKY_VISIBILITY
+    if(lane<OVR_SKY_STATISTICS_COUNT)skyWorkgroup[lane]=0u;
+    barrier();
+#endif
+    // Settled history needs no ray packets or shared-memory synchronization.
+    // The CPU dispatches an ordinary 8x8 output tile for this uniform branch.
+    if(skyHistory.state.w==96u) {
+        ivec2 texel=ivec2(gl_GlobalInvocationID.xy);
+        if(all(lessThan(texel,imageSize(skyOutput)))) {
+            skyEvent(OVR_SKY_SETTLED,1);
+            imageStore(skyOutput,texel,texelFetch(skyPrevious,texel,0));
+        }
+    } else {
+        if(lane<32u)prepareSky(lane);
+        barrier();
+        if(lane==0u) {
+            skyOffset[0]=0u;
+            for(uint i=0u;i<32u;++i)skyOffset[i+1u]=skyOffset[i]+skyCount[i];
+        }
+        barrier();
+        for(uint ray=lane;ray<skyOffset[32];ray+=64u) {
+            uint lower=0u,upper=32u;
+            while(lower+1u<upper) {
+                uint middle=(lower+upper)>>1u;
+                if(skyOffset[middle]<=ray)lower=middle;
+                else upper=middle;
+            }
+            uint receiver=lower;
+            uint i=ray-skyOffset[receiver];
+            uint samples=skyCount[receiver];
+            vec3 N=skyNormal[receiver].xyz;
+            vec3 position=skyPosition[receiver].xyz;
+            vec3 T=normalize(abs(N.z)<.85?cross(vec3(0,0,1),N):cross(vec3(0,1,0),N));
+            vec3 B=cross(N,T);
+            vec3 origin=position-swOrigin()+N*max(.001,2e-5*length(position));
+            float phase=skyParameters[receiver].z;
+            float u=(float(i)+.5)/float(samples);
+            float a=2.39996322973*float(i)+phase;
+            vec3 d=normalize(T*(sqrt(u)*cos(a))+B*(sqrt(u)*sin(a))+N*sqrt(1-u));
+            skySamples[receiver*16u+i]=raySegmentVisibility(origin,d,1e30);
+        }
+        barrier();
+        if(lane<32u && skyCount[lane]>0u) {
+            float visible=0;
+            for(uint i=0u;i<skyCount[lane];++i)visible+=skySamples[lane*16u+i];
+            float estimate=visible/float(skyCount[lane]);
+            float history=skyParameters[lane].x;
+            float gain=skyParameters[lane].y;
+            imageStore(skyOutput,skyTexel(lane),vec4(history>=0?mix(history,estimate,gain):estimate,
+                                                   skyPosition[lane].xyz));
+        }
+    }
+#ifdef OVR_PROFILE_SKY_VISIBILITY
+    barrier();
+    if(lane<OVR_SKY_STATISTICS_COUNT)atomicAdd(skyStatistics[lane],skyWorkgroup[lane]);
+#endif
+}

@@ -16,18 +16,22 @@
 
 from __future__ import annotations
 
-import logging
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-from isaacsim.asset.importer.utils.impl.physx_types import PhysxAttr, PhysxMimicAttr, PhysxMimicRel
-from pxr import Gf, Usd, UsdGeom, UsdPhysics
+from isaacsim.asset.importer.utils.impl.physx_types import PhysxAttr, PhysxMimicAttr, PhysxMimicRel, PhysxSchema
+from isaacsim.common.logging import Logger
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
 
 from .robot_finder import RobotDescription
 from .transform_utils import compute_joint_origin, get_prim_name
 
-_logger = logging.getLogger(__name__)
+if TYPE_CHECKING:
+    from .link_reader import LinkData
+
+_logger = Logger(__name__)
 
 _D6_AXIS_TOKENS = ("rotX", "rotY", "rotZ", "transX", "transY", "transZ")
 
@@ -56,6 +60,9 @@ class JointData:
     limit_upper: float | None = None
     limit_effort: float | None = None
     limit_velocity: float | None = None
+    limit_acceleration: float | None = None
+    limit_deceleration: float | None = None
+    limit_jerk: float | None = None
     dynamics_damping: float | None = None
     dynamics_friction: float | None = None
     calibration_rising: float | None = None
@@ -95,7 +102,7 @@ def read_joints(
     urdf_frames: dict[str, Gf.Matrix4d] | None = None,
     axis_flips: dict[str, bool] | None = None,
     actuator_map: dict[str, Usd.Prim] | None = None,
-) -> tuple[list[JointData], list["LinkData"]]:
+) -> tuple[list[JointData], list[LinkData]]:
     """Read all joints from the robot description.
 
     Skips the root_joint (FixedJoint connecting to world) and
@@ -115,11 +122,10 @@ def read_joints(
         Tuple of (joints, ghost_links).
 
     """
-    from .link_reader import LinkData
-
     stage = desc.root_prim.GetStage()
-    if axis_flips is None:
-        axis_flips = {}
+    axis_flips = dict(axis_flips or {})
+    for joint_path in desc.reversed_joints:
+        axis_flips[joint_path] = not axis_flips.get(joint_path, False)
 
     # Root/ancestor scale to re-apply to joint offsets
     from .urdf_frames import root_world_scale_matrix
@@ -137,7 +143,16 @@ def read_joints(
         if _is_world_joint(j, desc):
             continue
 
-        jd = _read_single_joint(j, link_name_map, stage, urdf_frames, axis_flips, actuator_map, root_scale_mat)
+        jd = _read_single_joint(
+            j,
+            link_name_map,
+            stage,
+            urdf_frames,
+            axis_flips,
+            actuator_map,
+            root_scale_mat,
+            desc.joint_parent_child.get(str(j.GetPath())),
+        )
         if jd:
             if jd.joint_type in ("spherical", "d6"):
                 chain_joints, chain_ghosts = _expand_multi_dof_joint(j, jd)
@@ -148,9 +163,8 @@ def read_joints(
                     ghost_links.extend(chain_ghosts)
                     continue
                 _logger.warning(
-                    "Joint '%s' (%s) has no free axes; exporting as fixed. " "All DOFs will be lost in the URDF.",
-                    jd.name,
-                    j.GetTypeName(),
+                    f"Joint '{jd.name}' ({j.GetTypeName()}) has no free axes; exporting as fixed. "
+                    "All DOFs will be lost in the URDF."
                 )
                 jd.joint_type = "fixed"
 
@@ -304,6 +318,7 @@ def _read_single_joint(
     axis_flips: dict[str, bool] | None = None,
     actuator_map: dict[str, Usd.Prim] | None = None,
     root_scale_mat: Gf.Matrix4d | None = None,
+    body_paths: tuple[Sdf.Path | None, Sdf.Path | None] | None = None,
 ) -> JointData | None:
     """Read a single joint's data from its USD prim.
 
@@ -316,6 +331,7 @@ def _read_single_joint(
         actuator_map: Mapping from joint prim paths to actuator prims.
         root_scale_mat: Optional root-scale matrix (see :func:`root_world_scale_matrix`)
             post-applied so an ancestor/root scale reaches the joint offsets.
+        body_paths: Resolved and tree-oriented parent and child rigid-body paths.
 
     Returns:
         Joint data, or None if the joint cannot be exported.
@@ -328,13 +344,18 @@ def _read_single_joint(
 
     jd.joint_type = _get_joint_type(joint_prim)
 
-    body0_rel = joint.GetBody0Rel()
-    body1_rel = joint.GetBody1Rel()
-    body0_targets = body0_rel.GetTargets() if body0_rel else []
-    body1_targets = body1_rel.GetTargets() if body1_rel else []
+    if body_paths is None:
+        body0_rel = joint.GetBody0Rel()
+        body1_rel = joint.GetBody1Rel()
+        body0_targets = body0_rel.GetTargets() if body0_rel else []
+        body1_targets = body1_rel.GetTargets() if body1_rel else []
+        body_paths = (
+            body0_targets[0] if body0_targets else None,
+            body1_targets[0] if body1_targets else None,
+        )
 
-    parent_path = str(body0_targets[0]) if body0_targets else None
-    child_path = str(body1_targets[0]) if body1_targets else None
+    parent_path = str(body_paths[0]) if body_paths[0] else None
+    child_path = str(body_paths[1]) if body_paths[1] else None
 
     jd.parent_link = link_name_map.get(parent_path, "") if parent_path else ""
     jd.child_link = link_name_map.get(child_path, "") if child_path else ""
@@ -364,7 +385,7 @@ def _read_single_joint(
     _read_mimic(joint_prim, jd)
     _read_passive_mimic_effort(joint_prim, jd, actuator_map)
     jd.source_drive = _collect_source_drive_breadcrumb(joint_prim, actuator_map)
-    _read_unauthored_actuated_effort(joint_prim, jd, actuator_map)
+    _mark_unauthored_actuated_effort(joint_prim, jd, actuator_map)
 
     return jd
 
@@ -392,16 +413,15 @@ def _read_passive_mimic_effort(joint_prim: Usd.Prim, jd: JointData, actuator_map
         return
     jd.limit_effort = 0.0
     _logger.warning(
-        "Mimic joint '%s' has no finite effort limit and no active drive; "
-        "exporting zero independent actuation effort. Mimic constraint forces are not limited by this value.",
-        jd.name,
+        f"Mimic joint '{jd.name}' has no finite effort limit and no active drive; "
+        "exporting zero independent actuation effort. Mimic constraint forces are not limited by this value."
     )
 
 
-def _read_unauthored_actuated_effort(
+def _mark_unauthored_actuated_effort(
     prim: Usd.Prim, joint: JointData, actuator_map: dict[str, Usd.Prim] | None
 ) -> None:
-    """Supply a finite URDF effort for actuated joints without authored force limits.
+    """Mark actuated joints whose force limits are unauthored.
 
     Args:
         prim: Source joint prim.
@@ -411,10 +431,6 @@ def _read_unauthored_actuated_effort(
     if joint.is_passive_mimic or joint.joint_type not in ("revolute", "continuous", "prismatic"):
         return
     if joint.limit_effort is not None and joint.limit_effort != math.inf:
-        return
-    # A continuous joint may omit its entire limit element. Synthesizing effort
-    # alone would turn that valid omission into a limit missing required velocity.
-    if joint.joint_type == "continuous" and joint.limit_velocity is None:
         return
     instance = "angular" if prim.IsA(UsdPhysics.RevoluteJoint) else "linear"
     actuator = (actuator_map or {}).get(str(prim.GetPath()))
@@ -430,16 +446,12 @@ def _read_unauthored_actuated_effort(
         attributes.extend(actuator.GetAttribute(f"mjc:forceRange:{side}") for side in ("min", "max"))
     if any(attr and attr.HasAuthoredValueOpinion() for attr in attributes):
         return
-    joint.limit_effort = 1e6
     if joint.source_drive is None:
         joint.source_drive = {}
     joint.source_drive["unauthored_effort"] = True
     joint.source_drive.get("drive", {}).pop("max_force", None)
     for name in ("forceRange_min", "forceRange_max"):
         joint.source_drive.get("actuator", {}).pop(name, None)
-    _logger.warning(
-        "Joint '%s' has no authored force limit; exporting effort=1e6 with round-trip provenance.", joint.name
-    )
 
 
 def _get_joint_type(prim: Usd.Prim) -> str:
@@ -464,11 +476,8 @@ def _get_joint_type(prim: Usd.Prim) -> str:
             return "continuous"
         if lower_value > upper_value:
             _logger.warning(
-                "Invalid joint limits at '%s': lower limit (%s) is greater than upper limit (%s). "
-                "Joint will be exported as a fixed joint.",
-                prim.GetPath(),
-                lower_value,
-                upper_value,
+                f"Invalid joint limits at '{prim.GetPath()}': lower limit ({lower_value}) is greater than upper limit ({upper_value}). "
+                "Joint will be exported as a fixed joint."
             )
             return "fixed"
         return "revolute"
@@ -479,11 +488,8 @@ def _get_joint_type(prim: Usd.Prim) -> str:
         upper = pri.GetUpperLimitAttr().Get() if pri.GetUpperLimitAttr() else None
         if lower is not None and upper is not None and float(lower) > float(upper):
             _logger.warning(
-                "Invalid joint limits at '%s': lower limit (%s) is greater than upper limit (%s). "
-                "Joint will be exported as a fixed joint.",
-                prim.GetPath(),
-                lower,
-                upper,
+                f"Invalid joint limits at '{prim.GetPath()}': lower limit ({lower}) is greater than upper limit ({upper}). "
+                "Joint will be exported as a fixed joint."
             )
             return "fixed"
         return "prismatic"
@@ -497,11 +503,7 @@ def _get_joint_type(prim: Usd.Prim) -> str:
     if prim.IsA(UsdPhysics.Joint):
         return "d6"
 
-    _logger.warning(
-        "Unsupported joint prim type '%s' at '%s'; exporting as fixed.",
-        prim.GetTypeName(),
-        prim.GetPath(),
-    )
+    _logger.warning(f"Unsupported joint prim type '{prim.GetTypeName()}' at '{prim.GetPath()}'; exporting as fixed.")
     return "fixed"
 
 
@@ -569,6 +571,7 @@ def _read_limits(joint_prim: Usd.Prim, jd: JointData, actuator_map: dict[str, Us
     jd.limit_effort = effort
 
     jd.limit_velocity = _read_joint_velocity_limit(joint_prim)
+    _read_extended_urdf_limits(joint_prim, jd)
 
 
 def _read_dynamics(joint_prim: Usd.Prim, jd: JointData, actuator_map: dict[str, Usd.Prim] | None = None) -> None:
@@ -710,7 +713,7 @@ def _find_physx_mimic_instance(prim: Usd.Prim) -> str | None:
     Returns:
         Mimic API instance name, or None if absent.
     """
-    prefix = "PhysxMimicJointAPI:"
+    prefix = f"{PhysxSchema.MIMIC_JOINT_API.value}:"
     for schema in prim.GetAppliedSchemas():
         s = str(schema)
         if s.startswith(prefix):
@@ -785,11 +788,9 @@ def _resolve_mimic_limits(joints: list[JointData]) -> None:
                             joint.source_drive = {}
                         joint.source_drive.setdefault("inferred_mimic_limits", []).append("velocity")
                         _logger.warning(
-                            "Passive mimic joint '%s' has no finite velocity limit; deriving %s from '%s' "
-                            "using the ideal URDF mimic relationship.",
-                            joint.name,
-                            inherited,
-                            source.name,
+                            f"Passive mimic joint '{joint.name}' has no finite velocity limit; "
+                            f"deriving {inherited} from '{source.name}' "
+                            "using the ideal URDF mimic relationship."
                         )
             if joint.is_passive_mimic and joint.joint_type in ("revolute", "prismatic"):
                 bounds = None
@@ -810,12 +811,9 @@ def _resolve_mimic_limits(joints: list[JointData]) -> None:
                                 joint.source_drive = {}
                             joint.source_drive.setdefault("inferred_mimic_limits", []).append(name)
                             _logger.warning(
-                                "Passive mimic joint '%s' has no finite %s bound; deriving %s from '%s' "
-                                "using the ideal URDF mimic relationship.",
-                                joint.name,
-                                name,
-                                inherited,
-                                source.name,
+                                f"Passive mimic joint '{joint.name}' has no finite {name} bound; "
+                                f"deriving {inherited} from '{source.name}' "
+                                "using the ideal URDF mimic relationship."
                             )
                 if (
                     joint.limit_lower is not None
@@ -939,7 +937,7 @@ def _read_per_axis_drives(prim: Usd.Prim, axis_tokens: list[str]) -> dict:
 def _expand_multi_dof_joint(
     joint_prim: Usd.Prim,
     base_jd: JointData,
-) -> tuple[list[JointData], list["LinkData"]]:
+) -> tuple[list[JointData], list[LinkData]]:
     """Expand a multi-DOF joint into a chain of single-DOF URDF joints.
 
     For a SphericalJoint the free axes are always rotX/rotY/rotZ.
@@ -1020,6 +1018,7 @@ def _expand_multi_dof_joint(
         else:
             jd.limit_effort = _get_float_attr(joint_prim, "urdf:limit:effort")
         jd.limit_velocity = _read_joint_velocity_limit(joint_prim, is_rotational=is_rot)
+        _read_extended_urdf_limits(joint_prim, jd)
         if is_rot and low == -math.inf and high == math.inf:
             jd.joint_type = "continuous"
             jd.limit_lower = jd.limit_upper = None
@@ -1045,11 +1044,7 @@ def _expand_multi_dof_joint(
         chain_joints.append(jd)
 
     _logger.info(
-        "Expanding %s '%s' into %d chained joints with %d ghost links",
-        usd_type,
-        joint_name,
-        len(chain_joints),
-        len(ghost_links),
+        f"Expanding {usd_type!s} '{joint_name!s}' into {len(chain_joints):d} chained joints with {len(ghost_links):d} ghost links"
     )
 
     return chain_joints, ghost_links
@@ -1074,6 +1069,18 @@ def _get_float_attr(prim: Usd.Prim, attr_name: str) -> float | None:
         if val is not None:
             return float(val)
     return None
+
+
+def _read_extended_urdf_limits(prim: Usd.Prim, joint_data: JointData) -> None:
+    """Read explicitly authored URDF 1.2 higher-order limits in SI units.
+
+    Args:
+        prim: USD joint prim to read.
+        joint_data: Joint data to populate.
+    """
+    joint_data.limit_acceleration = _get_float_attr(prim, "urdf:limit:acceleration")
+    joint_data.limit_deceleration = _get_float_attr(prim, "urdf:limit:deceleration")
+    joint_data.limit_jerk = _get_float_attr(prim, "urdf:limit:jerk")
 
 
 def _read_urdf_attr_or_physx(
@@ -1116,42 +1123,6 @@ def _read_drive_max_force(prim: Usd.Prim) -> float | None:
             length = UsdGeom.GetStageMetersPerUnit(stage)
             mass = UsdPhysics.GetStageKilogramsPerUnit(stage)
             return float(attr.Get()) * mass * length ** (2 if instance == "angular" else 1)
-    return None
-
-
-def _read_drive_damping(prim: Usd.Prim) -> float | None:
-    """Read damping from DriveAPI.
-
-    Args:
-        prim: USD prim to read.
-
-    Returns:
-        Drive damping, or None if absent.
-    """
-    instance = "angular" if prim.IsA(UsdPhysics.RevoluteJoint) else "linear"
-    if prim.HasAPI(UsdPhysics.DriveAPI, instance):
-        drive = UsdPhysics.DriveAPI(prim, instance)
-        attr = drive.GetDampingAttr()
-        if attr and attr.Get() is not None:
-            return float(attr.Get())
-    return None
-
-
-def _read_drive_target_position(prim: Usd.Prim) -> float | None:
-    """Read targetPosition from DriveAPI.
-
-    Args:
-        prim: USD prim to read.
-
-    Returns:
-        Drive target position, or None if absent.
-    """
-    instance = "angular" if prim.IsA(UsdPhysics.RevoluteJoint) else "linear"
-    if prim.HasAPI(UsdPhysics.DriveAPI, instance):
-        drive = UsdPhysics.DriveAPI(prim, instance)
-        attr = drive.GetTargetPositionAttr()
-        if attr and attr.Get() is not None:
-            return float(attr.Get())
     return None
 
 
@@ -1230,108 +1201,6 @@ def _read_physx_friction(prim: Usd.Prim) -> float | None:
 # --- MuJoCo (mjc:*) fallback readers ---
 
 
-def _read_mjc_effort(joint_prim: Usd.Prim, actuator_map: dict[str, Usd.Prim] | None) -> float | None:
-    """Read effort limit from mjc: joint attrs or the associated MjcActuator.
-
-    Checks mjc:actuatorfrcrange:max on the joint first, then
-    mjc:forceRange:max on the MjcActuator targeting this joint.
-
-    Args:
-        joint_prim: USD joint prim to read.
-        actuator_map: Mapping from joint prim paths to actuator prims.
-
-    Returns:
-        Effort limit, or None if absent.
-    """
-    val = _get_float_attr(joint_prim, "mjc:actuatorfrcrange:max")
-    if val is not None:
-        return val
-    if actuator_map:
-        actuator = actuator_map.get(str(joint_prim.GetPath()))
-        if actuator is not None:
-            return _get_float_attr(actuator, "mjc:forceRange:max")
-    return None
-
-
-def _read_actuator_damping(joint_prim: Usd.Prim, actuator_map: dict[str, Usd.Prim] | None) -> float | None:
-    """Derive damping from the MjcActuator's gainPrm/biasPrm arrays.
-
-    Only returns a value for supported gain/bias patterns (position PD
-    or velocity control with gainType=fixed, biasType=affine).
-
-    Args:
-        joint_prim: USD joint prim to read.
-        actuator_map: Mapping from joint prim paths to actuator prims.
-
-    Returns:
-        Actuator damping, or None if unavailable.
-    """
-    if not actuator_map:
-        return None
-    actuator = actuator_map.get(str(joint_prim.GetPath()))
-    if actuator is None:
-        return None
-    _, damping = _decode_actuator_gains(actuator)
-    return damping
-
-
-def _decode_actuator_gains(actuator: Usd.Prim) -> tuple[float | None, float | None]:
-    """Decode MuJoCo gainPrm/biasPrm into (stiffness, damping).
-
-    Mirrors the conversion logic from the MJCF importer's
-    ``convert_mjc_actuator_to_physics`` for the two supported patterns:
-
-    Position PD control:
-        gainPrm = [kp, 0, 0, ...], biasPrm = [0, -kp, -kd, ...]
-        -> stiffness = kp, damping = kd
-
-    Velocity control:
-        gainPrm = [kd, 0, 0, ...], biasPrm = [0, 0, -kd, ...]
-        -> stiffness = 0, damping = kd
-
-    Returns (None, None) for unsupported or missing gain/bias data.
-
-    Args:
-        actuator: Actuator prim to read.
-
-    Returns:
-        Decoded stiffness and damping values.
-    """
-    gain_prm = _get_array_attr(actuator, "mjc:gainPrm")
-    bias_prm = _get_array_attr(actuator, "mjc:biasPrm")
-    if not gain_prm or len(gain_prm) < 3 or not bias_prm or len(bias_prm) < 3:
-        return None, None
-
-    gain_type = _get_token_attr(actuator, "mjc:gainType")
-    bias_type = _get_token_attr(actuator, "mjc:biasType")
-    if gain_type != "fixed" or bias_type != "affine":
-        return None, None
-
-    if (
-        gain_prm[0] > 0
-        and gain_prm[1] == 0
-        and gain_prm[2] == 0
-        and bias_prm[0] == 0
-        and bias_prm[1] < 0
-        and bias_prm[2] < 0
-        and gain_prm[0] == -bias_prm[1]
-    ):
-        return float(gain_prm[0]), float(-bias_prm[2])
-
-    if (
-        gain_prm[0] > 0
-        and gain_prm[1] == 0
-        and gain_prm[2] == 0
-        and bias_prm[0] == 0
-        and bias_prm[1] == 0
-        and bias_prm[2] < 0
-        and gain_prm[0] == -bias_prm[2]
-    ):
-        return 0.0, float(-bias_prm[2])
-
-    return None, None
-
-
 def _get_array_attr(prim: Usd.Prim, attr_name: str) -> object | None:
     """Read an array attribute, returning None if not authored.
 
@@ -1370,7 +1239,10 @@ def _get_token_attr(prim: Usd.Prim, attr_name: str) -> str | None:
 
 
 def _read_armature(joint_prim: Usd.Prim) -> float | None:
-    """Read armature (reflected rotor inertia) from PhysxJointAPI or mjc: attr.
+    """Read armature from Newton, PhysX, or MuJoCo joint attributes.
+
+    An authored canonical Newton value takes precedence over legacy PhysX and
+    MuJoCo opinions so converted joints retain their reflected rotor inertia.
 
     Args:
         joint_prim: USD joint prim to read.
@@ -1378,6 +1250,10 @@ def _read_armature(joint_prim: Usd.Prim) -> float | None:
     Returns:
         Armature value, or None if absent.
     """
+    newton_armature_attr = joint_prim.GetAttribute("newton:armature")
+    if newton_armature_attr and newton_armature_attr.HasAuthoredValueOpinion():
+        newton_armature = newton_armature_attr.Get()
+        return float(newton_armature) if newton_armature is not None else None
     attr = joint_prim.GetAttribute(PhysxAttr.JOINT_ARMATURE.name)
     if attr and attr.Get() is not None:
         return float(attr.Get())

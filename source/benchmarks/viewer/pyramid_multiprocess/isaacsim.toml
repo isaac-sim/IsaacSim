@@ -1,0 +1,83 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "benchmarks.viewer.pyramid_multiprocess"
+title = "Multiprocess Viewer Pyramid Benchmark"
+summary = "Measure the viewer pyramid with PhysX in a second process that joins the benchmark's simulation."
+owners = [
+    "isaacsim.rendering.lite.gl",
+    "isaacsim.rendering.manager",
+    "isaacsim.rendering.full.rtx",
+    "isaacsim.viewer",
+    "isaacsim.client.prims",
+    "isaacsim.performance.benchmarking",
+    "isaacsim.context.local",
+    "isaacsim.context.remote",
+    "isaacsim.context.usd",
+    "isaacsim.server.simulation",
+    "isaacsim.transport.grpc",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+]
+topics = ["benchmark", "multiprocess", "physics", "rendering", "python"]
+references = ["viewer.remote_physics_viewer", "simulation.remote_physics.python"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+# The benchmark opens the host's scenes/pyramid.usda, a sample scene bundled with sim_viewer.
+depends = ["applications.sim_viewer.host"]
+python_packages = ["numpy==2.5.3"]
+system = ["gpu", "python"]
+modules = [
+    { name = "isaacsim_viewer", surfaces = ["python"] },
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_common", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_context_remote", surfaces = ["python"] },
+    { name = "isaacsim_server_simulation", surfaces = ["python"] },
+    { name = "isaacsim_transport_grpc", surfaces = ["python"] },
+    { name = "isaacsim_performance", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_rendering_lite_gl", surfaces = ["python"] },
+    { name = "isaacsim_rendering", surfaces = ["python"] },
+    { name = "isaacsim_rendering_full_rtx", surfaces = ["python"] },
+    { name = "isaacsim_viewports", surfaces = ["python"] },
+    { name = "isaacsim_usd", surfaces = ["python"] },
+]
+
+[[test]]
+name = "lite_gl"
+path = "test.py"
+arguments = ["--renderer", "lite.gl"]
+timeout_seconds = 240
+stdout_contains = ["Multiprocess viewer benchmark smoke test passed."]
+
+[[test]]
+name = "lite_gl_chase_camera"
+path = "test.py"
+# The scene as authored, apart from RGB only and the animation: the camera on the projectile and the kinematic sphere.
+arguments = ["--renderer", "lite.gl", "--chase-camera", "--kinematic-sphere"]
+timeout_seconds = 240
+stdout_contains = ["Multiprocess viewer benchmark smoke test passed."]
+
+[[test]]
+name = "no_renderer"
+path = "test.py"
+arguments = ["--renderer", "none"]
+timeout_seconds = 240
+stdout_contains = ["Multiprocess viewer benchmark smoke test passed."]
+
+[[test]]
+name = "full_rtx"
+path = "test.py"
+arguments = ["--renderer", "full.rtx", "--timeout", "540"]
+timeout_seconds = 600
+stdout_contains = ["Multiprocess viewer benchmark smoke test passed."]

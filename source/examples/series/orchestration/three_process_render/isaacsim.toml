@@ -1,0 +1,63 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "orchestration.three_process_render"
+title = "Render and Control a Simulation from Separate Processes"
+summary = "Render a falling cube at 30 Hz in a second process while PhysX runs at 60 Hz in the host and a third process controls the run."
+owners = [
+    "isaacsim.client.prims",
+    "isaacsim.client.stage",
+    "isaacsim.context.local",
+    "isaacsim.simulation",
+    "isaacsim.context.remote",
+    "isaacsim.server.simulation",
+    "isaacsim.transport.grpc",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+    "isaacsim.sensors.participant",
+    "isaacsim.sensors.rendered",
+    "isaacsim.sensors.outputs",
+    "isaacsim.rendering.lite.gl",
+    "isaacsim.rendering.full.rtx",
+]
+topics = ["orchestration", "multiprocess", "physics", "rendering"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+system = ["gpu", "python"]
+python_packages = ["numpy==2.5.3", "ovsensors==0.2.0.1794902779"]
+modules = [
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_common", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_context_remote", surfaces = ["python"] },
+    { name = "isaacsim_server_simulation", surfaces = ["python"] },
+    { name = "isaacsim_transport_grpc", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_sensors_outputs", surfaces = ["python"] },
+    { name = "isaacsim_sensors_participant", surfaces = ["python"] },
+    { name = "isaacsim_sensors_rendered", surfaces = ["python"] },
+    { name = "isaacsim_rendering_lite_gl", surfaces = ["python"] },
+    { name = "isaacsim_rendering_full_rtx", surfaces = ["python"] },
+]
+
+[[test]]
+name = "lite_gl"
+path = "test.py"
+timeout_seconds = 600
+stdout_contains = ["Three-process render test passed."]
+
+[[test]]
+name = "full_rtx"
+path = "test.py"
+arguments = ["--backend", "full.rtx"]
+timeout_seconds = 600
+stdout_contains = ["Three-process render test passed."]

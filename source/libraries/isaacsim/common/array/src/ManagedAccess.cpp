@@ -16,13 +16,21 @@
 #include "isaacsim/common/array/ManagedAccess.hpp"
 
 #include "details/ArrayUtils.hpp"
-#include "details/CudaRuntime.hpp"
 #include "details/Storage.hpp"
 #include "isaacsim/common/array/Array.hpp"
 
+#include <isaacsim/common/array/Device.hpp>
+#include <isaacsim/common/cuda/CudaRuntime.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <cuda.h>
 #include <exception>
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 
 namespace isaacsim
@@ -49,18 +57,18 @@ namespace
 // cannot be resolved to a concrete stream at acquisition -- CUDA exposes no such API -- and release
 // runs from a destructor where throwing is not an option, so admission is the only place to refuse
 // it. Immediate republication (recordCudaWrite()) records on the calling thread and is unaffected.
-void validateCudaStream(const Device& device, std::uintptr_t stream, const char* callerName, bool movableScope)
+void validateCudaStream(const Device& device, std::uintptr_t cudaStream, const char* callerName, bool movableScope)
 {
     if (!device.isCuda())
     {
-        if (stream != 0)
+        if (cudaStream != 0)
         {
             throw std::invalid_argument(std::string(callerName) + ": CPU access requires stream 0");
         }
         return;
     }
 
-    if (movableScope && stream == reinterpret_cast<std::uintptr_t>(CU_STREAM_PER_THREAD))
+    if (movableScope && cudaStream == reinterpret_cast<std::uintptr_t>(CU_STREAM_PER_THREAD))
     {
         throw std::invalid_argument(std::string(callerName) +
                                     ": CU_STREAM_PER_THREAD is not supported for scoped access, because the scope "
@@ -70,7 +78,7 @@ void validateCudaStream(const Device& device, std::uintptr_t stream, const char*
 
     DeviceGuard deviceGuard(device);
     int streamDevice = -1;
-    CudaRuntime::getInstance().cudaStreamGetDevice(reinterpret_cast<CUstream>(stream), &streamDevice);
+    cuda::CudaRuntime::getInstance().getStreamDevice(reinterpret_cast<CUstream>(cudaStream), &streamDevice);
     if (streamDevice != device.ordinal())
     {
         throw std::invalid_argument(std::string(callerName) + ": CUDA stream belongs to device " +
@@ -134,6 +142,15 @@ const void* ArrayReadAccess::data() const noexcept
 size_t ArrayReadAccess::nbytes() const noexcept
 {
     return m_nbytes;
+}
+
+void ArrayReadAccess::synchronize() const
+{
+    if (m_storage && m_device.isCuda())
+    {
+        DeviceGuard deviceGuard(m_device);
+        cuda::CudaRuntime::getInstance().synchronizeStream(reinterpret_cast<CUstream>(m_cudaStream));
+    }
 }
 
 void ArrayReadAccess::release()
@@ -222,6 +239,15 @@ void* ArrayWriteAccess::data() const noexcept
 size_t ArrayWriteAccess::nbytes() const noexcept
 {
     return m_nbytes;
+}
+
+void ArrayWriteAccess::synchronize() const
+{
+    if (m_storage && m_device.isCuda())
+    {
+        DeviceGuard deviceGuard(m_device);
+        cuda::CudaRuntime::getInstance().synchronizeStream(reinterpret_cast<CUstream>(m_cudaStream));
+    }
 }
 
 void ArrayWriteAccess::release()

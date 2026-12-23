@@ -2,29 +2,30 @@
 # SPDX-License-Identifier: Apache-2.0
 
 if(NOT DEFINED ISAACSIM_CMAKE_MINIMUM_VERSION OR NOT DEFINED ISAACSIM_CMAKE_POLICY_MAXIMUM_VERSION)
-    message(FATAL_ERROR "Configure this example through source/examples/examples.py")
+    message(FATAL_ERROR "Configure this example through the examples runner")
 endif()
 cmake_minimum_required(VERSION ${ISAACSIM_CMAKE_MINIMUM_VERSION}...${ISAACSIM_CMAKE_POLICY_MAXIMUM_VERSION})
 project(IsaacSimRenderCubeCppPython LANGUAGES CXX)
 
 if(NOT DEFINED ISAACSIM_CXX_STANDARD OR NOT DEFINED ISAACSIM_PYTHON_VERSION)
-    message(FATAL_ERROR "Toolchain requirements were not provided by source/examples/examples.py")
+    message(FATAL_ERROR "Toolchain requirements were not provided by the examples runner")
 endif()
 
 find_package(Python "${ISAACSIM_PYTHON_VERSION}" EXACT REQUIRED COMPONENTS Interpreter Development.Module)
 find_package(isaacsim_common CONFIG REQUIRED)
-find_package(isaacsim_foundation CONFIG REQUIRED)
+find_package(isaacsim_client CONFIG REQUIRED)
+find_package(isaacsim_context CONFIG REQUIRED)
+find_package(isaacsim_simulation CONFIG REQUIRED)
 find_package(isaacsim_physics CONFIG REQUIRED)
-find_package(isaacsim_physics_engines CONFIG REQUIRED)
-# The Isaac Sim package links OVPhysX privately, so consumers that need its
-# runtime location must resolve the dependency package directly.
-if(NOT TARGET ovphysx::ovphysx)
-    find_package(ovphysx CONFIG REQUIRED)
-endif()
-# ovrtx ships its CMake package inside its Python distribution, so this resolves against the
-# environment that installed it rather than against an Isaac Sim prefix. examples.py puts the
-# runner's Python runtime dependencies on CMAKE_PREFIX_PATH for that reason.
-find_package(ovrtx CONFIG REQUIRED)
+find_package(isaacsim_physics_engines_physx CONFIG REQUIRED)
+find_package(isaacsim_rendering_full_rtx CONFIG REQUIRED)
+# The sensors packages depend on ovsensors, which ships its CMake package inside its Python
+# distribution, so it resolves against the environment that installed it rather than against an
+# Isaac Sim prefix. The examples runner puts its Python runtime dependencies on CMAKE_PREFIX_PATH for
+# that reason.
+find_package(isaacsim_sensors_outputs CONFIG REQUIRED)
+find_package(isaacsim_sensors_participant CONFIG REQUIRED)
+find_package(isaacsim_sensors_rendered CONFIG REQUIRED)
 
 Python_add_library(_render_cube_cpp MODULE WITH_SOABI Bindings.cpp)
 target_compile_features(_render_cube_cpp PRIVATE "cxx_std_${ISAACSIM_CXX_STANDARD}")
@@ -41,11 +42,15 @@ foreach(configuration DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
 endforeach()
 target_link_libraries(_render_cube_cpp PRIVATE
     isaacsim::common-array
-    isaacsim::foundation-objects
-    isaacsim::foundation-prims
-    isaacsim::physics-entities
+    isaacsim::client-prims
+    isaacsim::client-stage
+    isaacsim::context-local
+    isaacsim::simulation
     isaacsim::physics-manager
-    ovrtx::ovrtx
+    isaacsim::rendering-full-rtx
+    isaacsim::sensors-outputs
+    isaacsim::sensors-participant
+    isaacsim::sensors-rendered
 )
 
 if(WIN32)
@@ -57,16 +62,15 @@ if(WIN32)
     # hardcodes, beside the payloads they expect.
     #
     # main.py registers these directories before the import that resolves them, because nothing at
-    # runtime reveals which SDK the example was linked against. ovrtx is absent here: it ships as a
-    # Python distribution that main.py locates through the import system.
+    # runtime reveals which SDK the example was linked against. ovsensors is absent here: it ships as
+    # a Python distribution whose runtime main.py loads by importing isaacsim.sensors.rendered.
     #
     # They are recorded relative to this generated module, which main.py resolves them against. A
     # build tree that moves after being built carries the SDK installed beside it, so an absolute
     # path would name the directory the example was built in rather than the one it runs from.
     string(JOIN "\n" _render_cube_runtime_content
         "RUNTIME_DIRECTORIES = ["
-        "    r\"$<PATH:RELATIVE_PATH,$<TARGET_FILE_DIR:isaacsim::physics_engines-ovphysx>,${CMAKE_BINARY_DIR}/python>\","
-        "    r\"$<PATH:RELATIVE_PATH,$<TARGET_FILE_DIR:ovphysx::ovphysx>,${CMAKE_BINARY_DIR}/python>\","
+        "    r\"$<PATH:RELATIVE_PATH,$<TARGET_FILE_DIR:isaacsim::physics_engines-physx>,${CMAKE_BINARY_DIR}/python>\","
         "]"
         ""
     )

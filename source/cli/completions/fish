@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Isaac Sim CLI: worktree-aware command and completion. Turn completion off and on with
+# isaacsim_cli_completion_off and isaacsim_cli_completion_on. Nothing is changed when an
+# isaacsim-cli function (including an alias) or abbreviation that this adapter does not own already exists.
+# Fish completions for one command add up, so completion registration cannot collide.
+set -l foreign
+if functions -q isaacsim-cli
+    functions isaacsim-cli | string match -q '*__isaacsim_cli_dispatcher*'; or set foreign 1
+end
+abbr -q isaacsim-cli; and set foreign 1
+if set -q foreign[1]
+    echo "isaacsim-cli: completion not enabled; an isaacsim-cli function or abbreviation already exists" >&2
+else
+    set -g __isaacsim_cli_python @PYTHON@
+    set -g __isaacsim_cli_dispatcher @DISPATCHER@
+    function isaacsim-cli
+        if not test -x $__isaacsim_cli_python
+            echo "isaacsim-cli: $__isaacsim_cli_python is missing; run './isaacsim-cli.sh completion install' from the checkout root, or 'command isaacsim-cli completion install' for a pip install" >&2
+            return 1
+        end
+        $__isaacsim_cli_python -I -S -B $__isaacsim_cli_dispatcher run $__isaacsim_cli_python '' $argv
+    end
+    function __isaacsim_cli_complete
+        test -x $__isaacsim_cli_python; or return 0
+        set -l words (commandline -opc | string unescape)
+        set -l prefix (commandline -ct | string unescape)
+        set -l launcher ''
+        string match -q '*/isaacsim-cli.sh' -- $words[1]; and set launcher $words[1]
+        $__isaacsim_cli_python -I -S -B $__isaacsim_cli_dispatcher complete $__isaacsim_cli_python \
+            $launcher "--prefix=$prefix" -- $words[2..-1] 2>/dev/null
+    end
+    function isaacsim_cli_completion_off
+        set -e __isaacsim_cli_enabled
+    end
+    function isaacsim_cli_completion_on
+        set -g __isaacsim_cli_enabled 1
+        set -q __isaacsim_cli_registered; and return
+        set -g __isaacsim_cli_registered 1
+        complete -c isaacsim-cli -n 'set -q __isaacsim_cli_enabled' -f -a '(__isaacsim_cli_complete)'
+        complete -c isaacsim-cli.sh -n 'set -q __isaacsim_cli_enabled' -f -a '(__isaacsim_cli_complete)'
+    end
+    isaacsim_cli_completion_on
+end

@@ -1,0 +1,11 @@
+node_modules/
+.fern/
+site/
+.site-pending/
+.site-previous/
+artifacts/
+__pycache__/
+.pytest_cache/
+docs.yml
+.site-previous.json
+.site-previous.tmp

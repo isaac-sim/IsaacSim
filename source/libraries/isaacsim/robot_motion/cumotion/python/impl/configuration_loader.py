@@ -19,6 +19,7 @@ import pathlib
 from dataclasses import dataclass
 
 import cumotion
+from isaacsim.common.profiling import ovpc
 
 from .urdf_normalize import normalize_urdf_for_urdfdom
 
@@ -44,6 +45,11 @@ class CumotionRobot:
     controlled_joint_names: list[str]
 
 
+@ovpc.profile(
+    name="configuration_loader.load_cumotion_robot",
+    category="isaacsim.robot_motion.cumotion",
+    modes=ovpc.InstrumentationMode.NVTX,
+)
 def load_cumotion_robot(
     directory: pathlib.Path | str,
     urdf_filename: pathlib.Path | str = "robot.urdf",

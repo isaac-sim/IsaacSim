@@ -1,0 +1,119 @@
+
+### 1 before the first start: batch then single 1
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 2 before the first start: batch then single 2
+status: 10
+message: Repeated or non-monotonic write at '/D/A'
+details:
+trailers:
+  isaacsim-status-code: 3
+response:
+
+### 3 before the first start: single then batch 1
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 4 before the first start: single then batch 2
+status: 10
+message: Repeated or non-monotonic write at '/D/A'
+details:
+trailers:
+  isaacsim-status-code: 3
+response:
+
+### 5 before the first start: single twice 1
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 6 before the first start: single twice 2
+status: 10
+message: Repeated or non-monotonic write at '/D/A'
+details:
+trailers:
+  isaacsim-status-code: 3
+response:
+
+### 7 before the first start: authored single twice 1
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 8 before the first start: authored single twice 2
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 9 paused: batch then single 1
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 10 paused: batch then single 2
+status: 10
+message: Repeated or non-monotonic write at '/D/A'
+details:
+trailers:
+  isaacsim-status-code: 3
+response:
+
+### 11 paused: single then batch 1
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 12 paused: single then batch 2
+status: 10
+message: Repeated or non-monotonic write at '/D/A'
+details:
+trailers:
+  isaacsim-status-code: 3
+response:
+
+### 13 paused: single twice 1
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 14 paused: single twice 2
+status: 10
+message: Repeated or non-monotonic write at '/D/A'
+details:
+trailers:
+  isaacsim-status-code: 3
+response:
+
+### 15 paused: authored single twice 1
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 16 paused: authored single twice 2
+status: 10
+message: Repeated or non-monotonic write at '/D/A'
+details:
+trailers:
+  isaacsim-status-code: 3
+response:

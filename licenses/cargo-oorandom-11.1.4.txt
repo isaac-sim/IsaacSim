@@ -2,7 +2,9 @@ Package: oorandom
 Version: 11.1.4
 Ecosystem: cargo
 License: MIT
-Homepage: https://hg.sr.ht/~icefox/oorandom
+Homepage: https://crates.io/crates/oorandom/11.1.4
+
+[LICENSE-MIT]
 
 The MIT License (MIT)
 

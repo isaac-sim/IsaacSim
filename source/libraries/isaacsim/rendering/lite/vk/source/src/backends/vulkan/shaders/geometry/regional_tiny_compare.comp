@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+#extension GL_GOOGLE_include_directive : require
+#include "regional_tiny_common.glsl"
+layout(local_size_x=64) in;
+layout(binding=8) uniform sampler2D referenceDepth;
+layout(binding=9) uniform sampler2D hybridDepth;
+shared uint counts[8];
+void main() {
+    uint lane=gl_LocalInvocationIndex;
+    if(lane<8u)counts[lane]=0u;barrier();
+    for(uint i=gl_GlobalInvocationID.x;i<p.limits.z;i+=gl_NumWorkGroups.x*64u)
+        if(metadata[p.storage.z+i*4u+1u]!=0u)atomicAdd(counts[7],1u);
+    for(uint i=gl_GlobalInvocationID.x;i<p.viewport.x*p.viewport.y;i+=gl_NumWorkGroups.x*64u) {
+        ivec2 pixel=ivec2(i%p.viewport.x,i/p.viewport.x);
+        float a=texelFetch(referenceDepth,pixel,0).r,b=texelFetch(hybridDepth,pixel,0).r;
+        if(a!=0.)atomicAdd(counts[0],1u);if(b!=0.)atomicAdd(counts[1],1u);
+        if((a==0.)!=(b==0.))atomicAdd(counts[2],1u);
+        float delta=abs(a-b);if(delta>2e-6 || isnan(delta))atomicAdd(counts[3],1u);
+        uint ua=floatBitsToUint(a),ub=floatBitsToUint(b);
+        if(ua!=ub)atomicAdd(counts[4],1u);
+        atomicMax(counts[5],floatBitsToUint(delta));atomicMax(counts[6],max(ua,ub)-min(ua,ub));
+    }
+    barrier();
+    if(lane<5u)countAdd(REF_PIXELS+lane,counts[lane]);
+    if(lane==5u)atomicMax(outputWords[p.storage.w+MAX_ABS*2u],counts[5]);
+    if(lane==6u)atomicMax(outputWords[p.storage.w+MAX_ULP*2u],counts[6]);
+    if(lane==7u)countAdd(INVALID_BINS,counts[7]);
+}

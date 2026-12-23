@@ -1,0 +1,22 @@
+{
+  "instances": [
+    {
+      "url": "nvidia-authed.docs.buildwithfern.com/isaacsim"
+    }
+  ],
+  "title": "Isaac Sim Documentation",
+  "global-theme": "nvidia",
+  "logo": {
+    "right-text": "Isaac Sim",
+    "href": "/isaacsim/overview"
+  },
+  "css": "assets/navigation.css",
+  "layout": {
+    "page-width": "full"
+  },
+  "favicon": "assets/favicon.svg",
+  "colors": {
+    "accentPrimary": "#3d6000",
+    "background": "#ffffff"
+  }
+}

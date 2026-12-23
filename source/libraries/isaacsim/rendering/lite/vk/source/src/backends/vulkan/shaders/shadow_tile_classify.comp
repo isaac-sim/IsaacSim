@@ -1,0 +1,122 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#include "../../../shaders/cluster.h"
+#include "../../../shaders/visibility_work.h"
+#include "../../../shaders/shadow_tile_layout.h"
+#include "../../../../include/ovr/detail/shadow_metadata.h"
+layout(local_size_x=64) in;
+layout(constant_id=7) const bool boundedVisibility=false;
+layout(push_constant) uniform LightRange {
+    layout(offset=80) uint firstLight; uint endLight; uint workOffset; uint phase;
+};
+layout(set=0,binding=8,std430) readonly buffer LightData { LightRecord lights[]; };
+layout(set=0,binding=12,std430) buffer Visibility { uint visibility[]; };
+layout(set=1,binding=1,std140) uniform ShadowReuseParameters {
+    uvec4 dataLayout;
+    uvec4 control;
+    uvec4 atlas;
+    uvec4 reserved;
+} shadowReuse;
+shared uint counters[7];
+void addCounter(uint index,uint value) {
+    if(value==0u)return;
+    uint at=shadowReuse.dataLayout.x+2u*index;
+    uint old=atomicAdd(visibility[at],value);
+    if(old>0xffffffffu-value)atomicAdd(visibility[at+1u],1u);
+}
+uint satAt(ivec2 pixel) {
+    if(any(lessThan(pixel,ivec2(0))))return 0u;
+    return visibility[shadowReuse.reserved.x+uint(pixel.y)*512u+uint(pixel.x)];
+}
+bool dependencyDirty(uvec2 bounds) {
+    ivec2 lo=ivec2(bounds.x&OVR_SHADOW_TILE_COORD_MASK,bounds.x>>OVR_SHADOW_TILE_COORD_BITS);
+    ivec2 hi=ivec2(bounds.y&OVR_SHADOW_TILE_COORD_MASK,bounds.y>>OVR_SHADOW_TILE_COORD_BITS);
+    if(any(greaterThan(lo,hi)))return false;
+    if(any(greaterThanEqual(hi,ivec2(OVR_SHADOW_REUSE_BLOCK_COLUMNS))))return true;
+    uint count=satAt(hi)-satAt(ivec2(lo.x-1,hi.y))-
+        satAt(ivec2(hi.x,lo.y-1))+satAt(lo-1);
+    return count!=0u;
+}
+void classifyTile(uint slot,uint tileCount,uint columns,uint queue) {
+    uint tileID=gl_GlobalInvocationID.x;
+    if(tileID>=tileCount)return;
+    bool profile=shadowReuse.control.y!=0u;
+    if(profile)atomicAdd(counters[0],1u);
+    uvec2 origin=uvec2(tileID%columns,tileID/columns)*OVR_SHADOW_TILE_SIDE;
+    uvec2 end=min(origin+OVR_SHADOW_TILE_SIDE,shadowReuse.dataLayout.yz);
+    uint record=shadowReuse.reserved.y+(slot*tileCount+tileID)*OVR_SHADOW_TILE_RECORD_WORDS;
+    if(boundedVisibility) {
+        uint work=workOffset+slot*OVR_VISIBILITY_WORK_WORDS;
+        uvec2 workOrigin=uvec2(visibility[work+4u],visibility[work+5u]);
+        uvec2 extent=uvec2(visibility[work+6u],visibility[work+7u]);
+        if(any(equal(extent,uvec2(0))) || any(greaterThanEqual(origin,workOrigin+extent)) ||
+           any(lessThanEqual(end,workOrigin))) {
+            // No value was evaluated this frame. Its older trace cannot be
+            // certified against only the next frame's atlas difference.
+            visibility[record]=0u;
+            if(profile)atomicAdd(counters[6],1u);
+            return;
+        }
+    }
+    LightRecord light=lights[firstLight];
+    bool fallback=shadowReuse.control.x==0u || visibility[record]!=1u ||
+        endLight!=firstLight+1u || light.axisU.w<=0 ||
+        (uint(light.axisV.w)&OVR_SHADOW_VIEW_MASK)!=OVR_SHADOW_TILE_FACES;
+    bool receiverDirty=false,atlasDirty=false;
+    if(!fallback) {
+        // Prepared once for all lights from exact receiver bit comparisons.
+        receiverDirty=shadowReuse.reserved.w==0u ||
+            visibility[shadowReuse.reserved.w+tileID]==0u;
+        if(!receiverDirty)for(uint face=0u;face<OVR_SHADOW_TILE_FACES;++face) {
+            uint at=record+1u+face*2u;
+            uvec2 bounds=uvec2(visibility[at],visibility[at+1u]);
+            if(dependencyDirty(bounds))atlasDirty=true;
+        }
+    }
+    bool needed=fallback || receiverDirty || atlasDirty;
+    if(profile) {
+        atomicAdd(counters[needed?1:2],1u);
+        if(receiverDirty)atomicAdd(counters[3],1u);
+        if(atlasDirty)atomicAdd(counters[4],1u);
+        if(fallback)atomicAdd(counters[5],1u);
+    }
+    if(needed) {
+        uint index=atomicAdd(visibility[queue+3u],1u);
+        visibility[queue+OVR_SHADOW_TILE_QUEUE_HEADER_WORDS+index]=tileID;
+    }
+}
+void main() {
+    LightRecord light=lights[firstLight];
+    if(light.directionOuter.w<1)return;
+    uint slot=uint(light.directionOuter.w)-1u;
+    if(slot>=shadowReuse.dataLayout.w)return;
+    uint columns=(shadowReuse.dataLayout.y+7u)/8u;
+    uint tileCount=columns*((shadowReuse.dataLayout.z+7u)/8u);
+    uint queue=shadowReuse.reserved.z+slot*(OVR_SHADOW_TILE_QUEUE_HEADER_WORDS+tileCount);
+    if(phase==0u) {
+        if(gl_LocalInvocationIndex==0u) {
+            visibility[queue]=0u;visibility[queue+1u]=0u;
+            visibility[queue+2u]=1u;visibility[queue+3u]=0u;
+        }
+        return;
+    }
+    if(phase==2u) {
+        if(gl_LocalInvocationIndex==0u) {
+            uint count=visibility[queue+3u];
+            visibility[queue]=min(count,OVR_SHADOW_TILE_DISPATCH_X);
+            visibility[queue+1u]=(count+OVR_SHADOW_TILE_DISPATCH_X-1u)/OVR_SHADOW_TILE_DISPATCH_X;
+            visibility[queue+2u]=1u;
+        }
+        return;
+    }
+    bool profile=shadowReuse.control.y!=0u;
+    if(profile && gl_LocalInvocationIndex<7u)counters[gl_LocalInvocationIndex]=0u;
+    barrier();
+    classifyTile(slot,tileCount,columns,queue);
+    barrier();
+    if(profile && gl_LocalInvocationIndex<7u)
+        addCounter(OVR_SHADOW_TILE_CONSIDERED+gl_LocalInvocationIndex,counters[gl_LocalInvocationIndex]);
+}

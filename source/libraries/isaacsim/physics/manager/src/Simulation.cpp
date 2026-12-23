@@ -14,16 +14,26 @@
 // limitations under the License.
 
 // clang-format off
+#include <isaacsim/physics/registration/simulator/Simulation.hpp>
 #include <isaacsim/physics/manager/PhysicsSimulation.hpp>
 // clang-format on
 
 #include "SimulationSnapshot.hpp"
 #include "SubscriptionStore.hpp"
 
+#include <isaacsim/common/interfaces/Types.hpp>
 #include <isaacsim/common/logging/Logging.hpp>
-#include <isaacsim/physics/registration/Physics.hpp>
+#include <isaacsim/physics/registration/Types.hpp>
+#include <isaacsim/physics/registration/simulator/ContactEvent.hpp>
+#include <isaacsim/usd/ovstage/Usd.hpp>
 
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <exception>
+#include <stdexcept>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace isaacsim
@@ -40,12 +50,65 @@ namespace
 const isaacsim::common::logging::Logger g_kLogger("isaacsim.physics.manager");
 details::SubscriptionStore g_contactSubscriptions;
 details::SubscriptionStore g_stepSubscriptions;
+
+/**
+ * @brief Check that an isaacsim.usd.ovstage stage holds the registered population of every active engine.
+ * @details Engines attached here read the stage as imported, so its population cannot be added now. A caller-owned
+ * OVStage instance, which @p usdIdentifier does not name as the stage of @p ovstage, is not checked.
+ * @return False, after logging which engine lacks its data, if an engine cannot run on the stage.
+ */
+bool checkPopulations(const details::SimulationSnapshots& simulations, void* ovstage, const char* usdIdentifier)
+{
+    int64_t stageId = 0;
+    try
+    {
+        size_t parsed = 0;
+        const std::string identifier = usdIdentifier ? usdIdentifier : "";
+        stageId = std::stoll(identifier, &parsed);
+        if (!ovstage || parsed != identifier.size() || usd::ovstage::getStagePtr(stageId) != ovstage)
+        {
+            return true;
+        }
+    }
+    catch (const std::logic_error&)
+    {
+        return true;
+    }
+    for (const auto& simulation : simulations)
+    {
+        if (!simulation.second.isActive)
+        {
+            continue;
+        }
+        try
+        {
+            usd::ovstage::applyPopulation(stageId, simulation.second.simulationName, /*allowRepopulation=*/false);
+        }
+        catch (const std::exception& error)
+        {
+            ISAACSIM_LOG_ERROR(g_kLogger, "Physics engine '{}' cannot run on stage {}: {}",
+                               simulation.second.simulationName, stageId, error.what());
+            return false;
+        }
+        catch (const common::interfaces::Status& status)
+        {
+            ISAACSIM_LOG_ERROR(g_kLogger, "Physics engine '{}' cannot run on stage {}: {}",
+                               simulation.second.simulationName, stageId, status.message);
+            return false;
+        }
+    }
+    return true;
+}
 }
 
 // Initialize physics simulation from a caller-owned ovstage and/or USD identifier
 InitializeResult initialize(void* ovstage, const char* usdIdentifier)
 {
     const details::SimulationSnapshots simulations = details::getSimulationSnapshots();
+    if (!checkPopulations(simulations, ovstage, usdIdentifier))
+    {
+        return InitializeResult::eFailed;
+    }
 
     // Transactional across backends: initialize() is broadcast to every active backend,
     // so a partial success (e.g. ovphysx attaches the ovstage, then Newton fails) must
@@ -166,6 +229,14 @@ InitializeResult initialize(void* ovstage, const char* usdIdentifier)
             succeeded.push_back(&simulation.second);
         }
     }
+    // A caller that found an active backend may race another thread that deactivates or unregisters it; initializing
+    // nothing is then a failure, not a success.
+    if (std::none_of(
+            simulations.begin(), simulations.end(), [](const auto& simulation) { return simulation.second.isActive; }))
+    {
+        ISAACSIM_LOG_ERROR(g_kLogger, "initialize: no physics simulation is active");
+        return InitializeResult::eFailed;
+    }
     return InitializeResult::eOk;
 }
 
@@ -188,7 +259,7 @@ bool close()
 }
 
 // Get currently attached USD stage
-long getAttachedStage()
+int64_t getAttachedStage()
 {
     const details::SimulationSnapshots simulations = details::getSimulationSnapshots();
     for (const auto& simulation : simulations)
@@ -375,7 +446,7 @@ void unsubscribePhysicsContactReportEvents(SubscriptionId subscriptionId)
 }
 
 // Get physics simulation time steps per second
-uint32_t getSimulationTimeStepsPerSecond(SimulationId simulationId, long stageId, PathToken scenePath)
+uint32_t getSimulationTimeStepsPerSecond(SimulationId simulationId, int64_t stageId, PathToken scenePath)
 {
     const details::SimulationSnapshots simulations = details::getSimulationSnapshots();
     details::SimulationSnapshots::const_iterator simulationIterator = simulations.find(simulationId);

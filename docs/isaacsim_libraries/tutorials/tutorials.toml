@@ -1,0 +1,149 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+schema_version = 1
+
+[[section]]
+id = "start"
+title = "Start using the libraries"
+summary = "Choose a language API and integrate an Isaac Sim library into an application."
+
+[[section]]
+id = "simulation"
+title = "Build simulation applications"
+summary = "Author, simulate, transport, and display a stage through progressively larger workflows."
+
+[[section]]
+id = "robot-control"
+title = "Control robots"
+summary = "Turn task-level commands into mobile-base and manipulator motion."
+
+[[section]]
+id = "observation"
+title = "Observe simulation"
+summary = "Convert simulated physics state into IMU and joint-state readings."
+
+[[tutorial]]
+id = "use-libraries"
+doc = "use-libraries"
+title = "Use Isaac Sim libraries from C, C++, and Python"
+summary = "Run a logger in your language, check its output, and compare the C, C++, and Python calls."
+section = "start"
+examples = [
+    { id = "hello_world.c", role = "Reports a categorized message through the public C logging macro." },
+    { id = "hello_world.cpp", role = "Shows the C++ API and its type-safe native integration." },
+    { id = "hello_world.python", role = "Shows the installed Python package and direct module import." },
+]
+
+[[tutorial]]
+id = "cpp-python-integration"
+doc = "cpp-python-integration"
+title = "Expose native Isaac Sim code to Python"
+summary = "Trace a C++ logging call from Python through a compiled extension, then pass JSON back to Python."
+section = "start"
+prerequisites = ["use-libraries"]
+examples = [
+    { id = "hello_world.cpp_python", role = "Loads a C++ extension and calls its logging function from Python." },
+    { id = "json_pipeline.cpp_python", role = "Builds JSON in C++ and reads the robot name and joint count in Python." },
+]
+
+[[tutorial]]
+id = "falling-cube-workflow"
+doc = "falling-cube-workflow"
+title = "Author, simulate, and visualize a falling cube"
+summary = "Place a cube, measure its fall, and watch the simulation in a viewer."
+section = "simulation"
+prerequisites = ["use-libraries"]
+examples = [
+    { id = "falling_cube.author_cube", role = "Authors a stage and sets the cube size and pose through Client." },
+    { id = "falling_cube.simulate_cube", role = "Authors a physical scene, imports it into OVStage, and advances it with OvPhysX." },
+    { id = "falling_cube.visualize_simulation", role = "Shows the falling cube in a viewport and checks rendered frames in a headless test." },
+    { id = "orchestration.falling_cube", role = "Runs the physics participant with a selectable engine and monitors cube height." },
+]
+
+[[tutorial]]
+id = "lite-gl-stage-viewer"
+doc = "lite-gl-stage-viewer"
+title = "Attach the shared Electron viewer"
+summary = "Display an application-owned simulation using the shared Electron viewer."
+section = "simulation"
+prerequisites = ["falling-cube-workflow"]
+examples = [
+    { id = "viewer.attached_viewer", role = "Opens a USD file with the shared Electron viewer and camera navigation." },
+    { id = "falling_cube.visualize_simulation", role = "Publishes simulated transforms for the shared Electron viewer." },
+    { id = "viewer.viewport_direct", role = "Renders a scene directly from an application loop." },
+    { id = "viewer.viewport_orchestrated", role = "Schedules viewer control and rendering as simulation participants." },
+    { id = "viewer.viewport_multiple", role = "Shows OpenGL and OVRTX views of one scene side by side." },
+    { id = "viewer.viewport_callback", role = "Displays application-drawn images alongside a rendered scene." },
+]
+
+[[tutorial]]
+id = "mobile-robot-drive"
+doc = "mobile-robot-drive"
+title = "Control differential-drive and holonomic-drive robots"
+summary = "Convert body-velocity commands into wheel commands for constrained and omnidirectional mobile bases."
+section = "robot-control"
+prerequisites = ["use-libraries"]
+examples = [
+    { id = "motion_generation.differential_drive", role = "Maps linear and angular velocity commands to two wheel speeds for a differential-drive base." },
+    { id = "motion_generation.holonomic_drive", role = "Maps body-velocity commands to three wheel speeds for a holonomic-drive base." },
+]
+
+[[tutorial]]
+id = "microduck-navigation"
+doc = "microduck-navigation"
+title = "Simulate the MicroDuck in Isaac Sim"
+summary = "Steer the MicroDuck with an Isaac Lab policy, then test Pollen's robot software against a simulated body."
+section = "robot-control"
+prerequisites = ["mobile-robot-drive"]
+examples = [
+    { id = "demo.microduck.navigation", role = "Runs an Isaac Lab velocity policy and steers it to goals set from viewport clicks and a custom viewer panel." },
+    { id = "demo.microduck.robotd", role = "Simulates the MicroDuck servos, IMU, ToF sensor, and head camera for Pollen's daemons." },
+]
+
+[[tutorial]]
+id = "manipulator-motion"
+doc = "manipulator-motion"
+title = "Generate manipulator motion from trajectories and targets"
+summary = "Compare precomputed joint trajectories with reactive Cartesian target following on a Franka Panda robot."
+section = "robot-control"
+prerequisites = ["use-libraries"]
+examples = [
+    { id = "motion_generation.follow_trajectory", role = "Executes a time-parameterized joint-space trajectory." },
+    { id = "motion_generation.follow_target", role = "Uses RMPflow to reactively follow a Cartesian target." },
+]
+
+[[tutorial]]
+id = "pick-place-state-machine"
+doc = "pick-place-state-machine"
+title = "Compose a pick-and-place state machine"
+summary = "Coordinate motion, gripper actuation, and measured task state in a reusable manipulation task."
+section = "robot-control"
+prerequisites = ["manipulator-motion"]
+examples = [
+    { id = "motion_generation.pick_place_state_machine", role = "Combines motion policies, explicit task states, and transition checks." },
+]
+
+[[tutorial]]
+id = "physics-sensor-readings"
+doc = "physics-sensor-readings"
+title = "Derive sensor readings from physics state"
+summary = "Sample rigid-body and articulation state and convert it into IMU and joint measurements with the measurement models."
+section = "observation"
+prerequisites = ["use-libraries"]
+examples = [
+    { id = "physics_sensors.imu_sensor", role = "Measures rigid-body state with the ideal IMU model." },
+    { id = "physics_sensors.joint_state_sensor", role = "Reads articulation position, velocity, and effort into the joint state model." },
+]

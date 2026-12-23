@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "falling_cube.simulate_cube"
+title = "Simulate a Cube"
+summary = "Author a cube and simulate it falling onto a ground plane."
+owners = [
+    "isaacsim.client.prims",
+    "isaacsim.client.stage",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+    "isaacsim.context.local",
+]
+topics = ["physics", "usd"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+system = ["python"]
+modules = [
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+]
+
+[[test]]
+name = "default"
+path = "test.py"
+stdout_contains = ["Falling cube simulation test passed."]

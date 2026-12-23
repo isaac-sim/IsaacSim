@@ -1,0 +1,121 @@
+context:
+  version: "1.4"
+
+recipe:
+  name: zlib
+  version: ${{ version }}
+
+source:
+  url: https://github.com/madler/zlib/releases/download/v${{ version }}/zlib-${{ version }}.tar.gz
+  sha256: 02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584
+  patches:
+    - if: win
+      then: windows-conda-abi.patch
+
+build:
+  number: 0
+  script:
+    env:
+      IPP_RUNNER_CPU_REQUEST: ${{ env.get("IPP_RUNNER_CPU_REQUEST", default="") }}
+      IPP_RUNNER_CPU_LIMIT: ${{ env.get("IPP_RUNNER_CPU_LIMIT", default="") }}
+      OMNI_REPO_BUILD_JOBS: ${{ env.get("OMNI_REPO_BUILD_JOBS", default="") }}
+    content:
+      - if: win
+        then: python "%RECIPE_DIR%/build.py"
+        else: bash "$RECIPE_DIR/build.sh"
+
+outputs:
+  - package:
+      name: libzlib
+    build:
+      files:
+        - if: win
+          then:
+            - Library/bin/zlib.dll
+            - zlib.dll
+          else:
+            - lib/libz.so.*
+    requirements:
+      build:
+        - if: win
+          then:
+            - cmake ==4.3.2
+            - ninja ==1.13.2
+            - python ==3.12.16
+          else:
+            - ${{ compiler('c') }}
+            - ${{ stdlib('c') }}
+            - make ==4.4.1
+      run:
+        - if: win
+          then:
+            - ucrt >=10.0.20348.0
+            - vc >=14.3,<15
+            - vc14_runtime >=14.44.35208
+      run_exports:
+        - ${{ pin_subpackage('libzlib', upper_bound='x.x') }}
+    tests:
+      - package_contents:
+          files:
+            - if: win
+              then:
+                - Library/bin/zlib.dll
+                - zlib.dll
+              else: lib/libz.so.1
+
+  - package:
+      name: zlib
+    build:
+      files:
+        - if: win
+          then:
+            - Library/include/zlib.h
+            - Library/include/zconf.h
+            - Library/lib/zlib.lib
+            - Library/lib/zlibstatic.lib
+            - Library/lib/z.lib
+            - Library/lib/zdll.lib
+            - Library/lib/pkgconfig/zlib.pc
+            - Library/lib/cmake/zlib/**
+            - Library/share/**
+          else:
+            - include/zlib.h
+            - include/zconf.h
+            - lib/libz.so
+            - lib/libz.a
+            - lib/pkgconfig/zlib.pc
+    requirements:
+      build:
+        - if: win
+          then:
+            - cmake ==4.3.2
+            - ninja ==1.13.2
+            - python ==3.12.16
+          else:
+            - ${{ compiler('c') }}
+            - ${{ stdlib('c') }}
+            - make ==4.4.1
+      run:
+        - ${{ pin_subpackage('libzlib', exact=True) }}
+      run_exports:
+        - ${{ pin_subpackage('libzlib', upper_bound='x.x') }}
+    tests:
+      - package_contents:
+          files:
+            - if: win
+              then:
+                - Library/include/zlib.h
+                - Library/include/zconf.h
+                - Library/lib/zlib.lib
+                - Library/lib/zlibstatic.lib
+              else:
+                - include/zlib.h
+                - include/zconf.h
+                - lib/libz.so
+                - lib/libz.a
+
+about:
+  homepage: https://zlib.net/
+  license: Zlib
+  license_file: LICENSE
+  summary: Lossless compression library and development files.

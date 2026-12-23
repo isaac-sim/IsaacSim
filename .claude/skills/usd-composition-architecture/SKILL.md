@@ -12,38 +12,16 @@ metadata:
 
 Author sim-ready USD with layered payloads (base, instances, materials, physics, robot) following NVIDIA composition conventions.
 
-## Prerequisites
+## Environment
 
-- OpenUSD plus the matching foundation distribution for standalone composition.
-- Built Isaac Sim only for Asset Transformer UI or wheel staging, live Kit-stage, MDL,
-  or renderer validation.
-
-## Limitations
-
-- Targets Isaac Sim 6 / Kit 110 unless a section states otherwise.
-- Does not replace official NVIDIA documentation for unsupported edge cases.
-
-## Troubleshooting
-
-| Error / symptom | Cause | Solution |
-|---|---|---|
-| Black or empty frames | Missing lights or non-RTX render mode | Add dome/key light; confirm RTX / PathTracing settings |
-| Hang on stage load or first render | MDL compile or oversized stage | Follow isolation steps in `isaac-sim-troubleshooting` |
-
-## Composition execution routes
-
-The `isaacsim.foundation.usd.openusd` backend runs in a normal library
-environment, with tested reference and variant operations. The standalone
-`isaacsim.foundation.usd.ovstage` backend does not currently support adding
-references or getting or setting variants; confirm parity in the module tests.
-
-Asset Transformer UI, live `omni.usd` context, Kit commands, MDL, rendering,
-and extension lifecycle remain Kit-specific.
+Use a configured library environment or installed USD packages. The
+`isaacsim.usd.openusd` backend supports tested reference and variant operations.
+Check the selected backend's module tests before assuming parity.
 
 ## When to use
 
 - Build new robot or environment assets.
-- Restructure an existing asset with the Asset Transformer.
+- Restructure an existing asset with the standalone Asset Transformer API.
 - Optimize RL training startup time and VRAM.
 - Diagnose physics edits in a USDA that aren't taking effect.
 - Debug joint limits, mass, or solver parameters.

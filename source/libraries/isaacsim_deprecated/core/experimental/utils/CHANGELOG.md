@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [7.0.0a2] - 2026-12-21
+
+### Changed
+
+- `isaacsim-deprecated` now depends on `isaacsim-client`, `isaacsim-context` and `isaacsim-usd` in place of
+  `isaacsim-foundation`.
+
 ## [7.0.0a1] - 2026-09-16
 
 ### Added

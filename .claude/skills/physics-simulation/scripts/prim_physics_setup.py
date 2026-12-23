@@ -1,4 +1,7 @@
-"""Per-prim physics setup helpers for Isaac Sim / USD (Kit 110).
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Per-prim physics setup helpers for standalone Isaac Sim / USD.
 
 Provides setup_dynamic_body, setup_static_collider, and setup_kinematic_body
 as the three standard physics configurations for scene prims.

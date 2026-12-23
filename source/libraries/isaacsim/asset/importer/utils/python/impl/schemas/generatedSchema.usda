@@ -4,20 +4,26 @@
     "Only loaded when omni.usd.schema.physx is not available."
 )
 
-class "PhysxJointAPI" (
+class "PhysxJointAxisAPI" (
     customData = {
-        string userDocBrief = "PhysX joint extended parameters."
+        string userDocBrief = "PhysX per-axis articulation joint parameters."
     }
 )
 {
-    float physxJoint:armature = 0 (
+    float physxJointAxis:__INSTANCE_NAME__:armature = 0 (
         displayName = "Armature"
     )
-    float physxJoint:jointFriction = 0 (
-        displayName = "Joint Friction"
+    float physxJointAxis:__INSTANCE_NAME__:dynamicFrictionEffort = 0 (
+        displayName = "Dynamic Friction Effort"
     )
-    float physxJoint:maxJointVelocity = 1000000 (
+    float physxJointAxis:__INSTANCE_NAME__:maxJointVelocity = 1000000 (
         displayName = "Maximum Joint Velocity"
+    )
+    float physxJointAxis:__INSTANCE_NAME__:staticFrictionEffort = 0 (
+        displayName = "Static Friction Effort"
+    )
+    float physxJointAxis:__INSTANCE_NAME__:viscousFrictionCoefficient = 0 (
+        displayName = "Viscous Friction Coefficient"
     )
 }
 

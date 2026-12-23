@@ -15,8 +15,13 @@
 
 #include "isaacsim/common/array/Dtype.hpp"
 
+#include "isaacsim/common/array/Half.hpp"
+
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <stdexcept>
+#include <string>
 
 namespace isaacsim
 {
@@ -88,6 +93,8 @@ size_t Dtype::size() const
         return sizeof(uint32_t);
     case Kind::eUInt64:
         return sizeof(uint64_t);
+    case Kind::eFloat16:
+        return sizeof(Half);
     case Kind::eFloat32:
         return sizeof(float);
     case Kind::eFloat64:
@@ -98,7 +105,7 @@ size_t Dtype::size() const
 
 bool Dtype::isFloating() const
 {
-    return m_kind == Kind::eFloat32 || m_kind == Kind::eFloat64;
+    return m_kind == Kind::eFloat16 || m_kind == Kind::eFloat32 || m_kind == Kind::eFloat64;
 }
 
 bool Dtype::isIntegral() const
@@ -114,6 +121,7 @@ bool Dtype::isSigned() const
     case Kind::eInt16:
     case Kind::eInt32:
     case Kind::eInt64:
+    case Kind::eFloat16:
     case Kind::eFloat32:
     case Kind::eFloat64:
         return true;
@@ -158,6 +166,8 @@ std::string Dtype::toString() const
         return "uint32";
     case Kind::eUInt64:
         return "uint64";
+    case Kind::eFloat16:
+        return "float16";
     case Kind::eFloat32:
         return "float32";
     case Kind::eFloat64:
@@ -169,27 +179,53 @@ std::string Dtype::toString() const
 Dtype Dtype::fromString(const std::string& name)
 {
     if (name == "bool")
+    {
         return Dtype(Kind::eBool);
+    }
     else if (name == "int8")
+    {
         return Dtype(Kind::eInt8);
+    }
     else if (name == "int16")
+    {
         return Dtype(Kind::eInt16);
+    }
     else if (name == "int32")
+    {
         return Dtype(Kind::eInt32);
+    }
     else if (name == "int64")
+    {
         return Dtype(Kind::eInt64);
+    }
     else if (name == "uint8")
+    {
         return Dtype(Kind::eUInt8);
+    }
     else if (name == "uint16")
+    {
         return Dtype(Kind::eUInt16);
+    }
     else if (name == "uint32")
+    {
         return Dtype(Kind::eUInt32);
+    }
     else if (name == "uint64")
+    {
         return Dtype(Kind::eUInt64);
+    }
+    else if (name == "float16")
+    {
+        return Dtype(Kind::eFloat16);
+    }
     else if (name == "float32")
+    {
         return Dtype(Kind::eFloat32);
+    }
     else if (name == "float64")
+    {
         return Dtype(Kind::eFloat64);
+    }
     throw std::invalid_argument("Unknown dtype: '" + std::string(name) + "'");
 }
 
@@ -213,13 +249,16 @@ Dtype Dtype::promoteDtypes(Dtype a, Dtype b)
     {
         return a.size() >= b.size() ? a : b;
     }
-    // Floating-point and integer: the smallest float that holds every integer value exactly,
-    // which rules out float32 for integers wider than its 24-bit mantissa.
+    // Floating-point and integer: the smallest float, at least as wide as the floating operand, that holds
+    // every integer value exactly. float16's 11-bit significand holds 8-bit integers and float32's 24-bit one
+    // holds 16-bit integers; wider integers need float64.
     else if (a.isFloating() || b.isFloating())
     {
         const Dtype floating = a.isFloating() ? a : b;
         const Dtype integral = a.isFloating() ? b : a;
-        return (floating.size() >= 8 || integral.size() >= 4) ? Float64() : floating;
+        const size_t required = integral.size() <= 1 ? 2 : integral.size() <= 2 ? 4 : 8;
+        const size_t size = std::max(floating.size(), required);
+        return size <= 2 ? Float16() : size <= 4 ? Float32() : Float64();
     }
     // Two integers of the same signedness: the wider one.
     else if (a.isSigned() == b.isSigned())
@@ -277,6 +316,11 @@ Dtype Dtype::UInt32()
 Dtype Dtype::UInt64()
 {
     return Dtype(Kind::eUInt64);
+}
+
+Dtype Dtype::Float16()
+{
+    return Dtype(Kind::eFloat16);
 }
 
 Dtype Dtype::Float32()

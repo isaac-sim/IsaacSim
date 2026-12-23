@@ -17,14 +17,15 @@
 
 from __future__ import annotations
 
-import logging
 import math
 import os
 import xml.etree.ElementTree as ET
 
 import numpy as np
+from isaacsim.common.logging import Logger
+from isaacsim.common.profiling import ovpc
 
-_logger = logging.getLogger(__name__)
+_logger = Logger(__name__)
 
 
 def _rewrite_relative_mesh_paths_to_absolute(
@@ -92,7 +93,7 @@ def _resolve_package_mesh_path(
         configured_path = _join_package_path(package_root, relative_path)
         if configured_path is not None and os.path.isfile(configured_path):
             return configured_path
-        _logger.warning("Configured ROS package path does not contain mesh: %s", package_uri)
+        _logger.warning(f"Configured ROS package path does not contain mesh: {package_uri}")
 
     package_root = _find_package_root(reference_dir, relative_path)
     if package_root is None:
@@ -158,21 +159,25 @@ def _join_package_path(package_root: str, relative_path: str) -> str | None:
     root = os.path.abspath(package_root)
     resolved = os.path.abspath(os.path.join(root, relative_path))
     if os.path.commonpath((root, resolved)) != root:
-        _logger.warning("Ignoring package mesh path outside its package root: %s", relative_path)
+        _logger.warning(f"Ignoring package mesh path outside its package root: {relative_path}")
         return None
     return resolved
 
 
+@ovpc.profile(
+    name="urdf_utils.merge_fixed_joints", category="isaacsim.asset.importer.urdf", modes=ovpc.InstrumentationMode.NVTX
+)
 def merge_fixed_joints(urdf_path: str, output_path: str) -> str:
     """Pre-process a URDF file to merge links connected by fixed joints.
 
-    For each fixed joint, the child link's ``<visual>``, ``<collision>``, and ``<inertial>``
+    For each eligible fixed joint, the child link's ``<visual>``, ``<collision>``, and ``<inertial>``
     elements are merged into the parent link with proper transform composition. Any
     downstream joints whose parent was the child link are re-parented to the surviving
     parent link (with their origin transforms composed accordingly).
 
-    Chains of consecutive fixed joints are handled by iterating until no fixed joints
-    remain.
+    The emptied child links and their fixed joints remain as named coordinate frames.
+    Downstream frame joints are also re-parented, so merged frames become direct children
+    of the surviving link. Joints with ``dont_collapse="true"`` are not merged.
 
     Args:
         urdf_path: Path to the input URDF file.
@@ -185,23 +190,20 @@ def merge_fixed_joints(urdf_path: str, output_path: str) -> str:
     tree = ET.parse(urdf_path, parser=parser)
     root = tree.getroot()
 
-    # iterate until no fixed joints remain (handles chains)
-    while True:
-        fixed_joints = [j for j in root.findall("joint") if j.get("type") == "fixed"]
-        if not fixed_joints:
-            break
-
-        # process the first fixed joint found (order matters for chains)
-        joint = fixed_joints[0]
+    # Visit each eligible joint once: merged frame joints deliberately remain in the tree.
+    fixed_joints = [
+        joint
+        for joint in root.findall("joint")
+        if joint.get("type") == "fixed" and joint.get("dont_collapse", "false").strip().lower() not in ("true", "1")
+    ]
+    for joint in fixed_joints:
         joint_name = joint.get("name", "<unnamed>")
         parent_elem = joint.find("parent")
         child_elem = joint.find("child")
         if parent_elem is None or child_elem is None:
             _logger.warning(
-                "Fixed joint '%s' in %s is missing <parent> and/or <child> element; "
-                "dropping the joint without merging links.",
-                joint_name,
-                urdf_path,
+                f"Fixed joint '{joint_name}' in {urdf_path} is missing <parent> and/or <child> element; "
+                "dropping the joint without merging links."
             )
             root.remove(joint)
             continue
@@ -209,23 +211,16 @@ def merge_fixed_joints(urdf_path: str, output_path: str) -> str:
         child_link_name = child_elem.get("link")
         if parent_link_name is None or child_link_name is None:
             _logger.warning(
-                "Fixed joint '%s' in %s has parent/child element with no 'link' "
-                "attribute (parent=%r, child=%r); dropping the joint without merging.",
-                joint_name,
-                urdf_path,
-                parent_link_name,
-                child_link_name,
+                f"Fixed joint '{joint_name}' in {urdf_path} has parent/child element with no 'link' "
+                f"attribute (parent={parent_link_name!r}, child={child_link_name!r}); dropping the joint without merging."
             )
             root.remove(joint)
             continue
 
         if parent_link_name == child_link_name:
             _logger.error(
-                "Fixed joint '%s' in %s is a self-loop (parent == child == '%s'); "
-                "dropping the joint without merging to avoid removing the link.",
-                joint_name,
-                urdf_path,
-                parent_link_name,
+                f"Fixed joint '{joint_name}' in {urdf_path} is a self-loop (parent == child == '{parent_link_name}'); "
+                "dropping the joint without merging to avoid removing the link."
             )
             root.remove(joint)
             continue
@@ -238,15 +233,10 @@ def merge_fixed_joints(urdf_path: str, output_path: str) -> str:
 
         if parent_link_elem is None or child_link_elem is None:
             _logger.error(
-                "Fixed joint '%s' in %s references missing link(s) "
-                "(parent='%s' found=%s, child='%s' found=%s); dropping the joint "
-                "without merging. Downstream joints may be left dangling.",
-                joint_name,
-                urdf_path,
-                parent_link_name,
-                parent_link_elem is not None,
-                child_link_name,
-                child_link_elem is not None,
+                f"Fixed joint '{joint_name}' in {urdf_path} references missing link(s) "
+                f"(parent='{parent_link_name}' found={parent_link_elem is not None}, "
+                f"child='{child_link_name}' found={child_link_elem is not None}); dropping the joint "
+                "without merging. Downstream joints may be left dangling."
             )
             root.remove(joint)
             continue
@@ -254,30 +244,20 @@ def merge_fixed_joints(urdf_path: str, output_path: str) -> str:
         # move `<visual>` elements from child to parent (with composed transforms)
         for visual in child_link_elem.findall("visual"):
             _compose_origin(visual, T_joint)
+            child_link_elem.remove(visual)
             parent_link_elem.append(visual)
 
         # move `<collision>` elements from child to parent (with composed transforms)
         for collision in child_link_elem.findall("collision"):
             _compose_origin(collision, T_joint)
+            child_link_elem.remove(collision)
             parent_link_elem.append(collision)
 
         # merge `<inertial>` properties (mass, CoM, inertia tensor)
         _merge_inertial(parent_link_elem, child_link_elem, T_joint)
 
-        # Flag <transmission>/<gazebo>/<sensor> references to the removed link.
-        for sibling in root:
-            if not isinstance(sibling.tag, str) or sibling.tag in ("link", "joint"):
-                continue
-            serialized = ET.tostring(sibling, encoding="unicode")
-            if f'"{child_link_name}"' in serialized or f"'{child_link_name}'" in serialized:
-                _logger.warning(
-                    "URDF extension element <%s> in %s references child link '%s' "
-                    "being removed by merge_fixed_joints; the reference will be "
-                    "left dangling.",
-                    sibling.tag,
-                    urdf_path,
-                    child_link_name,
-                )
+        for inertial in child_link_elem.findall("inertial"):
+            child_link_elem.remove(inertial)
 
         # re-parent any joints that reference the child link as their parent
         for other_joint in root.findall("joint"):
@@ -290,9 +270,8 @@ def merge_fixed_joints(urdf_path: str, output_path: str) -> str:
                 T_other = _parse_origin(other_joint.find("origin"))
                 _set_origin(other_joint, T_joint @ T_other)
 
-        # remove the fixed joint and the now-empty child link
-        root.remove(joint)
-        root.remove(child_link_elem)
+        # Keep the empty child and this fixed joint as its coordinate frame. The USD
+        # converter authors an Xform instead of an additional rigid body for this link.
 
     tree.write(output_path, xml_declaration=True, encoding="UTF-8")
     return output_path
@@ -311,10 +290,21 @@ def _parse_origin(origin_elem: ET.Element | None) -> np.ndarray:
 
     Returns:
         A 4x4 numpy array representing the transform.
+
+    Raises:
+        ValueError: If the origin defines conflicting rotations or an invalid quaternion.
     """
     if origin_elem is None:
         return np.eye(4)
     xyz = [float(v) for v in origin_elem.get("xyz", "0 0 0").split()]
+    quaternion_text = origin_elem.get("quat_xyzw")
+    if quaternion_text is not None:
+        if origin_elem.get("rpy") is not None:
+            raise ValueError("URDF origin cannot define both rpy and quat_xyzw")
+        quaternion = [float(value) for value in quaternion_text.split()]
+        if len(quaternion) != 4:
+            raise ValueError("URDF quat_xyzw must contain four values")
+        return _make_quaternion_transform(xyz, quaternion)
     rpy = [float(v) for v in origin_elem.get("rpy", "0 0 0").split()]
     return _make_transform(xyz, rpy)
 
@@ -333,6 +323,36 @@ def _make_transform(xyz: list[float], rpy: list[float]) -> np.ndarray:
     T[:3, :3] = _rpy_to_rotation_matrix(rpy)
     T[:3, 3] = xyz
     return T
+
+
+def _make_quaternion_transform(xyz: list[float], quaternion: list[float]) -> np.ndarray:
+    """Create a homogeneous transform from translation and an XYZW quaternion.
+
+    Args:
+        xyz: Translation ``[x, y, z]``.
+        quaternion: Quaternion components in ``[x, y, z, w]`` order.
+
+    Returns:
+        A 4x4 numpy array.
+
+    Raises:
+        ValueError: If the quaternion has zero magnitude.
+    """
+    x, y, z, w = quaternion
+    norm = math.sqrt(x * x + y * y + z * z + w * w)
+    if norm == 0.0:
+        raise ValueError("URDF quat_xyzw must have non-zero magnitude")
+    x, y, z, w = x / norm, y / norm, z / norm, w / norm
+    transform = np.eye(4)
+    transform[:3, :3] = np.array(
+        [
+            [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
+            [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
+            [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+        ]
+    )
+    transform[:3, 3] = xyz
+    return transform
 
 
 def _rpy_to_rotation_matrix(rpy: list[float]) -> np.ndarray:
@@ -368,9 +388,9 @@ def _rotation_matrix_to_rpy(R: np.ndarray) -> tuple[float, float, float]:
     """
     sy = -R[2, 0]
     if abs(sy) >= 1.0 - 1e-12:
-        # gimbal lock
+        # Recover the coupled roll with `yaw = 0`, accounting for the pitch sign.
         pitch = math.copysign(math.pi / 2, sy)
-        roll = math.atan2(R[0, 1], R[0, 2])
+        roll = math.atan2(R[0, 1], R[0, 2]) if sy > 0 else math.atan2(-R[0, 1], -R[0, 2])
         yaw = 0.0
     else:
         pitch = math.asin(np.clip(sy, -1.0, 1.0))
@@ -394,6 +414,7 @@ def _set_origin(element: ET.Element, T: np.ndarray) -> None:
         origin = ET.SubElement(element, "origin")
 
     origin.set("xyz", f"{_fmt(xyz[0])} {_fmt(xyz[1])} {_fmt(xyz[2])}")
+    origin.attrib.pop("quat_xyzw", None)
     origin.set("rpy", f"{_fmt(rpy[0])} {_fmt(rpy[1])} {_fmt(rpy[2])}")
 
 

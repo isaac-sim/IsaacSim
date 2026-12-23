@@ -1,0 +1,92 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_nonuniform_qualifier : require
+#ifdef OVR_FIELD_RAY_QUERY
+#extension GL_EXT_ray_query : require
+#endif
+layout(local_size_x=64) in;
+layout(constant_id=5) const bool environmentVisibility=true;
+layout(constant_id=6) const bool environmentImportance=false;
+layout(constant_id=8) const uint profileEnvironmentLobes=7u;
+layout(set=1,binding=3) uniform sampler2D textures[];
+#include "lighting.glsl"
+#include "../../../shaders/pbr.h"
+#include "../../../shaders/environment.h"
+vec3 environmentDirection(vec3 d) {
+    return vec3(dot(lighting.environmentRotation[0].xyz,d),
+                dot(lighting.environmentRotation[1].xyz,d),
+                dot(lighting.environmentRotation[2].xyz,d));
+}
+#ifdef OVR_SURFACE_MATERIAL_READ
+#include "surface_material.glsl"
+#include "surface_reconstruct.glsl"
+#else
+vec3 worldPosition;
+#endif
+#ifdef OVR_SURFACE_TEMPORAL
+#include "surface_history.glsl"
+#endif
+#include "environment_field.glsl"
+#include "environment_visibility.glsl"
+#include "surface_visibility_work.glsl"
+#ifdef OVR_ENVIRONMENT_RESULT_REUSE
+#include "surface_result_reuse.glsl"
+layout(constant_id=9) const bool profileSurfaceVisibility=false;
+#ifdef OVR_ENVIRONMENT_TRAVERSAL_PROFILE
+#define reuseProfileFlags environmentTraversalWords
+#else
+layout(set=5,binding=4,std430) buffer ReuseProfile { uint reuseProfileFlags[]; };
+#endif
+#endif
+void main() {
+    uint index=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*64u;
+    if(index>=workCount) return;
+#ifdef OVR_SURFACE_MATERIAL_READ
+    uint packed=visibilityWork[index],pixel=packed>>3u,mask=packed&7u;
+    ivec2 position=ivec2(pixel%preparedExtentGeometry.x,pixel/preparedExtentGeometry.x);
+    if(texelFetch(surfaceIds,position,0).x==0xffffffffu) return;
+    surfaceCamera.viewProjection=preparedCamera;
+    surfaceCamera.vertexCount=preparedExtentGeometry.z;surfaceCamera.splitVertices=preparedExtentGeometry.w;
+    reconstructSurfaceAt(vec2(position)+.5);
+#ifdef OVR_SURFACE_TEMPORAL
+    configureHistorySampling(position);
+#endif
+    SurfaceMaterial prepared=preparedMaterials[pixel];
+    vec3 geometric=cross(surfaceDx[surfaceLane>>1u],surfaceDy[surfaceLane&1u]);
+    vec3 fallback=dot(geometric,geometric)>1e-20?normalize(geometric):vec3(0,0,1);
+    vec3 rawNormal=dot(worldNormal,worldNormal)>1e-20?normalize(worldNormal):fallback;
+    vec3 delta=lighting.eye.xyz-worldPosition;
+    vec3 V=dot(delta,delta)>1e-20?normalize(delta):rawNormal;
+    vec3 receiverNormal=dot(geometric,geometric)>1e-20?normalize(geometric):rawNormal;
+    if(dot(receiverNormal,V)<0) receiverNormal=-receiverNormal;
+    vec3 N=prepared.normalRoughness.xyz,f0=mix(vec3(.08*prepared.pbrMetallic.x),prepared.baseAlpha.xyz,prepared.pbrMetallic.w);
+    float roughness=prepared.normalRoughness.w;
+    vec3 material=prepared.pbrMetallic.xyz;
+#else
+    VisibilityWork work=visibilityWork[index];
+    uint packed=floatBitsToUint(work.f0PixelMask.w),pixel=packed>>3u,mask=packed&7u;
+    worldPosition=work.positionRoughness.xyz;
+    vec3 delta=lighting.eye.xyz-worldPosition;
+    vec3 V=dot(delta,delta)>1e-20?normalize(delta):work.normalCoat.xyz;
+    vec3 N=work.normalCoat.xyz,receiverNormal=work.geometricCoatRoughness.xyz,f0=work.f0PixelMask.xyz;
+    float roughness=work.positionRoughness.w;
+    vec3 material=vec3(0,work.normalCoat.w,work.geometricCoatRoughness.w);
+#endif
+    bvec3 needed=bvec3((mask&1u)!=0u,(mask&2u)!=0u,(mask&4u)!=0u);
+#ifdef OVR_ENVIRONMENT_RESULT_REUSE
+    uint reusable=resultReuseEligible(position)?mask&oldEvaluated[pixel]:0u;
+    for(uint lobe=0u;lobe<3u;++lobe) if((reusable&(1u<<lobe))!=0u) {
+        storeVisibilityLobe(pixel,lobe,reuseVisibilityLobe(pixel,lobe));
+        if(profileSurfaceVisibility) reuseProfileFlags[pixel]|=256u<<lobe;
+        needed[lobe]=false;
+    }
+    if(!any(needed)) return;
+#endif
+    EnvironmentVisibilitySignals result=evaluateEnvironmentVisibility(N,V,receiverNormal,roughness,f0,material,needed);
+    if(needed.x) storeVisibilityLobe(pixel,0u,result.diffuse);
+    if(needed.y) storeVisibilityLobe(pixel,1u,result.specular);
+    if(needed.z) storeVisibilityLobe(pixel,2u,result.coat);
+}

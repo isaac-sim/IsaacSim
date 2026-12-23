@@ -35,9 +35,9 @@ def resource_provider(monkeypatch: pytest.MonkeyPatch) -> type:
         spend: Any = staticmethod(lambda: None)
         fail_close = False
 
-        def __init__(self, metric_profiles: tuple[str, ...], run_id: str, *, backend: str, capture: bool) -> None:
+        def __init__(self, metric_profiles: tuple[str, ...], run_id: str, *, capture: bool) -> None:
             self.profiles = metric_profiles
-            self.provenance = {"backend": backend}
+            self.provenance = {"backend": "ovperf"}
             self.capture = capture
             self.capture_document = {"schema": "isaacsim.performance.benchmarking.collector.v1", "run_id": run_id}
             self.calls: list[str] = []
@@ -91,9 +91,7 @@ def resource_provider(monkeypatch: pytest.MonkeyPatch) -> type:
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-def test_public_execution_forwards_backend_and_preserves_custom_values(
-    resource_provider: type, asynchronous: bool
-) -> None:
+def test_public_execution_preserves_custom_values(resource_provider: type, asynchronous: bool) -> None:
     """Both public entry points preserve repeated custom observations.
 
     Args:
@@ -107,11 +105,11 @@ def test_public_execution_forwards_backend_and_preserves_custom_values(
         benchmark.record("height", 4, "m")
         benchmark.record("height", 8, "m")
 
-    options = {"resource_backend": "builtin", "capture_collector": False, "save": False}
+    options = {"capture_collector": False, "save": False}
     document = asyncio.run(benchmark.run_async(work, **options)) if asynchronous else benchmark.run(work, **options)
     assert document["status"]["valid"]
     assert document["metrics"]["height"]["samples"][0]["value"] == 6.0
-    assert document["environment"]["collector"]["backend"] == "builtin"
+    assert document["environment"]["collector"]["backend"] == "ovperf"
     assert resource_provider.instances[0].calls == ["start", "begin", "end", "close"]
 
 
@@ -140,9 +138,7 @@ def test_resource_acquisition_is_outside_sample_clock(resource_provider: type, m
         current += 5_000_000
         cpu_seconds += 0.002
 
-    result = asyncio.run(
-        runner.run_definition(work.__benchmark_definition__, clock_ns=lambda: current, resource_backend="ovperf")
-    )
+    result = asyncio.run(runner.run_definition(work.__benchmark_definition__, clock_ns=lambda: current))
     assert result.valid
     assert result.samples[0].duration_ms == 5.0
     assert result.samples[0].metrics["process_cpu_time_s"] == pytest.approx(0.002)
@@ -167,7 +163,7 @@ def test_measurement_failure_keeps_primary_error_and_closes_once(resource_provid
         def teardown(self) -> None:
             events.append("teardown")
 
-    result = asyncio.run(runner.run_definition(Work.__benchmark_definition__, resource_backend="ovperf"))
+    result = asyncio.run(runner.run_definition(Work.__benchmark_definition__))
     assert not result.valid
     assert "workload failed" in result.errors[0]
     assert any("provider cleanup failed" in error for error in result.errors)
@@ -194,7 +190,7 @@ def test_cancelled_workload_closes_provider_and_tears_down(resource_provider: ty
             events.append("teardown")
 
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(runner.run_definition(Work.__benchmark_definition__, resource_backend="ovperf"))
+        asyncio.run(runner.run_definition(Work.__benchmark_definition__))
     assert resource_provider.instances[0].calls.count("close") == 1
     assert events == ["teardown"]
 
@@ -215,7 +211,7 @@ def test_capture_writes_referenced_sidecar_without_changing_result_shape(
         pass
 
     path = tmp_path / "result.json"
-    document = benchmark.run(work, output=path, resource_backend="ovperf", capture_collector=True)
+    document = benchmark.run(work, output=path, capture_collector=True)
     artifact = document["environment"]["collector"]["artifact"]
     assert Path(artifact).name == artifact
     sidecar = json.loads((tmp_path / artifact).read_text())
@@ -280,7 +276,7 @@ def test_failed_result_replacement_preserves_previous_capture(
         pass
 
     path = tmp_path / "result.json"
-    previous = benchmark.run(work, output=path, resource_backend="ovperf", capture_collector=True)
+    previous = benchmark.run(work, output=path, capture_collector=True)
     previous_artifact = tmp_path / previous["environment"]["collector"]["artifact"]
     previous_capture = previous_artifact.read_bytes()
     replace = reporting.os.replace
@@ -292,14 +288,14 @@ def test_failed_result_replacement_preserves_previous_capture(
 
     monkeypatch.setattr(reporting.os, "replace", fail_result)
     with pytest.raises(PermissionError, match="Result cannot be replaced"):
-        benchmark.run(work, output=path, resource_backend="ovperf", capture_collector=True)
+        benchmark.run(work, output=path, capture_collector=True)
     assert json.loads(path.read_text()) == previous
     assert previous_artifact.read_bytes() == previous_capture
     assert set(tmp_path.iterdir()) == {path, previous_artifact}
 
 
-@pytest.mark.parametrize("backend", ["", "unknown", 1, None])
-def test_invalid_backend_is_rejected_before_user_code(backend: Any) -> None:
+@pytest.mark.parametrize("backend", ["auto", "builtin", "ovperf", "", "unknown", 1, None])
+def test_removed_backend_option_is_rejected_before_user_code(backend: Any) -> None:
     """Validate runtime provider selection at the public boundary.
 
     Args:

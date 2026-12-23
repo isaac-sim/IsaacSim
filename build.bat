@@ -1,4 +1,4 @@
-:: SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+:: SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 :: SPDX-License-Identifier: Apache-2.0
 ::
 :: Licensed under the Apache License, Version 2.0 (the "License");
@@ -14,15 +14,9 @@
 :: limitations under the License.
 
 @echo off
+setlocal enableextensions
 
-:: Check EULA acceptance first
-call "%~dp0tools\eula_check.bat"
-if %errorlevel% neq 0 (
-    echo Error: NVIDIA Software License Agreement and Product-Specific Terms for NVIDIA Omniverse must be accepted to proceed.
-    exit /b 1
-)
-
-:: Check Windows Long Paths support
-call "%~dp0tools\check_longpaths.bat"
-
-call "%~dp0repo" build %*
+set "OFFLINE="
+for %%A in (%*) do if /i "%%~A"=="--no-pull" set "OFFLINE=--offline"
+call "%~dp0tools\pixi.bat" run --locked %OFFLINE% -e examples-runner -- python "%~dp0tools\pixi_run.py" all -- %*
+exit /b %ERRORLEVEL%

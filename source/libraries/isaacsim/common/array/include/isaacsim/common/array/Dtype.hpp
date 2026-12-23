@@ -16,12 +16,14 @@
 #pragma once
 
 #include "isaacsim/common/array/Export.h"
+#include "isaacsim/common/array/Half.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
 
 namespace isaacsim
 {
@@ -97,6 +99,11 @@ public:
         eUInt64,
 
         /**
+         * @brief IEEE 754 half-precision (16-bit) floating-point, held as @ref Half.
+         * @details Supports storage, copies, transfers and casts; arithmetic and reductions reject it.
+         */
+        eFloat16,
+        /**
          * @brief IEEE 754 single-precision (32-bit) floating-point.
          */
         eFloat32,
@@ -129,15 +136,29 @@ public:
     Dtype(const std::string& name);
 
     Dtype() = delete;
-    /** @brief Copy-constructs a data type descriptor. */
+    /**
+     * @brief Copy-constructs a data type descriptor.
+     * @param[in] other The Dtype to copy.
+     */
     Dtype(const Dtype& other) = default;
-    /** @brief Move-constructs a data type descriptor. */
+    /**
+     * @brief Move-constructs a data type descriptor.
+     * @param[in,out] other The Dtype to move from.
+     */
     Dtype(Dtype&& other) = default;
     ~Dtype() = default;
 
-    /** @brief Copy-assigns a data type descriptor. */
+    /**
+     * @brief Copy-assigns a data type descriptor.
+     * @param[in] other The Dtype to copy.
+     * @return Reference to this Dtype.
+     */
     Dtype& operator=(const Dtype& other) = default;
-    /** @brief Move-assigns a data type descriptor. */
+    /**
+     * @brief Move-assigns a data type descriptor.
+     * @param[in,out] other The Dtype to move from.
+     * @return Reference to this Dtype.
+     */
     Dtype& operator=(Dtype&& other) = default;
 
     /**
@@ -168,7 +189,7 @@ public:
 
     /**
      * @brief Returns whether this Dtype is a floating-point type.
-     * @return `true` for @ref Kind::eFloat32 and @ref Kind::eFloat64.
+     * @return `true` for @ref Kind::eFloat16, @ref Kind::eFloat32 and @ref Kind::eFloat64.
      */
     bool isFloating() const;
 
@@ -217,29 +238,57 @@ public:
     static constexpr Dtype fromType()
     {
         if constexpr (std::is_same_v<T, bool>)
+        {
             return Dtype(Kind::eBool);
+        }
         else if constexpr (std::is_same_v<T, int8_t>)
+        {
             return Dtype(Kind::eInt8);
+        }
         else if constexpr (std::is_same_v<T, int16_t>)
+        {
             return Dtype(Kind::eInt16);
+        }
         else if constexpr (std::is_same_v<T, int32_t>)
+        {
             return Dtype(Kind::eInt32);
+        }
         else if constexpr (std::is_same_v<T, int64_t>)
+        {
             return Dtype(Kind::eInt64);
+        }
         else if constexpr (std::is_same_v<T, uint8_t>)
+        {
             return Dtype(Kind::eUInt8);
+        }
         else if constexpr (std::is_same_v<T, uint16_t>)
+        {
             return Dtype(Kind::eUInt16);
+        }
         else if constexpr (std::is_same_v<T, uint32_t>)
+        {
             return Dtype(Kind::eUInt32);
+        }
         else if constexpr (std::is_same_v<T, uint64_t>)
+        {
             return Dtype(Kind::eUInt64);
+        }
+        else if constexpr (std::is_same_v<T, Half>)
+        {
+            return Dtype(Kind::eFloat16);
+        }
         else if constexpr (std::is_same_v<T, float>)
+        {
             return Dtype(Kind::eFloat32);
+        }
         else if constexpr (std::is_same_v<T, double>)
+        {
             return Dtype(Kind::eFloat64);
+        }
         else
+        {
             static_assert(sizeof(T) == 0, "Dtype::fromType(): unsupported scalar type");
+        }
     }
 
     /**
@@ -250,7 +299,8 @@ public:
      * unsigned integer promote to the smallest signed type holding both ranges, or to `float64`
      * when no signed type is wide enough (as with `int64` and `uint64`); and an integer and a
      * floating-point type promote to the smallest float representing every integer value exactly,
-     * so `float32` is ruled out for integers wider than its 24-bit mantissa.
+     * at least as wide as the floating-point operand: `float16` holds 8-bit integers, `float32`
+     * 16-bit integers, and wider integers need `float64`.
      *
      * @param[in] a First data type.
      * @param[in] b Second data type.
@@ -272,10 +322,15 @@ public:
      * Whatever @p function returns is returned unchanged, so the same dispatcher serves callers
      * returning `void`, `cudaError_t`, or any other type.
      *
-     * @tparam Function Callable accepting a value-initialized sample of every supported scalar type.
+     * Only arithmetic kinds dispatch: @ref Kind::eFloat16 has no arithmetic, so arithmetic code never
+     * instantiates for @ref Half. Code that only moves or converts elements uses
+     * @ref dispatchStorageByKind() instead.
+     *
+     * @tparam Function Callable accepting a value-initialized sample of every arithmetic scalar type.
      * @param[in] kind Element kind to dispatch on.
      * @param[in] function Callable to invoke.
      * @return The value returned by @p function.
+     * @throws std::invalid_argument if @p kind is @ref Kind::eFloat16.
      * @throws std::logic_error if @p kind is not a valid enumerator, which can only result from an
      *         out-of-range cast.
      */
@@ -284,6 +339,8 @@ public:
     {
         switch (kind)
         {
+        case Kind::eFloat16:
+            throw std::invalid_argument("float16 arrays support storage and casts only; cast to float32 first");
         case Kind::eBool:
             return function(bool{});
         case Kind::eInt8:
@@ -310,6 +367,29 @@ public:
         throw std::logic_error("Dtype::dispatchByKind(): unknown data type kind");
     }
 
+    /**
+     * @brief As @ref dispatchByKind(), but also dispatching @ref Kind::eFloat16 as @ref Half.
+     * @details For code that copies or converts elements without arithmetic on them, such as casts.
+     *
+     * @tparam Function Callable accepting a value-initialized sample of every scalar type, including @ref Half.
+     * @param[in] kind Element kind to dispatch on.
+     * @param[in] function Callable to invoke.
+     * @return The value returned by @p function.
+     * @throws std::logic_error if @p kind is not a valid enumerator, which can only result from an
+     *         out-of-range cast.
+     */
+    template <typename Function>
+    static decltype(auto) dispatchStorageByKind(Kind kind, Function&& function)
+    {
+        if (kind == Kind::eFloat16)
+        {
+            return function(Half{});
+        }
+        return dispatchByKind(kind, std::forward<Function>(function));
+    }
+
+    // The factories are named after their data types, and Bool cannot be camelBack because bool is a keyword.
+    // NOLINTBEGIN(readability-identifier-naming)
     /**
      * @brief Returns the Dtype for boolean values.
      * @return A Dtype with kind @ref Kind::eBool.
@@ -365,6 +445,12 @@ public:
     static Dtype UInt64();
 
     /**
+     * @brief Returns the Dtype for half-precision floating-point values.
+     * @return A Dtype with kind @ref Kind::eFloat16.
+     */
+    static Dtype Float16();
+
+    /**
      * @brief Returns the Dtype for single-precision floating-point values.
      * @return A Dtype with kind @ref Kind::eFloat32.
      */
@@ -375,6 +461,7 @@ public:
      * @return A Dtype with kind @ref Kind::eFloat64.
      */
     static Dtype Float64();
+    // NOLINTEND(readability-identifier-naming)
 
 private:
     /**

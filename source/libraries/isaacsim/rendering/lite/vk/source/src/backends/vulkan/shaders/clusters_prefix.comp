@@ -1,0 +1,35 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#include "../../../shaders/cluster.h"
+layout(local_size_x=256) in;
+layout(set=0,binding=9,std430) buffer Counts { uint counts[]; };
+layout(set=0,binding=11,std140) uniform Parameters { ClusterParams clusters; };
+shared uint scan[256];
+void main() {
+    uint lane=gl_LocalInvocationIndex, i=gl_GlobalInvocationID.x;
+    uint n=clusters.grid.x*clusters.grid.y*clusters.grid.z, cap=n*clusters.grid.w+1;
+#ifdef OVR_WGSL
+    // WebGPU clears its scatter cursors on the host.
+    uint count=i<n?counts[i]:0;
+#else
+    uint globals=8u*n+(n+255u)/256u+1u;
+    // Full-grid lights before the common suffix still need explicit slots.
+    // Only the stored indices enter the scan and the allocation feedback.
+    uint commonCount=clusters.counts.x-max(clusters.counts.y,counts[globals+1u]);
+    uint count=i<n?counts[i]+(counts[globals]-commonCount):0u;
+    if(i<n)counts[i]=0u;
+#endif
+    scan[lane]=count;
+    barrier();
+    for(uint stride=1;stride<256;stride*=2) {
+        uint value=lane>=stride?scan[lane-stride]:0;
+        barrier();
+        scan[lane]=min(scan[lane]+value,cap);
+        barrier();
+    }
+    if(i<n) counts[n+i]=lane==0?0:scan[lane-1];
+    if(lane==255) counts[2*n+gl_WorkGroupID.x]=scan[255];
+}

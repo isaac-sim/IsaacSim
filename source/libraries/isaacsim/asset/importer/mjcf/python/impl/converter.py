@@ -26,9 +26,22 @@ from typing import Any
 
 from isaacsim.asset.importer.utils import asset_utils, importer_utils, merge_mesh_utils, stage_utils
 from isaacsim.asset.importer.utils.impl import mjc_to_physx_conversion_utils
+from isaacsim.common.logging import Logger
+from isaacsim.common.profiling import ovpc
 from pxr import Sdf
 
 from .config import MJCFImporterConfig
+
+_logger = Logger(__name__)
+
+
+def _get_mesh_decimation_max_mean_error_mm(value: object) -> float | None:
+    """Return a valid decimation error tolerance, or None after logging invalid input."""
+    try:
+        return merge_mesh_utils.validate_mesh_decimation_max_mean_error_mm(value)
+    except ValueError as exc:
+        _logger.error(f"Invalid mesh_decimation_max_mean_error_mm; skipping mesh decimation: {exc}")
+        return None
 
 
 class MJCFImporter:
@@ -75,6 +88,9 @@ class MJCFImporter:
     def config(self, config: MJCFImporterConfig) -> None:
         self._config = config
 
+    @ovpc.profile(
+        name="MJCFImporter.import_mjcf", category="isaacsim.asset.importer.mjcf", modes=ovpc.InstrumentationMode.NVTX
+    )
     def import_mjcf(self, config: MJCFImporterConfig | None = None) -> str:
         """Import an MJCF file and convert it to USD.
 
@@ -170,10 +186,19 @@ class MJCFImporter:
                     bias_prm=self.config.override_bias_prm,
                 )
 
-            if self.config.merge_mesh:
+            if self.config.merge_mesh or self.config.decimate_meshes:
                 merge_mesh_utils.clean_mesh_operation(self.stage)
                 merge_mesh_utils.generate_mesh_uv_normals_operation(self.stage)
+
+            if self.config.merge_mesh:
                 merge_mesh_utils.merge_meshes_operation(self.stage)
+
+            if self.config.decimate_meshes:
+                max_mean_error_mm = _get_mesh_decimation_max_mean_error_mm(
+                    self.config.mesh_decimation_max_mean_error_mm
+                )
+                if max_mean_error_mm is not None:
+                    merge_mesh_utils.decimate_visual_meshes_operation(self.stage, max_mean_error_mm)
 
             if self.config.collision_from_visuals:
                 importer_utils.collision_from_visuals(self.stage, self.config.collision_type)

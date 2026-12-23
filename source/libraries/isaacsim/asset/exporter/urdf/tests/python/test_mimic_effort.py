@@ -22,6 +22,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest.mock import patch
 
 from isaacsim.asset.exporter.urdf import UsdToUrdfConverter
 from pxr import Sdf, Usd, UsdGeom, UsdPhysics
@@ -78,32 +79,50 @@ class TestMimicEffort(unittest.TestCase):
                 self.assertEqual(joint.find("mimic").get("joint"), "source")
                 self.assertEqual(float(joint.find("mimic").get("multiplier")), 0.5)
 
-    def test_active_follower_unauthored_effort_fallback(self) -> None:
-        """Supply finite effort for position and velocity drives without authored limits."""
+    def test_active_follower_unauthored_effort_uses_version_defaults(self) -> None:
+        """Use unbounded URDF 1.2 effort and the finite URDF 1.0 compatibility value."""
         for gain in ("stiffness", "damping"):
-            with self.subTest(gain=gain), tempfile.TemporaryDirectory() as directory:
-                stage, follower = _make_robot()
-                drive = UsdPhysics.DriveAPI.Apply(follower, "angular")
-                getattr(drive, f"Create{gain.title()}Attr")(1.0)
-                output = str(Path(directory) / "robot.urdf")
-                UsdToUrdfConverter(stage).convert(output)
-                limit = ET.parse(output).find("./joint[@name='follower']/limit")
-                self.assertEqual(float(limit.get("effort")), 1e6)
+            for urdf_version, expected_effort in (("1.2", None), ("1.0", "100000")):
+                with (
+                    self.subTest(gain=gain, urdf_version=urdf_version),
+                    tempfile.TemporaryDirectory() as directory,
+                ):
+                    stage, follower = _make_robot()
+                    drive = UsdPhysics.DriveAPI.Apply(follower, "angular")
+                    getattr(drive, f"Create{gain.title()}Attr")(1.0)
+                    output = str(Path(directory) / "robot.urdf")
+                    UsdToUrdfConverter(stage, urdf_version=urdf_version).convert(output)
+                    limit = ET.parse(output).find("./joint[@name='follower']/limit")
+                    self.assertEqual(limit.get("effort"), expected_effort)
 
-    def test_other_missing_limits_still_fail(self) -> None:
-        """Retain velocity validation even when passive effort can be inferred."""
+    def test_missing_velocity_limits_are_omitted(self) -> None:
+        """Omit unavailable velocity for source and passive follower joints."""
         stage, follower = _make_robot()
         follower.RemoveProperty("newton:velocityLimit")
         stage.GetPrimAtPath("/Robot/source").RemoveProperty("newton:velocityLimit")
-        with tempfile.TemporaryDirectory() as directory, self.assertRaisesRegex(ValueError, "source: velocity"):
-            UsdToUrdfConverter(stage).convert(str(Path(directory) / "robot.urdf"))
+        with tempfile.TemporaryDirectory() as directory:
+            output = str(Path(directory) / "robot.urdf")
+            with patch("isaacsim.asset.exporter.urdf.converter.urdf_writer._logger", autospec=True) as _captured_logger:
+                UsdToUrdfConverter(stage).convert(output)
+                _captured_logger.warning.assert_called()
+            for joint_name in ("source", "follower"):
+                limit = ET.parse(output).find(f"./joint[@name='{joint_name}']/limit")
+                self.assertIsNotNone(limit)
+                self.assertIsNone(limit.get("velocity"))
 
-    def test_non_mimic_still_requires_effort(self) -> None:
-        """Do not infer passive status from missing drives alone."""
+    def test_non_mimic_missing_effort_is_omitted(self) -> None:
+        """Omit unavailable effort without inferring passive mimic status."""
         stage, follower = _make_robot()
         follower.RemoveProperty("newton:mimicJoint")
-        with tempfile.TemporaryDirectory() as directory, self.assertRaisesRegex(ValueError, "follower: effort"):
-            UsdToUrdfConverter(stage).convert(str(Path(directory) / "robot.urdf"))
+        with tempfile.TemporaryDirectory() as directory:
+            output = str(Path(directory) / "robot.urdf")
+            with patch("isaacsim.asset.exporter.urdf.converter.urdf_writer._logger", autospec=True) as _captured_logger:
+                UsdToUrdfConverter(stage).convert(output)
+                _captured_logger.warning.assert_called()
+            joint = ET.parse(output).find("./joint[@name='follower']")
+            self.assertIsNotNone(joint)
+            self.assertIsNone(joint.find("limit").get("effort"))
+            self.assertIsNone(joint.find("mimic"))
 
     def test_physx_mimic_equation(self) -> None:
         """Preserve PhysX coupling direction and convert angular offsets to radians."""
@@ -184,8 +203,15 @@ class TestMimicEffort(unittest.TestCase):
         drive = UsdPhysics.DriveAPI.Apply(follower, "angular")
         drive.CreateMaxForceAttr(1.0)
         drive.CreateStiffnessAttr(100.0)
-        with tempfile.TemporaryDirectory() as directory, self.assertRaisesRegex(ValueError, "follower: velocity"):
-            UsdToUrdfConverter(stage).convert(str(Path(directory) / "robot.urdf"))
+        with tempfile.TemporaryDirectory() as directory:
+            output = str(Path(directory) / "robot.urdf")
+            with patch("isaacsim.asset.exporter.urdf.converter.urdf_writer._logger", autospec=True) as _captured_logger:
+                UsdToUrdfConverter(stage).convert(output)
+                _captured_logger.warning.assert_called()
+            limit = ET.parse(output).find("./joint[@name='follower']/limit")
+            self.assertIsNotNone(limit)
+            self.assertIsNone(limit.get("velocity"))
+            self.assertEqual(float(limit.get("effort")), 1.0)
 
     def test_required_position_bounds_from_source(self) -> None:
         """Transform position intervals with sign and offset, preserving authored bounds."""
@@ -304,62 +330,74 @@ class TestMimicEffort(unittest.TestCase):
             record = next(record for record in records if record.joint_name == "follower")
             self.assertEqual(set(record.inferred_mimic_limits), {"velocity", "lower", "upper"})
 
-    def test_invalid_velocity_not_inferred(self) -> None:
-        """Reject invalid authored velocity values instead of replacing them."""
+    def test_non_finite_velocity_is_omitted(self) -> None:
+        """Warn and omit non-finite velocity without inferring a replacement."""
         for value in (math.nan, -math.inf):
             with self.subTest(value=value), tempfile.TemporaryDirectory() as directory:
                 stage, follower = _make_robot()
                 follower.GetAttribute("newton:velocityLimit").Set(value)
-                with self.assertRaisesRegex(ValueError, "follower: velocity"):
-                    UsdToUrdfConverter(stage).convert(str(Path(directory) / "robot.urdf"))
+                output = str(Path(directory) / "robot.urdf")
+                with patch(
+                    "isaacsim.asset.exporter.urdf.converter.urdf_writer._logger", autospec=True
+                ) as _captured_logger:
+                    UsdToUrdfConverter(stage).convert(output)
+                    _captured_logger.warning.assert_called()
+                limit = ET.parse(output).find("./joint[@name='follower']/limit")
+                self.assertIsNotNone(limit)
+                self.assertIsNone(limit.get("velocity"))
 
     def test_actuated_unauthored_effort_roundtrip(self) -> None:
-        """Remove synthesized effort opinions after public export and import."""
+        """Round-trip unbounded URDF 1.2 effort and generated URDF 1.0 effort."""
         from isaacsim.asset.importer.urdf import URDFImporter
         from isaacsim.asset.importer.urdf.impl.config import URDFImporterConfig
         from isaacsim.asset.importer.urdf.impl.drive_reconstruction import parse_source_drive_breadcrumbs
 
         for kind in ("PhysicsRevoluteJoint", "PhysicsPrismaticJoint", "continuous", "mujoco"):
-            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
-                stage, _ = _make_robot()
-                source = stage.GetPrimAtPath("/Robot/source")
-                source.RemoveProperty("drive:angular:physics:maxForce")
-                if kind == "PhysicsPrismaticJoint":
-                    source.SetTypeName(kind)
-                    source.RemoveAPI(UsdPhysics.DriveAPI, "angular")
-                    UsdPhysics.DriveAPI.Apply(source, "linear").CreateStiffnessAttr(100)
-                if kind == "continuous":
-                    source.GetAttribute("physics:lowerLimit").Set(-math.inf)
-                    source.GetAttribute("physics:upperLimit").Set(math.inf)
-                elif kind == "mujoco":
-                    source.RemoveAPI(UsdPhysics.DriveAPI, "angular")
-                    actuator = stage.DefinePrim("/Robot/Physics/source_actuator", "MjcActuator")
-                    actuator.CreateRelationship("mjc:target").SetTargets([source.GetPath()])
-                    actuator.CreateAttribute("mjc:gainType", Sdf.ValueTypeNames.Token).Set("fixed")
-                    actuator.CreateAttribute("mjc:biasType", Sdf.ValueTypeNames.Token).Set("affine")
-                    actuator.CreateAttribute("mjc:gainPrm", Sdf.ValueTypeNames.FloatArray).Set([100, 0, 0])
-                    actuator.CreateAttribute("mjc:biasPrm", Sdf.ValueTypeNames.FloatArray).Set([0, -100, -1])
-                output = str(Path(directory) / "robot.urdf")
-                UsdToUrdfConverter(stage).convert(output)
-                limit = ET.parse(output).find("./joint[@name='source']/limit")
-                self.assertEqual(float(limit.get("effort")), 1e6)
-                record = next(r for r in parse_source_drive_breadcrumbs(output) if r.joint_name == "source")
-                self.assertTrue(record.unauthored_effort)
-                importer = URDFImporter(
-                    config=URDFImporterConfig(urdf_path=output, usd_path=directory, run_asset_transformer=False)
-                )
-                imported = Usd.Stage.Open(importer.import_urdf())
-                joint = next(p for p in imported.Traverse() if p.GetName() == "source" and p.IsA(UsdPhysics.Joint))
-                instance = "linear" if kind == "PhysicsPrismaticJoint" else "angular"
-                force = UsdPhysics.DriveAPI(joint, instance).GetMaxForceAttr()
-                self.assertFalse(force.HasAuthoredValueOpinion())
-                self.assertEqual(force.Get(), math.inf)
-                for prim in imported.Traverse():
-                    target = prim.GetRelationship("mjc:target")
-                    if target and joint.GetPath() in target.GetTargets():
-                        for side in ("min", "max"):
-                            attr = prim.GetAttribute(f"mjc:forceRange:{side}")
-                            self.assertFalse(attr and attr.HasAuthoredValueOpinion())
+            for urdf_version in ("1.2", "1.0"):
+                with (
+                    self.subTest(kind=kind, urdf_version=urdf_version),
+                    tempfile.TemporaryDirectory() as directory,
+                ):
+                    stage, _ = _make_robot()
+                    source = stage.GetPrimAtPath("/Robot/source")
+                    source.RemoveProperty("drive:angular:physics:maxForce")
+                    if kind == "PhysicsPrismaticJoint":
+                        source.SetTypeName(kind)
+                        source.RemoveAPI(UsdPhysics.DriveAPI, "angular")
+                        UsdPhysics.DriveAPI.Apply(source, "linear").CreateStiffnessAttr(100)
+                    if kind == "continuous":
+                        source.GetAttribute("physics:lowerLimit").Set(-math.inf)
+                        source.GetAttribute("physics:upperLimit").Set(math.inf)
+                    elif kind == "mujoco":
+                        source.RemoveAPI(UsdPhysics.DriveAPI, "angular")
+                        actuator = stage.DefinePrim("/Robot/Physics/source_actuator", "MjcActuator")
+                        actuator.CreateRelationship("mjc:target").SetTargets([source.GetPath()])
+                        actuator.CreateAttribute("mjc:gainType", Sdf.ValueTypeNames.Token).Set("fixed")
+                        actuator.CreateAttribute("mjc:biasType", Sdf.ValueTypeNames.Token).Set("affine")
+                        actuator.CreateAttribute("mjc:gainPrm", Sdf.ValueTypeNames.FloatArray).Set([100, 0, 0])
+                        actuator.CreateAttribute("mjc:biasPrm", Sdf.ValueTypeNames.FloatArray).Set([0, -100, -1])
+                    output = str(Path(directory) / "robot.urdf")
+                    UsdToUrdfConverter(stage, urdf_version=urdf_version).convert(output)
+                    limit = ET.parse(output).find("./joint[@name='source']/limit")
+                    effort = limit.get("effort") if limit is not None else None
+                    self.assertEqual(effort, "100000" if urdf_version == "1.0" else None)
+                    record = next(r for r in parse_source_drive_breadcrumbs(output) if r.joint_name == "source")
+                    self.assertTrue(record.unauthored_effort)
+                    importer = URDFImporter(
+                        config=URDFImporterConfig(urdf_path=output, usd_path=directory, run_asset_transformer=False)
+                    )
+                    imported = Usd.Stage.Open(importer.import_urdf())
+                    joint = next(p for p in imported.Traverse() if p.GetName() == "source" and p.IsA(UsdPhysics.Joint))
+                    instance = "linear" if kind == "PhysicsPrismaticJoint" else "angular"
+                    force = UsdPhysics.DriveAPI(joint, instance).GetMaxForceAttr()
+                    self.assertFalse(force.HasAuthoredValueOpinion())
+                    self.assertEqual(force.Get(), math.inf)
+                    for prim in imported.Traverse():
+                        target = prim.GetRelationship("mjc:target")
+                        if target and joint.GetPath() in target.GetTargets():
+                            for side in ("min", "max"):
+                                attr = prim.GetAttribute(f"mjc:forceRange:{side}")
+                                self.assertFalse(attr and attr.HasAuthoredValueOpinion())
 
     def test_authored_effort_never_marked_unauthored(self) -> None:
         """Preserve finite authored force limits including the fallback's exact value."""

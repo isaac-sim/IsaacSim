@@ -8,16 +8,22 @@ build-backend = "scikit_build_core.build"
 [project]
 name = "isaacsim-common"
 dynamic = ["version"]
-description = "Shared Isaac Sim arrays, exceptions, logging, OVStage contracts, profiling, and string utilities"
+description = "Shared Isaac Sim arrays, CUDA driver access, pose and rotation math, exceptions, interfaces, logging, OVStage contracts, string utilities, and shared-library loading"
 requires-python = "==3.12.*"
 license = "Apache-2.0"
 authors = [{ name = "NVIDIA Corporation" }]
-dependencies = []
+dependencies = [
+    "numpy>=2.1.0",
+    "warp-lang>=1.16.0",
+]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
 ]
+
+[project.optional-dependencies]
+profiling = ["ovperf-collector==0.4.8"]
 
 [[tool.dynamic-metadata]]
 provider = "scikit_build_core.metadata.regex"

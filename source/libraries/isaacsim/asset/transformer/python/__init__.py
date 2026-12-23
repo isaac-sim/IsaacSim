@@ -13,14 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Re-export for extension loader convenience
-
 """Framework for defining and executing transformation rules on USD stages."""
 
-try:
-    from .extension import Extension  # noqa: F401
-except ImportError:
-    pass
 from .manager import AssetTransformerManager, RuleRegistry  # noqa: F401
 from .models import ExecutionReport, RuleConfigurationParam, RuleExecutionResult, RuleProfile, RuleSpec  # noqa: F401
 from .rule_interface import RuleInterface  # noqa: F401

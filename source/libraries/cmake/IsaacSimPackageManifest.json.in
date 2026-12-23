@@ -5,10 +5,8 @@
   "complete": true,
   "dependencies": {@ISAACSIM_MANIFEST_DEPENDENCIES@
   },
-  "modules": [@ISAACSIM_MANIFEST_MODULES@
-  ],
-  "python_imports": [@ISAACSIM_MANIFEST_PYTHON_IMPORTS@
-  ],
+  "modules": @ISAACSIM_MANIFEST_MODULES@,
+  "python_imports": @ISAACSIM_MANIFEST_PYTHON_IMPORTS@,
   "components": {
     "runtime": "@ISAACSIM_MANIFEST_RUNTIME_COMPONENT@",
     "development": "@ISAACSIM_MANIFEST_DEVELOPMENT_COMPONENT@",

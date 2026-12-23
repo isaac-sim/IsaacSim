@@ -1,61 +1,57 @@
+Language: Cpp
+Standard: c++17
+
+# Layout
+ColumnLimit: 120
+IndentWidth: 4
+ContinuationIndentWidth: 4
+TabWidth: 4
+UseTab: Never
+MaxEmptyLinesToKeep: 2
 AccessModifierOffset: -4
+IndentCaseLabels: false
+IndentPPDirectives: AfterHash
+IndentWrappedFunctionNames: false
+NamespaceIndentation: None
+FixNamespaceComments: false
+
+# Braces: Allman. Keep declaration and control-flow blocks expanded.
+BreakBeforeBraces: Allman
+AllowShortBlocksOnASingleLine: Never
+AllowShortCaseLabelsOnASingleLine: false
+AllowShortEnumsOnASingleLine: false
+AllowShortFunctionsOnASingleLine: None
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+
+# Line breaking
 AlignAfterOpenBracket: Align
 AlignConsecutiveAssignments: false
 AlignConsecutiveDeclarations: false
-AlignEscapedNewlinesLeft: false
+AlignEscapedNewlines: Right
 AlignTrailingComments: false
 AllowAllParametersOfDeclarationOnNextLine: true
-# Keep declaration and control-flow blocks expanded under the Allman brace contract.
-AllowShortBlocksOnASingleLine: false
-AllowShortEnumsOnASingleLine: false
-AllowShortFunctionsOnASingleLine: false
-AllowShortIfStatementsOnASingleLine: false
-AllowShortCaseLabelsOnASingleLine : false
-AllowShortLoopsOnASingleLine: false
-AlwaysBreakAfterDefinitionReturnType: false
+AlwaysBreakAfterReturnType: None
 AlwaysBreakBeforeMultilineStrings: true
-AlwaysBreakTemplateDeclarations: true
+AlwaysBreakTemplateDeclarations: Yes
 BinPackArguments: true
 BinPackParameters: false
-BreakBeforeBinaryOperators: false
-BreakBeforeBraces: Allman
+BreakBeforeBinaryOperators: None
 BreakBeforeTernaryOperators: false
-BreakConstructorInitializersBeforeComma: false
+BreakConstructorInitializers: BeforeColon
 BreakStringLiterals: false
-ColumnLimit: 120
-CommentPragmas: ''
-ConstructorInitializerAllOnOneLineOrOnePerLine: true
 ConstructorInitializerIndentWidth: 4
-ContinuationIndentWidth: 4
-Cpp11BracedListStyle: false
-DerivePointerBinding: false
-FixNamespaceComments: false
-IndentCaseLabels: false
-IndentPPDirectives: AfterHash
-IndentFunctionDeclarationAfterType: false
-IndentWidth: 4
-SortIncludes: true
-IncludeCategories:
-  - Regex:           '<carb\/.+>'
-    Priority:        2
-  - Regex:           '<[[:alnum:]_.]+>'
-    Priority:        4
-  - Regex:           '<[[:alnum:]_.\/]+>'
-    Priority:        3
-  - Regex:           '".*"'
-    Priority:        1
-IncludeBlocks: Regroup
-Language: Cpp
-MaxEmptyLinesToKeep: 2
-NamespaceIndentation: None
-ObjCSpaceAfterProperty: true
-ObjCSpaceBeforeProtocolList: true
+PackConstructorInitializers: NextLine
 PenaltyBreakBeforeFirstCallParameter: 0
 PenaltyBreakComment: 1
 PenaltyBreakFirstLessLess: 0
 PenaltyBreakString: 1
 PenaltyExcessCharacter: 10
 PenaltyReturnTypeOnItsOwnLine: 1000
+
+# Spacing and alignment. Braced initializer lists keep inner spaces: `{ 1, 2 }`.
+Cpp11BracedListStyle: false
+DerivePointerAlignment: false
 PointerAlignment: Left
 SpaceBeforeAssignmentOperators: true
 SpaceBeforeParens: ControlStatements
@@ -65,7 +61,20 @@ SpacesInAngles: false
 SpacesInCStyleCastParentheses: false
 SpacesInContainerLiterals: false
 SpacesInParentheses: false
-Standard: c++17
+
+# Comments
+CommentPragmas: ''
 ReflowComments: true
-TabWidth: 4
-UseTab: Never
+
+# Includes: quoted headers, then <carb/...>, then other <dir/...> headers, then bare <header> (standard) headers.
+SortIncludes: true
+IncludeBlocks: Regroup
+IncludeCategories:
+  - Regex:           '<carb\/.+>'
+    Priority:        2
+  - Regex:           '<[[:alnum:]_.]+>'
+    Priority:        4
+  - Regex:           '<[[:alnum:]_.\/]+>'
+    Priority:        3
+  - Regex:           '".*"'
+    Priority:        1

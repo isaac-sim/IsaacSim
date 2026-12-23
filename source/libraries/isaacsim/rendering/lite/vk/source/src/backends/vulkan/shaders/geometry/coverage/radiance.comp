@@ -1,0 +1,134 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+#extension GL_GOOGLE_include_directive:require
+layout(local_size_x=64)in;
+layout(constant_id=0)const uint phase=0;
+#define OVR_LIGHTING_SET 1
+#include "../../lighting.glsl"
+#include "footprint.glsl"
+#include "../../../../../shaders/cluster.h"
+#define OVR_AREA_DIFFUSE_ONLY
+#include "../../../../../shaders/area_light.h"
+#include "../../../../../shaders/diffuse_light.h"
+#include "../../../../../shaders/diffuse_angular.h"
+struct Node {vec4 lower,upper;uvec4 range;};
+struct Cut {uvec4 identity,views;vec4 weights;vec4 moments[7];};
+layout(binding=0,std430)readonly buffer Footprints {CoverageFootprint footprints[];};
+layout(binding=1,std430)buffer Control {uint sourceCount,footprintCount,flags,reserved;};
+layout(binding=2,std430)readonly buffer Cuts {Cut cuts[];};
+layout(binding=3,std430)readonly buffer Nodes {Node nodes[];};
+layout(binding=4,std430)readonly buffer Instances {float instances[];};
+layout(binding=5,std430)readonly buffer Lights {LightRecord lights[];};
+layout(binding=6,std430)writeonly buffer Radiance {vec4 radiance[];};
+layout(binding=7,std430)buffer Dispatch {uvec4 dispatch;};
+layout(binding=8,std430)readonly buffer Counts {uint counts[];};
+layout(binding=9,std430)readonly buffer LightIndices {uint indices[];};
+layout(set=1,binding=1,std140)uniform ClusterUniform {ClusterParams clusters;};
+layout(push_constant)uniform Parameters {uvec4 sizes;uint lightCount,rowWidth,cells,indexCapacity;}pc;
+shared vec3 contributions[64],position[2],meanNormal[2];
+shared mat3 normalTransform[2],secondNormal[2];
+shared vec4 pairedNormal[2];
+shared uint mode[2];
+#define OVR_COVERAGE_CLUSTER_LIST
+#include "../../cluster_list.glsl"
+shared ClusterList localLights[2];
+bool finite3(vec3 v){return !any(isnan(v))&&!any(isinf(v));}
+vec3 unit(vec3 v,vec3 fallback){float q=dot(v,v);return q>1e-20?v*inversesqrt(q):fallback;}
+vec3 direct(vec3 p,vec3 n,uint part) {
+    vec3 value=(lighting.keyRadiance.rgb*max(dot(n,unit(lighting.keyDirection.xyz,n)),0.)+
+                lighting.fillRadiance.rgb*max(dot(n,unit(lighting.fillDirection.xyz,n)),0.))/3.141592653589793;
+    for(uint i=0u;i<clusters.counts.y;++i)value+=fastDiffuseSceneLight(lights[i],p,n,vec3(1));
+    ClusterList list=localLights[part];
+    for(uint i=0u;i<list.count;++i) {
+        uint index=clusterLightIndex(list,i);
+        value+=fastDiffuseSceneLight(lights[index],p,n,vec3(1));
+    }
+    return value;
+}
+void main() {
+    uint lane=gl_LocalInvocationIndex;
+    if(phase==0u) {
+        if(lane!=0u)return;
+        bool local=clusters.counts.x>clusters.counts.y;
+        if(footprintCount>pc.sizes.x||clusters.counts.x!=pc.lightCount||clusters.counts.y>pc.lightCount||(local&&(
+           any(equal(clusters.grid.xyz,uvec3(0)))||any(equal(clusters.counts.zw,uvec2(0)))||
+           clusters.grid.x>pc.cells||clusters.grid.y>pc.cells/clusters.grid.x||
+           clusters.grid.z>pc.cells/(clusters.grid.x*clusters.grid.y)||
+           clusters.grid.x*clusters.grid.y*clusters.grid.z>pc.cells||clusters.grid.w>pc.indexCapacity/pc.cells)))flags|=32u;
+        uint groups=flags==0u?(footprintCount+1u)/2u:0u;
+        dispatch=uvec4(min(groups,pc.rowWidth),max(1u,(groups+pc.rowWidth-1u)/pc.rowWidth),1,0);return;
+    }
+    uint part=lane/32u,local=lane%32u;
+    uint index=(gl_WorkGroupID.y*pc.rowWidth+gl_WorkGroupID.x)*2u+part;
+    bool present=index<footprintCount;
+    if(local==0u) {
+        mode[part]=0u;
+        if(present) {
+            uvec4 owner=footprints[index].owner;
+            if(owner.x>=pc.sizes.w||owner.y>=pc.sizes.z||owner.z>=pc.sizes.y)atomicOr(flags,32u);
+            else {
+                Cut cut=cuts[owner.z];Node node=nodes[owner.y];mat4 model;
+                for(uint c=0u;c<4u;++c)for(uint r=0u;r<4u;++r)model[c][r]=instances[owner.x*16u+c*4u+r];
+                mat3 transform=transpose(inverse(mat3(model)));
+                vec3 p=(model*vec4(node.lower.xyz*.5+node.upper.xyz*.5+cut.moments[0].xyz,1)).xyz;
+                vec3 a=cut.moments[5].xyz,b=cut.moments[6].xyz,m=cut.moments[4].xyz;
+                float trace=a.x+b.x+b.z;
+                vec4 clip=clusters.viewProjection*vec4(p,1);
+                if(cut.identity.z!=1u||cut.identity.y!=owner.y||!finite3(p)||!finite3(m)||
+                   (clusters.counts.x>clusters.counts.y&&(!finite3(clip.xyz)||!(clip.w>0)||isinf(clip.w)))||
+                   !finite3(transform[0])||!finite3(transform[1])||!finite3(transform[2])||
+                   !finite3(a)||!finite3(b)||!(trace>1e-8)||isinf(trace)||!finite3(footprints[index].albedo.xyz))atomicOr(flags,32u);
+                else {
+                    position[part]=p;normalTransform[part]=transform;
+                    localLights[part]=ClusterList(0u,0u,0u);
+                    if(clusters.counts.x>clusters.counts.y) {
+                        vec2 pixel=clamp((clip.xy/clip.w*vec2(1,-1)+1.)*.5*vec2(clusters.counts.zw),vec2(0),vec2(clusters.counts.zw)-vec2(.001));
+                        localLights[part]=clusterList(clusterIndex(p,pixel,clusters));
+                    }
+                    meanNormal[part]=m*inversesqrt(trace);
+                    secondNormal[part]=mat3(a.x,a.y,a.z,a.y,b.x,b.y,a.z,b.y,b.z)/trace;
+                    // Constant captured normals keep the ordinary evaluator,
+                    // including exact horizons, large rectangles and spot cones.
+                    mode[part]=dot(m,m)>=trace*(1.-1e-4)?1u:2u;
+                    // Rank-one second moments identify parallel/antiparallel
+                    // surfaces. Their first moment gives the two populations,
+                    // so neither SH truncation nor 26 angular samples is needed.
+                    mat3 q=secondNormal[part];
+                    float rank=dot(q[0],q[0])+dot(q[1],q[1])+dot(q[2],q[2]);
+                    if(mode[part]==2u&&rank>=1.-1e-4) {
+                        uint axis=q[0][0]>q[1][1]?0u:1u;if(q[2][2]>q[axis][axis])axis=2u;
+                        vec3 n=unit(q[axis],vec3(0,0,1));
+                        pairedNormal[part]=vec4(n,clamp(.5+.5*dot(meanNormal[part],n),0.,1.));mode[part]=3u;
+                    }
+                }
+            }
+        }
+    }
+    contributions[lane]=vec3(0);barrier();
+    if(mode[part]==1u&&local==0u)
+        contributions[lane]=direct(position[part],unit(normalTransform[part]*meanNormal[part],vec3(0,0,1)),part);
+    if(mode[part]==2u&&local<26u) {
+        vec4 d=diffuseAngularDirection(local);
+        // SH2 normal-distribution density, evaluated by the existing symmetric
+        // quadrature. Do not normalize the mean: opposing normals have zero
+        // mean but nonzero diffuse response. Signed lobes are part of the SH
+        // approximation; clamp only the final irradiance, not each weight.
+        float weight=d.w*(1.+3.*dot(meanNormal[part],d.xyz)+
+            7.5*(dot(d.xyz,secondNormal[part]*d.xyz)-1./3.));
+        contributions[lane]=weight*direct(position[part],unit(normalTransform[part]*d.xyz,vec3(0,0,1)),part);
+    }
+    if(mode[part]==3u&&local<2u) {
+        vec4 pair=pairedNormal[part];vec3 n=unit(normalTransform[part]*pair.xyz,vec3(0,0,1));
+        contributions[lane]=(local==0u?pair.w:1.-pair.w)*direct(position[part],local==0u?n:-n,part);
+    }
+    barrier();
+    for(uint step=16u;step>0u;step/=2u) {
+        if(local<step)contributions[lane]+=contributions[lane+step];barrier();
+    }
+    if(local==0u&&present&&mode[part]!=0u) {
+        vec3 value=footprints[index].albedo.xyz*(lighting.environmentTint.rgb*min(lighting.environmentTint.a,1.0)+max(contributions[lane],vec3(0)));
+        if(!finite3(value))atomicOr(flags,32u);
+        else radiance[index]=vec4(value,0);
+    }
+}

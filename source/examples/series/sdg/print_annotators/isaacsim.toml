@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "sdg.print_annotators"
+title = "Print Annotator Outputs"
+summary = "Print image dimensions, pixel ranges, bounding-box fields, and ID maps from a rendered scene."
+owners = [
+    "isaacsim.client.prims",
+    "isaacsim.client.stage",
+    "isaacsim.client.utils",
+    "isaacsim.context.local",
+    "isaacsim.usd.ovstage",
+]
+topics = ["python", "rendering", "synthetic_data", "usd"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+python_packages = [
+    "numpy==2.5.3",
+    "ovannotators==0.3.0",
+    "ovrtx==0.7.0.1794596436",
+    "warp-lang==1.18.0",
+]
+system = ["gpu", "python"]
+modules = [
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_usd", surfaces = ["python"] },
+]
+
+[[test]]
+name = "default"
+# A cold renderer shader cache can take several minutes to prepare.
+timeout_seconds = 600
+stdout_contains = ["rgb -> LdrColor", "semantic_id_map -> SemanticIdMap"]

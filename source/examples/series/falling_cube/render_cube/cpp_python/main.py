@@ -1,5 +1,17 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
 
 """Run the C++ falling cube rendering example."""
 
@@ -7,49 +19,30 @@ from __future__ import annotations
 
 import argparse
 import importlib
-import importlib.util
 import os
 import sys
 import tempfile
 from pathlib import Path
 from types import ModuleType
+from typing import NamedTuple
 
 # A registered directory is revoked once the handle returned for it is collected.
 _DLL_DIRECTORY_HANDLES: list[object] = []
 
 
-def _ovrtx_binary_directory() -> Path | None:
-    """Locate the native payload of the installed ovrtx distribution.
+class RenderResult(NamedTuple):
+    """Scene state at the end of a sampled rendering run."""
 
-    Returns:
-        Directory holding the ovrtx loader library, or ``None`` when ovrtx is absent.
-
-    """
-    specification = importlib.util.find_spec("ovrtx")
-    locations = list(specification.submodule_search_locations or ()) if specification is not None else []
-    return Path(locations[0]) / "bin" if locations else None
-
-
-def _register_ovrtx_runtime() -> None:
-    """Make the ovrtx renderer runtime discoverable on Windows.
-
-    The ovrtx loader library resolves its renderer plugins relative to itself and stays
-    inside its own installation, so it is reached through a registered directory rather
-    than a copy. ovrtx registers that directory from its Python loader, which linking the
-    library into an extension bypasses: Windows resolves the dependency while importing
-    the extension, before any Python of ovrtx's could run. Linux uses an RPATH instead.
-    """
-    if sys.platform != "win32":
-        return
-    binary_directory = _ovrtx_binary_directory()
-    if binary_directory is None:
-        return
-    # ovrtx resolves its plugins and USD schemas against these roots.
-    os.environ.setdefault("OMNI_PLUGINS_BASE_PATH", str(binary_directory))
-    os.environ.setdefault("OMNI_USD_PLUGINS_BASE_PATH", str(binary_directory))
-    for directory in (binary_directory, binary_directory / "plugins"):
-        if directory.is_dir():
-            _DLL_DIRECTORY_HANDLES.append(os.add_dll_directory(str(directory)))
+    #: Cube height before physics advances.
+    initial_height: float
+    #: Cube height after the last physics step.
+    final_height: float
+    #: Number of completed physics steps.
+    steps: int
+    #: Whether the cube stopped moving within the step budget.
+    settled: bool
+    #: Physics steps whose frames were requested.
+    captured_steps: tuple[int, ...]
 
 
 def _register_sdk_runtime() -> None:
@@ -80,25 +73,30 @@ def _register_sdk_runtime() -> None:
         _DLL_DIRECTORY_HANDLES.append(os.add_dll_directory(str(resolved)))
 
 
-def _load_extension() -> ModuleType:
+def _load_extension() -> tuple[ModuleType, str]:
     """Import the example extension module once its dependencies can be resolved.
 
     Returns:
-        The example's C++ extension module.
+        The example's C++ extension module, and the absolute path of the OVRTX renderer library.
 
     """
-    # The Foundation OpenUSD backend resolves its OpenUSD symbols from the usd-core
-    # libraries, which this import preloads into the process. The extension module links
-    # that backend, so it can only be imported afterwards.
-    import isaacsim.foundation.usd.openusd  # noqa: F401
+    # Preload Client and its Python USD dependencies before the extension can load
+    # the native SDK's separate USD runtime.
+    import isaacsim.client.prims  # noqa: F401
+    import isaacsim.context.local  # noqa: F401
 
     _register_sdk_runtime()
-    _register_ovrtx_runtime()
     # Importing the engine package owns backend registration and process lifecycle, just
     # as it does in the Python examples.
-    import isaacsim.physics_engines.ovphysx  # noqa: F401
+    import isaacsim.physics_engines.physx  # noqa: F401
+    from isaacsim.rendering.full.rtx import RtxConfig
 
-    return importlib.import_module("_render_cube_cpp")
+    # Importing the rendered sensors package loads the ovsensors runtime that the extension
+    # links. renderer_library() resolves the OVRTX library that the ovrtx package ships, or
+    # the one ISAACSIM_FULL_RTX_LIBRARY names, as the Python example does.
+    from isaacsim.sensors.rendered import renderer_library
+
+    return importlib.import_module("_render_cube_cpp"), renderer_library(RtxConfig())
 
 
 def _parse_arguments() -> argparse.Namespace:
@@ -118,16 +116,23 @@ def _parse_arguments() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def main() -> None:
-    """Simulate a falling cube in C++ and render each captured frame."""
-    arguments = _parse_arguments()
-    output_directory = arguments.output or Path(tempfile.mkdtemp(prefix="render_cube_cpp_"))
+def main(output: Path | None = None) -> RenderResult:
+    """Simulate a falling cube in C++ and save sampled frames.
+
+    Args:
+        output: Frame directory; defaults to a new temporary directory.
+
+    Returns:
+        Initial height, final height, completed physics steps, whether the cube stopped moving, and the saved steps.
+    """
+    output_directory = output or Path(tempfile.mkdtemp(prefix="render_cube_cpp_"))
     output_directory.mkdir(parents=True, exist_ok=True)
-    _load_extension().render_cube(str(output_directory))
+    extension, renderer = _load_extension()
+    return RenderResult(*extension.render_cube(str(output_directory), renderer))
 
 
 if __name__ == "__main__":
     try:
-        main()
+        main(_parse_arguments().output)
     except KeyboardInterrupt:
         pass

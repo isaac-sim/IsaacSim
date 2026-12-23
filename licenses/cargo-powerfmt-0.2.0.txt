@@ -1,12 +1,13 @@
 Package: powerfmt
 Version: 0.2.0
 Ecosystem: cargo
-License: Apache-2.0
-Homepage: https://github.com/jhpratt/powerfmt
+License: MIT OR Apache-2.0
+Homepage: https://crates.io/crates/powerfmt/0.2.0
 
---- Exact-version artifact: powerfmt-0.2.0/LICENSE-Apache ---
+[LICENSE-Apache]
 
-Apache License
+
+                                 Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
 
@@ -208,8 +209,7 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
-
---- Exact-version artifact: powerfmt-0.2.0/LICENSE-MIT ---
+[LICENSE-MIT]
 
 Copyright (c) 2023 Jacob Pratt et al.
 

@@ -16,21 +16,21 @@
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass, field
 
+from isaacsim.common.logging import Logger
 from pxr import Usd, UsdGeom
 
 from .transform_utils import get_prim_name
 
-_logger = logging.getLogger(__name__)
+_logger = Logger(__name__)
 
 
 @dataclass
 class GeometryData:
     """URDF geometry element data."""
 
-    geom_type: str = ""  # "box", "sphere", "cylinder", "mesh"
+    geom_type: str = ""  # "box", "sphere", "cylinder", "capsule", "mesh"
     source_prim: Usd.Prim | None = None
     # Box
     box_size: tuple[float, float, float] | None = None
@@ -40,6 +40,9 @@ class GeometryData:
     cylinder_radius: float | None = None
     cylinder_length: float | None = None
     axis: str = "Z"
+    # Capsule
+    capsule_radius: float | None = None
+    capsule_length: float | None = None
     # Mesh
     mesh_prim: Usd.Prim | None = None
     mesh_scale: tuple[float, float, float] | None = None
@@ -60,8 +63,7 @@ def read_geometry(prim: Usd.Prim) -> list[GeometryData]:
 
     Returns:
         List of GeometryData (empty if the prim type is unsupported).
-        Most types yield a single element; Capsule yields three (cylinder body
-        + two sphere caps).
+        Each supported URDF geometry primitive yields one element.
 
     """
     type_name = prim.GetTypeName()
@@ -73,25 +75,14 @@ def read_geometry(prim: Usd.Prim) -> list[GeometryData]:
     elif type_name == "Cylinder":
         return [_read_cylinder(prim)]
     elif type_name == "Capsule":
-        _logger.warning(
-            "Capsule '%s' has no URDF equivalent; converting to cylinder + 2 sphere caps",
-            prim.GetPath(),
-        )
-        return _read_capsule(prim)
+        return [_read_capsule(prim)]
     elif type_name == "Cone":
-        _logger.warning(
-            "Cone '%s' has no URDF equivalent; converting to tessellated mesh",
-            prim.GetPath(),
-        )
+        _logger.warning(f"Cone '{prim.GetPath()}' has no URDF equivalent; converting to tessellated mesh")
         return [_read_cone(prim)]
     elif type_name == "Mesh":
         return [_read_mesh(prim)]
 
-    _logger.warning(
-        "Unsupported geometry type '%s' at '%s'; skipping prim",
-        type_name,
-        prim.GetPath(),
-    )
+    _logger.warning(f"Unsupported geometry type '{type_name}' at '{prim.GetPath()}'; skipping prim")
     return []
 
 
@@ -157,18 +148,17 @@ def _read_cylinder(prim: Usd.Prim) -> GeometryData:
     )
 
 
-def _read_capsule(prim: Usd.Prim) -> list[GeometryData]:
+def _read_capsule(prim: Usd.Prim) -> GeometryData:
     """Read capsule geometry from a UsdGeomCapsule.
 
-    URDF has no capsule primitive, so decompose into a cylinder (the body)
-    and two spheres (end caps).  Each piece carries ``original_type`` /
-    ``original_params`` so the importer can reconstruct the capsule.
+    URDF 1.1 and later represent capsules natively. USD ``height`` and URDF
+    capsule ``length`` both describe the cylindrical section between caps.
 
     Args:
         prim: USD prim to read.
 
     Returns:
-        Geometry data for the capsule components.
+        Geometry data for the capsule.
     """
     capsule = UsdGeom.Capsule(prim)
     radius_attr = capsule.GetRadiusAttr()
@@ -179,51 +169,13 @@ def _read_capsule(prim: Usd.Prim) -> list[GeometryData]:
     axis_attr = capsule.GetAxisAttr()
     axis = axis_attr.Get() if axis_attr else "Z"
 
-    half_h = height / 2.0
-    prim_name = get_prim_name(prim)
-    breadcrumb = {
-        "radius": radius,
-        "height": height,
-        "axis": axis,
-        "source_prim_name": prim_name,
-    }
-
-    axis_offsets = {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0), "Z": (0.0, 0.0, 1.0)}
-    ax = axis_offsets.get(axis, (0.0, 0.0, 1.0))
-    top_offset = (ax[0] * half_h, ax[1] * half_h, ax[2] * half_h)
-    bot_offset = (-ax[0] * half_h, -ax[1] * half_h, -ax[2] * half_h)
-
-    body = GeometryData(
-        geom_type="cylinder",
+    return GeometryData(
+        geom_type="capsule",
         source_prim=prim,
-        cylinder_radius=radius,
-        cylinder_length=height,
+        capsule_radius=radius,
+        capsule_length=height,
         axis=axis,
-        name_suffix="_body",
-        original_type="Capsule",
-        original_params=dict(breadcrumb),
     )
-    top_cap = GeometryData(
-        geom_type="sphere",
-        source_prim=prim,
-        sphere_radius=radius,
-        axis=axis,
-        name_suffix="_top_cap",
-        local_offset_xyz=top_offset,
-        original_type="Capsule",
-        original_params=dict(breadcrumb),
-    )
-    bottom_cap = GeometryData(
-        geom_type="sphere",
-        source_prim=prim,
-        sphere_radius=radius,
-        axis=axis,
-        name_suffix="_bottom_cap",
-        local_offset_xyz=bot_offset,
-        original_type="Capsule",
-        original_params=dict(breadcrumb),
-    )
-    return [body, top_cap, bottom_cap]
 
 
 def _read_cone(prim: Usd.Prim) -> GeometryData:

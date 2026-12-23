@@ -19,21 +19,23 @@ from __future__ import annotations
 
 import filecmp
 import gc
-import logging
 import os
 import shutil
 import tempfile
 import time
+import traceback
 from collections.abc import Callable
 from typing import Any, TypeVar
 
+from isaacsim.common.logging import Logger
+from isaacsim.common.profiling import ovpc
 from pxr import Gf, Sdf, Usd, UsdUtils
 
 from .models import ExecutionReport, RuleExecutionResult, RuleProfile
 from .rule_interface import RuleInterface
 from .utils import make_explicit_relative
 
-_LOGGER = logging.getLogger(__name__)
+_LOGGER = Logger(__name__)
 
 
 def _relocate_path(path: str, source_root: str, destination_root: str) -> str:
@@ -56,6 +58,54 @@ def _relocate_path(path: str, source_root: str, destination_root: str) -> str:
     return path
 
 
+def _paths_refer_to_same_file(first: str, second: str) -> bool:
+    """Check whether two local path spellings identify the same file.
+
+    Args:
+        first: First filesystem path.
+        second: Second filesystem path.
+
+    Returns:
+        True when both paths identify the same file.
+    """
+    try:
+        return os.path.samefile(first, second)
+    except (FileNotFoundError, OSError):
+        first_canonical = os.path.normcase(os.path.realpath(os.path.abspath(first)))
+        second_canonical = os.path.normcase(os.path.realpath(os.path.abspath(second)))
+        return first_canonical == second_canonical
+
+
+def _find_cached_layers(path: str) -> list[Sdf.Layer]:
+    """Find loaded USD layers whose local path matches a destination.
+
+    USD's registry lookup is identifier-sensitive, while Windows can spell
+    one file using either its long path or an 8.3 short-path alias.
+
+    Args:
+        path: Destination filesystem path.
+
+    Returns:
+        Loaded layers backed by the destination file.
+    """
+    matches = []
+    identifiers = set()
+    direct = Sdf.Layer.Find(path)
+    if direct is not None:
+        matches.append(direct)
+        identifiers.add(direct.identifier)
+    for layer in Sdf.Layer.GetLoadedLayers():
+        if layer.identifier in identifiers or not layer.realPath or "://" in layer.realPath:
+            continue
+        if _paths_refer_to_same_file(layer.realPath, path):
+            matches.append(layer)
+            identifiers.add(layer.identifier)
+    return matches
+
+
+@ovpc.profile(
+    name="manager._publish_staged_package", category="isaacsim.asset.transformer", modes=ovpc.InstrumentationMode.NVTX
+)
 def _publish_staged_package(staging_root: str, output_root: str, output_stage_path: str | None) -> bool:
     """Prepare relocated files, then publish with rollback on failure.
 
@@ -68,8 +118,10 @@ def _publish_staged_package(staging_root: str, output_root: str, output_stage_pa
         Whether the final composition diagnostic was incomplete.
 
     Raises:
-        RuntimeError: If a generated layer cannot be prepared or refreshed.
-        OSError: If publication or rollback fails.
+        RuntimeError: If a generated layer cannot be prepared or refreshed, the published stage has
+            unresolved composition arcs, or rollback fails.
+        PermissionError: If a destination file cannot be replaced, for example because it is held open.
+        OSError: If preparing or publishing a file fails for another reason.
     """
     transaction_root = tempfile.mkdtemp(prefix=".asset-publication-", dir=output_root)
     preserve_backup = False
@@ -114,8 +166,7 @@ def _publish_staged_package(staging_root: str, output_root: str, output_stage_pa
                     if not layer.Export(prepared):
                         raise RuntimeError(f"Failed to prepare generated USD layer: {destination}")
                     layer = None
-                    existing = Sdf.Layer.Find(destination)
-                    if existing is not None:
+                    for existing in _find_cached_layers(destination):
                         snapshot = Sdf.Layer.CreateAnonymous()
                         snapshot.TransferContent(existing)
                         cached_layers.append((existing, snapshot))
@@ -152,7 +203,9 @@ def _publish_staged_package(staging_root: str, output_root: str, output_stage_pa
                 try:
                     errors, diagnostics_truncated = _collect_composition_errors(published_stage)
                 except Exception:  # noqa: BLE001
-                    _LOGGER.exception("Composition error collection failed for %s", final_path)
+                    # Retained log records must not hold traceback frames and
+                    # their USD handles beyond publication and cleanup.
+                    _LOGGER.error(f"Composition error collection failed for {final_path}\n{traceback.format_exc()}")
                     errors = []
                     diagnostics_truncated = True
                 finally:
@@ -236,6 +289,9 @@ def _collect_source_anchor_dirs(source_path: str) -> list[str]:
     return ordered
 
 
+@ovpc.profile(
+    name="manager._collect_assets", category="isaacsim.asset.transformer", modes=ovpc.InstrumentationMode.NVTX
+)
 def _collect_assets(
     layer: Sdf.Layer,
     package_root: str,
@@ -296,13 +352,16 @@ def _collect_assets(
         resolved = str(asset_path.GetResolvedPath()) if hasattr(asset_path, "GetResolvedPath") else str(asset_path)
         if not resolved or not os.path.isfile(resolved):
             continue
+        # USD and the filesystem may spell the same Windows path with
+        # different case or separators. Use a consistent key for lookups.
+        asset_key = os.path.normcase(os.path.normpath(resolved))
 
         # Determine local destination preserving filename
         filename = os.path.basename(resolved)
         local_path = os.path.join(assets_dir, filename)
 
         # Avoid overwriting an existing same-named asset with different content.
-        collided = copied_assets.get(resolved) != local_path and has_different_content(local_path, resolved)
+        collided = copied_assets.get(asset_key) != local_path and has_different_content(local_path, resolved)
         if collided:
             base, ext = os.path.splitext(filename)
             counter = 1
@@ -310,30 +369,26 @@ def _collect_assets(
                 local_path = os.path.join(assets_dir, f"{base}_{counter}{ext}")
                 counter += 1
 
-        if resolved not in copied_assets:
+        if asset_key not in copied_assets:
             os.makedirs(assets_dir, exist_ok=True)
             # Anything still here is byte-identical.
             reused = os.path.exists(local_path)
             if not reused:
                 shutil.copy2(resolved, local_path)
-            copied_assets[resolved] = local_path
+            copied_assets[asset_key] = local_path
             if collided:
                 if reused:
                     _LOGGER.warning(
-                        "%s already holds different content; reusing existing compatible copy %s for %s",
-                        os.path.join(assets_dir, filename),
-                        local_path,
-                        resolved,
+                        f"{os.path.join(assets_dir, filename)} already holds different content; "
+                        f"reusing existing compatible copy {local_path} for {resolved}"
                     )
                 else:
                     _LOGGER.warning(
-                        "%s already holds different content; collecting %s as %s",
-                        os.path.join(assets_dir, filename),
-                        resolved,
-                        os.path.basename(local_path),
+                        f"{os.path.join(assets_dir, filename)} already holds different content; "
+                        f"collecting {resolved} as {os.path.basename(local_path)}"
                     )
             elif reused:
-                _LOGGER.warning("%s already holds identical content; reusing it for %s", local_path, resolved)
+                _LOGGER.warning(f"{local_path} already holds identical content; reusing it for {resolved}")
 
     # Candidate anchor dirs in priority order (root first, then sublayer dirs).
     # A relative asset path in the output layer is resolved by trying each
@@ -361,7 +416,7 @@ def _collect_assets(
         if "://" in original_path:
             return original_path
         if os.path.isabs(original_path):
-            resolved = original_path
+            resolved = os.path.normcase(os.path.normpath(original_path))
             if resolved in copied_assets:
                 return make_explicit_relative(os.path.relpath(copied_assets[resolved], layer_dir))
             return original_path
@@ -369,7 +424,7 @@ def _collect_assets(
         # Root first (most common); sublayer dirs after, for paths authored
         # in sublayers that survived flatten with their original strings.
         for anchor_dir in candidate_anchor_dirs:
-            resolved = os.path.normpath(os.path.join(anchor_dir, original_path))
+            resolved = os.path.normcase(os.path.normpath(os.path.join(anchor_dir, original_path)))
             if resolved in copied_assets:
                 return make_explicit_relative(os.path.relpath(copied_assets[resolved], layer_dir))
         if reanchor_uncollected:
@@ -602,7 +657,7 @@ def _run_deferred_deletions(paths: list[str], keep: str | None = None) -> None:
         if not path:
             continue
         if keep_norm is not None and os.path.normcase(os.path.abspath(path)) == keep_norm:
-            _LOGGER.warning("Refusing to delete file backing the active working stage: %s", path)
+            _LOGGER.warning(f"Refusing to delete file backing the active working stage: {path}")
             continue
 
         last_error: OSError | None = None
@@ -623,7 +678,7 @@ def _run_deferred_deletions(paths: list[str], keep: str | None = None) -> None:
                 time.sleep(0.1)
         if last_error is not None:
             # Leave the intermediate file in place rather than failing the rule.
-            _LOGGER.warning("Could not delete intermediate file %s: %s", path, last_error)
+            _LOGGER.warning(f"Could not delete intermediate file {path}: {last_error}")
 
 
 #: Upper bound on variant selections probed by :func:`_collect_composition_errors`.
@@ -707,9 +762,8 @@ def _collect_composition_errors(stage: Usd.Stage) -> tuple[list[str], bool]:
                 for option in unselected:
                     if probed >= _MAX_VARIANT_SELECTIONS_PROBED:
                         _LOGGER.warning(
-                            "Stopped probing variant selections after %d; "
-                            "composition errors inside the remaining options are not reported",
-                            probed,
+                            f"Stopped probing variant selections after {probed}; "
+                            "composition errors inside the remaining options are not reported"
                         )
                         truncated = True
                         break
@@ -788,6 +842,9 @@ class AssetTransformerManager:
         """
         return self._registry
 
+    @ovpc.profile(
+        name="AssetTransformerManager.run", category="isaacsim.asset.transformer", modes=ovpc.InstrumentationMode.NVTX
+    )
     def run(
         self,
         input_stage: str | Usd.Stage,
@@ -809,13 +866,19 @@ class AssetTransformerManager:
                 rule discovery.
 
         Returns:
-            Execution report including per-rule logs and status. A conversion
-            failure leaves the previous package intact and sets
-            ``output_stage_path`` to ``None``.
+            Execution report including per-rule logs and status. An
+            unregistered rule type or an exception raised by a rule is
+            reported as a failed result in the report and is not raised. A
+            failed rule or an unresolved composition arc leaves the previous
+            package intact and sets ``output_stage_path`` to ``None``.
 
         Raises:
-            KeyError: If a rule type is not registered.
-            RuntimeError: If stage loading or export fails.
+            RuntimeError: If the source stage cannot be opened or exported, the
+                working stage cannot be opened, or publication fails (a generated
+                layer cannot be prepared, the published stage has unresolved
+                composition arcs, or rollback fails).
+            OSError: If the output directory cannot be created or a generated
+                file cannot be published.
 
         Example:
 
@@ -876,7 +939,7 @@ class AssetTransformerManager:
 
         Raises:
             RuntimeError: If source loading or export fails.
-        """
+        """  # noqa: DOC501
         # Accept either a file path string or an already-opened Usd.Stage.
         if isinstance(input_stage, str):
             input_stage_path: str = input_stage
@@ -941,7 +1004,7 @@ class AssetTransformerManager:
 
         for spec in profile.rules:
             if not spec.enabled:
-                _LOGGER.info("Skipping disabled rule: %s", spec.name)
+                _LOGGER.info(f"Skipping disabled rule: {spec.name}")
                 continue
 
             result = RuleExecutionResult(rule=spec, success=False)
@@ -987,9 +1050,9 @@ class AssetTransformerManager:
                         new_stage = Usd.Stage.Open(returned_stage_path)
                         if new_stage is not None:
                             working_stage = new_stage
-                            _LOGGER.info("Switched working stage to: %s", returned_stage_path)
+                            _LOGGER.info(f"Switched working stage to: {returned_stage_path}")
                         else:
-                            _LOGGER.warning("Failed to open returned stage: %s", returned_stage_path)
+                            _LOGGER.warning(f"Failed to open returned stage: {returned_stage_path}")
                             # Re-open the original if we can't open the new one
                             working_stage = Usd.Stage.Open(current_path)
 
@@ -1008,7 +1071,7 @@ class AssetTransformerManager:
                 result.success = True
 
             except Exception as exc:  # noqa: BLE001
-                _LOGGER.exception("Rule '%s' failed", spec.name)
+                _LOGGER.error(f"Rule '{spec.name}' failed\n{traceback.format_exc()}")
                 result.error = str(exc)
                 result.success = False
             finally:
@@ -1037,16 +1100,18 @@ class AssetTransformerManager:
         try:
             report.composition_errors, report.composition_errors_truncated = _collect_composition_errors(working_stage)
         except Exception:  # noqa: BLE001
-            _LOGGER.exception("Composition error collection failed for %s", report.output_stage_path)
+            # Log traceback text so handlers cannot retain the working stage
+            # through the diagnostic's exception frames and lock its crate.
+            _LOGGER.error(
+                f"Composition error collection failed for {report.output_stage_path}\n{traceback.format_exc()}"
+            )
             report.composition_errors = []
             report.composition_errors_truncated = True
         if report.composition_errors:
             _LOGGER.warning(
-                "Output stage %s has %d unresolved composition arc(s)%s; composed content is missing. First: %s",
-                report.output_stage_path,
-                len(report.composition_errors),
-                " (sweep truncated, more may exist)" if report.composition_errors_truncated else "",
-                "; ".join(report.composition_errors[:5]),
+                f"Output stage {report.output_stage_path} has {len(report.composition_errors)} unresolved composition arc(s)"
+                f"{' (sweep truncated, more may exist)' if report.composition_errors_truncated else ''}; "
+                f"composed content is missing. First: {'; '.join(report.composition_errors[:5])}"
             )
 
         report.close()

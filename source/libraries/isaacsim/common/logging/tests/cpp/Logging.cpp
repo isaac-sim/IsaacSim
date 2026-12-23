@@ -16,13 +16,18 @@
 #include "isaacsim/common/logging/Logging.hpp"
 
 #include <doctest/doctest.h>
+#include <fmt/core.h>
+#include <fmt/format.h>
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -222,9 +227,31 @@ TEST_SUITE("isaacsim.common.logging")
             ("isaacsim-common-logging-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
              ".log");
 
+        // Selects every global setting. The backend has no getter, so the format and destination settings below
+        // stay applied for later test cases in this executable; none of those cases inspects formatted output.
         GlobalLoggingConfiguration globalConfiguration;
+        globalConfiguration.enabled = true;
         globalConfiguration.minimumLevel = LogLevel::eVerbose;
         globalConfiguration.asynchronous = true;
+        globalConfiguration.standardStreamEnabled = false;
+        globalConfiguration.standardStreamLevel = LogLevel::eWarning;
+        globalConfiguration.standardStreamFlush = true;
+        globalConfiguration.outputStream = OutputStream::eStderr;
+        globalConfiguration.debugConsoleEnabled = false;
+        globalConfiguration.debugConsoleLevel = LogLevel::eError;
+        globalConfiguration.filenameIncluded = true;
+        globalConfiguration.lineNumberIncluded = true;
+        globalConfiguration.functionNameIncluded = true;
+        globalConfiguration.timestampIncluded = true;
+        globalConfiguration.utcTimestamps = true;
+        globalConfiguration.microsecondTimestamps = true;
+        globalConfiguration.elapsedTime = ElapsedTimeUnit::eNanoseconds;
+        globalConfiguration.threadIdIncluded = true;
+        globalConfiguration.sourceIncluded = true;
+        globalConfiguration.processIdIncluded = true;
+        globalConfiguration.traceIdIncluded = true;
+        globalConfiguration.forceAnsiColor = false;
+        globalConfiguration.multiprocessGroupId = 0;
         globalConfiguration.filePath = logPath.string();
         globalConfiguration.fileAppend = false;
         globalConfiguration.fileLevel = LogLevel::eVerbose;
@@ -267,6 +294,8 @@ TEST_SUITE("isaacsim.common.logging")
         disableFile.filePath = "";
         disableFile.minimumLevel = LogLevel::eWarning;
         disableFile.asynchronous = false;
+        disableFile.standardStreamEnabled = true;
+        disableFile.outputStream = OutputStream::eDefault;
         CHECK(configureGlobalLogging(disableFile) == ConfigureResult::eSuccess);
 
         std::ifstream file(logPath);

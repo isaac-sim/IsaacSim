@@ -46,10 +46,15 @@ class WheelSizeManifestTests(unittest.TestCase):
                 with zipfile.ZipFile(wheel_directory / name, "w", compression=zipfile.ZIP_DEFLATED) as wheel:
                     wheel.writestr(f"{name}/unique", name)
                     wheel.writestr("shared/content.bin", shared_content)
+                    distribution = name.split("-", 1)[0]
+                    wheel.writestr(
+                        f"{distribution}-1.0.dist-info/METADATA",
+                        f"Metadata-Version: 2.2\nName: {distribution}\nVersion: 1.0\n",
+                    )
 
             manifest = _WHEEL._write_wheel_size_manifest(wheel_directory, "release")
 
-            self.assertEqual(manifest["schema_version"], 1)
+            self.assertEqual(manifest["schema_version"], 2)
             self.assertEqual(manifest["configuration"], "release")
             self.assertEqual(
                 [row["filename"] for row in manifest["wheels"]],

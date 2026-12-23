@@ -1,0 +1,72 @@
+id = "benchmarks.sensors.physics"
+title = "Physics Sensors Benchmark"
+summary = "Measure an IMU, joint state, or contact sensor through the sensor participant, phase by phase."
+owners = [
+    "isaacsim.sensors.physics.sensor",
+    "isaacsim.sensors.physics.providers",
+    "isaacsim.sensors.participant",
+    "isaacsim.sensors.outputs",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+    "isaacsim.physics_engines.newton",
+    "isaacsim.performance.benchmarking",
+    "isaacsim.context.local",
+    "isaacsim.context.remote",
+    "isaacsim.server.simulation",
+]
+topics = ["benchmark", "physics", "sensors"]
+references = [
+    "physics_sensors.imu_sensor",
+    "physics_sensors.joint_state_sensor",
+]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+system = ["python"]
+# The participant module links the ovsensors native library, so the environment needs the ovsensors wheel itself.
+python_packages = ["numpy==2.5.3", "ovsensors==0.2.0.1794902779", "warp-lang==1.18.0"]
+modules = [
+    { name = "isaacsim_storage", surfaces = ["python"] },
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_common", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_context_remote", surfaces = ["python"] },
+    { name = "isaacsim_server_simulation", surfaces = ["python"] },
+    { name = "isaacsim_transport_grpc", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_usd", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_newton", surfaces = ["python"] },
+    { name = "isaacsim_sensors_physics", surfaces = ["python"] },
+    { name = "isaacsim_sensors_outputs", surfaces = ["python"] },
+    { name = "isaacsim_sensors_participant", surfaces = ["python"] },
+    { name = "isaacsim_performance", surfaces = ["python"] },
+]
+
+[[test]]
+name = "smoke"
+path = "test.py"
+# The joint state robot is fetched from the Isaac Sim asset root, so the first run pays for the download.
+timeout_seconds = 600
+stdout_contains = ["Benchmark smoke test passed."]
+
+[[test]]
+name = "newton"
+path = "test.py"
+# Newton compiles its Warp kernels on the first step, which takes about a minute when the cache is cold.
+timeout_seconds = 900
+arguments = ["--engine", "newton"]
+stdout_contains = ["Benchmark smoke test passed."]
+
+[[test]]
+name = "reporting"
+path = "test_reporting.py"
+timeout_seconds = 60

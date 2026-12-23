@@ -59,16 +59,16 @@ cudaError_t launchKernel(const void* source, void* destination, size_t count, cu
 ISAACSIM_COMMON_ARRAY_KERNEL_EXPORT cudaError_t castFunction(
     const void* source, void* destination, size_t count, int32_t sourceKind, int32_t destinationKind, cudaStream_t stream)
 {
-    return Dtype::dispatchByKind(static_cast<Dtype::Kind>(sourceKind),
-                                 [&](auto sourceSample) -> cudaError_t
-                                 {
-                                     using SrcT = decltype(sourceSample);
-                                     return Dtype::dispatchByKind(static_cast<Dtype::Kind>(destinationKind),
-                                                                  [&](auto destinationSample) -> cudaError_t
-                                                                  {
-                                                                      using DstT = decltype(destinationSample);
-                                                                      return launchKernel<SrcT, DstT>(
-                                                                          source, destination, count, stream);
-                                                                  });
-                                 });
+    return Dtype::dispatchStorageByKind(static_cast<Dtype::Kind>(sourceKind),
+                                        [&](auto sourceSample) -> cudaError_t
+                                        {
+                                            using SrcT = decltype(sourceSample);
+                                            return Dtype::dispatchStorageByKind(
+                                                static_cast<Dtype::Kind>(destinationKind),
+                                                [&](auto destinationSample) -> cudaError_t
+                                                {
+                                                    using DstT = decltype(destinationSample);
+                                                    return launchKernel<SrcT, DstT>(source, destination, count, stream);
+                                                });
+                                        });
 }

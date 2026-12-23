@@ -1,0 +1,128 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+#extension GL_EXT_mesh_shader : require
+#extension GL_GOOGLE_include_directive : require
+#include "../../../../../../include/ovr/detail/surface_identity_layout.h"
+#define OVR_REGIONAL_IMMUTABLE 1
+#include "../regional_vertex.glsl"
+#ifdef OVR_MESH_REJECT_PRIMITIVES
+// Native experiment only; full-scene qualification rejected the runtime path.
+#include "primitive_coverage.glsl"
+#endif
+layout(local_size_x = 32) in;
+layout(triangles, max_vertices = 128, max_primitives = 128) out;
+// Match surface_id.vert: changing position arithmetic can change the winner
+// between overlapping coarse triangles, even when coverage looks unchanged.
+out gl_MeshPerVertexEXT {
+    invariant vec4 gl_Position;
+} gl_MeshVerticesEXT[];
+// Final, bounded work only: instance index, relocated cluster index. The
+// producer resolves failed requests before publishing these pairs.
+layout(set = 5, binding = 0, std430) readonly buffer MeshWork { uvec2 meshWork[]; };
+layout(push_constant) uniform Camera {
+    mat4 viewProjection;
+    uint firstWork, workCount, vertexCount, rasterControl;
+#ifdef OVR_MESH_REJECT_PRIMITIVES
+    vec2 extent;
+    float subpixelGuard;
+    uint samples;
+#endif
+} camera;
+layout(location = 0) perprimitiveEXT out uvec2 identity[];
+layout(location = 1) out vec2 texcoord[];
+shared mat4 transform;
+shared uint reflection;
+#ifdef OVR_MESH_REJECT_PRIMITIVES
+shared vec3 rasterPositions[128];
+#ifdef OVR_MESH_REJECT_STATS
+shared uint survivingPerLane[32];
+layout(set = 5, binding = 1, std430) buffer RejectStats { uint rejectStats[]; };
+#endif
+#endif
+#if defined(OVR_ID_OPAQUE) && !defined(OVR_MATERIAL_INSTANCE_BINDINGS)
+#define OVR_MESH_OPAQUE_COVERAGE 1
+#endif
+
+uvec3 triangleCorners(RegionalCluster geometry, uint triangle) {
+    uvec3 corners;
+    for (uint c = 0; c < 3; ++c) {
+        uint at = triangle * 3u + c;
+        uint word = regionalTriangles[geometry.geometry.z + at / 4u];
+        corners[c] = (word >> ((at % 4u) * 8u)) & 255u;
+    }
+    return corners;
+}
+
+void main() {
+    uint work = gl_WorkGroupID.x;
+    if (work >= camera.workCount) {
+        SetMeshOutputsEXT(0, 0);
+        return;
+    }
+    uvec2 selected = meshWork[camera.firstWork + work];
+    uint instance = selected.x, cluster = selected.y;
+    RegionalCluster geometry = regionalClusters[cluster];
+    uint vertices = geometry.geometry.y, triangles = geometry.geometry.w;
+    if (gl_LocalInvocationIndex == 0) {
+        transform = OVR_INSTANCE_TRANSFORM(regionalInstances, instance);
+        // Carry reflection in the eventual face bit. The fragment XORs in the
+        // hardware facing result; instance-table reads must mask this bit.
+        reflection = (camera.rasterControl & OVR_RASTER_CORRECT_REFLECTION_BIT) != 0u &&
+                     determinant(mat3(transform)) < 0 ? OVR_SURFACE_INSTANCE_BACK_FACE_BIT : 0u;
+    }
+    barrier();
+    // Keep output allocation early to overlap it with vertex processing.
+    SetMeshOutputsEXT(vertices, triangles);
+    bool split = (camera.rasterControl & OVR_RASTER_SPLIT_VERTICES_BIT) != 0u;
+    for (uint v = gl_LocalInvocationIndex; v < vertices; v += gl_WorkGroupSize.x) {
+        RegionalAddress address = regionalClusterAddress(cluster, v, instance);
+        vec4 world = transform * vec4(regionalPosition(address, split), 1);
+        gl_MeshVerticesEXT[v].gl_Position = camera.viewProjection * world;
+#ifdef OVR_MESH_REJECT_PRIMITIVES
+        rasterPositions[v] = meshRasterPosition(gl_MeshVerticesEXT[v].gl_Position, camera.extent);
+#endif
+#ifdef OVR_MESH_OPAQUE_COVERAGE
+        texcoord[v] = vec2(0);
+#else
+        texcoord[v] = regionalUv(address, camera.vertexCount, split);
+#endif
+    }
+#ifdef OVR_MESH_REJECT_PRIMITIVES
+    barrier();
+#endif
+#ifdef OVR_MESH_REJECT_STATS
+    uint surviving = 0u;
+#endif
+    for (uint t = gl_LocalInvocationIndex; t < triangles; t += gl_WorkGroupSize.x) {
+        uint outputIndex = t;
+        uvec3 corners = triangleCorners(geometry, t);
+        gl_PrimitiveTriangleIndicesEXT[outputIndex] = corners;
+#ifdef OVR_MESH_REJECT_PRIMITIVES
+        bool keep = meshPrimitiveMayCover(rasterPositions[corners.x],
+                                          rasterPositions[corners.y],
+                                          rasterPositions[corners.z], camera.extent,
+                                          camera.subpixelGuard, camera.samples);
+        gl_MeshPrimitivesEXT[t].gl_CullPrimitiveEXT = !keep;
+        if (!keep)
+            continue;
+#ifdef OVR_MESH_REJECT_STATS
+        ++surviving;
+#endif
+#endif
+        identity[outputIndex] = uvec2(0x80000000u | (cluster << 7u) | t, instance | reflection);
+    }
+#ifdef OVR_MESH_REJECT_STATS
+    survivingPerLane[gl_LocalInvocationIndex] = surviving;
+    barrier();
+    if (gl_LocalInvocationIndex == 0u) {
+        uint count = 0u;
+        for (uint lane = 0u; lane < 32u; ++lane)
+            count += survivingPerLane[lane];
+        atomicAdd(rejectStats[0], triangles);
+        atomicAdd(rejectStats[1], count);
+        atomicAdd(rejectStats[2], 1u);
+        atomicAdd(rejectStats[3], count == 0u ? 1u : 0u);
+    }
+#endif
+}

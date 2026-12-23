@@ -12,24 +12,9 @@ metadata:
 
 Apply coordinate math, bounding-box analysis, collision-free layouts, look-at placement, and lightweight path/grid helpers when composing USD scenes.
 
-## Prerequisites
+## Environment
 
-- Built Isaac Sim (`$ISAAC_SIM_DIR` or `_build/linux-x86_64/release`).
-- NVIDIA GPU with a current driver (`nvidia-smi`).
-- Shell env contract from `isaac-sim-orchestrator`: `$ISAAC_SIM_DIR`, `$ISAAC_LAB_DIR`, `$WORKSPACE_DIR`.
-
-## Limitations
-
-- Targets Isaac Sim 6 / Kit 110 unless a section states otherwise.
-- Does not replace official NVIDIA documentation for unsupported edge cases.
-
-## Troubleshooting
-
-| Error / symptom | Cause | Solution |
-|---|---|---|
-| Extension or import not found | Wrong `$ISAAC_SIM_DIR` or stale build | Point env vars at `_build/linux-x86_64/release` or rebuild |
-| Black or empty frames | Missing lights or non-RTX render mode | Add dome/key light; confirm RTX / PathTracing settings |
-| Hang on stage load or first render | MDL compile or oversized stage | Follow isolation steps in `isaac-sim-troubleshooting` |
+Use a configured library environment or installed OpenUSD packages.
 
 Core spatial math for placing objects correctly in OpenUSD scenes.
 
@@ -47,7 +32,7 @@ From agent runtimes that expose skill execution helpers, invoke helpers with `ru
 run_script("scripts/spatial.py", args=["--help"])
 ```
 
-From a built Isaac Sim tree, run the same file with `./python.sh` (Linux) or `python.bat` (Windows) from `_build/*/release`, or execute shell helpers directly when they do not require the simulator.
+Run the helper with normal Python in the configured USD environment.
 
 ## Coordinate System
 
@@ -115,7 +100,7 @@ def look_at_rotation(cam_pos, target_pos):
     dz = target_pos[2] - cam_pos[2]
     horiz = math.sqrt(dx*dx + dy*dy)
     pitch = math.degrees(math.atan2(horiz, -dz))
-    yaw = math.degrees(math.atan2(dx, -dy))
+    yaw = math.degrees(math.atan2(-dx, dy))
     return Gf.Vec3f(pitch, 0, yaw)
 ```
 

@@ -29,7 +29,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import warp as wp
-from isaacsim.physics.manager.impl.tensors import _invalid_fill_value
+from isaacsim.physics.manager import invalid_fill_value
 
 # Every data type the tensor API can hand back, with the value a dropped row must
 # carry. The rule is one pattern -- all bits set -- but what that *means* differs by
@@ -57,7 +57,7 @@ def test_dropped_row_marker(dtype: object, expected: object) -> None:
         expected: Value a dropped row must carry, or ``"nan"``.
 
     """
-    value = _invalid_fill_value(dtype)
+    value = invalid_fill_value(dtype)
     if expected == "nan":
         assert np.isnan(value), f"{dtype} marker must be NaN, got {value!r}"
     else:
@@ -67,7 +67,7 @@ def test_dropped_row_marker(dtype: object, expected: object) -> None:
 def test_dropped_row_marker_is_not_zero() -> None:
     """No data type may use zero, which is a legitimate reading for most bindings."""
     for dtype, _ in _EXPECTED:
-        value = _invalid_fill_value(dtype)
+        value = invalid_fill_value(dtype)
         assert np.isnan(value) or int(value) != 0, f"{dtype} marker collides with a real value"
 
 
@@ -77,7 +77,7 @@ def test_dropped_row_marker_fills_a_buffer() -> None:
     for device in devices:
         for dtype, _ in _EXPECTED:
             buffer = wp.zeros((2, 3), dtype=dtype, device=device)
-            buffer.fill_(_invalid_fill_value(dtype))
+            buffer.fill_(invalid_fill_value(dtype))
             filled = buffer.numpy()
             assert np.all(np.isnan(filled)) or np.all(
                 filled == filled.reshape(-1)[0]
@@ -90,7 +90,7 @@ def test_bool_marker_is_documented_as_indistinguishable() -> None:
     Pinned so the exception in the index contract stays true: a caller cannot tell a
     dropped boolean row from a real ``True``.
     """
-    value = _invalid_fill_value(wp.uint8)
+    value = invalid_fill_value(wp.uint8)
     assert int(value) == 255
     assert bool(value) is True, "a dropped boolean row reads as true"
     assert int(value) != 1, "and is not the canonical true a caller would compare against"

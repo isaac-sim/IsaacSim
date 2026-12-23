@@ -1,0 +1,72 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "benchmarks.sensors.camera"
+title = "Camera Benchmark"
+summary = "Measure camera rendering with optional physics updates in a warehouse scene."
+owners = ["isaacsim.performance.benchmarking", "isaacsim.client.prims"]
+topics = ["benchmark", "profiling", "python", "rendering", "sensors"]
+references = ["falling_cube.render_cube.python"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+python_packages = [
+    "numpy==2.5.3",
+    "ovrtx==0.7.0.1794596436",
+    "ovsensors==0.2.0.1794902779",
+    "ovstage==0.4.0.1794520352",
+    "warp-lang==1.18.0",
+]
+system = ["gpu", "python"]
+modules = [
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_usd", surfaces = ["python"] },
+    { name = "isaacsim_performance", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_storage", surfaces = ["python"] },
+    # The sensor participant driver and its renderer libraries.
+    { name = "isaacsim_common", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_sensors_outputs", surfaces = ["python"] },
+    { name = "isaacsim_sensors_participant", surfaces = ["python"] },
+    { name = "isaacsim_sensors_rendered", surfaces = ["python"] },
+    { name = "isaacsim_rendering_full_rtx", surfaces = ["python"] },
+    { name = "isaacsim_rendering_lite_gl", surfaces = ["python"] },
+]
+
+[[test]]
+name = "smoke"
+path = "test.py"
+timeout_seconds = 600
+stdout_contains = ["Benchmark smoke test passed."]
+
+[[test]]
+name = "sensor_participant"
+path = "test.py"
+arguments = ["--driver", "sensor-participant"]
+# The first render compiles shaders against a cold cache.
+timeout_seconds = 600
+stdout_contains = ["Benchmark smoke test passed."]
+
+[[test]]
+name = "sensor_participant_lite_gl"
+path = "test.py"
+arguments = ["--driver", "sensor-participant", "--renderer", "lite.gl"]
+# The first render compiles shaders against a cold cache.
+timeout_seconds = 600
+stdout_contains = ["Benchmark smoke test passed."]
+
+[[test]]
+name = "ovsensors"
+path = "test.py"
+arguments = ["--driver", "ovsensors"]
+timeout_seconds = 600
+stdout_contains = ["Benchmark smoke test passed."]

@@ -1,0 +1,55 @@
+package:
+  name: libdatachannel
+  version: "0.23.2"
+
+source:
+  - url: https://github.com/paullouisageneau/libdatachannel/archive/9e6a13abbb6846c003d817d0387b6706466e2b03.tar.gz
+    sha256: 3bf5a6bdc605277c2b1f185429e86660b895fa09da21ce6db923beca964c2222
+  - url: https://github.com/paullouisageneau/usrsctp/archive/fec583d54493f879d2ae44a743423bf8a04371ab.tar.gz
+    sha256: e5c114afe73c9a0ec419fab5f5b3f63f3ce57b09b90d06ea85e63dca8aed3e7c
+    target_directory: deps/usrsctp
+  - url: https://github.com/paullouisageneau/libjuice/archive/b509b6c1f90e4a1d4753e6bde62ffbeb4d10c6bb.tar.gz
+    sha256: 770eb342b98e029b74de95a3078499184093a1e382e8cba12eaab3cbc91a85bd
+    target_directory: deps/libjuice
+
+requirements:
+  build:
+    # On Windows, build.py selects the same MSVC toolchain as the library build.
+    # Conda compiler activation runs before that script and can fail on the runner's VS installation.
+    - if: not win
+      then:
+        - ${{ compiler('c') }}
+        - ${{ compiler('cxx') }}
+    - cmake ==4.3.2
+    - ninja ==1.13.2
+    - python ==3.12.13
+  host:
+    - openssl ==3.5.10
+    - libsrtp2 ==2.8.1
+    - plog ==1.1.10
+    - nlohmann_json ==3.12.0
+  run:
+    # Retain the MSVC runtime requirements normally exported by the compiler package.
+    - if: win
+      then:
+        - vc >=14.3,<15
+        - vc14_runtime >=14.44.35208
+        - ucrt >=10.0.20348.0
+
+build:
+  number: 3
+  script:
+    env:
+      IPP_RUNNER_CPU_REQUEST: ${{ env.get("IPP_RUNNER_CPU_REQUEST", default="") }}
+      IPP_RUNNER_CPU_LIMIT: ${{ env.get("IPP_RUNNER_CPU_LIMIT", default="") }}
+      OMNI_REPO_BUILD_JOBS: ${{ env.get("OMNI_REPO_BUILD_JOBS", default="") }}
+    content:
+      - if: win
+        then: python "%RECIPE_DIR%/build.py"
+        else: python "$RECIPE_DIR/build.py"
+
+about:
+  homepage: https://libdatachannel.org
+  license: MPL-2.0
+  license_file: LICENSE
+  summary: Native WebRTC media and data-channel transport.

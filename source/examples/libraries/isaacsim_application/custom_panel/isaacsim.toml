@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "application.custom_panel"
+title = "Add a Custom Viewer Panel"
+summary = "Add an HTML button panel to a cube viewer and process its actions in Python."
+owners = [
+    "isaacsim.application.host",
+    "isaacsim.viewer",
+    "isaacsim.client.prims",
+    "isaacsim.context.local",
+    "isaacsim.rendering.lite.gl",
+    "isaacsim.rendering.manager",
+    "isaacsim.viewports",
+]
+topics = ["rendering", "viewport", "ui"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+system = ["python"]
+modules = [
+    { name = "isaacsim_application", surfaces = ["python"] },
+    { name = "isaacsim_viewer", surfaces = ["python"] },
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_rendering_lite_gl", surfaces = ["python"] },
+    { name = "isaacsim_rendering", surfaces = ["python"] },
+    { name = "isaacsim_viewports", surfaces = ["python"] },
+]
+
+[[test]]
+name = "browser_host"
+arguments = ["--browser", "--seconds", "1"]
+timeout_seconds = 60
+stdout_contains = ["Custom panel viewer ready.", "Open http://"]
+
+[[test]]
+name = "callbacks"
+path = "test.py"
+timeout_seconds = 30
+stdout_contains = ["Custom panel callback tests passed."]

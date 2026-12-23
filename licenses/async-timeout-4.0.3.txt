@@ -1,8 +1,8 @@
 Package: async_timeout
 Version: 4.0.3
 Ecosystem: pypi
-License: Apache-2.0
-Homepage: https://github.com/aio-libs/async-timeout
+License: NOASSERTION
+Homepage: Not provided
 
 Copyright 2016-2020 aio-libs collaboration.
 

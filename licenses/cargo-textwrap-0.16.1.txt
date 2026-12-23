@@ -2,7 +2,9 @@ Package: textwrap
 Version: 0.16.1
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/mgeisler/textwrap
+Homepage: https://crates.io/crates/textwrap/0.16.1
+
+[LICENSE]
 
 MIT License
 

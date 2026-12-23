@@ -1,12 +1,12 @@
 Package: android-tzdata
 Version: 0.1.1
 Ecosystem: cargo
-License: Apache-2.0
-Homepage: https://github.com/RumovZ/android-tzdata
+License: MIT OR Apache-2.0
+Homepage: https://crates.io/crates/android-tzdata/0.1.1
 
---- Exact-version artifact: android-tzdata-0.1.1/LICENSE-APACHE ---
+[LICENSE-APACHE]
 
-Apache License
+                                 Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
 
@@ -208,8 +208,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-
---- Exact-version artifact: android-tzdata-0.1.1/LICENSE-MIT ---
+[LICENSE-MIT]
 
 MIT License
 

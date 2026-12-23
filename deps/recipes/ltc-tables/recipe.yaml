@@ -1,0 +1,36 @@
+context:
+  commit: 31e5e96b54f98f33098f8503003119ba2231a1c6
+
+package:
+  name: ltc-tables
+  version: "2017.0"
+
+source:
+  url: https://github.com/selfshadow/ltc_code/archive/${{ commit }}.tar.gz
+  sha256: 4c18b3a70ce42f23739ec5fb50e113725e8c0f9453923e70409e8315c0ac620c
+
+# The fitted GGX tables from "Real-Time Polygonal-Light Shading with Linearly Transformed Cosines", as data.
+requirements:
+  build:
+    - python ==3.12.13
+
+build:
+  number: 0
+  script:
+    - if: win
+      then: python "%RECIPE_DIR%/install.py"
+      else: python "$RECIPE_DIR/install.py"
+
+tests:
+  - package_contents:
+      files:
+        - share/ltc-tables/ltc_1.dds
+        - share/ltc-tables/ltc_2.dds
+        - licenses/ltc-tables/LICENSE
+
+about:
+  homepage: https://eheitzresearch.wordpress.com/415-2/
+  license: BSD-2-Clause
+  license_file: LICENSE
+  repository: https://github.com/selfshadow/ltc_code
+  summary: Fitted linearly transformed cosine lookup tables for GGX area lighting.

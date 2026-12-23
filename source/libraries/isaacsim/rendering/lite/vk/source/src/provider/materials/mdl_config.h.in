@@ -1,0 +1,8 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+#define OVR_MDL_LIBRARY R"(@MDLSDK_LIBRARY@)"
+#define OVR_MDL_DISTILLER R"(@MDLSDK_DISTILLER_LIBRARY@)"
+#define OVR_MDL_IMAGE_PLUGIN R"(@MDLSDK_IMAGE_LIBRARY@)"
+#define OVR_MDL_BUILD_PROVIDER_PATH R"(@_ovr_mdl_build_provider_path@)"

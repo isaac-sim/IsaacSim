@@ -1,0 +1,834 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: NVIDIA Isaac Sim Team <info@nvidia.com>
+Date: Sat, 12 Dec 2026 12:00:00 -0800
+Subject: [PATCH 5/5] Isaac Sim pose-only journal steps below drivers
+
+A certified pose-only window no longer needs every journal entry to reset
+its stack, nor every retained prim with a transform to lie outside the
+journal's entries.
+
+- bind() derives the pose-only set P: every soft driver (an entry that
+  keeps its stack) and every retained prim with a transform below a
+  journal entry, following graph parents in one pass. The binding is
+  eligible only when no hard driver retains the independent localMatrix,
+  every P prim keeps a canonical world, every reset decodes as the
+  ordinary decoder reads it, P is empty in a hierarchy graph, and, under
+  the pattern proof, P is empty.
+- certifyPoseOnly() reads P only for a window that Isaac Sim's stage input
+  record certifies; a window that only input_window.v2 (or
+  OVR_JOURNAL_POSE_ONLY=1) certifies needs an empty P. One change-range
+  read of P gives the newest row per prim and name, which the step folds
+  under the named proof's rules (local rows, world restamps and explained
+  world changes) and which places each P prim (else its previous world).
+  Below a hard driver that moved since the binding's previous publication,
+  or a soft driver with a row in the window, every P prim reached without
+  a reset must have a world row. The step's cost follows P.
+- A refused pose-only window records its reason in stats() and leaves the
+  step to the named proof. A pose-only step whose product
+  cameras differ from the world consumer binding's goes to the ordinary
+  path, which rebinds them.
+- apply()'s world-only guard also accepts a hard driver below a moved one
+  and a retained prim without a transform (a Material) below a driver.
+
+diff --git a/src/provider/stage/journal_ingestion.cpp b/src/provider/stage/journal_ingestion.cpp
+index 53b3108a..e08c3a09 100644
+--- a/src/provider/stage/journal_ingestion.cpp
++++ b/src/provider/stage/journal_ingestion.cpp
+@@ -94,11 +94,7 @@ public:
+     // Residual transforms (named proof): local value rows of soft drivers and
+     // non-drivers, kept as the newest row per (prim, name) for the caller to
+     // check and fold.
+-    struct Row {
+-        ovx_primpath_t prim{};
+-        ovx_token_t attribute = OVX_INVALID_TOKEN;
+-        PulledColumn value;
+-    };
++    using Row = JournalIngestion::CapturedRow;
+     void acceptResidual(const std::vector<uint8_t>& soft) { soft_ = &soft; }
+     const std::vector<Row>& residualRows() const { return residual_; }
+     bool needs_path_names() const override { return false; }
+@@ -366,13 +362,25 @@ bool JournalIngestion::reset() {
+     if (owner_) {
+         ok = releasePathQuery(journal_list_, journal_query_, "journal query release") && ok;
+         ok = releasePathQuery(others_list_, others_query_, "journal residual world query release") && ok;
++        ok = releasePathQuery(pose_only_list_, pose_only_query_, "journal pose-only query release") && ok;
+         ok = clear_pull_query(&all_query_, "journal residual query release") && ok;
+         ok = clear_pull_query(&pattern_query_, "journal pattern query release") && ok;
+     }
+     owner_ = nullptr;
+-    journal_list_ = others_list_ = OVX_INVALID_PRIMPATH_LIST;
++    journal_list_ = others_list_ = pose_only_list_ = OVX_INVALID_PRIMPATH_LIST;
+     journal_query_ = PullQuery{};
+     others_query_ = PullQuery{};
++    pose_only_query_ = PullQuery{};
++    pose_only_prims_.clear();
++    pose_only_order_.clear();
++    pose_only_index_.clear();
++    pose_only_nodes_.clear();
++    pose_changed_.clear();
++    pose_source_.clear();
++    untransformed_nodes_.clear();
++    soft_nodes_.clear();
++    driver_entry_.clear();
++    published_valid_ = false;
+     all_query_ = PullQuery{};
+     pattern_query_ = PullQuery{};
+     journal_rows_.clear();
+@@ -530,7 +538,9 @@ bool JournalIngestion::bind(const Inputs& in) {
+     if (pending_ && !flush(in.stage, *in.snapshot, in.previous)) return false;
+     stats_.rebound = true;
+     bound_ = false;
++    published_valid_ = false; // committed_worlds_ belong to the previous binding.
+     if (!releasePathQuery(others_list_, others_query_, "journal residual world query release") ||
++        !releasePathQuery(pose_only_list_, pose_only_query_, "journal pose-only query release") ||
+         !clear_pull_query(&all_query_, "journal residual query release") ||
+         !clear_pull_query(&pattern_query_, "journal pattern query release"))
+         return refuse("residual query release: " + g_be_err);
+@@ -703,29 +713,7 @@ bool JournalIngestion::bind(const Inputs& in) {
+     if (!createPathQuery(in.stage, others, others_list_, others_query_))
+         return refuse("residual world query");
+     others_ = std::move(others);
+-    // A pose-only window moves drivers and whatever lies below them; the
+-    // retained snapshot's other worlds must therefore lie elsewhere.
+-    // Pose-only writes the journal world into every retained local spelling,
+-    // so a driver that retains the independent localMatrix, which producers
+-    // do not write, is excluded too.
+-    bound_spellings_ = {};
+-    pose_only_structure_ = std::find(soft_.begin(), soft_.end(), uint8_t{1}) == soft_.end();
+-    for (size_t i = 0; i < count; ++i) {
+-        for (size_t k = 0; k < kLocalSpellings; ++k) bound_spellings_[k] += local_columns_[i][k] != nullptr;
+-        if (local_columns_[i][kIndependentLocal]) pose_only_structure_ = false;
+-    }
+-    if (pose_only_structure_ && !other_worlds_.empty()) {
+-        std::vector<uint8_t> driver(state.size(), 0);
+-        for (const auto node : nodes_)
+-            if (node != ovr::scene::TransformState::noParent) driver[node] = 1;
+-        for (const auto& [prim, slot] : other_worlds_) {
+-            const std::string* name = in.snapshot->primName(prim);
+-            auto node = name ? state.id(*name) : ovr::scene::TransformState::noParent;
+-            if (!name) { pose_only_structure_ = false; break; }
+-            while (node != ovr::scene::TransformState::noParent && !driver[node]) node = state.parent(node);
+-            if (node != ovr::scene::TransformState::noParent) { pose_only_structure_ = false; break; }
+-        }
+-    }
++    if (!bindPoseOnly(in, retained)) return false;
+     readResets(in);
+ 
+     nonworld_attributes_ = *in.universe;
+@@ -817,52 +805,7 @@ bool JournalIngestion::proveResidual(const Inputs& in) {
+         residual_.queued[node] = 1;
+         residual_.changed.push_back(path);
+     };
+-    auto* dictionary = ovstage_get_path_dictionary(in.stage);
+-    const auto& captured = rows.residualRows();
+-    for (const auto& row : captured) {
+-        const std::string* path = in.snapshot->primName(row.prim);
+-        std::string name;
+-        if (!path || !dictionary || !dict_token_string(dictionary, row.attribute, &name))
+-            return refuse("residual transform name");
+-        const auto* current = currentLocal(*in.snapshot, row.prim, *path, name, row.attribute);
+-        if (!current) {
+-            const auto alias = row.attribute == local_tokens_[0] ? local_tokens_[1]
+-                : row.attribute == local_tokens_[1] ? local_tokens_[0] : OVX_INVALID_TOKEN;
+-            const auto partner = std::find_if(captured.begin(), captured.end(),
+-                [&](const auto& other) { return other.prim == row.prim && other.attribute == alias; });
+-            if (alias == OVX_INVALID_TOKEN || partner == captured.end() || !in.snapshot->find(row.prim, alias) ||
+-                partner->value.ordinal != row.value.ordinal || !(partner->value.bytes == row.value.bytes))
+-                return refuse("residual transform first value " + *path + ":" + name);
+-            continue;
+-        }
+-        const auto& value = row.value;
+-        if (current->deleted || current->is_array != value.is_array || current->semantic != value.semantic ||
+-            current->dtype.code != value.dtype.code || current->dtype.bits != value.dtype.bits ||
+-            current->dtype.lanes != value.dtype.lanes || current->bytes.size() != value.bytes.size() ||
+-            (authoredXformAttribute(name) && in.snapshot->transformsSkipped(row.prim)))
+-            return refuse("residual transform layout " + *path + ":" + name);
+-        residual_.locals[*path][name] = value;
+-        if (current->bytes == value.bytes) continue; // A restamp; classifyResidual() checks its authority.
+-        // An authored operation is metadata only beside the prim's canonical
+-        // local and world, which already include it (as the ordinary path's
+-        // resolved_native_xform_metadata() requires); else no edit expresses it.
+-        if (authoredXformAttribute(name)) {
+-            const auto* local = in.snapshot->find(row.prim, local_tokens_[1]);
+-            const auto* world = in.snapshot->find(row.prim, world_tokens_[0]);
+-            if (!local || local->deleted || !canonicalTransformColumn(*local) || !world || world->deleted ||
+-                !canonicalTransformColumn(*world))
+-                return refuse("residual transform operation " + *path + ":" + name);
+-        }
+-        const auto slot = polledSlot(row.prim);
+-        if (!slot || other_nodes_[*slot] >= changed.size())
+-            return refuse("residual transform unpolled " + *path + ":" + name);
+-        const auto node = other_nodes_[*slot];
+-        if (!changed[node]) {
+-            changed[node] = 1;
+-            ++residual_.residual_prims;
+-        }
+-        if (row.attribute == local_tokens_[0] || row.attribute == local_tokens_[1]) queue(node, *path);
+-    }
++    if (!acceptLocalRows(in, rows.residualRows(), changed, queue)) return false;
+     // Changed world rows, checked against the explanations once every local
+     // (and, in a hierarchy graph, every authority change) is known.
+     std::vector<std::pair<const std::string*, size_t>> moved;
+@@ -1071,6 +1014,60 @@ bool JournalIngestion::classifyResidual(const Inputs& in,
+     return true;
+ }
+ 
++bool JournalIngestion::acceptLocalRows(const Inputs& in, std::span<const CapturedRow> captured,
++                                       std::vector<uint8_t>& changed,
++                                       const std::function<void(NodeId, const std::string&)>& queue) {
++    // A changed value needs a polled prim; a name without a cell is dropped
++    // only beside its alias partner's identical row, which the partner's
++    // retained cell receives.
++    auto* dictionary = ovstage_get_path_dictionary(in.stage);
++    for (const auto& row : captured) {
++        const std::string* path = in.snapshot->primName(row.prim);
++        std::string name;
++        if (!path || !dictionary || !dict_token_string(dictionary, row.attribute, &name))
++            return refuse("residual transform name");
++        const auto* current = currentLocal(*in.snapshot, row.prim, *path, name, row.attribute);
++        if (!current) {
++            const auto alias = row.attribute == local_tokens_[0] ? local_tokens_[1]
++                : row.attribute == local_tokens_[1] ? local_tokens_[0] : OVX_INVALID_TOKEN;
++            const auto partner = std::find_if(captured.begin(), captured.end(),
++                [&](const auto& other) { return other.prim == row.prim && other.attribute == alias; });
++            if (alias == OVX_INVALID_TOKEN || partner == captured.end() || !in.snapshot->find(row.prim, alias) ||
++                partner->value.ordinal != row.value.ordinal || !(partner->value.bytes == row.value.bytes))
++                return refuse("residual transform first value " + *path + ":" + name);
++            continue;
++        }
++        const auto& value = row.value;
++        if (current->deleted || current->is_array != value.is_array || current->semantic != value.semantic ||
++            current->dtype.code != value.dtype.code || current->dtype.bits != value.dtype.bits ||
++            current->dtype.lanes != value.dtype.lanes || current->bytes.size() != value.bytes.size() ||
++            (authoredXformAttribute(name) && in.snapshot->transformsSkipped(row.prim)))
++            return refuse("residual transform layout " + *path + ":" + name);
++        residual_.locals[*path][name] = value;
++        if (current->bytes == value.bytes) continue; // A restamp; classifyResidual() checks its authority.
++        // An authored operation is metadata only beside the prim's canonical
++        // local and world, which already include it (as the ordinary path's
++        // resolved_native_xform_metadata() requires); else no edit expresses it.
++        if (authoredXformAttribute(name)) {
++            const auto* local = in.snapshot->find(row.prim, local_tokens_[1]);
++            const auto* world = in.snapshot->find(row.prim, world_tokens_[0]);
++            if (!local || local->deleted || !canonicalTransformColumn(*local) || !world || world->deleted ||
++                !canonicalTransformColumn(*world))
++                return refuse("residual transform operation " + *path + ":" + name);
++        }
++        const auto slot = polledSlot(row.prim);
++        if (!slot || other_nodes_[*slot] >= changed.size())
++            return refuse("residual transform unpolled " + *path + ":" + name);
++        const auto node = other_nodes_[*slot];
++        if (!changed[node]) {
++            changed[node] = 1;
++            ++residual_.residual_prims;
++        }
++        if (row.attribute == local_tokens_[0] || row.attribute == local_tokens_[1]) queue(node, *path);
++    }
++    return true;
++}
++
+ bool JournalIngestion::shouldAttempt() {
+     // Until a journal has been read on this stage, probe only periodically:
+     // stages without a producer journal keep the ordinary path's overlap.
+@@ -1082,7 +1079,7 @@ bool JournalIngestion::prepare(const Inputs& in) {
+     stats_ = {};
+     refusal_.clear();
+     retained_changed_ = false;
+-    residual_.clear(); // What a refused proof left; valid only once a named proof holds.
++    residual_.clear(); // What a refused proof left; valid only once a named proof or pose-only window holds.
+     if (!in.stage || !in.snapshot || !in.universe || !in.state || !in.workspace)
+         return refuse("inputs");
+     if (in.end <= in.previous) return refuse("ordinal");
+@@ -1121,14 +1118,275 @@ bool JournalIngestion::prove(const Inputs& in) {
+     return proven;
+ }
+ 
+-bool JournalIngestion::certifyPoseOnly(const Inputs& in) {
+-    if (!poseOnlyEligible()) return refuse("pose-only window ineligible");
+-    if (in.window_start <= in.previous || in.window_start > in.end) return refuse("window start");
++bool JournalIngestion::bindPoseOnly(const Inputs& in, const std::vector<ovx_primpath_t>& retained) {
++    ISAACSIM_PROFILE_CATEGORY(s_kCategory, "isaacsim.rendering");
++    ISAACSIM_PROFILE_REGION(s_kCategory, OVPC_INSTRUMENT_NVTX | OVPC_INSTRUMENT_RECORD,
++                            "journal_ingestion.bind_pose_only");
++    // The pose-only set P and the binding's pose-only eligibility (see
++    // poseOnlyEligible()): every soft driver, and every retained prim with a
++    // transform below a journal entry that is not a hard driver. Graph parents
++    // are the stage's native parents, and every parent of a graph node is a
++    // node, so ancestry follows the graph.
++    const auto& state = *in.state;
++    const size_t nodes = parent_of_.size();
++    const size_t count = drivers_.size();
++    constexpr uint32_t kNoEntry = UINT32_MAX;
++    pose_only_prims_.clear();
++    pose_only_order_.clear();
++    pose_only_index_.assign(other_worlds_.size(), kNotPoseOnly);
++    pose_only_nodes_.assign(nodes, 0);
++    pose_changed_.assign(nodes, 0);
++    pose_source_.assign(nodes, 0);
++    soft_nodes_.assign(nodes, 0);
++    driver_entry_.assign(nodes, kNoEntry);
++    // Producers write omni:xform (OVStage also reports it as
++    // omni:fabric:localMatrix) or the canonical world; any other spelling is
++    // outside the certificate.
++    pose_only_attributes_ = {kLocalNames[0], kLocalNames[1], kWorldSpellings[0]};
++    bound_spellings_ = {};
++    bool eligible = true;
++    // The ordinary decoder's reset rule: a reset it cannot decode, or aliases
++    // that disagree, leave the window to the named proof.
++    const auto known_reset = [&](ovx_primpath_t prim) {
++        bool reset = false;
++        return ovr::source::knownReset(
++            [&](const char* name) -> const PulledColumn* {
++                for (size_t k = 0; k < std::size(kResetNames); ++k)
++                    if (std::strcmp(name, kResetNames[k]) == 0) return in.snapshot->find(prim, reset_tokens_[k]);
++                return nullptr;
++            },
++            &reset);
++    };
++    for (size_t i = 0; i < count; ++i) {
++        for (size_t k = 0; k < kLocalSpellings; ++k) bound_spellings_[k] += local_columns_[i][k] != nullptr;
++        // Producers never write the independent localMatrix, which a
++        // pose-only fold would write for a hard driver.
++        if (local_columns_[i][kIndependentLocal]) eligible = false;
++        if (!retained_[i]) continue;
++        if (!known_reset(drivers_[i])) eligible = false;
++        const std::string* name = in.snapshot->primName(drivers_[i]);
++        const auto node = name ? state.id(*name) : ovr::scene::TransformState::noParent;
++        if (node >= nodes) continue;
++        if (!soft_[i]) {
++            driver_entry_[node] = uint32_t(i);
++            continue;
++        }
++        soft_nodes_[node] = 1;
++    }
++    auto* dictionary = ovstage_get_path_dictionary(in.stage);
++    ovx_token_t order = OVX_INVALID_TOKEN;
++    const ovx_string_t order_name{"xformOpOrder", std::strlen("xformOpOrder")};
++    if (!dictionary ||
++        path_dictionary_create_tokens_from_strings(dictionary, &order_name, 1, &order).status != OVX_API_SUCCESS)
++        return refuse("transform token");
++    const auto has_transform = [&](ovx_primpath_t prim) {
++        for (const auto token : transform_tokens_)
++            if (const auto* column = in.snapshot->find(prim, token); column && !column->deleted) return true;
++        const auto* column = in.snapshot->find(prim, order);
++        return column && !column->deleted;
++    };
++    // Whether a node lies below a journal entry, memoized per node (0 not yet
++    // known, 1 no, 2 yes), so the bind walks each ancestor chain once.
++    std::vector<uint8_t> below(nodes, 0);
++    std::vector<NodeId> walked;
++    const auto below_journal = [&](NodeId node) {
++        walked.clear();
++        uint8_t result = 1;
++        for (auto parent = parent_of_[node]; parent < nodes; parent = parent_of_[parent]) {
++            if (driver_entry_[parent] != kNoEntry || soft_nodes_[parent] || below[parent] == 2) {
++                result = 2;
++                break;
++            }
++            if (below[parent] == 1) break;
++            walked.push_back(parent);
++        }
++        for (const auto parent : walked) below[parent] = result;
++        return result == 2;
++    };
++    // Each P prim needs a canonical world. A retained independent localMatrix
++    // or plain worldMatrix, which P's reads do not take, makes the graph a
++    // hierarchy, which the rule below refuses.
++    untransformed_nodes_.assign(nodes, 0);
++    for (const auto prim : retained) {
++        if (ignored_prims_.count(prim)) continue;
++        const std::string* name = in.snapshot->primName(prim);
++        const auto node = name ? state.id(*name) : ovr::scene::TransformState::noParent;
++        if (node >= nodes || driver_entry_[node] != kNoEntry) continue;
++        if (!has_transform(prim)) untransformed_nodes_[node] = 1;
++        if (!soft_nodes_[node] && (!below_journal(node) || !has_transform(prim))) continue;
++        const auto slot = polledSlot(prim);
++        if (!slot || !known_reset(prim)) {
++            eligible = false;
++            continue;
++        }
++        pose_only_index_[*slot] = uint32_t(pose_only_order_.size());
++        pose_only_prims_.push_back(prim);
++        pose_only_order_.push_back(*slot);
++        pose_only_nodes_[node] = 1;
++    }
++    // The pattern proof keeps MR-1b's gate: no retained world lies below a
++    // journal entry (readResets() requires a reset of each driver with a
++    // retained local).
++    if (pattern_proof_setting() && !pose_only_prims_.empty()) eligible = false;
++    // A hierarchy graph would need the ordinary decode of P's rows.
++    if (!pose_only_prims_.empty() && !world_only_) eligible = false;
++    if (!eligible) {
++        pose_only_prims_.clear();
++        pose_only_order_.clear();
++        std::fill(pose_only_index_.begin(), pose_only_index_.end(), kNotPoseOnly);
++        std::fill(pose_only_nodes_.begin(), pose_only_nodes_.end(), uint8_t{0});
++    } else if (!createPathQuery(in.stage, pose_only_prims_, pose_only_list_, pose_only_query_)) {
++        return refuse("pose-only query");
++    }
++    pose_only_structure_ = eligible;
++    return true;
++}
++
++bool JournalIngestion::refusePoseOnly(std::string reason) {
++    // The named proof that follows starts from no residual and no refusal.
++    stats_.pose_only_refusal = std::move(reason);
++    residual_.clear();
++    refusal_.clear();
++    return false;
++}
++
++bool JournalIngestion::certifyPoseOnly(const Inputs& in, bool stage_input_record) {
++    residual_.clear();
++    stats_.pose_only = false;
++    stats_.pose_only_refusal.clear();
++    stats_.pose_only_prims = pose_only_prims_.size();
++    if (!poseOnlyEligible()) return refusePoseOnly("pose-only window ineligible");
++    if (in.window_start <= in.previous || in.window_start > in.end) return refusePoseOnly("window start");
++    // input_window.v2 certifies only journal bodies' resetting locals: reading
++    // P needs the stage input record's single continuing producer.
++    if (!pose_only_prims_.empty() && !stage_input_record)
++        return refusePoseOnly("pose-only set needs the stage input record");
++    if (!pose_only_prims_.empty() && !provePoseOnly(in)) return false;
+     stats_.window_start = in.window_start;
+     // Producers write every body's resetting local with its world pose.
+     locals_changed_ = local_drivers_ != 0;
+     if (locals_changed_) stats_.local_spelling_rows = bound_spellings_; // The spellings the fold writes.
+     std::fill(restamps_.begin(), restamps_.end(), std::nullopt);
++    stats_.pose_only = true;
++    return true;
++}
++
++bool JournalIngestion::provePoseOnly(const Inputs& in) {
++    ISAACSIM_PROFILE_CATEGORY(s_kCategory, "isaacsim.rendering");
++    ISAACSIM_PROFILE_REGION(s_kCategory, OVPC_INSTRUMENT_NVTX | OVPC_INSTRUMENT_RECORD,
++                            "journal_ingestion.prove_pose_only");
++    const auto proof_start = Clock::now();
++    const ovstage_ordinal_t start = in.window_start;
++    ovstage_ordinal_t frontier = 0;
++    if (!ovr::source::preservedHistoryFrontier(in.stage, frontier)) return refusePoseOnly("frontier: " + g_be_err);
++    if (frontier > start) return refusePoseOnly("history frontier");
++    const size_t nodes = parent_of_.size();
++    const size_t count = pose_only_order_.size();
++    residual_.clear();
++    residual_.pose_only = true;
++    residual_.pose_polled.resize(count);
++    for (size_t k = 0; k < count; ++k) residual_.pose_polled[k] = baseline_[pose_only_order_[k]];
++    // The per-node marks (changed locals, propagation sources) are cleared on
++    // every exit, so the step's cost follows P and the journal.
++    struct Marks {
++        std::vector<uint8_t>& changed;
++        std::vector<uint8_t>& source;
++        std::vector<NodeId> nodes;
++        void mark(std::vector<uint8_t>& marks, NodeId node) {
++            marks[node] = 1;
++            nodes.push_back(node);
++        }
++        ~Marks() {
++            for (const auto node : nodes) changed[node] = source[node] = 0;
++        }
++    } marks{pose_changed_, pose_source_, {}};
++    // Membership and folds: pull_scene keeps the newest row per prim and name
++    // in [start, end].
++    residual_rows_.clear();
++    if (!pull_scene(in.stage, in.end, &residual_rows_, &start, &pose_only_attributes_, true, &pose_only_query_,
++                    nullptr, false, nullptr, false, false, nullptr, in.storage))
++        return refusePoseOnly("pose-only range read: " + g_be_err);
++    std::vector<CapturedRow> locals;
++    std::vector<uint32_t> world_at(count, kNoFold); // Per P entry: its residual_.worlds index.
++    std::vector<size_t> moved;                      // P entries
++    size_t restamped = 0;
++    for (const auto& [path, columns] : residual_rows_) {
++        const auto prim = in.snapshot->primId(path);
++        const auto slot = prim.raw_id ? polledSlot(prim) : std::nullopt;
++        const auto k = slot ? pose_only_index_[*slot] : kNotPoseOnly;
++        for (const auto& [name, value] : columns) {
++            const bool local = name == kLocalNames[0] || name == kLocalNames[1];
++            const auto* retained = k == kNotPoseOnly || local ? nullptr
++                : currentWorld(*in.snapshot, prim, other_worlds_[*slot].second);
++            if (k == kNotPoseOnly || value.deleted || (!local && (!retained || !canonicalTransformColumn(value))))
++                return refusePoseOnly("pose-only row " + path + ":" + name);
++            if (local) {
++                locals.push_back({prim, local_tokens_[name == kLocalNames[0] ? 0 : 1], value});
++                if (other_nodes_[*slot] < nodes) marks.nodes.push_back(other_nodes_[*slot]); // acceptLocalRows() marks.
++                continue;
++            }
++            world_at[k] = uint32_t(residual_.worlds.size());
++            residual_.worlds.push_back({*slot, value});
++            if (equalColumnValue(*retained, value)) {
++                ++restamped;
++                continue;
++            }
++            moved.push_back(k);
++        }
++    }
++    // P's locals are polled prims of a world-only graph, which no hierarchy
++    // decode needs.
++    if (!acceptLocalRows(in, locals, pose_changed_, [](NodeId, const std::string&) {})) {
++        std::string reason = refusal_;
++        return refusePoseOnly(reason);
++    }
++    // A changed world needs a hard driver or a changed local at or above it.
++    for (const auto k : moved)
++        if (!explained(other_nodes_[pose_only_order_[k]], pose_changed_))
++            return refusePoseOnly("pose-only world change " + *in.snapshot->primName(pose_only_prims_[k]));
++    // Propagation evidence: below a hard driver that moved since this
++    // binding's previous publication, or a soft driver with a local row or a
++    // changed world in the window, reached without a reset, the stage's
++    // hierarchy publication for the step leaves a world row.
++    for (size_t i = 0; i < drivers_.size(); ++i) {
++        if (soft_[i] || nodes_[i] >= nodes) continue;
++        double world[16];
++        if (!journal_.world(i, world)) return refusePoseOnly("non-finite journal world");
++        if (!published_valid_ || committed_worlds_.size() != drivers_.size() ||
++            std::memcmp(committed_worlds_[i].data(), world, sizeof(world)) != 0)
++            marks.mark(pose_source_, nodes_[i]);
++    }
++    for (const auto& row : locals)
++        if (const auto node = other_nodes_[*polledSlot(row.prim)]; node < nodes && soft_nodes_[node])
++            marks.mark(pose_source_, node);
++    for (const auto k : moved)
++        if (const auto node = other_nodes_[pose_only_order_[k]]; node < nodes && soft_nodes_[node])
++            marks.mark(pose_source_, node);
++    for (size_t k = 0; k < count; ++k) {
++        if (world_at[k] != kNoFold) continue;
++        for (auto node = other_nodes_[pose_only_order_[k]]; node < nodes; node = parent_of_[node]) {
++            if (pose_source_[node])
++                return refusePoseOnly("pose-only world without a row " + *in.snapshot->primName(pose_only_prims_[k]));
++            if (resets_at_[node]) break;
++        }
++    }
++    // The frame: each P prim at its newest row in the window, else where the
++    // previous step left it. The propagation evidence above refuses a window
++    // whose derived worlds lag its rows (a floor jump past the step).
++    for (size_t k = 0; k < count; ++k)
++        if (world_at[k] != kNoFold)
++            std::memcpy(residual_.pose_polled[k].data(),
++                        ovr::source::columnBytes(residual_.worlds[world_at[k]].value).data(),
++                        sizeof(ovr::scene::Transform));
++    ovstage_ordinal_t after = 0;
++    if (!ovr::source::preservedHistoryFrontier(in.stage, after)) return refusePoseOnly("frontier: " + g_be_err);
++    if (after > start) return refusePoseOnly("history changed during proof");
++    stats_.frontier = frontier;
++    stats_.residual_rows = locals.size() + residual_.worlds.size();
++    stats_.restamped_worlds = restamped;
++    stats_.residual_prims = residual_.residual_prims;
++    stats_.proof_ms = elapsed_ms(proof_start, Clock::now());
++    residual_.valid = true;
+     return true;
+ }
+ 
+@@ -1137,13 +1395,15 @@ bool JournalIngestion::residualEdits(const Inputs& in) {
+     if (state.worldOnly()) {
+         // The ordinary path publishes current stage worlds: give every polled
+         // node whose graph world differs its polled world.
+-        for (size_t j = 0; j < other_worlds_.size(); ++j) {
++        // A pose-only window read only P, in pose_only_order_.
++        const size_t polled = residual_.pose_only ? pose_only_order_.size() : other_worlds_.size();
++        for (size_t k = 0; k < polled; ++k) {
++            const auto j = residual_.pose_only ? pose_only_order_[k] : k;
++            const auto& world = residual_.pose_only ? residual_.pose_polled[k] : residual_.polled[j];
+             const auto node = other_nodes_[j];
+             if (node >= state.size()) return refuse("polled prim not in graph");
+-            if (edited_[node] ||
+-                std::memcmp(state.world(node).data(), residual_.polled[j].data(), sizeof(ovr::scene::Transform)) == 0)
+-                continue;
+-            edits_.push_back({node, residual_.polled[j], ovr::scene::Authority::World, state.reset(node), true});
++            if (edited_[node] || std::memcmp(state.world(node).data(), world.data(), sizeof(world)) == 0) continue;
++            edits_.push_back({node, world, ovr::scene::Authority::World, state.reset(node), true});
+             edited_[node] = 1;
+             ++stats_.pins;
+         }
+@@ -1207,7 +1467,7 @@ bool JournalIngestion::apply(const Inputs& in, std::optional<ovr::scene::Transfo
+         edits_.push_back({node, worlds_[i], ovr::scene::Authority::World, state.reset(node), true});
+         edited_[node] = 1;
+     }
+-    // Residual transforms, after a proven named proof only.
++    // Residual transforms, after a proven named proof or pose-only window only.
+     if (residual_.valid && !residualEdits(in)) return false;
+     // A bitwise-unchanged world (a resting body) needs no edit unless an
+     // ancestor is edited: the transaction would otherwise recompose it from
+@@ -1227,8 +1487,11 @@ bool JournalIngestion::apply(const Inputs& in, std::optional<ovr::scene::Transfo
+     const auto edited = Clock::now();
+     try {
+         // A world-only graph cannot propagate through cached parents. Absolute
+-        // worlds suffice only while no driver has a retained descendant, or,
+-        // after a named proof, while every descendant is edited or polled.
++        // worlds suffice only while every retained descendant of an edited
++        // node is edited, a hard driver (which holds its journal world), a
++        // prim without a transform (no world consumer), or, after a named
++        // proof or a pose-only window, polled by it (a pose-only window polls
++        // only P).
+         if (state.worldOnly())
+             for (const auto& edit : edits_) {
+                 std::vector<ovr::scene::TransformState::NodeId> below(state.children(edit.id).begin(),
+@@ -1237,8 +1500,16 @@ bool JournalIngestion::apply(const Inputs& in, std::optional<ovr::scene::Transfo
+                     const auto node = below.back();
+                     below.pop_back();
+                     // A polled descendant is the proof's: residualEdits() gave
+-                    // it its polled world.
+-                    if (!edited_[node] && !(polled_nodes_[node] && residual_.valid))
++                    // it its polled world. After a pose-only window, only P's
++                    // nodes were read.
++                    const bool polled = polled_nodes_[node] &&
++                        (!residual_.pose_only || (node < pose_only_nodes_.size() && pose_only_nodes_[node]));
++                    // A hard driver is edited or already holds its journal
++                    // world, and a prim without a transform (a Material) is
++                    // no world consumer.
++                    const bool placed = driver_nodes_[node] ||
++                        (node < untransformed_nodes_.size() && untransformed_nodes_[node]);
++                    if (!edited_[node] && !placed && !(polled && residual_.valid))
+                         return refuse("world-only graph with driver descendants");
+                     below.insert(below.end(), state.children(node).begin(), state.children(node).end());
+                 }
+@@ -1282,6 +1553,7 @@ void JournalIngestion::commitPending(const Inputs& in) {
+     committed_worlds_.assign(worlds_.begin(), worlds_.end());
+     committed_end_ = in.end;
+     committed_ = true;
++    published_valid_ = true;
+     if (locals_changed_) {
+         committed_local_worlds_.assign(worlds_.begin(), worlds_.end());
+         committed_local_end_ = in.end;
+@@ -1302,7 +1574,11 @@ void JournalIngestion::commitPending(const Inputs& in) {
+                         sizeof(ovr::scene::Transform));
+             column.ordinal = fold.value.ordinal;
+         }
+-        baseline_ = residual_.polled;
++        if (residual_.pose_only)
++            for (size_t k = 0; k < pose_only_order_.size(); ++k)
++                baseline_[pose_only_order_[k]] = residual_.pose_polled[k];
++        else
++            baseline_ = residual_.polled;
+     }
+     residual_.clear();
+     pending_locals_ = pending_locals_ || locals_changed_;
+diff --git a/src/provider/stage/journal_ingestion.h b/src/provider/stage/journal_ingestion.h
+index 88d61b73..819c97c2 100644
+--- a/src/provider/stage/journal_ingestion.h
++++ b/src/provider/stage/journal_ingestion.h
+@@ -69,8 +69,13 @@ using ovr::source::PulledScene;
+ // ordinary path decodes for every prim the ordinary range classifier reports
+ // changed (a restamp can change the selected authority) and recomposes the
+ // rest. The localMatrix and worldMatrix spellings, unpolled changed prims and
+-// unexplained world changes still refuse, and the pattern proof and pose-only
+-// windows keep the rules above.
++// unexplained world changes still refuse, and the pattern proof keeps the
++// rules above.
++// A pose-only window (certifyPoseOnly()) skips both residual reads. It reads
++// only the pose-only set P: the soft drivers and the retained prims with a
++// transform below a journal entry. A change-range read of P over the window
++// supplies the rows the step folds, under the rules above, and places each P
++// prim at its newest row (else where the previous step left it).
+ // Both residual reads cover the window from Inputs::window_start, which the
+ // caller derives from the previous step and an optional host input-window
+ // declaration (proveResidual). OVStage records a derived world that a written
+@@ -129,6 +134,17 @@ public:
+         double journal_ms{}, proof_ms{}, apply_ms{};
+         double edit_ms{}, transaction_ms{}, fold_ms{}, poll_ms{}, registry_ms{};
+         bool rebound{};
++        // The step took a certified pose-only window; otherwise, after a
++        // refused pose-only attempt, why it refused (the step then proves).
++        bool pose_only{};
++        std::string pose_only_refusal;
++        size_t pose_only_prims{}; // P's size at the binding.
++    };
++    // A transform row a residual read kept: the newest per prim and name.
++    struct CapturedRow {
++        ovx_primpath_t prim{};
++        ovx_token_t attribute = OVX_INVALID_TOKEN;
++        ovr::source::PulledColumn value;
+     };
+ 
+     JournalIngestion() = default;
+@@ -146,21 +162,43 @@ public:
+     bool prepare(const Inputs& inputs);
+     bool prove(const Inputs& inputs);
+     // Stands in for prove() when the host certifies a pose-only window
+-    // (ovrtx.raster.input_window.v2): only journal producers wrote it, each
+-    // its row, its bodies' resetting locals and the derived worlds. Eligible
+-    // when no driver is soft (posed from the stage by the named proof), no
+-    // retained non-driver world lies below a driver, every driver with a
+-    // retained local resets its stack, and no driver retains the independent
+-    // localMatrix spelling.
++    // (ovrtx.raster.input_window.v2: only journal producers wrote it, each its
++    // row, its bodies' resetting locals and the derived worlds; or Isaac Sim's
++    // stage input record, which also certifies that the run's single journal
++    // producer continued its journal there, writing the listed prims' locals
++    // or worlds). Hard drivers take the journal; the pose-only set P (soft
++    // drivers and retained prims with a transform below a journal entry) is
++    // read, from the stage input record's windows only: a change-range read of
++    // the window gives the rows to fold and places P. Eligible when no hard
++    // driver retains the independent localMatrix, every driver with a retained
++    // local that the journal poses resets its stack, every P prim retains a
++    // canonical world, every reset is valid, and P is empty unless the graph
++    // is world-only (and in pattern proof mode).
++    // A refusal leaves no residual and sets stats().pose_only_refusal; the
++    // caller then runs prove() as for any named proof.
+     bool poseOnlyEligible() const { return bound_ && pose_only_eligible_; }
+-    bool certifyPoseOnly(const Inputs& inputs);
++    // @p stage_input_record: Isaac Sim's stage input record certified the
++    // window; input_window.v2 alone allows only an empty P.
++    bool certifyPoseOnly(const Inputs& inputs, bool stage_input_record);
++    // The caller refused a certified pose-only step after the fact (its
++    // product cameras changed): record why; the step takes the ordinary path.
++    void rejectPoseOnly(std::string reason) {
++        stats_.pose_only = false;
++        stats_.pose_only_refusal = reason;
++        refusal_ = std::move(reason);
++    }
++    // Test-only: the polled worlds the next proof compares with, per polled
++    // slot, and P's slots. Not for production callers.
++    std::span<const ovr::scene::Transform> polledBaseline() const { return baseline_; }
++    std::span<const size_t> poseOnlySlots() const { return pose_only_order_; }
+     bool certify(const Inputs& inputs);
+     // Whether the newest committed step changed a retained local value that
+     // the private mirror does not receive.
+     bool foldedLocalValues() const { return folded_local_values_; }
+     // Phase 2, all-or-nothing after prepare(): stage the journal worlds as a
+     // pending transaction (possibly empty). Changes no retained value. After
+-    // a proven named proof it also stages the proof's residual transforms.
++    // a proven named proof or pose-only window it also stages the residual
++    // transforms.
+     bool apply(const Inputs& inputs, std::optional<ovr::scene::TransformTransaction>& transaction);
+     // After the step published this window (proof finished): record its poses
+     // and restamps for the retained snapshot. The snapshot itself is folded
+@@ -210,6 +248,11 @@ private:
+     bool proveResidual(const Inputs& inputs);
+     // The window's ordinals and the history frontier (prepare() or prove()).
+     bool checkWindow(const Inputs& inputs);
++    bool refusePoseOnly(std::string reason);
++    // P's reads for a certified pose-only window (certifyPoseOnly()).
++    bool provePoseOnly(const Inputs& inputs);
++    // Bind P and the binding's pose-only eligibility (bind()).
++    bool bindPoseOnly(const Inputs& inputs, const std::vector<ovx_primpath_t>& retained);
+     bool createPathQuery(ovstage_instance_t* stage, std::span<const ovx_primpath_t> ids,
+                          ovx_primpath_list_t& list, PullQuery& query);
+     bool releasePathQuery(ovx_primpath_list_t& list, PullQuery& query, const char* operation);
+@@ -294,9 +337,29 @@ private:
+     ovstage_ordinal_t committed_end_{}, committed_local_end_{};
+     bool committed_{}, committed_locals_{};
+     bool pose_only_eligible_{};
+-    // The binding's pose-only facts that do not depend on reset values: no
+-    // retained non-driver world below a driver, no independent localMatrix.
++    // The binding's pose-only facts that do not depend on the drivers' reset
++    // values (bindPoseOnly()).
+     bool pose_only_structure_{};
++    // The pose-only set P: sorted prims, their query, the attributes its range
++    // read takes, P's other_worlds_ slots in P order, each slot's
++    // P index (or kNotPoseOnly), and P membership per graph node.
++    static constexpr uint32_t kNotPoseOnly = UINT32_MAX;
++    std::vector<ovx_primpath_t> pose_only_prims_;
++    ovx_primpath_list_t pose_only_list_ = OVX_INVALID_PRIMPATH_LIST;
++    PullQuery pose_only_query_;
++    std::set<std::string> pose_only_attributes_;
++    std::vector<size_t> pose_only_order_;
++    std::vector<uint32_t> pose_only_index_;
++    std::vector<uint8_t> pose_only_nodes_;
++    // Per graph node, all clear between pose-only proofs: a changed local and
++    // a propagation source in the window.
++    std::vector<uint8_t> pose_changed_, pose_source_;
++    // Per graph node: a soft driver; a retained prim without a transform
++    // spelling (no world consumer); a hard driver's journal index.
++    std::vector<uint8_t> soft_nodes_, untransformed_nodes_;
++    std::vector<uint32_t> driver_entry_;
++    // committed_worlds_ holds this binding's previous publication.
++    bool published_valid_{};
+     // Read the drivers' reset values and derive pose-only eligibility (bind()).
+     void readResets(const Inputs& inputs);
+     void scatterCommitted();
+@@ -328,17 +391,22 @@ private:
+         std::vector<uint8_t> queued;      // Per node: in changed.
+         size_t residual_prims{};
+         bool valid{};
++        // From a pose-only window: polled is empty and pose_polled holds P's
++        // worlds in pose_only_order_.
++        std::vector<ovr::scene::Transform> pose_polled;
++        bool pose_only{};
+         void clear() {
+             locals.clear();
+             worlds.clear();
+             world_at.clear();
+             polled.clear();
++            pose_polled.clear();
+             changed.clear();
+             queued.clear();
+             residual_prims = 0;
+-            valid = false;
++            valid = pose_only = false;
+         }
+-    } residual_; // Filled as the named proof runs; valid only once it holds. prepare() clears it.
++    } residual_; // Filled as a named proof or pose-only window runs; valid once it holds; prepare() clears it.
+     PulledScene pending_residual_locals_; // Committed, not yet folded.
+     PulledScene fold_rows_;
+     bool folded_local_values_{};
+@@ -356,6 +424,10 @@ private:
+                                                 const std::string& path, const char* name) const;
+     bool classifyResidual(const Inputs& inputs,
+                           const std::function<void(NodeId, const std::string&)>& queue);
++    // Accept a residual read's local value rows (the named proof's rules):
++    // fold them into residual_ and mark changed locals in @p changed.
++    bool acceptLocalRows(const Inputs& inputs, std::span<const CapturedRow> captured, std::vector<uint8_t>& changed,
++                         const std::function<void(NodeId, const std::string&)>& queue);
+     bool residualEdits(const Inputs& inputs);
+     std::optional<ovstage_ordinal_t> published_ordinal_; // Every ordinal is valid.
+     bool journal_seen_{};
+diff --git a/src/provider/stage_backend.cpp b/src/provider/stage_backend.cpp
+index e8bc5f1a..93012852 100644
+--- a/src/provider/stage_backend.cpp
++++ b/src/provider/stage_backend.cpp
+@@ -561,11 +561,13 @@ int be_step_attached(be_ctx* be, int64_t ordinal,
+         // The window is proven before the step renders: a frame is published
+         // only for a window that holds.
+         bool certified = journal.prepare(inputs);
+-        const bool pose_only = certified && inputs.pose_only_window && journal.poseOnlyEligible();
+-        if (pose_only)
+-            certified = journal.certifyPoseOnly(inputs);
+-        else if (certified)
+-            certified = journal.prove(inputs);
++        // Pose-only reads only the prims the journal cannot place (soft
++        // drivers and retained prims below a journal entry). A refusal,
++        // ineligibility included, records its reason in
++        // stats().pose_only_refusal and leaves the window to the named proof.
++        bool pose_only = certified && inputs.pose_only_window;
++        if (pose_only) pose_only = journal.certifyPoseOnly(inputs, stage_inputs.pose);
++        if (certified && !pose_only) certified = journal.prove(inputs);
+         // Products come from the retained snapshot: the residual proofs show
+         // that none of their inputs changed after it. Camera worlds, including
+         // cameras under journal drivers, come from the transaction.
+@@ -592,6 +594,17 @@ int be_step_attached(be_ctx* be, int64_t ordinal,
+                                                       "attached stage", &product, &error);
+                     if (certified) journal_products.push_back(std::move(product));
+                 }
++                // A pose-only window places only P. A product camera that the
++                // world consumer binding does not cover may hold a stale graph
++                // world, which the ordinary path rereads as it rebinds.
++                if (certified && pose_only && journal.stats().pose_only_prims != 0) {
++                    std::set<std::string> cameras;
++                    for (const auto& product : journal_products) cameras.insert(product.camera_path);
++                    if (be->world_consumers.owner != be->ext || cameras != be->world_consumers.cameras) {
++                        journal.rejectPoseOnly("pose-only product cameras changed");
++                        certified = false;
++                    }
++                }
+                 std::string schedule_error;
+                 certified = certified && plan_sensor_frames(be, journal_products, step_start, step_end,
+                                                             &journal_plan, &journal_history, &schedule_error);
+@@ -715,14 +728,16 @@ int be_step_attached(be_ctx* be, int64_t ordinal,
+                     "frontier=%llu journal_ms=%.3f proof_ms=%.3f (poll=%.3f registry=%.3f) apply_ms=%.3f "
+                     "(edit=%.3f tx=%.3f fold=%.3f) rebound=%d "
+                     "local_rows=xform:%zu,fabric:%zu,localMatrix:%zu "
+-                    "residual=prims:%zu,pins:%zu\n",
++                    "residual=prims:%zu,pins:%zu pose_only=%d(prims:%zu)%s%s\n",
+                     static_cast<unsigned long long>(end_ordinal), stats.entries, stats.edits, stats.changed,
+                     static_cast<unsigned long long>(stats.window_start),
+                     static_cast<unsigned long long>(stats.frontier), stats.journal_ms, stats.proof_ms,
+                     stats.poll_ms, stats.registry_ms, stats.apply_ms, stats.edit_ms, stats.transaction_ms,
+                     stats.fold_ms, int(stats.rebound),
+                     stats.local_spelling_rows[0], stats.local_spelling_rows[1], stats.local_spelling_rows[2],
+-                    stats.residual_prims, stats.pins);
++                    stats.residual_prims, stats.pins, int(stats.pose_only), stats.pose_only_prims,
++                    stats.pose_only_refusal.empty() ? "" : " pose_only_refusal=",
++                    stats.pose_only_refusal.c_str());
+             return 0;
+         }
+     }

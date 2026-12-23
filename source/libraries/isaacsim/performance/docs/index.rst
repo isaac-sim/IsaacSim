@@ -20,117 +20,92 @@
 isaacsim-performance
 ======================
 
-The ``isaacsim-performance`` distribution (CMake group ``isaacsim_performance``)
-provides standalone, Kit-independent benchmark authoring and execution through
-``isaacsim.performance.benchmarking``. Use the ``benchmark`` facade to declare
-operation, subsystem, and workflow benchmarks, collect named measurements, and
-write structured JSON results.
+Use ``isaacsim.performance.benchmarking`` to write and run benchmarks without Kit. The module
+comes with ``isaacsim-performance`` (CMake group ``isaacsim_performance``). Use the ``benchmark``
+API to define benchmarks for operations, subsystems, or workflows, collect named measurements, and
+save the results as JSON.
 
-Operation benchmarks calibrate their batch size before measurement. Subsystem
-and workflow benchmarks run one unit of work per sample or frame. Every scope
-supports warmup, deterministic random seeds, synchronous or asynchronous
-targets, lifecycle hooks, validation, and optional process, GPU, and simulation
-metrics.
+Operation benchmarks calibrate their batch size before measurement. Subsystem and workflow
+benchmarks run one unit of work per sample or frame. Every scope supports warmup, deterministic
+random seeds, synchronous or asynchronous targets, lifecycle hooks, validation, and optional
+process, GPU, and simulation metrics.
 
-.. code-block:: python
+.. literalinclude:: snippets/operation.py
+   :language: python
+   :start-after: # [start-operation]
+   :end-before: # [end-operation]
 
-    from isaacsim.performance.benchmarking import benchmark
-
-    @benchmark.operation(
-        "isaacsim.example.increment",
-        warmup_samples=2,
-        measured_samples=10,
-    )
-    def increment(value: int = 1) -> int:
-        return value + 1
-
-
-    result = benchmark.run(increment, save=False)
-    print(result["status"]["valid"])
-
-Set ``ISAACSIM_BENCHMARK_OUTPUT_DIR`` to choose the default result root, pass an
-explicit path with ``output``, or use ``save=False`` for in-memory results.
-Request the ``process``, ``gpu``, or ``simulation`` metric profile from a
-benchmark decorator. GPU metrics require an NVIDIA GPU visible to NVIDIA Management
-Library (NVML); the builtin provider also requires the ``nvidia-ml-py`` runtime package.
+To select the default result root, set ``ISAACSIM_BENCHMARK_OUTPUT_DIR``. To select a specific path,
+pass it with ``output``. For in-memory results, use ``save=False``. Request the ``process``,
+``gpu``, or ``simulation`` metric profile from a benchmark decorator. For GPU metrics, an NVIDIA GPU
+must be visible to NVIDIA Management Library (NVML), loaded by ``ovperf-collector``.
 
 .. _isaacsim-performance-resource-collection:
 
 Resource collection
 ===================
 
-``benchmark.run()`` and ``benchmark.run_async()`` accept ``resource_backend``:
+``ovperf-collector`` is a required dependency on Linux x86_64/aarch64 and Windows x86_64. Use the
+version pinned in the project's dependency settings. For native Linux wheels, glibc 2.35 or newer is
+necessary. A missing package, version mismatch, initialization failure, or unavailable required GPU
+observation makes the run invalid. There is no backend selector or fallback provider.
 
-* ``"auto"`` (default) uses ``ovperf-collector==0.3.1`` when installed on Linux
-  x86_64. If the package is absent, it quietly uses the builtin process and
-  Python NVML providers. An installed collector that fails to import or initialize
-  makes the run invalid.
-* ``"ovperf"`` requires the supported native collector. A missing package, version
-  mismatch, or unavailable requested GPU observation makes the run invalid; it does
-  not silently select another provider.
-* ``"builtin"`` selects this library's process and Python NVML providers,
-  including on Linux.
+Unless you request capture, benchmarks without process or GPU profiles skip resource queries. The
+``ovperf-collector`` still initializes its native domain for tracing. The benchmark runner owns
+lifecycle, timing, statistics, and metric reduction. CPU time keeps ``time.process_time()``
+precision. Resource observations occur outside each sample's stopwatch interval. GPU utilization
+uses NVML utilization. Device memory includes NVML reserved memory. The runner omits unavailable
+optional RSS or process VRAM values. Process activity is independent of VRAM availability. Unknown
+GPU activity makes the run invalid because device metrics cannot be attributed reliably. When both
+boundaries confirm that the process is inactive on every GPU, process VRAM is zero and device
+metrics are omitted. Incomplete GPU discovery fails before calibration or warmup. A GPU is not
+necessary for benchmarks without GPU metrics.
 
-The native collector is an optional ``isaacsim-performance[ovperf]`` dependency
-on Linux x86_64; public runtime installations do not require its internal wheel.
-Internal CI installs the released collector explicitly. Benchmarks without
-process or GPU profiles skip resource queries unless capture is requested; the
-ovperf backend still initializes its native domain for tracing.
+``device_gpu_utilization`` and ``device_vram_used_mib`` can include activity and allocations from
+other processes on the selected GPUs, so control background load before benchmarking.
 
-Both providers use the same benchmark lifecycle, timing, statistics, and metric
-reduction rules. CPU time retains ``time.process_time()`` precision. Resource
-observations are acquired outside each sample's stopwatch. GPU utilization uses
-NVML utilization; device memory includes NVML reserved memory, matching the
-builtin provider's accounting. Unavailable optional RSS or process VRAM values
-are omitted. Process activity is independent of VRAM availability. Unknown GPU
-activity makes the run invalid because device metrics cannot be attributed reliably.
-When both boundaries confirm that the process is inactive on every GPU, process
-VRAM is zero and device metrics are omitted. Incomplete GPU discovery fails before
-calibration or warmup; benchmarks without GPU metrics do not require a GPU.
+For GPU profiles, ``environment.collector.gpu_memory_architecture`` maps NVML device indices to
+``"unified"``, ``"dedicated"``, or ``"unknown"``. During initialization, the runner queries the CUDA
+integrated-device attribute once. It matches devices by PCI bus ID without a CUDA context. An
+unavailable driver, device mapping, or attribute gives ``"unknown"``. A failed memory query alone
+does not identify unified memory.
 
-``device_gpu_utilization`` and ``device_vram_used_mib`` can include activity and
-allocations from other processes on the selected GPUs, so control background load
-before benchmarking.
+On confirmed unified-memory devices such as GB10, the CPU and GPU share system memory. Device VRAM
+is not applicable, so ``device_vram_used_mib`` is omitted while the benchmark continues to collect
+timing and other requested metrics. If selected devices mix unified and dedicated memory, the
+aggregate device VRAM metric is also omitted rather than reporting a partial total. System RAM is
+not substituted for VRAM. ``process_vram_used_mib`` keeps the NVML per-process GPU allocation value
+when available. On unified devices, those allocations are in shared system memory. Required
+utilization and PID-attribution checks still apply.
 
-By default, native collection uses fresh boundary snapshots without a periodic
-sampler. Set ``capture_collector=True`` to additionally record the measured phase
-and write a sibling JSON artifact. This requires ``save=True`` and the native
-backend.
+By default, native collection uses fresh boundary snapshots without a periodic sampler. For
+continuous sampling during warmup and measurement, set ``capture_collector=True``. This also writes
+a JSON artifact beside the result. ``WARMUP`` and ``MEASURE`` ranges distinguish the phases.
+``lifecycle.warmup_ms`` reports warmup duration. Measured KPI statistics and the sidecar's boundary
+``samples`` exclude warmup. For capture, you must use ``save=True``.
+
+Native collection keeps the collector's enabled-by-default CPU, frequency, memory, I/O, and GPU
+metrics. GPU KPIs use the default utilization metric with GPM disabled, preserving NVML utilization
+semantics. Capture includes GPU sources even without a GPU KPI profile, and its sidecar keeps the
+collected series independently of the result's requested KPI fields. Nsight captures can mirror
+these series as NVTX counters when ``OVPC_NVTX_COUNTERS=1`` is set before starting the process.
 
 .. _isaacsim-performance-collector-example:
 
 Run and inspect a capture
 =========================
 
-This example runs on Linux x86_64 with the optional ovperf collector installed.
-Replace the sleep with completed application work; the runner does not
+This example runs on Linux x86_64/aarch64 and Windows x86_64 with the required ``ovperf-collector``
+dependency installed. Replace the sleep with completed application work. The runner does not
 synchronize GPU work on the application's behalf.
 
-.. code-block:: python
+.. literalinclude:: snippets/capture.py
+   :language: python
+   :start-after: # [start-capture]
+   :end-before: # [end-capture]
 
-   import time
-   from isaacsim.performance.benchmarking import benchmark
-
-   @benchmark.subsystem(
-       "example.step", metrics=("process",), warmup_samples=1, measured_samples=3
-   )
-   def step():
-       with benchmark.measure("update"):
-           time.sleep(0.01)
-       benchmark.record("items", 1, "count")
-
-   result = benchmark.run(
-       step, resource_backend="ovperf", capture_collector=True, output="result.json"
-   )
-   if not result["status"]["valid"]:
-       raise RuntimeError(result["status"]["errors"])
-   collector_artifact = result["environment"]["collector"]["artifact"]
-   print(collector_artifact)
-
-Add ``"gpu"`` to ``metrics`` when GPU observations are required. In an existing
-event loop, use ``await benchmark.run_async(...)`` with the same options.
-To compare with the builtin providers, run the same target with
-``resource_backend="builtin"`` and omit ``capture_collector``.
+Add ``"gpu"`` to ``metrics`` when GPU observations are necessary. In an existing event loop, use
+``await benchmark.run_async(...)`` with the same options.
 
 The capture example writes:
 
@@ -139,69 +114,65 @@ The capture example writes:
    result.json                         # KPI samples, statistics, named regions, status
    result.<unique-id>.collector.json    # native history and exact boundary observations
 
-``result.json`` contains three measured samples; the warmup is excluded.
-``metrics.items`` contains the recorded values, and ``regions.update`` contains
-the named timing region. Repeated ``benchmark.record()`` calls with the same name
-and unit are averaged within each sample. Nested ``benchmark.measure()`` names
-form paths such as ``update/physics`` in ``regions``; they do not create files.
+``result.json`` contains three measured KPI samples. Metric samples and all statistical summaries
+exclude warmup. Named timing regions keep warmup observations with ``phase="warmup"`` alongside
+``phase="measurement"`` observations. Their ``sample`` indices start at zero within each phase, so
+use both fields when plotting regions across warmup and measurement. ``metrics.items`` contains the
+recorded values, and ``regions.update`` contains the named timing region. Repeated
+``benchmark.record()`` calls with the same name and unit are averaged within each sample. Nested
+``benchmark.measure()`` names form paths such as ``update/physics`` in ``regions``. They do not
+create files.
 
 .. _isaacsim-performance-collector-output:
 
 Result and capture files
 ========================
 
-Results use ``isaacsim.performance.benchmarking.result.v3``. The field layout is
-unchanged; the version distinguishes corrected CPU boundaries and GPU attribution
-from historical v2 results. Consumers that validate the schema must accept v3.
-The optional artifact's basename is stored in ``environment.collector.artifact``;
-keep it beside the result when moving files. Its
-``isaacsim.performance.benchmarking.collector.v1`` document contains the native
-run and the exact before/after inputs used for each result sample. Fresh snapshot
-timestamps use absolute monotonic seconds; native run timestamps are relative to
-collector initialization. Do not substitute periodic averages for the result's
-boundary-based metrics.
+Results use ``isaacsim.performance.benchmarking.result.v3``. The field layout is unchanged. The
+version distinguishes corrected CPU boundaries and GPU attribution from historical v2 results.
+Consumers that validate the schema must accept v3. The optional artifact's basename is in
+``environment.collector.artifact``. When you move files, keep the artifact beside the result. Its
+``isaacsim.performance.benchmarking.collector.v1`` document contains the native run and the exact
+before/after inputs used for each result sample. Fresh snapshot timestamps use absolute monotonic
+seconds. Native run timestamps are relative to collector initialization. Do not substitute periodic
+averages for the result's boundary-based metrics.
 
-When GPU metrics are enabled, collector artifacts can contain GPU memory series
-for other NVML-visible PIDs; more recorded process series and longer captures can
-increase artifact size.
+When GPU metrics are enabled, collector artifacts can contain GPU memory series for other
+NVML-visible PIDs. More recorded process series and longer captures can increase artifact size.
 
-The ``before.process_cpu_seconds`` and ``after.process_cpu_seconds`` values bracket
-the workload stopwatch; their attached resource snapshots are taken outside that
-interval. CPU KPIs exclude synchronous resource queries for both backends. They
-include CPU consumed by all process threads during the workload, including the
-periodic sampler when capture is enabled. Compare runs with the same capture setting.
+The ``before.process_cpu_seconds`` and ``after.process_cpu_seconds`` values bracket the workload
+stopwatch interval. The runner takes their attached resource snapshots outside that interval. CPU
+KPIs exclude synchronous resource queries. They include CPU consumed by all process threads during
+the workload, including the periodic sampler when capture is enabled. Compare runs with the same
+capture setting.
 
-Each captured run writes a separate artifact. Overwriting an explicit result path
-retains earlier artifacts so readers holding the previous result can still open
-them. Prefer the unique default result paths when retaining run history, and
-remove old results and artifacts together according to your retention policy.
+Each captured run writes a separate artifact. Overwriting an explicit result path keeps earlier
+artifacts so readers holding the previous result can still open them. When you keep run history, you
+should use the unique default result paths. Remove old results and artifacts together according to
+your retention policy.
 
 .. _isaacsim-performance-collector-tracing:
 
 Tracing and collector ownership
 ===============================
 
-When selected, the ovperf backend emits native NVTX ranges
-for ``MEASURE`` and each ``sample/<index>`` in the
-``isaacsim.performance.benchmarking`` domain, including with the default
-``metrics=()``. Timing-only runs initialize the native domain without querying
-resources or starting periodic collection. The builtin backend does not emit
-these ranges.
+``ovperf-collector`` emits native NVTX ranges for ``MEASURE`` and each ``sample/<index>`` in the
+``isaacsim.performance.benchmarking`` domain, including with the default ``metrics=()``. Timing-only
+runs initialize the native domain without querying resources or starting periodic collection.
 
-The runner owns initialization for one run and rejects an already initialized
-collector; close an application's existing collector before requesting the
-native benchmark provider.
+The runner owns initialization for one run and rejects an already initialized collector. Before you
+request the benchmark runner, close the application's existing collector.
 
-NVTX is enabled automatically under ``nsys profile``. This is independent of
-``capture_collector``: Nsight can show the ranges with periodic capture disabled.
-The runner does not mirror ``benchmark.record()`` values as NVTX counters or
-``benchmark.measure()`` regions as NVTX ranges. Both remain in ``result.json``.
+NVTX is enabled automatically under ``nsys profile``. This is independent of ``capture_collector``:
+Nsight can show the ranges with periodic capture disabled. The runner does not mirror
+``benchmark.record()`` values as NVTX counters or ``benchmark.measure()`` regions as NVTX ranges.
+Both remain in ``result.json``.
 
-Use one ``benchmark.run()`` call per result. Its optional capture covers the
-MEASURE phase and ends before validation and teardown. Do not start a second
-collector inside the benchmark to create sessions or exports.
+Use one ``benchmark.run()`` call per result. Its optional capture covers the warmup and MEASURE
+phases and ends before validation and teardown. Do not start a second collector inside the benchmark
+to create sessions or exports.
 
 See the `collector usage guide
-<https://github.com/NVIDIA-Omniverse/ovperf/blob/main/packages/ovperf-collector/docs/usage.md>`_
-for direct collector sessions, scoped exports, custom NVTX counters, and timing
-helpers when using the collector independently of this runner.
+<https://github.com/NVIDIA-Omniverse/ovperf/blob/main/packages/ovperf-collector/docs/usage.md>`_ for
+direct collector sessions, scoped exports, custom NVTX counters, and timing helpers when using the
+collector independently of this runner.

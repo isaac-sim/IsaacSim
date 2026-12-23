@@ -1,0 +1,809 @@
+
+### 1 host: created, before the first start
+simulation: paused at 0
+
+### 2 change-wait read of any version
+rpc: ReadWorldState
+request metadata:
+  participant_id: __cp
+  isaac-component-change-wait: 9223372036854775807
+request:
+  simulation_id: "sim"
+  read {
+  }
+status: 0
+message:
+details:
+trailers:
+  isaac-component-change-version: 1
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "__sp:runState"
+    attributes: "__sp:runUntilNs"
+    attributes: "__sp:failure"
+    columns {
+      packed_string {
+        values: "/__sp"
+      }
+    }
+    columns {
+      packed_token {
+        values: "paused"
+      }
+    }
+    columns {
+      packed_int64 {
+        values: [0]
+      }
+    }
+    columns {
+      packed_string {
+        values: ""
+      }
+    }
+  }
+simulation: paused at 0
+
+### 3 change-wait read of the seen version
+rpc: ReadWorldState
+request metadata:
+  participant_id: __cp
+  isaac-component-change-wait: 1
+request:
+  simulation_id: "sim"
+  read {
+  }
+status: 0
+message:
+details:
+trailers:
+  isaac-component-change-version: 1
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "__sp:runState"
+    attributes: "__sp:runUntilNs"
+    attributes: "__sp:failure"
+    columns {
+      packed_string {
+        values: "/__sp"
+      }
+    }
+    columns {
+      packed_token {
+        values: "paused"
+      }
+    }
+    columns {
+      packed_int64 {
+        values: [0]
+      }
+    }
+    columns {
+      packed_string {
+        values: ""
+      }
+    }
+  }
+simulation: paused at 0
+
+### 4 change-wait read that idles out
+rpc: ReadWorldState
+request metadata:
+  participant_id: __cp
+  isaac-component-change-wait: 1
+request:
+  simulation_id: "sim"
+  read {
+  }
+  max_wait_ms: 50
+status: 0
+message:
+details:
+trailers:
+  isaac-component-change-version: 1
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "__sp:runState"
+    attributes: "__sp:runUntilNs"
+    attributes: "__sp:failure"
+    columns {
+      packed_string {
+        values: "/__sp"
+      }
+    }
+    columns {
+      packed_token {
+        values: "paused"
+      }
+    }
+    columns {
+      packed_int64 {
+        values: [0]
+      }
+    }
+    columns {
+      packed_string {
+        values: ""
+      }
+    }
+  }
+simulation: paused at 0
+
+### 5 read without a change-wait version
+rpc: ReadWorldState
+request metadata:
+  participant_id: __cp
+request:
+  simulation_id: "sim"
+  read {
+  }
+status: 3
+message: A read on the control participant's route is a change-wait read
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+simulation: paused at 0
+
+### 6 change-wait version that is not a number
+rpc: ReadWorldState
+request metadata:
+  participant_id: __cp
+  isaac-component-change-wait: one
+request:
+  simulation_id: "sim"
+  read {
+  }
+status: 3
+message: The change-wait version is a decimal number
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+simulation: paused at 0
+
+### 7 change-wait read with a time range
+rpc: ReadWorldState
+request metadata:
+  participant_id: __cp
+  isaac-component-change-wait: 9223372036854775807
+request:
+  simulation_id: "sim"
+  read {
+    simulation_time_range {
+      simulation_time_ns: 5
+    }
+  }
+status: 3
+message: A change-wait read is a latest read without a time range or continuation
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+simulation: paused at 0
+
+### 8 pause while paused
+rpc: WriteWorldState
+request metadata:
+  participant_id: __cp
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/__sp"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "__sp:requestedState"
+        }
+        values {
+          packed_token {
+            values: "paused"
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+simulation: paused at 0
+
+### 9 run until 25 ms
+rpc: WriteWorldState
+request metadata:
+  participant_id: __cp
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/__sp"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "__sp:requestedState"
+        }
+        values {
+          packed_token {
+            values: "running"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "__sp:requestedRunUntilNs"
+        }
+        values {
+          packed_int64 {
+            values: [25000000]
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+simulation: paused at 25000000
+
+### 10 change-wait read after the run
+rpc: ReadWorldState
+request metadata:
+  participant_id: __cp
+  isaac-component-change-wait: 9223372036854775807
+request:
+  simulation_id: "sim"
+  read {
+  }
+status: 0
+message:
+details:
+trailers:
+  isaac-component-change-version: 4
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "__sp:runState"
+    attributes: "__sp:runUntilNs"
+    attributes: "__sp:failure"
+    columns {
+      packed_string {
+        values: "/__sp"
+      }
+    }
+    columns {
+      packed_token {
+        values: "paused"
+      }
+    }
+    columns {
+      packed_int64 {
+        values: [25000000]
+      }
+    }
+    columns {
+      packed_string {
+        values: ""
+      }
+    }
+  }
+simulation: paused at 25000000
+
+### 11 run-until time without a state
+rpc: WriteWorldState
+request metadata:
+  participant_id: __cp
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/__sp"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "__sp:requestedRunUntilNs"
+        }
+        values {
+          packed_int64 {
+            values: [45000000]
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+simulation: paused at 45000000
+
+### 12 pause and run until 55 ms
+rpc: WriteWorldState
+request metadata:
+  participant_id: __cp
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/__sp"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "__sp:requestedState"
+        }
+        values {
+          packed_token {
+            values: "paused"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "__sp:requestedRunUntilNs"
+        }
+        values {
+          packed_int64 {
+            values: [55000000]
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+simulation: paused at 55000000
+
+### 13 run-until time already reached
+rpc: WriteWorldState
+request metadata:
+  participant_id: __cp
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/__sp"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "__sp:requestedRunUntilNs"
+        }
+        values {
+          packed_int64 {
+            values: [10000000]
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+simulation: paused at 55000000
+
+### 14 no run-until time after a pause
+rpc: WriteWorldState
+request metadata:
+  participant_id: __cp
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/__sp"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "__sp:requestedRunUntilNs"
+        }
+        values {
+          packed_int64 {
+            values: [9223372036854775807]
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+simulation: paused at 55000000
+
+### 15 unknown state
+rpc: WriteWorldState
+request metadata:
+  participant_id: __cp
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/__sp"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "__sp:requestedState"
+        }
+        values {
+          packed_token {
+            values: "sleeping"
+          }
+        }
+      }
+    }
+  }
+status: 3
+message: '__sp:requestedState' is one of 'running', 'paused' or 'stopped'
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+simulation: paused at 55000000
+
+### 16 empty command
+rpc: WriteWorldState
+request metadata:
+  participant_id: __cp
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/__sp"
+          }
+        }
+      }
+    }
+  }
+status: 3
+message: A control command is one update of '/__sp' with '__sp:requestedState', '__sp:requestedRunUntilNs', or both
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+simulation: paused at 55000000
+
+### 17 command of another prim
+rpc: WriteWorldState
+request metadata:
+  participant_id: __cp
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "__sp:requestedState"
+        }
+        values {
+          packed_token {
+            values: "paused"
+          }
+        }
+      }
+    }
+  }
+status: 3
+message: A control command is one update of '/__sp' with '__sp:requestedState', '__sp:requestedRunUntilNs', or both
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+simulation: paused at 55000000
+
+### 18 state given twice
+rpc: WriteWorldState
+request metadata:
+  participant_id: __cp
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/__sp"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "__sp:requestedState"
+        }
+        values {
+          packed_token {
+            values: "paused"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "__sp:requestedState"
+        }
+        values {
+          packed_token {
+            values: "running"
+          }
+        }
+      }
+    }
+  }
+status: 3
+message: A command gives '__sp:requestedState' more than once
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+simulation: paused at 55000000
+
+### 19 change-wait read before the stop
+rpc: ReadWorldState
+request metadata:
+  participant_id: __cp
+  isaac-component-change-wait: 9223372036854775807
+request:
+  simulation_id: "sim"
+  read {
+  }
+status: 0
+message:
+details:
+trailers:
+  isaac-component-change-version: 9
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "__sp:runState"
+    attributes: "__sp:runUntilNs"
+    attributes: "__sp:failure"
+    columns {
+      packed_string {
+        values: "/__sp"
+      }
+    }
+    columns {
+      packed_token {
+        values: "paused"
+      }
+    }
+    columns {
+      packed_int64 {
+        values: [55000000]
+      }
+    }
+    columns {
+      packed_string {
+        values: ""
+      }
+    }
+  }
+simulation: paused at 55000000
+
+### 20 stop
+rpc: WriteWorldState
+request metadata:
+  participant_id: __cp
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/__sp"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "__sp:requestedState"
+        }
+        values {
+          packed_token {
+            values: "stopped"
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+simulation: completed at 55000000
+
+### 21 command after the stop
+rpc: WriteWorldState
+request metadata:
+  participant_id: __cp
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/__sp"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "__sp:requestedState"
+        }
+        values {
+          packed_token {
+            values: "running"
+          }
+        }
+      }
+    }
+  }
+status: 9
+message: the simulation run stopped
+details:
+trailers:
+  isaac-component-run-state: stopped
+  isaacsim-status-code: 15
+response:
+simulation: completed at 55000000
+
+### 22 change-wait read after the stop
+rpc: ReadWorldState
+request metadata:
+  participant_id: __cp
+  isaac-component-change-wait: 9223372036854775807
+request:
+  simulation_id: "sim"
+  read {
+  }
+status: 9
+message: the simulation run stopped
+details:
+trailers:
+  isaac-component-run-state: stopped
+  isaacsim-status-code: 15
+response:
+simulation: completed at 55000000
+
+### 23 simulation time after the stop
+rpc: ReadSimulationTime
+request metadata:
+request:
+  simulation_id: "sim"
+status: 0
+message:
+details:
+trailers:
+response:
+  simulation_time_ns: 165000006
+simulation: completed at 55000000
+
+### 24 plain read after the stop
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "ticks"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Clock"
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "ticks"
+    columns {
+      packed_int64 {
+        values: [6]
+      }
+    }
+  }
+  read_watermark_ns: 165000006
+  available_watermark_ns: 165000006
+simulation: completed at 55000000

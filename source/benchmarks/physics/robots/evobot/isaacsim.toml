@@ -1,0 +1,39 @@
+id = "benchmarks.physics.robots.evobot"
+title = "evoBOT Physics Benchmark"
+summary = "Measure warehouse physics steps for evoBOT robots turning in place."
+owners = [
+    "isaacsim.client.prims",
+    "isaacsim.client.stage",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+    "isaacsim.performance.benchmarking",
+    "isaacsim.context.local",
+]
+topics = ["physics"]
+references = ["motion_generation.differential_drive", "physics_sensors.joint_state_sensor"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+python_packages = ["numpy==2.5.3"]
+system = ["gpu", "python"]
+modules = [
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_performance", surfaces = ["python"] },
+    { name = "isaacsim_storage", surfaces = ["python"] },
+]
+
+[[test]]
+name = "smoke"
+path = "test.py"
+timeout_seconds = 300
+stdout_contains = ["Benchmark smoke test passed."]

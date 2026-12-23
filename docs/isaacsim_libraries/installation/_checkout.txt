@@ -1,0 +1,10 @@
+If you already have the source code for this release, open the folder containing
+``isaacsim-cli.sh`` and ``isaacsim-cli.bat``. Otherwise, clone this release from GitHub:
+
+.. code-block:: console
+
+   git lfs install
+   git clone --branch v${isaacsim_libraries_release} https://github.com/isaac-sim/IsaacSim.git isaacsim
+   cd isaacsim
+
+Run the following commands from that source folder.

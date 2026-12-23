@@ -1,45 +1,12 @@
 Package: linux-raw-sys
 Version: 0.4.14
 Ecosystem: cargo
-License: Apache-2.0
-Homepage: https://github.com/sunfishcode/linux-raw-sys
+License: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+Homepage: https://crates.io/crates/linux-raw-sys/0.4.14
 
---- Exact-version artifact: linux-raw-sys-0.4.14/COPYRIGHT ---
+[LICENSE-APACHE]
 
-Short version for non-lawyers:
-
-`linux-raw-sys` is triple-licensed under Apache 2.0 with the LLVM Exception,
-Apache 2.0, and MIT terms.
-
-
-Longer version:
-
-Copyrights in the `linux-raw-sys` project are retained by their contributors.
-No copyright assignment is required to contribute to the `linux-raw-sys`
-project.
-
-Some files include code derived from Rust's `libstd`; see the comments in
-the code for details.
-
-Except as otherwise noted (below and/or in individual files), `linux-raw-sys`
-is licensed under:
-
- - the Apache License, Version 2.0, with the LLVM Exception
-   <LICENSE-Apache-2.0_WITH_LLVM-exception> or
-   <http://llvm.org/foundation/relicensing/LICENSE.txt>
- - the Apache License, Version 2.0
-   <LICENSE-APACHE> or
-   <http://www.apache.org/licenses/LICENSE-2.0>,
- - or the MIT license
-   <LICENSE-MIT> or
-   <http://opensource.org/licenses/MIT>,
-
-at your option.
-
-
---- Exact-version artifact: linux-raw-sys-0.4.14/LICENSE-APACHE ---
-
-Apache License
+                              Apache License
                         Version 2.0, January 2004
                      http://www.apache.org/licenses/
 
@@ -233,7 +200,7 @@ Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-        http://www.apache.org/licenses/LICENSE-2.0
+	http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
@@ -241,10 +208,10 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
+[LICENSE-Apache-2.0_WITH_LLVM-exception]
 
---- Exact-version artifact: linux-raw-sys-0.4.14/LICENSE-Apache-2.0_WITH_LLVM-exception ---
 
-Apache License
+                                 Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
 
@@ -463,8 +430,7 @@ prospectively choose to deem waived or otherwise exclude such Section(s) of
 the License, but only in their entirety and only with respect to the Combined
 Software.
 
-
---- Exact-version artifact: linux-raw-sys-0.4.14/LICENSE-MIT ---
+[LICENSE-MIT]
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated

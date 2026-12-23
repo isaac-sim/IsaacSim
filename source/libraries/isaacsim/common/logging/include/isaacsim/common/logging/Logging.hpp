@@ -182,7 +182,7 @@ struct GlobalLoggingConfiguration
     std::optional<bool> forceAnsiColor;
     /** Set a nonzero identifier to serialize output across cooperating processes. */
     std::optional<std::int32_t> multiprocessGroupId;
-    /** Apply Carbonite enablement and threshold patches to the named channels. */
+    /** Apply Carbonite enablement and threshold patches to the named channels; an empty vector applies none. */
     std::vector<ChannelLoggingConfiguration> channels;
 };
 
@@ -200,8 +200,16 @@ struct SourceLocation
 /**
  * @brief Apply selected process-wide logging settings.
  *
+ * Only members that hold a value are applied, and an empty `channels` vector applies no channel patch.
+ * Configuration calls are serialized with each other. A synchronous reentrant call from a backend log
+ * callback returns ConfigureResult::eBackendUnavailable without changing configuration.
+ *
  * @param[in] configuration Configuration patch to apply.
- * @return Configuration result.
+ * @return ConfigureResult::eSuccess when the backend accepted the settings;
+ *         ConfigureResult::eInvalidArgument when a selected setting is invalid, in which case nothing is
+ *         applied; ConfigureResult::eBackendUnavailable when the call is reentrant, no backend is
+ *         available, channel configuration storage could not be allocated, or the backend failed while
+ *         applying the settings.
  */
 ISAACSIM_COMMON_LOGGING_API ConfigureResult configureGlobalLogging(const GlobalLoggingConfiguration& configuration) noexcept;
 
@@ -276,7 +284,10 @@ public:
     void log(LogLevel severity, std::string_view message, SourceLocation location = {}) const noexcept;
 
     /**
-     * @brief Format a message with {fmt} and submit it without a second message copy.
+     * @brief Format a message with {fmt} and submit it.
+     *
+     * Formatting is skipped when @ref isEnabled reports that @p severity is not admitted. If formatting
+     * fails, the record is dropped silently.
      *
      * @tparam Format Format-string type accepted by {fmt}.
      * @tparam Args Types of values referenced by the format string.
@@ -316,6 +327,8 @@ public:
     /**
      * @brief Format a report with {fmt}, print it after the channel prefix, and submit it at INFO severity.
      *
+     * If formatting fails, nothing is printed or submitted.
+     *
      * @tparam Format Format-string type accepted by {fmt}.
      * @tparam Args Types of values referenced by the format string.
      * @param[in] location Borrowed source metadata.
@@ -347,4 +360,4 @@ ISAACSIM_COMMON_LOGGING_API void flush() noexcept;
 } // namespace common
 } // namespace isaacsim
 
-#include "isaacsim/common/logging/details/LogMacros.hpp"
+#include "isaacsim/common/logging/details/LogMacros.hpp" // IWYU pragma: export

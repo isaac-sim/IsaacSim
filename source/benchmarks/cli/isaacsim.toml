@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "benchmarks.cli"
+title = "Installed CLI subprocess benchmarks"
+summary = "Measure CLI startup, first-use builds, and ready execution against an offline fixture."
+owners = ["isaacsim.performance.benchmarking"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+documentation_arguments = [
+    "--cli", "/path/to/venv/bin/isaacsim-cli",
+    "--python", "/path/to/venv/bin/python",
+    "--packaging-wheel", "/path/to/packaging-23.2-py3-none-any.whl",
+    "--output", "/path/to/cli-benchmark.json",
+]
+
+[requirements]
+depends = ["tools.cli"]
+modules = [{ name = "isaacsim_performance", surfaces = ["python"] }]
+platforms = ["linux-64", "linux-aarch64"]
+system = ["python"]
+
+[[test]]
+name = "contracts"
+path = "test_cli.py"
+timeout_seconds = 120

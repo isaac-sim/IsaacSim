@@ -8,24 +8,33 @@ on:
 
 jobs:
   format-check:
-    name: "Format Check (repo format -v)"
+    name: "Format Check"
     runs-on: [self-hosted, cpu]
     timeout-minutes: 30
+    # The pixi quality environment targets glibc >= 2.39 (the runner host has 2.35), so run in Ubuntu 24.04.
+    container:
+      image: ubuntu:24.04
     defaults:
       run:
         shell: bash
     env:
-      OMNI_KIT_ALLOW_ROOT: 1
-      PM_PACKAGES_ROOT: ${{ github.workspace }}/.cache/packman
+      DEBIAN_FRONTEND: noninteractive
 
     steps:
+      - name: Install container prerequisites
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git git-lfs tar xz-utils unzip sudo
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
           lfs: false
 
-      - name: Make repo scripts executable
+      - name: Make formatting scripts executable
         run: |
           chmod -R u+w .
           find . -type f -iname "*.sh" -exec chmod +x {} +
@@ -35,5 +44,122 @@ jobs:
           set -euo pipefail
           touch .eula_accepted
           echo "::group::Format Check"
-          ./repo.sh format --verify
+          ./format_code.sh --verify
           echo "::endgroup::"
+
+  # The pixi quality environment targets glibc >= 2.39, so lint in Ubuntu 24.04 like the other pixi-based checks.
+  python-lint:
+    name: "Python Lint"
+    runs-on: [self-hosted, cpu]
+    timeout-minutes: 30
+    container:
+      image: ubuntu:24.04
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEBIAN_FRONTEND: noninteractive
+
+    steps:
+      - name: Install container prerequisites
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git git-lfs tar xz-utils unzip sudo
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          lfs: false
+
+      - name: Make scripts executable
+        run: |
+          chmod -R u+w .
+          find . -type f -iname "*.sh" -exec chmod +x {} +
+
+      - name: Run Python lint
+        run: |
+          set -euo pipefail
+          touch .eula_accepted
+          echo "::group::Python Lint"
+          ./lint_code.sh --python-only --ruff --pydoclint --attribute-comments
+          echo "::endgroup::"
+
+  # pixi.toml requires glibc >= 2.39 for the ci/docs environments, so these run in Ubuntu 24.04.
+  source-libraries-check:
+    name: "Source Libraries Version Check"
+    runs-on: [self-hosted, cpu]
+    timeout-minutes: 30
+    container:
+      image: ubuntu:24.04
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      PM_PACKAGES_ROOT: ${{ github.workspace }}/_build/cache/packman
+      OMNI_KIT_ALLOW_ROOT: 1
+
+    steps:
+      - name: Install container prerequisites
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git git-lfs tar xz-utils unzip sudo binutils pkg-config
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          lfs: false
+
+      - name: Check source library versions
+        run: |
+          set -euo pipefail
+          chmod -R u+w .
+          find . -type f -iname "*.sh" -exec chmod +x {} +
+          touch .eula_accepted
+          ./tools/pixi.sh run --frozen -e ci -- python source/libraries/tools/update_version.py --check
+
+  docs-tests:
+    name: "Library Docs Tests"
+    runs-on: [self-hosted, cpu]
+    timeout-minutes: 30
+    container:
+      image: ubuntu:24.04
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      PM_PACKAGES_ROOT: ${{ github.workspace }}/_build/cache/packman
+      OMNI_KIT_ALLOW_ROOT: 1
+
+    steps:
+      - name: Install container prerequisites
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git git-lfs tar xz-utils unzip sudo binutils pkg-config
+          git lfs install --system
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          lfs: true
+
+      - name: Run library docs tests
+        run: |
+          set -euo pipefail
+          git lfs checkout
+          chmod -R u+w .
+          find . -type f -iname "*.sh" -exec chmod +x {} +
+          touch .eula_accepted
+          ./tools/pixi.sh run --locked -e docs -- python -m pytest -v tools/isaacsim_libraries/docs/tests

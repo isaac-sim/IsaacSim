@@ -21,13 +21,25 @@
 isaacsim.common.math
 ====================
 
-``isaacsim.common.math`` holds the transforms and mathematics that operate on
-``isaacsim.common.array`` batches. ``isaacsim.common.array`` stays dedicated to the
-``Array`` container itself and its element-wise building blocks; the operations whose
-meaning depends on how a group of elements is interpreted — four of them as one
-rotation, three as one direction — live here.
+``isaacsim.common.math`` provides pose, rotation, and spatial operations for Warp
+arrays in Python, and rotation operations for native ``isaacsim.common.array`` batches
+in C++. Python operations accept NumPy arrays and lists as CPU inputs.
+
+.. _isaacsim-common-math-warp-poses:
+
+Warp pose operations
+--------------------
+
+Use ``relative_pose`` to express a world-space tool pose in a robot's local frame. Pass the
+position and XYZW orientation separately. The same function accepts a batch of tool poses.
+
+.. literalinclude:: snippets/relative_pose.py
+   :language: python
+   :start-after: # [start-relative-pose]
+   :end-before: # [end-relative-pose]
 
 .. toctree::
     :maxdepth: 2
 
     api_cpp
+    api_python

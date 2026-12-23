@@ -22,8 +22,7 @@ being represented by placeholder capability claims.
 
 from __future__ import annotations
 
-import _physics_setup  # noqa: F401
-import isaacsim.physics_engines.ovnewton.impl.tensors  # noqa: F401
+import isaacsim.physics_engines.newton.impl.tensors  # noqa: F401
 from common.tensor_registry_tests import (
     LegacyMethodDelegationMixin,
     TensorRegistryBasicsMixin,
@@ -41,4 +40,4 @@ class TestNewtonLegacyMethodDelegation(LegacyMethodDelegationMixin):
     """Verify Newton compatibility-method delegation through the Warp adapter."""
 
     backend = "newton"
-    adapter_module = "isaacsim.physics_engines.ovnewton.impl.tensors.entity_factories"
+    adapter_module = "isaacsim.physics_engines.newton.impl.tensors.entity_factories"

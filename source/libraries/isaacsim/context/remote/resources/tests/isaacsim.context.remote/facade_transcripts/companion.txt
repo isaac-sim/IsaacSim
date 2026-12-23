@@ -1,0 +1,31 @@
+published generated field
+  write | string '/World/Published'; rigid-body:transforms float_array float32 (1, 3) 4 5 6 -> 0
+  => ok
+derived generated pose
+  write | string '/World/Derived'; rigid-body:transforms float_array float32 (1, 3) 4 5 6 -> 0
+  => ok
+derived generated masses
+  write | string '/World/Derived'; rigid-body:masses float_array float32 (1, 1) 3 -> 0
+  => ok
+all-masked edit
+  write | string '/World/Robot'; articulation:masses:masked float2_array float32 (1, 3, 2) 7 0 8 0 9 0 -> 0
+  => ok
+articulation edit of no column
+  write | string '/World/Robot'; articulation:dof-max-velocities:masked float2_array float32 (1, 2, 2) 5 0 6 0 -> 0
+  => ok
+articulation edit of one column
+  write | string '/World/Robot'; articulation:dof-max-velocities float_array float32 (1, 2) 5 6 -> 0
+  => ok
+articulation edit of several columns
+  write | string '/World/Robot'; articulation:dof-limits float2_array float32 (1, 2, 2) -3 3 -4 4 -> 0
+  => ok
+left run
+  => code 5 'This process no longer takes part in the run'
+retained failure
+  => code 9 'this process broke'
+after close
+  => code 5 'This process closed its joined simulation' run_retired=1
+in flight at close
+  write | string '/World/Published'; rigid-body:transforms float_array float32 (1, 3) 4 5 6 -> 0
+  => ok
+  close => ok

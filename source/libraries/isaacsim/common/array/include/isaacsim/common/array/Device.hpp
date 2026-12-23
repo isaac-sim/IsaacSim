@@ -34,7 +34,8 @@ namespace details
 /**
  * @brief Variant type representing all accepted forms of a device specification.
  * @details
- * Non-negative integer variants are interpreted as CUDA device indices. A string variant
+ * Non-negative integer variants are interpreted as CUDA device indices, and negative ones as the CPU.
+ * A CUDA index must fit in `int32_t`. A string variant
  * is parsed by @ref Device::fromString to resolve named devices such as `"cpu"`
  * or `"cuda:0"`.
  */
@@ -47,9 +48,10 @@ using SupportedDeviceSpecification =
  * @class Device
  * @brief Represents a compute device, either CPU or a CUDA-capable GPU.
  * @details
- * A Device encodes a compute target as a signed device index (ordinal). The CPU is
- * represented by ordinal -1; CUDA devices are represented by their non-negative
- * device index.
+ * A Device encodes a compute target as a signed device index (ordinal). The CPU is stored as
+ * ordinal -1: constructing a Device from any negative integer yields the CPU device, equal to
+ * @ref Cpu(). The Python bindings accept only -1 for the CPU and raise `TypeError` for other
+ * negative integers. CUDA devices are represented by their non-negative device index.
  *
  * Instances can be constructed from an ordinal, a string descriptor
  * (e.g. `"cpu"`, `"cuda"`, `"cuda:0"`), or via the named factory methods
@@ -60,20 +62,38 @@ class ISAACSIM_COMMON_ARRAY_API Device
 public:
     /**
      * @brief Constructs a Device from a supported device specification.
+     * @details A negative integer selects the CPU (stored as ordinal -1), and a non-negative integer
+     *          is used as the CUDA device index. A string is parsed by @ref fromString().
      * @param[in] input Integer ordinal or string descriptor identifying the device.
+     * @throws std::invalid_argument if @p input is a string that is not a recognized descriptor, or an
+     *         integer greater than the largest `int32_t`.
      */
     Device(details::SupportedDeviceSpecification input);
 
     Device() = delete;
-    /** @brief Copy-constructs a device descriptor. */
+    /**
+     * @brief Copy-constructs a device descriptor.
+     * @param[in] other The Device to copy.
+     */
     Device(const Device& other) = default;
-    /** @brief Move-constructs a device descriptor. */
+    /**
+     * @brief Move-constructs a device descriptor.
+     * @param[in,out] other The Device to move from.
+     */
     Device(Device&& other) = default;
     ~Device() = default;
 
-    /** @brief Copy-assigns a device descriptor. */
+    /**
+     * @brief Copy-assigns a device descriptor.
+     * @param[in] other The Device to copy.
+     * @return Reference to this Device.
+     */
     Device& operator=(const Device& other) = default;
-    /** @brief Move-assigns a device descriptor. */
+    /**
+     * @brief Move-assigns a device descriptor.
+     * @param[in,out] other The Device to move from.
+     * @return Reference to this Device.
+     */
     Device& operator=(Device&& other) = default;
 
     /**
@@ -98,7 +118,7 @@ public:
 
     /**
      * @brief Returns whether this device is the CPU.
-     * @return `true` if the ordinal is -1.
+     * @return `true` if the ordinal is negative.
      */
     bool isCpu() const;
 
@@ -124,7 +144,8 @@ public:
      * @brief Constructs a Device from a string descriptor.
      * @details
      * Accepted formats: `"cpu"`, `"cuda"` (equivalent to `"cuda:0"`), and
-     * `"cuda:<N>"` where `N` is a non-negative integer ordinal.
+     * `"cuda:<N>"` where `N` is a non-negative integer ordinal that fits in `int32_t`. `N` must
+     * consist only of decimal digits, so `"cuda: 1"`, `"cuda:+1"`, and `"cuda:1abc"` are rejected.
      *
      * @param[in] name String descriptor of the device.
      * @return The corresponding Device.
@@ -136,18 +157,21 @@ public:
      * @brief Constructs a Device representing the CPU.
      * @return A Device with ordinal -1.
      */
+    // NOLINTNEXTLINE(readability-identifier-naming): Named like the Dtype factories.
     static Device Cpu();
 
     /**
      * @brief Constructs a Device representing a CUDA GPU.
      * @param[in] ordinal Non-negative CUDA device index. Defaults to 0.
      * @return A Device with the specified CUDA ordinal.
+     * @throws std::invalid_argument if @p ordinal is negative.
      */
+    // NOLINTNEXTLINE(readability-identifier-naming): Named like the Dtype factories.
     static Device Cuda(int32_t ordinal = 0);
 
 private:
     /**
-     * @brief Signed device ordinal; -1 for CPU, ≥ 0 for CUDA devices.
+     * @brief Signed device ordinal; -1 for the CPU, ≥ 0 for CUDA devices.
      */
     int32_t m_ordinal;
 };
@@ -163,20 +187,25 @@ private:
  * `DeviceGuard` is non-copyable and non-movable to prevent accidental reuse or
  * duplication of the saved device state.
  *
- * @note Has no effect when the target device is the CPU (ordinal -1).
+ * @note Has no effect when the target device is the CPU (negative ordinal).
  */
 class ISAACSIM_COMMON_ARRAY_API DeviceGuard
 {
 public:
     /**
      * @brief Sets the active CUDA device to the device represented by @p device.
+     * @details Does nothing for a CPU device.
      * @param[in] device The Device to activate.
+     * @throws isaacsim::common::exceptions::CudaRuntimeError if @p device is a CUDA device and the CUDA
+     *         driver is unavailable, or querying or setting the current device fails.
      */
     explicit DeviceGuard(const Device& device);
 
     /**
      * @brief Sets the active CUDA device to the given ordinal.
-     * @param[in] ordinal Non-negative CUDA device index, or -1 to target the CPU (no-op).
+     * @param[in] ordinal Non-negative CUDA device index, or a negative value to target the CPU (no-op).
+     * @throws isaacsim::common::exceptions::CudaRuntimeError if @p ordinal is non-negative and the CUDA
+     *         driver is unavailable, or querying or setting the current device fails.
      */
     explicit DeviceGuard(int32_t ordinal);
 

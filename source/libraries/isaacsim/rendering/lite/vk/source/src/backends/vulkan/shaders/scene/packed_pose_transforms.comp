@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+#extension GL_EXT_spirv_intrinsics : require
+#extension GL_GOOGLE_include_directive : require
+#include "raster_transform_class.glsl"
+spirv_execution_mode(capabilities = [4467], 4462, 32); // RoundingModeRTE
+spirv_execution_mode(capabilities = [4466], 4461, 32); // SignedZeroInfNanPreserve
+layout(local_size_x=64) in;
+layout(constant_id=0) const uint phase=0u;
+struct Source {uvec4 offsets;uvec4 rows;};
+struct Row {vec3 position;uint valid;vec3 scale;uint flags;vec4 quaternion;};
+layout(binding=0,std430) readonly buffer PackedWords {uint words[];};
+layout(binding=1,std430) readonly buffer Sources {Source sources[];};
+layout(binding=2,std430) buffer Rows {Row rows[];};
+layout(binding=3,std430) readonly buffer Placements {uvec4 placements[];};
+layout(binding=4,std430) readonly buffer Matrices {mat4 matrices[];};
+layout(binding=5,std430) writeonly buffer Worlds {mat4 worlds[];};
+layout(binding=6,std430) writeonly buffer Classes {uint classes[];};
+layout(binding=7,std430) buffer Status {
+    uint failure,invalidRows,invalidPlacements,overflowPlacements;
+};
+layout(push_constant) uniform Work {
+    uint first,count,source,wordCount,sourceCount,rowCount,placementCount,prototypeCount,parentCount,reserved;
+} work;
+
+// A deliberate relaxed-raster rule: flush input/output float subnormals to
+// signed zero. Native half values are all representable as normal float32.
+// No precision/error relationship to the strict CPU-double route is promised.
+float clean(float value,inout bool valid) {
+    uint bits=floatBitsToUint(value),magnitude=bits&0x7fffffffu;
+    if(magnitude>=0x7f800000u) {valid=false;return 0.0;}
+    return magnitude<0x00800000u?uintBitsToFloat(bits&0x80000000u):value;
+}
+vec3 clean3(vec3 value,inout bool valid) {
+    return vec3(clean(value.x,valid),clean(value.y,valid),clean(value.z,valid));
+}
+bool arrayRange(uint offset,uint count,uint stride) {
+    uint length=min(work.wordCount,uint(words.length()));
+    return offset<=length && count<=(length-offset)/stride;
+}
+void prepareRow(uint index) {
+    // Each output lane owns this global row, independently of descriptor data.
+    // A malformed source can never leave its previous row marked valid.
+    rows[index].valid=0u;
+    if(work.source>=work.sourceCount || work.source>=uint(sources.length())) {
+        atomicOr(failure,1u);return;
+    }
+    Source source=sources[work.source];uint first=source.rows.x,count=source.rows.y;
+    if(source.rows.z!=0u || source.rows.w!=0u || first>work.rowCount || count>work.rowCount-first ||
+       index<first || index-first>=count || source.offsets.w>2u ||
+       !arrayRange(source.offsets.x,count,3u) ||
+       (source.offsets.y!=0xffffffffu && !arrayRange(source.offsets.y,count,3u)) ||
+       (source.offsets.w!=0u && !arrayRange(source.offsets.z,count,source.offsets.w==1u?2u:4u))) {
+        atomicOr(failure,1u);return;
+    }
+    uint row=index-first;bool valid=true;
+    Row prepared;prepared.valid=0u;prepared.flags=uint(source.offsets.w!=0u);
+    uint at=source.offsets.x+row*3u;
+    prepared.position=clean3(uintBitsToFloat(uvec3(words[at],words[at+1u],words[at+2u])),valid);
+    prepared.scale=vec3(1.0);
+    if(source.offsets.y!=0xffffffffu) {
+        at=source.offsets.y+row*3u;
+        prepared.scale=clean3(uintBitsToFloat(uvec3(words[at],words[at+1u],words[at+2u])),valid);
+    }
+    prepared.quaternion=vec4(0,0,0,1);
+    if(source.offsets.w!=0u) {
+        at=source.offsets.z+row*(source.offsets.w==1u?2u:4u);
+        vec4 q;
+        if(source.offsets.w==1u) q=vec4(unpackHalf2x16(words[at]),unpackHalf2x16(words[at+1u]));
+        else q=uintBitsToFloat(uvec4(words[at],words[at+1u],words[at+2u],words[at+3u]));
+        for(uint component=0u;component<4u;++component) q[component]=clean(q[component],valid);
+        float maximum=max(max(abs(q.x),abs(q.y)),max(abs(q.z),abs(q.w)));
+        if(maximum>0.0) {
+            // max scaling makes FLT_MAX input safe without FP64 or overflow.
+            // Below the original 1e-15 length threshold, retain the authored
+            // small quaternion rather than dividing by an almost-zero norm.
+            vec4 scaled=q/maximum;
+            float length=sqrt(dot(scaled,scaled));
+            if(maximum>1e-15/length) q=scaled/length;
+        }
+        prepared.quaternion=q;
+    }
+    if(!valid) {
+        rows[index].valid=2u;atomicOr(failure,2u);atomicAdd(invalidRows,1u);return;
+    }
+    prepared.valid=1u;rows[index]=prepared;
+}
+mat3 rotation(Row row) {
+    if(row.flags==0u) return mat3(1.0);
+    vec4 q=row.quaternion;
+    float x=q.x,y=q.y,z=q.z,w=q.w;
+    // Columns correspond to rows of the source's row-vector matrix.
+    return mat3(vec3(1.0-2.0*(y*y+z*z),2.0*(x*y+w*z),2.0*(x*z-w*y)),
+                vec3(2.0*(x*y-w*z),1.0-2.0*(x*x+z*z),2.0*(y*z+w*x)),
+                vec3(2.0*(x*z+w*y),2.0*(y*z-w*x),1.0-2.0*(x*x+y*y)));
+}
+mat4 loadAffine(uint index,inout bool valid) {
+    mat4 value=matrices[index];
+    // Check projective coefficients before relaxed denormal treatment.
+    valid=valid && (floatBitsToUint(value[0].w)&0x7fffffffu)==0u &&
+        (floatBitsToUint(value[1].w)&0x7fffffffu)==0u &&
+        (floatBitsToUint(value[2].w)&0x7fffffffu)==0u && floatBitsToUint(value[3].w)==0x3f800000u;
+    for(uint column=0u;column<4u;++column) for(uint row=0u;row<4u;++row)
+        value[column][row]=clean(value[column][row],valid);
+    return value;
+}
+void expand(uint index) {
+    classes[index]=0u;
+    uvec4 binding=placements[index];
+    if(binding.w!=0u || binding.x>=work.rowCount || binding.x>=uint(rows.length()) ||
+       binding.y>=work.prototypeCount || binding.z>=work.parentCount ||
+       binding.y>=uint(matrices.length()) || work.prototypeCount>uint(matrices.length()) ||
+       binding.z>=uint(matrices.length())-work.prototypeCount) {atomicOr(failure,4u);return;}
+    Row row=rows[binding.x];
+    if(row.valid==2u) {
+        atomicOr(failure,2u);atomicAdd(invalidPlacements,1u);return;
+    }
+    if(row.valid!=1u || row.flags>1u) {atomicOr(failure,1u);return;}
+    bool valid=true;
+    row.position=clean3(row.position,valid);row.scale=clean3(row.scale,valid);
+    if(row.flags!=0u) for(uint i=0u;i<4u;++i) {
+        row.quaternion[i]=clean(row.quaternion[i],valid);
+        valid=valid && abs(row.quaternion[i])<=1.000001;
+    }
+    mat4 prototype=loadAffine(binding.y,valid),parent=loadAffine(work.prototypeCount+binding.z,valid);
+    if(!valid) {atomicOr(failure,8u);return;}
+    mat3 r=rotation(row);mat4 world=mat4(0);world[3].w=1.0;
+    for(uint column=0u;column<4u;++column) {
+        vec3 scaled=clean3(prototype[column].xyz*row.scale,valid);
+        vec3 local=clean3(r*scaled,valid);
+        if(column==3u) local=clean3(local+row.position,valid);
+        vec3 result=clean3(mat3(parent)*local,valid);
+        if(column==3u) result=clean3(result+parent[3].xyz,valid);
+        world[column].xyz=result;
+    }
+    if(!valid) {
+        atomicOr(failure,16u);atomicAdd(invalidPlacements,1u);
+        atomicAdd(overflowPlacements,1u);return;
+    }
+    worlds[index]=world;classes[index]=rasterTransformClass(world);
+}
+void main() {
+    uint lane=gl_GlobalInvocationID.x;if(lane>=work.count)return;
+    uint index=work.first+lane;
+    if(phase==0u) {
+        if(index>=work.rowCount || index>=uint(rows.length())) {atomicOr(failure,1u);return;}
+        prepareRow(index);
+    } else {
+        if(index>=work.placementCount || index>=uint(placements.length()) ||
+            index>=uint(worlds.length()) || index>=uint(classes.length())) {atomicOr(failure,4u);return;}
+        expand(index);
+    }
+}

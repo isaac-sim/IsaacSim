@@ -1,0 +1,360 @@
+
+### 1 host: step 5 ms
+simulation: paused at 5000000
+
+### 2 read without the token
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "mass"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+  }
+status: 16
+message: The request lacks the World State access token of this simulation
+details:
+trailers:
+response:
+simulation: paused at 5000000
+
+### 3 read with another token
+rpc: ReadWorldState
+request metadata:
+  isaac-world-state-access-token-bin: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+request:
+  simulation_id: "sim"
+  read {
+    select: "mass"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+  }
+status: 16
+message: The request lacks the World State access token of this simulation
+details:
+trailers:
+response:
+simulation: paused at 5000000
+
+### 4 read with the token twice
+rpc: ReadWorldState
+request metadata:
+  isaac-world-state-access-token-bin: kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk
+  isaac-world-state-access-token-bin: kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk
+request:
+  simulation_id: "sim"
+  read {
+    select: "mass"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+  }
+status: 16
+message: The request lacks the World State access token of this simulation
+details:
+trailers:
+response:
+simulation: paused at 5000000
+
+### 5 read with the token
+rpc: ReadWorldState
+request metadata:
+  isaac-world-state-access-token-bin: kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk
+request:
+  simulation_id: "sim"
+  read {
+    select: "mass"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "mass"
+    columns {
+      packed_float {
+        values: [2.5]
+      }
+    }
+  }
+  read_watermark_ns: 15000006
+  available_watermark_ns: 15000006
+simulation: paused at 5000000
+
+### 6 write without the token
+rpc: WriteWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "mass"
+        }
+        values {
+          packed_float {
+            values: [1]
+          }
+        }
+      }
+    }
+  }
+status: 16
+message: The request lacks the World State access token of this simulation
+details:
+trailers:
+response:
+simulation: paused at 5000000
+
+### 7 simulation time without the token
+rpc: ReadSimulationTime
+request metadata:
+request:
+  simulation_id: "sim"
+status: 16
+message: The request lacks the World State access token of this simulation
+details:
+trailers:
+response:
+simulation: paused at 5000000
+
+### 8 simulation time with the token
+rpc: ReadSimulationTime
+request metadata:
+  isaac-world-state-access-token-bin: kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk
+request:
+  simulation_id: "sim"
+status: 0
+message:
+details:
+trailers:
+response:
+  simulation_time_ns: 15000006
+simulation: paused at 5000000
+
+### 9 participant route without the token
+rpc: ReadWorldState
+request metadata:
+  participant_id: remote
+  isaac-component-run-barrier: 1
+request:
+  simulation_id: "sim"
+  read {
+    select: "usd-path"
+    select: "__sp:timeZeroOrdinal"
+    select: "__sp:roleCount"
+    select: "__sp:position"
+    select: "__sp:reactive"
+    select: "__sp:latencyMinNs"
+    select: "__sp:latencyMinDivisor"
+    select: "__sp:initOrdinal"
+    select: "__sp:rateNumerator"
+    select: "__sp:rateDenominator"
+    select: "__sp:outputRateNumerator"
+    select: "__sp:outputRateDenominator"
+    select: "__sp:inputs"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/__sp"
+            values: "/__sp/remote"
+          }
+        }
+      }
+    }
+  }
+  max_wait_ms: 50
+status: 16
+message: The request lacks the World State access token of this simulation
+details:
+trailers:
+response:
+simulation: paused at 5000000
+
+### 10 participant route of a server that serves none
+rpc: ReadWorldState
+request metadata:
+  participant_id: remote
+  isaac-component-run-barrier: 1
+  isaac-world-state-access-token-bin: kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk
+request:
+  simulation_id: "sim"
+  read {
+    select: "usd-path"
+    select: "__sp:timeZeroOrdinal"
+    select: "__sp:roleCount"
+    select: "__sp:position"
+    select: "__sp:reactive"
+    select: "__sp:latencyMinNs"
+    select: "__sp:latencyMinDivisor"
+    select: "__sp:initOrdinal"
+    select: "__sp:rateNumerator"
+    select: "__sp:rateDenominator"
+    select: "__sp:outputRateNumerator"
+    select: "__sp:outputRateDenominator"
+    select: "__sp:inputs"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/__sp"
+            values: "/__sp/remote"
+          }
+        }
+      }
+    }
+  }
+  max_wait_ms: 50
+status: 12
+message: This server serves no participants on the participant route
+details:
+trailers:
+  isaacsim-status-code: 7
+response:
+simulation: paused at 5000000
+
+### 11 control route of a server that accepts none
+rpc: ReadWorldState
+request metadata:
+  participant_id: __cp
+  isaac-component-change-wait: 0
+  isaac-world-state-access-token-bin: kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk
+request:
+  simulation_id: "sim"
+  read {
+  }
+status: 12
+message: This server accepts no control commands
+details:
+trailers:
+  isaacsim-status-code: 7
+response:
+simulation: paused at 5000000
+
+### 12 empty participant
+rpc: ReadWorldState
+request metadata:
+  participant_id:
+  isaac-world-state-access-token-bin: kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk
+request:
+  simulation_id: "sim"
+  read {
+    select: "mass"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+  }
+status: 3
+message: A request names one participant of at most 1024 bytes
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+simulation: paused at 5000000
+
+### 13 participant route of another simulation
+rpc: ReadWorldState
+request metadata:
+  participant_id: remote
+  isaac-component-run-barrier: 1
+  isaac-world-state-access-token-bin: kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk
+request:
+  simulation_id: "other"
+  read {
+    select: "usd-path"
+    select: "__sp:timeZeroOrdinal"
+    select: "__sp:roleCount"
+    select: "__sp:position"
+    select: "__sp:reactive"
+    select: "__sp:latencyMinNs"
+    select: "__sp:latencyMinDivisor"
+    select: "__sp:initOrdinal"
+    select: "__sp:rateNumerator"
+    select: "__sp:rateDenominator"
+    select: "__sp:outputRateNumerator"
+    select: "__sp:outputRateDenominator"
+    select: "__sp:inputs"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/__sp"
+            values: "/__sp/remote"
+          }
+        }
+      }
+    }
+  }
+  max_wait_ms: 50
+status: 5
+message: Simulation 'other' does not exist
+details:
+trailers:
+  isaacsim-status-code: 1
+response:
+simulation: paused at 5000000

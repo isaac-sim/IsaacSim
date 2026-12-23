@@ -1,0 +1,109 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "benchmarks.viewer.pyramid"
+title = "Orchestrated Viewer Pyramid Benchmark"
+summary = "Measure completed physics, rendering and viewer publication with OpenGL or OVRTX."
+owners = [
+    "isaacsim.rendering.lite.gl",
+    "isaacsim.rendering.manager",
+    "isaacsim.rendering.full.rtx",
+    "isaacsim.viewer",
+    "isaacsim.client.prims",
+    "isaacsim.performance.benchmarking",
+    "isaacsim.context.local",
+    "isaacsim.context.usd",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+    "isaacsim.physics_engines.newton",
+    "isaacsim.usd.ovstage",
+]
+topics = ["benchmark", "physics", "rendering", "python"]
+references = ["viewer.viewport_orchestrated", "falling_cube.visualize_simulation"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+# The benchmark opens the host's scenes/pyramid.usda, a sample scene bundled with sim_viewer.
+depends = ["applications.sim_viewer.host"]
+python_packages = ["numpy==2.5.3"]
+system = ["gpu", "python"]
+modules = [
+    { name = "isaacsim_viewer", surfaces = ["python"] },
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_common", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_performance", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_newton", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_rendering_lite_gl", surfaces = ["python"] },
+    { name = "isaacsim_rendering", surfaces = ["python"] },
+    { name = "isaacsim_rendering_full_rtx", surfaces = ["python"] },
+    { name = "isaacsim_viewports", surfaces = ["python"] },
+    { name = "isaacsim_usd", surfaces = ["python"] },
+]
+
+[[test]]
+name = "lite_gl"
+path = "test.py"
+arguments = ["--renderer", "lite.gl"]
+timeout_seconds = 180
+stdout_contains = ["Viewer benchmark smoke test passed."]
+
+[[test]]
+name = "no_renderer"
+path = "test.py"
+arguments = ["--renderer", "none"]
+timeout_seconds = 180
+stdout_contains = ["Viewer benchmark smoke test passed."]
+
+[[test]]
+name = "no_renderer_usd_animation"
+path = "test.py"
+# The animation moves the kinematic sphere, which it requires.
+arguments = ["--renderer", "none", "--kinematic-sphere", "--usd-animation"]
+timeout_seconds = 180
+stdout_contains = ["Viewer benchmark smoke test passed."]
+
+[[test]]
+name = "gpu_impact"
+path = "test_impact.py"
+timeout_seconds = 180
+stdout_contains = ["GPU pyramid impact test passed."]
+
+[[test]]
+name = "lite_gl_chase_camera"
+path = "test.py"
+# The scene as authored, apart from RGB only: the camera on the projectile and the kinematic sphere.
+arguments = ["--renderer", "lite.gl", "--chase-camera", "--kinematic-sphere"]
+timeout_seconds = 180
+stdout_contains = ["Viewer benchmark smoke test passed."]
+
+[[test]]
+name = "lite_gl_newton"
+path = "test.py"
+arguments = ["--renderer", "lite.gl", "--engine", "newton"]
+# A cold cache compiles renderer shaders and Newton solver kernels; main.py allows each phase 420 s.
+timeout_seconds = 900
+stdout_contains = ["Viewer benchmark smoke test passed."]
+
+[[test]]
+name = "lite_gl_newton_after_physx"
+path = "test.py"
+arguments = ["--renderer", "lite.gl", "--engine", "newton", "--after-physx"]
+timeout_seconds = 900
+stdout_contains = ["Viewer benchmark smoke test passed."]
+
+[[test]]
+name = "full_rtx"
+path = "test.py"
+arguments = ["--renderer", "full.rtx"]
+timeout_seconds = 600
+stdout_contains = ["Viewer benchmark smoke test passed."]

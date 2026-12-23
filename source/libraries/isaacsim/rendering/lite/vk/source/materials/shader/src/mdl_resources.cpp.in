@@ -1,0 +1,9 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#include <ovr/shader/mdl_runtime.h>
+namespace ovr::shader {
+std::string_view mdlResourceSource() noexcept {
+  return R"OVR_MDL(@OVR_MDL_RESOURCE_SOURCE@)OVR_MDL";
+}
+} // namespace ovr::shader

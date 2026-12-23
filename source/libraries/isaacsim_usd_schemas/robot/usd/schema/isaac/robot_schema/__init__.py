@@ -275,17 +275,17 @@ class Relations(Enum):
         return self.value[1]
 
 
-def _create_attributes(prim: pxr.Usd.Prim, attributes: Iterable[Attributes], write_sparsely: bool = True) -> None:
+def _create_attributes(prim: pxr.Usd.Prim, attributes: Iterable[Attributes], custom: bool = True) -> None:
     """Create attributes on a prim from attribute descriptors.
 
     Args:
         prim: The prim to receive attributes.
         attributes: Iterable of attribute descriptors to create.
-        write_sparsely: Whether to author sparse values.
+        custom: Whether to create custom attributes.
 
     """
     for attr in attributes:
-        prim.CreateAttribute(attr.name, attr.type, write_sparsely)
+        prim.CreateAttribute(attr.name, attr.type, custom)
 
 
 def _create_relationships(prim: pxr.Usd.Prim, relationships: Iterable[Relations], custom: bool = True) -> None:
@@ -307,13 +307,15 @@ def _apply_api(
     *,
     attributes: Iterable[Attributes] = (),
     relationships: Iterable[Relations] = (),
-    write_sparsely: bool = True,
+    attributes_custom: bool = True,
     relationships_custom: bool = True,
 ) -> None:
     """Apply a schema API and create related attributes and relationships.
 
-    No-op when ``prim`` already has ``schema`` applied anywhere in its layer
-    stack. The redundant ``AddAppliedSchema`` write would otherwise dirty
+    No-op when ``prim`` is an instance proxy, which cannot be edited.
+
+    Also a no-op when ``prim`` already has ``schema`` applied anywhere in its
+    layer stack. The redundant ``AddAppliedSchema`` write would otherwise dirty
     ``apiSchemas`` metadata on every recalc traversal, forcing USD to
     re-resolve the prim and resetting any session-only or override pose data
     keyed on the previous composition state.
@@ -323,19 +325,21 @@ def _apply_api(
         schema: The schema class token to apply.
         attributes: Iterable of attribute descriptors to create.
         relationships: Iterable of relationship descriptors to create.
-        write_sparsely: Whether to author sparse values.
+        attributes_custom: Whether to create custom attributes.
         relationships_custom: Whether to create custom relationships.
 
     """
-    if prim.HasAPI(schema.value):
+    if prim.IsInstanceProxy() or prim.HasAPI(schema.value):
         return
     prim.AddAppliedSchema(schema.value)
-    _create_attributes(prim, attributes, write_sparsely)
+    _create_attributes(prim, attributes, attributes_custom)
     _create_relationships(prim, relationships, relationships_custom)
 
 
 def ApplyRobotAPI(prim: pxr.Usd.Prim) -> None:
     """Apply the Robot API schema and populate robot relationships.
+
+    Log a warning and leave instance proxies unchanged because they cannot be edited.
 
     Args:
         prim: The prim to update.
@@ -347,6 +351,9 @@ def ApplyRobotAPI(prim: pxr.Usd.Prim) -> None:
         ApplyRobotAPI(robot_prim)
 
     """
+    if prim.IsInstanceProxy():
+        logger.warning("ApplyRobotAPI skipped '%s': instance proxies cannot be edited.", prim.GetPath())
+        return
     _apply_api(
         prim,
         Classes.ROBOT_API,
@@ -392,7 +399,10 @@ def ApplySiteAPI(prim: pxr.Usd.Prim) -> None:
 
 
 def ApplyReferencePointAPI(prim: pxr.Usd.Prim) -> None:
-    """Apply the deprecated ReferencePoint API schema to a prim.
+    """Apply IsaacSiteAPI to a prim (deprecated alias of :func:`ApplySiteAPI`).
+
+    .. deprecated:: 6.0.0
+        Use :func:`ApplySiteAPI` instead. This function logs a warning on each call.
 
     Args:
         prim: The prim to update.
@@ -456,7 +466,7 @@ def CreateSurfaceGripper(stage: pxr.Usd.Stage, prim_path: str) -> pxr.Usd.Prim:
             Attributes.MAX_GRIP_DISTANCE,
             Attributes.RETRY_INTERVAL,
         ],
-        write_sparsely=False,
+        custom=False,
     )
 
     # Create relationships
@@ -508,7 +518,7 @@ def CreateNamedPose(stage: pxr.Usd.Stage, prim_path: str) -> pxr.Usd.Prim:
     _create_attributes(
         prim,
         [Attributes.POSE_VALID, Attributes.POSE_JOINT_VALUES, Attributes.POSE_JOINT_FIXED],
-        write_sparsely=True,
+        custom=True,
     )
     _create_relationships(
         prim,

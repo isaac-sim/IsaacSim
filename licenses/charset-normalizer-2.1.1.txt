@@ -1,42 +1,17 @@
 Package: charset-normalizer
 Version: 2.1.1
 Ecosystem: pypi
-License: MIT
-Homepage: https://github.com/ousret/charset_normalizer
+License: NOASSERTION
+Homepage: Not provided
 
---- Exact-version artifact: charset-normalizer-2.1.1/data/NOTICE.md ---
+Copyright (c) 2021, NVIDIA CORPORATION. All rights reserved.
 
-Included and Redistributed Files
----------------------------------
+NVIDIA CORPORATION and its licensors retain all intellectual property
+and proprietary rights in and to this software, related documentation
+and any modifications thereto. Any use, reproduction, disclosure or
+distribution of this software and related documentation without an express
+license agreement from NVIDIA CORPORATION is strictly prohibited.
 
-17 files are included in the source distribution tar. They are used to verify the standard functions of
-this library. They are mandatory to run `pytest` but not required to make the lib usable after install.
-They DO NOT guarantee that the detection-coverage will not regress.
+License text is unavailable for this entry.
 
-Those are EITHER pulled from Wikipedia _(CC-BY-SA)_ OR public domain archive.
-You SHALL NOT modify any of those files without explicit approval.
-
-
---- Exact-version artifact: charset-normalizer-2.1.1/LICENSE ---
-
-MIT License
-
-Copyright (c) 2019 TAHRI Ahmed R.
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+License text is unavailable for this entry.

@@ -20,6 +20,10 @@
 
 #include <dlpack/dlpack.h>
 
+#include <future>
+#include <optional>
+#include <string>
+
 namespace isaacsim
 {
 namespace common
@@ -28,21 +32,22 @@ namespace array
 {
 
 /**
- * @brief Borrows a C-contiguous tensor, canonicalizing strides on singleton and empty axes.
- * @details Ownership and synchronization follow `fromDLPackBorrowed()`.
- * @param[in] tensor Tensor to view; empty tensors may have arbitrary strides.
- * @return A contiguous Array borrowing the tensor allocation.
- * @throws std::invalid_argument if the tensor is not C-contiguous or has unsupported metadata.
- * @throws std::overflow_error if the element count or byte offset cannot be represented.
+ * @brief Maps a DLPack element type to the matching Dtype.
+ * @details
+ * Only the type code and bit width are mapped; the lane count is ignored, so a vectorized type maps to the Dtype of
+ * one lane. Supported types are 8-bit bool, 8/16/32/64-bit signed and unsigned integers, and 16/32/64-bit floats.
+ *
+ * @param[in] dataType DLPack element type.
+ * @return The Dtype of one lane, or no value if Array has no matching Dtype.
  */
-ISAACSIM_COMMON_ARRAY_API Array fromDLPack(const DLTensor& tensor);
+ISAACSIM_COMMON_ARRAY_API std::optional<Dtype> fromDLPackDtype(const DLDataType& dataType) noexcept;
 
 /**
- * @brief Borrows Array data and metadata with the lifetime contract of `toDLPackBorrowed()`.
- * @param[in] array Array that must outlive the returned tensor.
- * @return A borrowed tensor with data addressing element zero.
+ * @brief Describes a DLPack element type, including one that Array does not support.
+ * @param[in] dataType DLPack element type.
+ * @return The type code, bit width and lane count, such as `code=2 bits=8 lanes=1`.
  */
-ISAACSIM_COMMON_ARRAY_API DLTensor toDLPack(const Array& array);
+ISAACSIM_COMMON_ARRAY_API std::string toString(const DLDataType& dataType);
 
 /**
  * @brief Creates an Array view of a DLPack tensor without copying its data.
@@ -71,25 +76,65 @@ ISAACSIM_COMMON_ARRAY_API Array fromDLPackBorrowed(const DLTensor& tensor);
  * The unversioned `DLManagedTensor` carries no flags field, so a producer cannot advertise
  * read-only status and the imported Array is writeable. Prefer `fromDLPackVersioned()` instead.
  *
+ * Ownership of @p tensor transfers on entry once @p tensor and its deleter are non-null. If this
+ * function then throws, the library has either released the tensor through its deleter or, after a
+ * CUDA failure leaves the producer's completion unknown, deliberately retained it; in both cases the
+ * caller must not delete the tensor.
+ *
  * @param[in] tensor Managed tensor whose ownership is transferred to the returned Array.
  * @param[in] producerStream Native CUDA producer stream, or 0 for CPU and the CUDA legacy default stream.
  * @return An Array that retains the managed tensor allocation.
- * @throws std::invalid_argument if @p tensor or its deleter is null, or if a CPU tensor is given a
- *         non-zero @p producerStream.
+ * @throws std::invalid_argument if @p tensor or its deleter is null, if the tensor metadata is invalid
+ *         or unsupported (as for fromDLPackBorrowed()), if a CUDA tensor's data does not reside on its
+ *         declared device, if a CPU tensor is given a non-zero @p producerStream, or if a CUDA
+ *         @p producerStream does not belong to the tensor's device.
+ * @throws std::overflow_error if the tensor rank, element count, or byte offset cannot be represented.
+ * @throws isaacsim::common::exceptions::CudaRuntimeError if a CUDA query or recording the producer
+ *         event fails.
  */
 ISAACSIM_COMMON_ARRAY_API Array fromDLPackManaged(DLManagedTensor* tensor, std::uintptr_t producerStream = 0);
 
 /**
  * @brief Consumes an owned versioned DLPack tensor and returns a zero-copy Array.
- * @details Ownership and CUDA producer readiness follow `fromDLPackManaged()`.
- *          The DLPack read-only flag is set and propagated to the returned Array.
+ * @details Ownership and CUDA producer readiness follow `fromDLPackManaged()`: once @p tensor and its
+ *          deleter are non-null, ownership transfers on entry. If this function throws, the library has
+ *          released the tensor or, after a CUDA failure, deliberately retained it; the caller must not
+ *          delete it. When the tensor sets the DLPack read-only flag, the returned Array is read-only.
  * @param[in] tensor Versioned managed tensor whose ownership is transferred to the returned Array.
  * @param[in] producerStream Native CUDA producer stream, or 0 for CPU and the CUDA legacy default stream.
  * @return An Array that retains the managed tensor allocation and honors its flags.
  * @throws std::invalid_argument if @p tensor or its deleter is null, if the tensor declares an
- *         incompatible DLPack major version, or if a CPU tensor is given a non-zero @p producerStream.
+ *         incompatible DLPack major version, if the tensor metadata is invalid or unsupported (as for
+ *         fromDLPackBorrowed()), if a CUDA tensor's data does not reside on its declared device, if a
+ *         CPU tensor is given a non-zero @p producerStream, or if a CUDA @p producerStream does not
+ *         belong to the tensor's device.
+ * @throws std::overflow_error if the tensor rank, element count, or byte offset cannot be represented.
+ * @throws isaacsim::common::exceptions::CudaRuntimeError if a CUDA query or recording the producer
+ *         event fails.
  */
 ISAACSIM_COMMON_ARRAY_API Array fromDLPackVersioned(DLManagedTensorVersioned* tensor, std::uintptr_t producerStream = 0);
+
+/**
+ * @brief Imports an owned tensor whose producer completion is signaled by a host future.
+ * @details No CUDA event or stream wait is inserted during import. Managed reads, writes, copies,
+ *          and owned DLPack exports wait on the calling CPU thread until @p producerReady succeeds.
+ *          Metadata and raw pointer access remain nonblocking; raw pointer users must establish
+ *          readiness themselves. Views share the same readiness. Dropping an unread Array defers
+ *          its tensor deleter only while producer completion is pending, without blocking the dropping thread.
+ *          Retained CUDA access completions can independently defer reclamation. An exceptional or abandoned
+ *          future makes access fail and quarantines the tensor instead of freeing possibly active
+ *          producer memory. The producer must fulfill the future only after all its writes finish.
+ * @param[in] tensor Versioned tensor transferred to this call, including on metadata validation failure.
+ * @param[in] producerReady Valid future confirming producer completion on success; deferred-launch futures are
+ * rejected.
+ * @return An Array retaining the tensor allocation and honoring its read-only flag.
+ * @throws std::invalid_argument if the tensor, deleter, future, version, or metadata is invalid.
+ *         Invalid tensor/deleter/future arguments do not transfer ownership. Metadata validation
+ *         failures may wait for producer completion before invoking the deleter.
+ * @throws std::overflow_error if the tensor rank, element count, or byte offset cannot be represented.
+ */
+ISAACSIM_COMMON_ARRAY_API Array fromDLPackVersionedDeferred(DLManagedTensorVersioned* tensor,
+                                                            std::shared_future<void> producerReady);
 
 /**
  * @brief Creates a borrowed DLPack tensor view of an Array without copying its data.
@@ -123,9 +168,20 @@ ISAACSIM_COMMON_ARRAY_API DLTensor toDLPackBorrowed(const Array& array);
  *          treated as read-only; this legacy structure has no field in which to advertise that flag.
  *          `data` addresses element 0 and `byte_offset` is 0, so a consumer that ignores
  *          `byte_offset` still reads the right elements from an offset view.
+ *
+ *          The exported tensor retains scoped read access to the allocation until its deleter is called.
+ *          Until then, acquireWrite() and set() on any view of the allocation block on other threads and
+ *          throw std::runtime_error on the thread that exported it, and tryAcquireWrite() returns an empty
+ *          optional.
  * @param[in] array Array to export.
  * @param[in] consumerStream Native CUDA consumer stream, or 0 for CPU and the CUDA legacy default stream.
  * @return Heap-allocated managed tensor owned by the caller.
+ * @throws std::overflow_error if the array rank exceeds the DLPack `int32_t` range.
+ * @throws std::invalid_argument if @p consumerStream is invalid for the array, as for acquireRead().
+ * @throws std::runtime_error if the calling thread holds a write scope over the allocation, or the
+ *         storage was quarantined after a CUDA synchronization failure.
+ * @throws isaacsim::common::exceptions::CudaRuntimeError if ordering @p consumerStream after the last
+ *         write fails.
  */
 ISAACSIM_COMMON_ARRAY_API DLManagedTensor* toDLPackManaged(const Array& array, std::uintptr_t consumerStream = 0);
 
@@ -135,9 +191,19 @@ ISAACSIM_COMMON_ARRAY_API DLManagedTensor* toDLPackManaged(const Array& array, s
  *          `DLPACK_FLAG_BITMASK_READ_ONLY`. The caller must eventually call its deleter.
  *          `data` addresses element 0 and `byte_offset` is 0, so a consumer that ignores
  *          `byte_offset` still reads the right elements from an offset view.
+ *
+ *          Until the deleter is called, acquireWrite() and set() on any view of the allocation block on
+ *          other threads and throw std::runtime_error on the thread that exported it, and tryAcquireWrite()
+ *          returns an empty optional.
  * @param[in] array Array to export.
  * @param[in] consumerStream Native CUDA consumer stream, or 0 for CPU and the CUDA legacy default stream.
  * @return Heap-allocated versioned managed tensor owned by the caller.
+ * @throws std::overflow_error if the array rank exceeds the DLPack `int32_t` range.
+ * @throws std::invalid_argument if @p consumerStream is invalid for the array, as for acquireRead().
+ * @throws std::runtime_error if the calling thread holds a write scope over the allocation, or the
+ *         storage was quarantined after a CUDA synchronization failure.
+ * @throws isaacsim::common::exceptions::CudaRuntimeError if ordering @p consumerStream after the last
+ *         write fails.
  */
 ISAACSIM_COMMON_ARRAY_API DLManagedTensorVersioned* toDLPackVersioned(const Array& array,
                                                                       std::uintptr_t consumerStream = 0);

@@ -1,14 +1,14 @@
 # Contributing to Isaac Sim
 
-Isaac Sim accepts a limited set of external code and documentation
-contributions. Before opening a pull request, read these contribution terms and
-the [external contribution path policy](CONTRIBUTING_PATHS.md). A pull request
-that changes any path outside that policy is out of scope and will be closed.
+Isaac Sim accepts a limited set of external code and documentation contributions. Before you open a
+pull request, read these contribution terms. Also read the [external contribution path
+policy](CONTRIBUTING_PATHS.md). A pull request that changes a path outside this policy is out of
+scope and will be closed.
 
-Use [GitHub Discussions](https://github.com/isaac-sim/IsaacSim/discussions) for
-questions and feature proposals. Use GitHub Issues only for work with an agreed,
-executable scope. Do not report security vulnerabilities through GitHub; follow
-[SECURITY.md](SECURITY.md) instead.
+Use [GitHub Discussions](https://github.com/isaac-sim/IsaacSim/discussions) for questions and
+feature proposals. Use GitHub Issues only for work with an agreed, executable scope.
+Do not report security vulnerabilities through GitHub. Use the instructions in
+[SECURITY.md](SECURITY.md).
 
 ## Contribution terms
 
@@ -33,8 +33,7 @@ By intentionally submitting a contribution to this repository, you confirm that:
   contribution based on scope, quality, compatibility, security, legal, release,
   or maintenance concerns.
 
-For example, a new Python file uses this header with the actual year and
-copyright holder:
+For example, a new Python file uses this header with the actual year and copyright holder:
 
 ```python
 # SPDX-FileCopyrightText: Copyright (c) <year> <copyright holder>
@@ -43,8 +42,7 @@ copyright holder:
 
 ## Sign off every commit
 
-Add a DCO sign-off using your real name and an email address that identifies
-you:
+Add a DCO sign-off with your real name and an email address that identifies you:
 
 ```text
 Signed-off-by: Your Name <your.email@example.com>
@@ -56,71 +54,60 @@ Git can add the line when you create a commit:
 git commit -s -m "Describe the change"
 ```
 
-If you amend or rebase a pull request, retain a valid sign-off on every commit.
+If you amend or rebase a pull request, keep a valid sign-off on every commit.
 
 ## Contribution scope
 
-External pull requests may change only Python, C, C++, CUDA, Markdown, and
-reStructuredText files under `source/extensions/`. CI evaluates the
-machine-readable policy in
+External pull requests may change only Python, C, C++, CUDA, Markdown, and reStructuredText files
+under `source/libraries/`. CI evaluates the machine-readable policy in
 [`tools/github/ci/path_filter.yml`](tools/github/ci/path_filter.yml).
-[CONTRIBUTING_PATHS.md](CONTRIBUTING_PATHS.md) presents that policy for
-contributors and is generated from the machine-readable policy.
+[CONTRIBUTING_PATHS.md](CONTRIBUTING_PATHS.md) presents that policy for contributors and is
+generated from the machine-readable policy.
 
-The initial scope does not include manifests, build files, dependencies,
-workflows, generated files, assets, or binaries. If your change requires one of
-those files, open an Issue or Discussion for a maintainer before writing the
-change.
+The initial scope does not include manifests, build files, dependencies, workflows, generated files,
+assets, or binaries. If you must change one of these files, open an Issue or Discussion for a
+maintainer before you write the change.
 
-NVIDIA maintainers handle any required changes to prohibited metadata, such as
-extension version manifests, through a separate internal change. Do not include
-such files in an external pull request.
+NVIDIA maintainers make necessary changes to prohibited metadata, such as shared release metadata,
+in a separate internal change. Do not include such files in an external pull request.
+
+The external contribution path policy excludes shared development guides. If a guide update is
+necessary for your change, describe the update in the pull request. A maintainer can apply it.
+Module documentation under `source/libraries/` remains eligible under the path policy.
 
 ## Validate your change
 
-Run the repository formatter before opening or updating a pull request:
+See the [root README](README.md) for build commands. See [TESTING.md](TESTING.md) for test
+selection. See the changed module documentation for applicable checks. Before you commit, run the
+[formatting and lint checks](docs/isaacsim_libraries/development/policy.rst#run-formatting-and-lint-checks).
+The detailed [coding standards](docs/isaacsim_libraries/development/coding-standards/index.rst)
+cover C++, C, Python, and CMake.
 
-```bash
-./format_code.sh
-```
+Use the [testing guide](docs/isaacsim_libraries/development/testing.rst) for the checks
+applicable to your change. The [source-build guide](docs/isaacsim_libraries/installation/source.rst)
+explains how to prepare the build.
 
-On Windows, run `format_code.bat`. See the
-[coding style guidelines](docs/overview/guidelines.rst) for language-specific
-requirements and the [quick start](README.md#quick-start) for build
-instructions.
-
-After building, run the test launcher for each affected extension. For example,
-on Linux x86-64, run:
-
-```bash
-./_build/linux-x86_64/release/tests/tests-<extension-name>.sh
-```
-
-On Windows, run
-`_build\windows-x86_64\release\tests\tests-<extension-name>.bat`. Record the
-commands and results in the pull request. If you cannot run a relevant test,
-state why so maintainers can determine the required coverage.
+Record the commands and results in the pull request. If you cannot run an applicable test, give the
+reason so that maintainers can identify the necessary test coverage.
 
 ## Pull request process
 
-1. Before implementing a feature or public API change, obtain a public comment
-   from an NVIDIA maintainer explicitly confirming that the proposed scope is
-   suitable for contribution. A focused bug fix may proceed without prior
-   approval.
+1. Before you implement a feature or public API change, get a public comment from an NVIDIA
+   maintainer. This comment must explicitly confirm that the proposed scope is suitable for
+   contribution. Prior approval is not necessary for a focused bug fix.
 2. Create a topic branch from the public `develop` branch.
 3. Keep the change within the external contribution path policy.
-4. Add or update tests when they can be expressed in allowed source files, and
-   complete the validation steps above.
-5. Sign off every commit and open the pull request against `develop`.
+4. Add or update tests when you can write them in allowed source files. Complete the validation
+   steps above.
+5. Sign off every commit. Open the pull request against `develop`.
 6. Respond to public review and continuous integration feedback. Push a new
    revision when a maintainer requests a change.
 
-An NVIDIA employee must approve the use of NVIDIA-hosted test capacity. NVIDIA
-maintainers arrange the internal integration of an eligible pull request. The
-exact pull request revision must pass the required internal integration,
-security, and review gates before merge. Pushing a new commit invalidates the
-result, and the new revision must be validated again.
+An NVIDIA employee must approve the use of NVIDIA-hosted test capacity. NVIDIA maintainers arrange
+the internal integration of an eligible pull request. The exact pull request revision must pass the
+necessary internal integration, security, and review gates before merge. A new commit makes the
+previous result invalid. The new revision must pass validation again.
 
-Other than the name and email required for your DCO sign-off, do not include
-credentials, unnecessary personal or sensitive information, internal URLs, or
-private logs in a pull request, commit, test output, or public discussion.
+Other than the name and email necessary for your DCO sign-off, do not include credentials,
+unnecessary personal or sensitive information, internal URLs, or private logs in a pull request,
+commit, test output, or public discussion.

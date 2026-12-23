@@ -17,33 +17,38 @@
 
 from __future__ import annotations
 
-import os
+import argparse
+import posixpath
+from collections.abc import Generator
+from contextlib import ExitStack
 
-import isaacsim.physics_engines.ovphysx  # noqa: F401
+import isaacsim.physics_engines.physx  # noqa: F401
 import warp as wp
+from isaacsim.client.prims.physics import Articulation
+from isaacsim.client.prims.physics_scenes import PhysxScene
+from isaacsim.client.stage import Stage
 from isaacsim.common.logging import Logger
-from isaacsim.foundation.objects import Stage
-from isaacsim.physics.entities import ArticulationEntity
-from isaacsim.physics.manager import PhysicsManager
-from joint_state import ArticulationState, Dof, DofType, JointStateReading, JointStateSensor
+from isaacsim.context.local import LocalContext, make_local_context
+from isaacsim.physics.manager import PhysicsConfig, make_physics
+from isaacsim.sensors.models import JointStateSample
+from isaacsim.simulation import FrameClock, PythonParticipant, RationalRate, SimulationView, make_simulation
+from isaacsim.storage.native import get_asset_root_path
 
-# SimpleArticulation has one revolute and one prismatic DOF on a meter-and-kilogram stage. It
-# includes its own physics scene, so the example opens it directly.
-_DEFAULT_ASSET_ROOT = "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.1"
-ASSET_ROOT = (os.environ.get("ISAACSIM_ASSET_ROOT") or _DEFAULT_ASSET_ROOT).rstrip("/\\")
-ROBOT_USD = f"{ASSET_ROOT}/Isaac/Robots/IsaacSim/SimpleArticulation/simple_articulation.usd"
+# SimpleArticulation has one revolute and one prismatic DOF on a meter-and-kilogram stage. Its
+# default prim is the articulation, which the example references at the same path.
+ASSET_ROOT = get_asset_root_path()
+ROBOT_USD = posixpath.join(ASSET_ROOT, "Isaac/Robots/IsaacSim/SimpleArticulation/simple_articulation.usd")
 
 ROBOT_PATH = "/Articulation"
 
 LOGGER = Logger("isaacsim.examples.physics_sensors.joint_state_sensor")
-ENGINE = "ovphysx"
 
 SPIN_DOF = "RevoluteJoint"
 SLIDE_DOF = "PrismaticJoint"
 
-TIME_STEP = 1.0 / 60.0
+RATE = RationalRate(60)
 STEP_COUNT = 180
-# Both drives are commanded at a constant rate, so both DOFs have a closed form to read against.
+# Command both joints at a constant rate, in radians per second or meters per second.
 SPIN_RATE = 0.5
 SLIDE_RATE = 0.5
 # Stiff enough that each drive holds its rate against the load the other one puts on it.
@@ -51,134 +56,155 @@ DRIVE_DAMPING = 1.0e6
 # The slider covers its meter of travel in two seconds, then parks on its limit for the rest.
 MOVING_STEP = 40
 
+# The fixed asset has these two joints. Its stage uses meters, so no unit scaling is needed.
+DOF_UNITS = {
+    SPIN_DOF: ("rotation", "rad", "rad/s", "N*m"),
+    SLIDE_DOF: ("translation", "m", "m/s", "N"),
+}
 
-def _dof_type_from_name(name: str) -> DofType:
-    """Read a DOF's kind off its joint name, which only this robot's naming makes possible.
+
+def _read_joint_state(robot: Articulation) -> JointStateSample:
+    """Read the joint state of a single articulation into a joint state sample.
 
     Args:
-        name: DOF name, as the articulation reports it.
+        robot: Articulation wrapping exactly one prim over a finalized local context.
 
     Returns:
-        The DOF's kind.
+        The joint state, in articulation DOF order.
 
     Raises:
-        ValueError: If the name matches neither joint kind.
+        RuntimeError: If the engine returned a joint state that the model rejects.
 
     """
-    for keyword, dof_type in (("Revolute", DofType.ROTATION), ("Prismatic", DofType.TRANSLATION)):
-        if keyword in name:
-            return dof_type
-    raise ValueError(f"DOF {name!r} names neither a revolute nor a prismatic joint.")
 
+    # Each getter returns one row per articulation; the model takes the row of this one as float64.
+    def row(values: wp.array) -> wp.array:
+        return wp.array(values[0].list(), dtype=wp.float64)
 
-def _read_articulation_state(robot: ArticulationEntity) -> ArticulationState:
-    """Read the raw DOF state of a single articulation.
-
-    Args:
-        robot: Articulation entity wrapping exactly one prim.
-
-    Returns:
-        The state, in stage units and articulation order, exactly as the engine reports it.
-
-    """
-    return ArticulationState(
-        positions=robot.get_dof_positions()[0],
-        velocities=robot.get_dof_velocities()[0],
-        # Not `get_dof_efforts()`, the actuation force a drive commands. The shipped sensor's
-        # `efforts` is the measured joint force on the DOF axis, which the Newton backend does not
-        # report at all: a caller there passes `efforts=None`.
-        efforts=robot.get_dof_projected_joint_forces()[0],
+    # Projected joint forces are measured on each DOF axis; get_dof_efforts() reports commanded actuation, which is zero
+    # for these velocity drives.
+    state = JointStateSample(
+        row(robot.get_dof_positions()),
+        row(robot.get_dof_velocities()),
+        row(robot.get_dof_projected_joint_forces()),
     )
+    if not state.is_usable(robot.num_dofs):
+        raise RuntimeError("The engine returned a joint state that is not finite or has the wrong DOF count.")
+    return state
 
 
-def _report(sensor: JointStateSensor, robot: ArticulationEntity, manager: PhysicsManager, label: str) -> None:
-    """Read the articulation through a sensor and report the reading, one line per DOF.
-
-    Args:
-        sensor: Sensor to read through.
-        robot: Articulation entity wrapping exactly one prim.
-        manager: Physics manager, whose clock stamps the reading.
-        label: Phase name shown above the reading.
-
-    """
-    reading = sensor.read(manager.get_simulated_time(), _read_articulation_state(robot))
-    _print_reading(label, reading)
-
-
-def _print_reading(label: str, reading: JointStateReading) -> None:
-    """Print one reading, one line per DOF.
+def _report(robot: Articulation, time: float, label: str) -> None:
+    """Read and report each joint's position, velocity, and measured effort.
 
     Args:
+        robot: Articulation wrapping the SimpleArticulation asset.
+        time: Current simulation time, in seconds.
         label: Phase name shown above the reading.
-        reading: Reading to print.
-
     """
-    LOGGER.report(f"{label} at t = {reading.time:.3f} s:")
-    units = {
-        DofType.ROTATION: ("rad", "rad/s", "N*m"),
-        DofType.TRANSLATION: ("m", "m/s", "N"),
-    }
-    for index, name in enumerate(reading.dof_names):
-        position, velocity, effort = units[reading.dof_types[index]]
+    state = _read_joint_state(robot)
+    positions = state.positions.numpy()
+    velocities = state.velocities.numpy()
+    efforts = state.efforts.numpy()
+    LOGGER.report(f"{label} at t = {time:.3f} s:")
+    for index, name in enumerate(robot.dof_names):
+        kind, position_unit, velocity_unit, effort_unit = DOF_UNITS[name]
         LOGGER.report(
-            f"  {name:<14} ({reading.dof_types[index].name.lower():<11})"
-            f"  position {reading.positions[index]: .4f} {position:<8}"
-            f"  velocity {reading.velocities[index]: .4f} {velocity:<8}"
-            f"  effort {reading.efforts[index]: .4f} {effort}"
+            f"  {name:<14} ({kind:<11})"
+            f"  position {positions[index]: .4f} {position_unit:<8}"
+            f"  velocity {velocities[index]: .4f} {velocity_unit:<8}"
+            f"  effort {efforts[index]: .4f} {effort_unit}"
         )
+
+
+def _author_stage(context: LocalContext) -> None:
+    """Reference the robot and author its physics scene.
+
+    Only the asset's default prim is referenced, so its own physics scene is not used. This scene uses its solver
+    settings and the stage's default Earth gravity.
+
+    Args:
+        context: Local context in its authoring phase.
+    """
+    Stage(context).add_reference(ROBOT_USD, ROBOT_PATH)
+    scene = PhysxScene.define(context, "/physicsScene")
+    scene.set_enabled_gpu_dynamics(False)
+    scene.set_broadphase_types("MBP")
+    scene.set_solver_types("TGS")
+    scene.set_enabled_ccds([True])
+    scene.set_enabled_stabilizations([True])
+
+
+def _run(context: LocalContext, view: SimulationView) -> Generator[None, None, None]:
+    """Drive both DOFs at a constant rate and report the joint state while moving and once parked.
+
+    Physics runs before this participant, so both samples use the state of the step that just completed.
+
+    Args:
+        context: Local context in its simulation phase.
+        view: Activation view providing the current simulation time.
+
+    Yields:
+        Control to the next physics activation.
+
+    Raises:
+        ValueError: If the robot has a DOF other than its revolute and prismatic joints.
+
+    """
+    robot = Articulation(context, ROBOT_PATH)
+
+    # Zero position stiffness and high damping make both joints velocity drives.
+    order = list(robot.dof_names)
+    for name in order:
+        if name not in DOF_UNITS:
+            raise ValueError(f"DOF {name!r} names neither a revolute nor a prismatic joint.")
+    targets = [0.0] * len(order)
+    targets[order.index(SPIN_DOF)] = SPIN_RATE
+    targets[order.index(SLIDE_DOF)] = SLIDE_RATE
+    robot.set_dof_gains(
+        stiffnesses=wp.array([[0.0] * len(order)], dtype=wp.float32, device="cpu"),
+        dampings=wp.array([[DRIVE_DAMPING] * len(order)], dtype=wp.float32, device="cpu"),
+    )
+    robot.set_dof_velocity_targets(wp.array([targets], dtype=wp.float32, device="cpu"))
+
+    LOGGER.report(f"Joint state of the articulation at {ROBOT_PATH}.")
+    LOGGER.report("Reporting measured joint effort, not commanded actuation.")
+    LOGGER.report("The stage is authored in meters, so the raw DOF values are already SI.")
+
+    for _ in range(MOVING_STEP + 1):
+        yield
+    _report(robot, view.current_time / 1e9, "Moving")
+    for _ in range(STEP_COUNT - MOVING_STEP):
+        yield
+    _report(robot, view.current_time / 1e9, "Slider parked on its limit")
 
 
 def main() -> None:
     """Simulate a two-DOF robot and report the joint state of both of its degrees of freedom."""
-    ovstage_stage = None
-    manager = None
-    try:
-        ovstage_stage = Stage("ovstage").open_stage(ROBOT_USD, make_default=False)
-        # Everything goes through the manager. The module-level `initialize`, `simulate` and
-        # `close` do the same job but are on their way out of the API.
-        manager = PhysicsManager.get_instance()
-        if not manager.switch_physics_engine(ENGINE):
-            raise RuntimeError("OvPhysX physics engine is unavailable.")
+    physics_config = PhysicsConfig()
+    physics_config.rate = RATE
 
-        # The step size is configured once here rather than passed to every step.
-        manager.setup(dt=TIME_STEP)
-        if not manager.initialize(ovstage_stage.get_stage_ptr(), ovstage_stage.get_stage_id()):
-            raise RuntimeError("Physics initialization failed.")
-        robot = ArticulationEntity(ENGINE, ROBOT_PATH)
+    with ExitStack() as cleanup:
+        context = make_local_context()
+        context.create()
+        cleanup.callback(context.close)
+        _author_stage(context)
+        # Move the authored stage to OVStage, which the physics participant simulates.
+        context.finalize()
+        simulation = make_simulation(context.stage_id)
+        cleanup.enter_context(simulation)
+        simulation.create()
+        control = PythonParticipant(lambda view: _run(context, view), rate=RATE)
+        simulation.attach_participant("physics", make_physics(physics_config), position=1)
+        simulation.attach_participant("control", control, position=2)
 
-        dofs = [Dof(name, _dof_type_from_name(name)) for name in robot.dof_names]
-        sensor = JointStateSensor(dofs)
-
-        # The asset parks both drives on a stiff position gain. Zeroing the stiffness and leaning
-        # on the damping turns each into a velocity drive, which is what the sensor documentation
-        # has you do by hand in the property panel.
-        order = [dof.name for dof in dofs]
-        targets = [0.0] * len(dofs)
-        targets[order.index(SPIN_DOF)] = SPIN_RATE
-        targets[order.index(SLIDE_DOF)] = SLIDE_RATE
-        robot.set_dof_gains(
-            stiffnesses=wp.array([[0.0] * len(dofs)], dtype=wp.float32, device="cpu"),
-            dampings=wp.array([[DRIVE_DAMPING] * len(dofs)], dtype=wp.float32, device="cpu"),
-        )
-        robot.set_dof_velocity_targets(wp.array([targets], dtype=wp.float32, device="cpu"))
-
-        LOGGER.report(f"Joint state of the articulation at {ROBOT_PATH}.")
-        LOGGER.report("Reporting measured joint effort, not commanded actuation.")
-        LOGGER.report("The stage is authored in meters, so the raw DOF values are already SI.")
-
-        manager.step(steps=MOVING_STEP + 1)
-        _report(sensor, robot, manager, "Moving")
-        manager.step(steps=STEP_COUNT - MOVING_STEP)
-        _report(sensor, robot, manager, "Slider parked on its limit")
-    finally:
-        if manager is not None and manager.is_initialized():
-            manager.invalidate()
-        if ovstage_stage is not None:
-            ovstage_stage.close_stage()
+        clock = FrameClock(RATE)
+        while not control.done:
+            simulation.step(clock.next_interval_ns())
 
 
 if __name__ == "__main__":
     try:
+        argparse.ArgumentParser(description=__doc__).parse_args()
         main()
     except KeyboardInterrupt:
         pass

@@ -1,0 +1,38 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "simulation.remote_control.python"
+title = "Control a simulation from another process (Python)"
+summary = "Edit a cube's attributes and control a physics server's run from a second process without a stage."
+owners = ["isaacsim.server.simulation", "isaacsim.context.remote", "isaacsim.transport.grpc"]
+topics = ["orchestration", "multiprocess", "physics"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+python_packages = ["numpy==2.5.3"]
+system = ["python"]
+modules = [
+    { name = "isaacsim_common", surfaces = ["python"] },
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_context_remote", surfaces = ["python"] },
+    { name = "isaacsim_server_simulation", surfaces = ["python"] },
+    { name = "isaacsim_transport_grpc", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+]
+
+[[test]]
+name = "default"
+path = "test.py"
+timeout_seconds = 240
+stdout_contains = [
+    "Python remote control test passed.",
+]

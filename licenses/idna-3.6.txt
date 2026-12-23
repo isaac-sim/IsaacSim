@@ -1,8 +1,8 @@
 Package: idna
 Version: 3.6
 Ecosystem: pypi
-License: BSD-3-Clause
-Homepage: https://github.com/kjd/idna
+License: NOASSERTION
+Homepage: Not provided
 
 BSD 3-Clause License
 

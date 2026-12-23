@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+layout(local_size_x=64) in;
+struct Request { uvec4 region, original; };
+layout(binding=0,std430) readonly buffer Arena { uint arena[]; };
+layout(binding=1,std430) readonly buffer Source { float source[]; };
+layout(binding=2,std430) readonly buffer Instances { float instances[]; };
+layout(binding=3,std430) readonly buffer DrawRequests { Request requests[]; };
+layout(binding=4,std430) readonly buffer Control { uint control[]; };
+layout(binding=5,std430) readonly buffer Specifications { uvec4 specs[]; };
+layout(binding=6,std430) readonly buffer BinFlags { uint binFlags[]; };
+layout(binding=7,std430) buffer Counters { uint totals[]; };
+layout(push_constant) uniform Parameters {
+    mat4 viewProjection;
+    uvec4 limits; // requests, mask words, bins, mask first
+    uvec4 sourceLayout; // vertices, stride, classified, GPU count
+    uvec4 viewport;
+} p;
+const uint REQUESTS=0u,FAILED=1u,INVALID_REQUESTS=2u,CLUSTERS=3u,INVALID_CLUSTERS=4u;
+const uint REAL=5u,PADDING=6u,INVALID_TRIANGLES=7u,DEGENERATE3D=8u;
+const uint NONFINITE=9u,EYE=10u,OUTSIDE=11u,CLIPPED=12u,INSIDE=13u,DEGENERATE2D=14u;
+const uint FRONT=15u,BACK=16u,CULLED=17u,RASTER=18u,COVERAGE=19u,ZERO_BOX=20u;
+const uint TINY=21u,ALL_TINY=22u,MIXED=23u,ALL_TINY_TRIANGLES=24u;
+const uint AREA=25u,EDGE=34u,WIDTH=43u,HEIGHT=52u,CENTERS=61u;
+const uint CLUSTER_VERTICES=70u,CLUSTER_SIZES=71u,CLUSTER_SIZE_VERTICES=87u;
+const uint CLUSTER_SIZE_TRIANGLES=103u,COUNT=119u;
+shared uint counts[COUNT];
+shared uint countsHigh[COUNT];
+shared vec4 clips[128];
+shared vec3 positions[128];
+shared uint decoded[128];
+shared mat4 model;
+shared uint clusterTiny;
+bool validRange(uint first,uint count,uint length) { return first<=length && count<=length-first; }
+bool finite4(vec4 v) { return !any(isnan(v)) && !any(isinf(v)); }
+void add(uint counter,uint n) {
+    uint old=atomicAdd(counts[counter],n);
+    if(old>0xffffffffu-n)atomicAdd(countsHigh[counter],1u);
+}
+uint requestCount() { return p.sourceLayout.w!=0u?min(control[14],p.limits.x):p.limits.x; }
+bool selected(uvec4 m,uint relative) {
+    return relative<m.y && (control[p.limits.w+m.z+relative/32u]&(1u<<(relative%32u)))!=0u;
+}
+uint clipCode(vec4 v) {
+    return (v.x < -v.w?1u:0u)|(v.x>v.w?2u:0u)|(v.y < -v.w?4u:0u)|
+        (v.y>v.w?8u:0u)|(v.z<0.?16u:0u)|(v.z>v.w?32u:0u);
+}
+uint sizeBin(float x) {
+    const float upper[8]=float[8](.25,.5,1.,2.,4.,8.,16.,64.);
+    for(uint i=0u;i<8u;++i)if(x<=upper[i])return i;
+    return 8u;
+}
+uint centerBin(float x) {
+    const float upper[8]=float[8](0.,1.,4.,16.,64.,256.,1024.,4096.);
+    for(uint i=0u;i<8u;++i)if(x<=upper[i])return i;
+    return 8u;
+}
+vec2 windowPosition(vec4 clip) {
+    vec2 ndc=clip.xy/clip.w;
+    return vec2((ndc.x+1.)*.5*float(p.viewport.x),(1.-ndc.y)*.5*float(p.viewport.y));
+}
+// Returns the observational whole-cluster routing predicate only. No render
+// masks, commands, source statuses or material/coverage data are changed.
+bool triangle(uint triangleWord,uint triangle,uint vertices,uint flags) {
+    uvec3 at=uvec3(triangle*3u)+uvec3(0,1,2);
+    uvec3 local;
+    for(uint j=0u;j<3u;++j)
+        local[j]=(arena[triangleWord+at[j]/4u]>>((at[j]%4u)*8u))&255u;
+    if(any(greaterThanEqual(local,uvec3(vertices)))) {add(INVALID_TRIANGLES,1u);return false;}
+    if(decoded[local.x]==0u || decoded[local.y]==0u || decoded[local.z]==0u) {
+        add(INVALID_TRIANGLES,1u);return false;
+    }
+    vec3 normal=cross(positions[local.y]-positions[local.x],positions[local.z]-positions[local.x]);
+    if(all(equal(normal,vec3(0))))add(DEGENERATE3D,1u);
+    vec4 a=clips[local.x],b=clips[local.y],c=clips[local.z];
+    if(!finite4(a)||!finite4(b)||!finite4(c)) {add(NONFINITE,1u);return false;}
+    if(min(a.w,min(b.w,c.w))<=0.) {add(EYE,1u);return false;}
+    uint ca=clipCode(a),cb=clipCode(b),cc=clipCode(c);
+    if((ca&cb&cc)!=0u) {add(OUTSIDE,1u);return false;}
+    if((ca|cb|cc)!=0u) {add(CLIPPED,1u);return false;}
+    add(INSIDE,1u);
+    vec2 va=windowPosition(a),vb=windowPosition(b),vc=windowPosition(c);
+    vec2 ab=vb-va,ac=vc-va;
+    float signedArea=ab.x*ac.y-ab.y*ac.x;
+    if(signedArea==0.) {add(DEGENERATE2D,1u);return false;}
+    bool front=(signedArea>0.)==((flags&2u)!=0u);
+    add(front?FRONT:BACK,1u);
+    if(!front && (flags&1u)!=0u) {add(CULLED,1u);return false;}
+    add(RASTER,1u);
+    vec2 lower=min(va,min(vb,vc)),upper=max(va,max(vb,vc)),extent=upper-lower;
+    // Closed analytic bbox around the standard 1x center. Inclusive edges are
+    // intentional: this is potential work, not Vulkan's subpixel/top-left rule.
+    vec2 first=max(ceil(lower-.5),vec2(0));
+    vec2 last=min(floor(upper-.5),vec2(p.viewport.xy)-1.);
+    vec2 centers=max(last-first+1.,vec2(0));
+    if(any(equal(centers,vec2(0))))add(ZERO_BOX,1u);
+    add(AREA+sizeBin(abs(signedArea)*.5),1u);
+    add(EDGE+sizeBin(max(length(ab),max(length(ac),length(vc-vb)))),1u);
+    add(WIDTH+sizeBin(extent.x),1u);add(HEIGHT+sizeBin(extent.y),1u);
+    add(CENTERS+centerBin(centers.x*centers.y),1u);
+    bool tiny=all(lessThanEqual(centers,vec2(4.)));
+    if(tiny)add(TINY,1u);
+    return tiny;
+}
+void main() {
+    uint lane=gl_LocalInvocationIndex;
+    for(uint request=gl_WorkGroupID.x;request<requestCount();request+=gl_NumWorkGroups.x) {
+        for(uint i=lane;i<COUNT;i+=64u) { counts[i]=0u;countsHigh[i]=0u; }
+        barrier();
+        if(lane==0u)add(REQUESTS,1u);
+        Request r=requests[request];uvec4 m=specs[p.limits.z+request];
+        uint words=m.y/32u+uint(m.y%32u!=0u),bin=r.region.x;
+        bool metadata=validRange(m.x,m.y,uint(arena.length())/12u) &&
+            validRange(m.z,words,p.limits.y) && r.original.z<uint(instances.length())/52u &&
+            validRange(bin,m.w,p.limits.z) && (m.w==1u || m.w==3u);
+        if(p.sourceLayout.z!=0u && m.w==3u && metadata) {
+            uint flags=control[16u+p.limits.x+request];
+            bin+=(flags&8u)!=0u?2u:((flags&4u)!=0u?1u:0u);
+        }
+        bool accepted=control[16u+request]==0u;
+        if(lane==0u) {
+            if(!accepted)add(FAILED,1u);
+            else if(!metadata)add(INVALID_REQUESTS,1u);
+        }
+        if(accepted && metadata) {
+            if(lane==0u)for(uint column=0u;column<4u;++column)
+                for(uint row=0u;row<4u;++row)
+                    model[column][row]=instances[r.original.z*16u+column*4u+row];
+            barrier();
+            uint flags=binFlags[bin];
+            for(uint word=0u;word<words;++word) {
+                uint bits=control[p.limits.w+m.z+word];
+                while(bits!=0u) {
+                    uint relative=word*32u+uint(findLSB(bits));bits&=bits-1u;
+                    if(relative>=m.y) {if(lane==0u)add(INVALID_CLUSTERS,1u);continue;}
+                    uint cluster=(m.x+relative)*12u;
+                    uint references=arena[cluster+4u],vertices=arena[cluster+5u];
+                    uint triangles=arena[cluster+7u],triangleWord=arena[cluster+6u];
+                    bool valid=vertices>0u && vertices<=128u && triangles>0u && triangles<=128u &&
+                        validRange(references,vertices,uint(arena.length())) &&
+                        validRange(triangleWord,(triangles*3u+3u)/4u,uint(arena.length()));
+                    if(lane==0u) {
+                        add(CLUSTERS,1u);clusterTiny=1u;
+                        if(!valid)add(INVALID_CLUSTERS,1u);
+                        else {
+                            add(REAL,triangles);if((flags&4u)!=0u)add(COVERAGE,triangles);
+                            uint vertexBin=vertices<=32u?0u:vertices<=64u?1u:vertices<=96u?2u:3u;
+                            uint triangleBin=triangles<=32u?0u:triangles<=64u?1u:triangles<=84u?2u:3u;
+                            uint sizeBin=vertexBin*4u+triangleBin;
+                            add(CLUSTER_VERTICES,vertices);
+                            add(CLUSTER_SIZES+sizeBin,1u);
+                            add(CLUSTER_SIZE_VERTICES+sizeBin,vertices);
+                            add(CLUSTER_SIZE_TRIANGLES+sizeBin,triangles);
+                            // Indirect merges contiguous bits only inside each
+                            // 64-cluster block; its last cluster has no tail pad.
+                            if(relative%64u!=63u && selected(m,relative+1u)) {
+                                uint next=arena[(m.x+relative+1u)*12u+6u];
+                                if(next>=triangleWord && next-triangleWord<=0x3fffffffu &&
+                                    (next-triangleWord)%3u==0u && (next-triangleWord)*4u/3u>=triangles)
+                                    add(PADDING,(next-triangleWord)*4u/3u-triangles);
+                                else add(INVALID_CLUSTERS,1u);
+                            }
+                        }
+                    }
+                    if(!valid)continue;
+                    for(uint vertex=lane;vertex<vertices;vertex+=64u) {
+                        uint reference=arena[references+vertex];vec3 position=vec3(0);bool okay=true;
+                        if((reference&0x80000000u)!=0u) {
+                            uint derived=reference&0x7fffffffu;
+                            okay=derived<uint(arena.length())/4u;
+                            if(okay)position=uintBitsToFloat(uvec3(arena[derived*4u],arena[derived*4u+1u],arena[derived*4u+2u]));
+                        } else {
+                            okay=reference<p.sourceLayout.x;
+                            if(okay) {
+                                uint at=reference*p.sourceLayout.y;
+                                position=vec3(source[at],source[at+1u],source[at+2u]);
+                            }
+                        }
+                        decoded[vertex]=uint(okay);positions[vertex]=position;
+                        vec4 world=model*vec4(position,1.);
+                        clips[vertex]=p.viewProjection*world;
+                    }
+                    barrier();
+                    for(uint t=lane;t<triangles;t+=64u)
+                        if(!triangle(triangleWord,t,vertices,flags))atomicAnd(clusterTiny,0u);
+                    barrier();
+                    if(lane==0u) {
+                        add(clusterTiny!=0u?ALL_TINY:MIXED,1u);
+                        if(clusterTiny!=0u)add(ALL_TINY_TRIANGLES,triangles);
+                    }
+                    barrier();
+                }
+            }
+        }
+        barrier();
+        // One global addition per nonzero bin per request, not per triangle.
+        // Atomic low-word return supplies a portable carry into the high word.
+        for(uint i=lane;i<COUNT;i+=64u)if(counts[i]!=0u || countsHigh[i]!=0u) {
+            uint value=counts[i],old=atomicAdd(totals[i*2u],value);
+            atomicAdd(totals[i*2u+1u],countsHigh[i]+uint(old>0xffffffffu-value));
+        }
+        barrier();
+    }
+}

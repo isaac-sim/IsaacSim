@@ -2,7 +2,9 @@ Package: schannel
 Version: 0.1.23
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/steffengy/schannel-rs
+Homepage: https://crates.io/crates/schannel/0.1.23
+
+[LICENSE.md]
 
 Copyright (c) 2015 steffengy
 

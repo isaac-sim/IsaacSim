@@ -1,203 +1,110 @@
 ---
 name: isaac-sim-validator
-description: "Pre-delivery QA gate for standalone Isaac Sim libraries and Kit scripts. Level 3 executes untrusted Python unsandboxed and needs --confirm-execute."
+description: "Select and run validation for standalone Isaac Sim library, example, and packaging changes; includes an offline import and path checker for Python scripts. Use after completing work to confirm the affected checks pass."
 license: Apache-2.0
 metadata:
   author: Renato Gasoto <info@nvidia.com>
 ---
 
-# Isaac Sim Validator
-
-**WARNING:** Level 3 executes the target script with your full user privileges. There is no container or sandbox isolation. Only use `--confirm-execute` on scripts you fully trust.
+# Validate standalone Isaac Sim changes
 
 ## Purpose
 
-Reject common delivery defects at the owning boundary: standalone library or Kit application/extension.
-
-Levels 1–2 are **static** checks only. **Level 3 runs the target Python script** under `timeout` with the calling user's privileges. Level 3 requires an explicit `--confirm-execute` (or `CONFIRM_EXECUTE=1`) opt-in; it is not a sandbox.
+Map the diff to the checks it affects, run them locally, and report which passed, which failed, and which could
+not run on this machine.
 
 ## Prerequisites
 
-- Standalone libraries need their configured build or installed test environment.
-- Kit checks need a built Isaac Sim tree; a GPU is required only for GPU-backed checks.
+The repository checkout with its pinned Pixi/CMake environment. Inspect the change: commits since the merge base
+with the branch the work is based on, plus staged, unstaged, and untracked files.
+
+## Select and run
+
+Always run the pre-merge check from the
+[formatting and lint checks](/docs/isaacsim_libraries/development/policy.rst#run-formatting-and-lint-checks) with
+`--base-branch <target-ref>`, where `<target-ref>` is the branch the work is based on, so it covers committed and
+uncommitted changes. Add the rows that match the diff.
+
+For production library implementation changes, first perform the
+[instrumentation coverage review](../profile-isaac-sim/SKILL.md#review-instrumentation-coverage), including when no
+markers appear in the diff. Identify new or changed substantial operations that need a scope, are already covered,
+or have a justified omission. Do not accept a format/lint pass as evidence of profiling coverage, and do not add
+annotations to test code. Include this review in the delivery summary.
+
+| Diff touches | Check | Command |
+|---|---|---|
+| Formatter or linter config (`.clang-format`, `.clang-tidy`, `pyproject.toml`, `tools/checks/**`) | Full-tree format and lint | `./format_code.sh --verify`, `./lint_code.sh --ruff --pydoclint`, and the C/C++ commands that reproduce CI in [Run formatting and lint checks](/docs/isaacsim_libraries/development/policy.rst#run-formatting-and-lint-checks), including the `cpp-tests` profile |
+| `source/libraries/**` | Version and internal dependency metadata | `./tools/pixi.sh run --locked -e ci -- python source/libraries/tools/update_version.py --check` |
+| Library code or bindings | Module tests, per affected module | `./build.sh libraries -r --test-only --test-regex '^tests-(python-)?isaacsim-viewports-authoring$'` |
+| Public headers, exports, or package layout | Install-contract tests | `./build.sh libraries -r --test-only --test-regex '^tests-install-contract-isaacsim_viewports$'` |
+| Native code consumed without Python | C++-only consumer tests | `./build.sh libraries -r --profile cpp-tests --test` |
+| Examples, example manifests, shared example support | Installed, materialized examples | `ISAACSIM_EXAMPLES_TEST_GROUP=<group> ./build.sh libraries -r --profile standard --test-only --test-regex '^tests-examples$' --test-timeout 1800 --test-verbose` |
+| Packaging, dependencies, or public imports | Wheel build and clean-install import validation | `./build.sh libraries -r --wheel`, then `./build.sh libraries --validate-wheelhouse _build/isaacsim-libraries-artifacts/release` |
+| `source/cli/**` | CLI tests | `./build.sh cli --test` |
+| Library READMEs, authored guides, documentation navigation, public API documentation, or docs tooling | Documentation validation | Check source syntax, links, and commands; build and inspect the site when its sources and tooling are available. |
+
+Use [TESTING.md](/TESTING.md) for test selection and the [root README](/README.md) for
+build and example commands. For documentation changes, check whether the checkout contains the site sources
+and `tools/build_docs.sh`. When present, run the appropriate site build using the build-docs skill, or
+`./tools/build_docs.sh` if that skill is unavailable. If those inputs are absent, report what is missing and ask a
+maintainer to validate rendering. Report source review separately from full-site rendering.
+
+Example owner groups are `asset`, `simulation`, `robot_motion`, `rendering`, and `other`, assigned by the first `owners` entry in
+`isaacsim.toml` (`_select_test_group` in `source/libraries/testing/examples/run_examples_test.py`). Select every group
+with a changed example or a consumer of changed shared support. Also run the separate `integration` group for
+shared runner or support changes: it checks dependency handling, workspaces, and argument forwarding, and is not
+selected by any owner. Leaving `ISAACSIM_EXAMPLES_TEST_GROUP` unset runs all examples and the integration checks.
+
+Run tests in a sandbox first if your agent uses one. Tests that use the GPU (module suites that render or simulate
+on the GPU, the examples suite, and C++ consumer tests) need GPU devices a sandbox may not expose; run those outside
+it directly with approval. Rerun any other test outside the sandbox only when sandbox restrictions, such as
+localhost sockets, block it. Keep the command and dependencies unchanged, and report sandbox-blocked attempts
+separately from actual test failures.
+
+For profiling annotations, follow [`profile-isaac-sim`](../profile-isaac-sim/SKILL.md): verify disabled and enabled
+behavior, balanced scope lifetimes, unchanged workload results, and overhead at the selected scope granularity.
+Check that profiling stays optional: Python imports `ovpc` from `isaacsim.common.profiling` without a required
+`ovperf-collector` dependency, and native code uses `ISAACSIM_PROFILE_*` without linking the collector.
+Do not call a filtered Python context manager zero-overhead. For startup-disabled `@ovpc.profile`, verify callable
+identity in a fresh process and configure enabled cases before imports. For compiled-out C/C++ macros, verify
+unevaluated labels and absence of collector symbols/link dependencies with `OVPC_ENABLE_INSTRUMENTATION=0`.
+
+## Avoid false local passes
+
+- `--test-only` does not rebuild C++. Build changed native code first (`./build.sh libraries -r`).
+- GPU examples skip successfully on machines without a GPU. Read individual results and skips, not just the
+  exit status; a skipped required test is not covered.
+- For README and documentation edits, compare documented commands, flags, and defaults with the current
+  parser/API. Follow the [module documentation rules](/.cursor/rules/modules_docs.mdc): library
+  READMEs contain a title, purpose, links, and any essential runtime setup or recovery steps. Check that duplicated
+  setup instructions agree with the built docs. Module guides belong under the owning `docs/` directory. Check
+  incoming section links after migrations. Component pages explain behavior, architecture, usage, configuration,
+  and tests; remove code-placement rules and feature-implementation checklists while preserving API contracts.
+  Source checks alone do not establish that the pages render correctly.
+- Lint passes do not show that docstrings are correct. For changed APIs and bindings, follow the verification
+  section of the [Python](/docs/isaacsim_libraries/development/coding-standards/python-api-docs.rst) or
+  [C++](/docs/isaacsim_libraries/development/coding-standards/cpp-api-docs.rst) API documentation page.
+- A changed `>>>` docstring example runs in its library's `tests-python-<module>` CTest when the library has
+  `tests/python/test_docstrings.py`; rebuild first, since the test reads the built bindings. Without that file, run the
+  example by hand.
+- Do not relax dependency pins or test assertions to make a local run pass.
+- After further edits or a rebase, rerun the checks whose inputs changed.
 
 ## Limitations
 
-- Levels 1–2 cannot prove runtime correctness for every workload.
-- Level 3 executes untrusted script content only after `--confirm-execute`; there is no container/firejail isolation.
-- Thresholds target common demo/SDG failures, not all product features.
+Windows, aarch64, and GPU-only behavior need matching hosts. Run those checks when the host supports them;
+otherwise report them as not run, with the missing prerequisite.
 
 ## Troubleshooting
 
-| Error / symptom | Cause | Solution |
-|---|---|---|
-| Kit extension not found | Wrong `$ISAAC_SIM_DIR` or stale build | Point env vars at `_build/linux-x86_64/release` or rebuild |
-| Black or empty frames | Missing lights or non-RTX render mode | Add dome/key light; confirm RTX / PathTracing settings |
-| Hang on stage load or first render | MDL compile or oversized stage | Follow isolation steps in `isaac-sim-troubleshooting` |
+If a local check fails for setup reasons (missing dependency, environment), fix the environment using the owning
+README and rerun; do not count it as covered. For library runtime failures, use `isaac-sim-troubleshooting`.
 
-Final gate before delivery. Reject outputs that fail the checks below; do not soften results.
+## Report
 
-For a standalone library, validate a normal-process public import, declared
-package/native closure, relocation, SDK consumer when applicable, and
-`isaacsim.common.logging.Logger` diagnostics. Do not require `SimulationApp`,
-rendering, or a GPU.
+When reporting the work as complete, list each selected check as passed, failed, or not run (with the reason).
 
-## Kit-only validation helper
+## Offline script check
 
-| Script | Purpose | Arguments |
-|---|---|---|
-| `scripts/validate_sim.sh` | Validate sim | positional args per script header (see script) |
-
-## Running scripts
-
-From agent runtimes that expose skill execution helpers, invoke helpers with `run_script()`:
-
-```python
-run_script("scripts/validate_sim.sh", args=[])
-```
-
-From a built Isaac Sim tree, run the same file with `./python.sh` (Linux) or `python.bat` (Windows) from `_build/*/release`, or execute shell helpers directly when they do not require the simulator.
-
-## Kit simulation checklist
-
-| Check | Pass | On fail |
-|---|---|---|
-| Script path | exists, readable | reject: `Script path invalid: <path>` |
-| File size | > 1 KB | reject: `Script empty or corrupted` |
-| `isaacsim` import | uses `isaacsim.*`, not `omni.isaac.core` | reject: `Use isaacsim.* namespace; omni.isaac.core is deprecated` |
-| `SimulationApp` config | explicit `width` and `height` | reject: `SimulationApp without window args causes swapchain-capture size mismatch` |
-| Lights present | `DomeLight` (intensity >= 100) **and** `DistantLight` (>= 500) | reject: `No lighting; render will be black` |
-| Render mode | `RayTracedLighting` for iteration; `PathTracing` only for hero shots | reject: `PathTracing too slow for iteration; use RayTracedLighting` |
-| ACES tonemap | carb `rtx.post.tonemap.op` = 4; `filmIso` 200 default / 600 deep-aisle / 400 aerial | suggest: `Enable ACES (op=4) for contrast` |
-| Final render | >= 150 KB and mean_RGB > 30 | reject: `Render is black or low-energy; check lighting` |
-| User paths | no `/home/<user>/`, hardcoded `C:\path\to\...`, or per-agent home paths; prefer `%USERPROFILE%`, env vars, or argparse | reject: `Hardcoded user path; use $ISAAC_SIM_DIR, $ISAAC_LAB_DIR, $WORKSPACE_DIR, or argparse` |
-| Network endpoints | no bare IPs (`192.168.x.x`, `10.x.x.x`) or non-localhost hosts | reject: `Hardcoded endpoint; parameterize via env var or config` |
-| Output dir | configurable (env var, CLI, or function param) | reject: `Output dir hardcoded; accept as parameter or read $OUTPUT_DIR` |
-| VRAM headroom | `nvidia-smi` headroom > 20% after settle | warn at >90% utilization; likely leak or scale issue |
-| `pkill -f "kit/kit"` used | flag for kill+relaunch bug | warn: `Verify zero kit processes before next launch` |
-| Sim duration | >= 3 s of physics | reject: `Sim ran < 3 s; physics has not settled` |
-
-## File structure validation (USD scenes)
-
-| Item | Valid | Invalid | Action |
-|---|---|---|---|
-| `$ISAAC_LAB_DIR/scripts/` | read-only reference | writing outputs there | redirect to `$OUTPUT_DIR` or `$WORKSPACE_DIR/outputs/` |
-| `get_assets_root_path() -> s3://...` | runtime OK | baked into delivered output | cache locally; reference via configurable path |
-| `Melting` / `Splat` MDL-only shaders | OK in raw form | MDL-only at export | filter out; MDL-only causes black render |
-| `MakeInstanceable` for RL | required (`make_instanceable: true`) | absent | reject |
-| `usdPreviewSurface` on surfaces | required | absent | reject; suggest adding `UsdPreviewSurface` |
-| `convex_decompose_mesh` | `false` (with `clean_sdf_dc`) | `true` | recommend `false` for stability |
-| `mpu=0.01` | OK for warehouse shell (13 m tiles) | on a robot | reject |
-
-## Render validation (frame analysis)
-
-| Metric | Good | Bad | Action |
-|---|---|---|---|
-| File size | 1–4 MB | ~82 KB | 82 KB = black, reject |
-| Mean RGB | 80–160 | < 20 | reject: `Too dark; add lights` |
-| Max RGB | 200–250 | 0 | reject: `No light in scene` |
-| Pixel variance | > 15 | < 5 | flat = missing shadows; add accents |
-| Color histogram | multi-modal | single peak | overexposed or flat lighting; adjust intensity |
-| Object visibility | >= 3 robots or 50+ assets | < 10 visible | suggest: `Scene too sparse; add set dressing` |
-| Shadow consistency | consistent shadows | random black blobs | reject: `Shadow artifacts; check light cone bounds` |
-
-## Video validation
-
-For any delivered MP4/GIF, extract and inspect at least start/middle/end frames. Reject
-or recut the presentation copy if the first frames show render warm-up, the subject is
-occluded, or the camera loses the task. Keep the complete source render and metrics
-when a shorter presentation cut is made.
-
-## RL training validation
-
-| Issue | Action |
-|---|---|
-| `AppLauncher` not first | reject: `AppLauncher must precede any isaaclab imports` |
-| Task `__init__.py` non-empty | reject: `Task __init__.py must be empty; do not import configs` |
-| `omni.isaac.lab` import | reject: `Use isaaclab.*; omni.isaac.lab is deprecated` |
-| PhysX backend (when Newton applies) | reject: `Use Newton; it is the default on Kit 110` |
-| Missing `PYTHONUNBUFFERED=1` | warn: `Set PYTHONUNBUFFERED=1 to see logs in real time` |
-| No GPU memory logging | suggest: `Log torch.cuda.memory_allocated()/1e6 to W&B` |
-| Batch size exceeds VRAM | suggest: `Reduce num_envs (try 2048)` |
-| Wrong checkpoint name | reject: `Must be model_XXXX.zip, not policy.pt` |
-| Single seed | suggest: `Run seeds 42, 123, 456 for valid comparison` |
-
-## Asset & shell validation
-
-| Input | Check | Action |
-|---|---|---|
-| `docker run` command | `-v` mount for `/workspace/output` | reject: `Output folder not mounted` |
-| Sub-agent spawn | `workdir=$WORKSPACE_DIR` | reject: `Sub-agent workdir hardcoded; use $WORKSPACE_DIR` |
-| Blender USD export | correct mpu, dual-shader (UsdPreviewSurface + MDL), correct export type | reject if any missing |
-| Scene complexity | renders within 10 settle steps | reject: `Scene too complex; simplify assets` |
-| Ghost artifacts | cleanup of `/dev/shm/carb-*` | reject: `Use workspace_cleanup.py to clear /dev/shm/carb-*` |
-
-## Kit decision tree
-
-```mermaid
-graph TD
-    A[Received Output] --> B{Has script?}
-    B -->|No| C[Reject: "No script provided"]
-    B -->|Yes| D{File size >1KB?}
-    D -->|No| E[Reject: "Script empty or corrupted"]
-    D -->|Yes| F{Python?}
-    F -->|Yes| G{isaacsim.* imports?}
-    G -->|No| H[Reject: "Use isaacsim.* not omni.isaac.core"]
-    G -->|Yes| I{SimulationApp or --exec?}
-    I -->|Neither| J[Reject: "Must use SimulationApp with window args OR isaac-sim.sh --exec"]
-    I -->|SimulationApp| K{width and height set?}
-    K -->|No| L[Reject: "SimulationApp requires explicit width and height"]
-    K -->|Yes| M{Dome + Distant lights?}
-    M -->|No| N[Reject: "Add DomeLight and DistantLight (min intensity 100 and 500)"]
-    M -->|Yes| O{RayTracedLighting?}
-    O -->|No| P[Reject: "Use RayTracedLighting for iteration"]
-    O -->|Yes| Q{Render output exists?}
-    Q -->|No| R[Reject: "No render output"]
-    Q -->|Yes| S{>= 150 KB and mean_RGB > 30?}
-    S -->|No| T[Reject: "Render is black, too dark, or corrupted"]
-    S -->|Yes| U{Hardcoded user paths or bare IPs?}
-    U -->|Yes| V[Reject: "Replace hardcoded user paths/IPs with env vars or args"]
-    U -->|No| Y[VALID - deliver]
-```
-
-## Training output
-
-| Item | Action |
-|---|---|
-| `policy_only_XXXX.pt` | accept |
-| `model_XXXX.zip` | accept |
-| `log.csv` or `wandb` URL | accept |
-| `results.json` with episode data | accept |
-| No reward curve / metrics | reject: `Log episode/reward_mean and train/value_loss` |
-
-## Reply format
-
-- Pass: `Valid: <one-line summary>`
-- Fail: `Invalid: <list of failed checks>`
-- Suggest (only when otherwise valid): `Could be improved: <tip>`
-
-Do not hedge ("I think", "maybe"). Do not deliver a black frame.
-
-## Input sources
-
-- `isaac-sim-orchestrator`, `isaac-sim-rendering`, other producer skills, and sub-agent outputs.
-- Invoked on Isaac Sim deliverables: "validate this Isaac Sim script", "check this Isaac Sim render", "review this sim output".
-
-## Automated validation
-
-Run the checks above from the CLI with [`scripts/validate_sim.sh`](scripts/validate_sim.sh):
-
-```bash
-# Levels 1–2: static only
-bash scripts/validate_sim.sh --level <1|2> <script.py> [--output-dir <dir>] [--timeout <seconds>]
-
-# Level 3: EXECUTES the script — requires explicit opt-in
-bash scripts/validate_sim.sh --level 3 --confirm-execute <script.py> [--output-dir <dir>] [--timeout <seconds>]
-# or: CONFIRM_EXECUTE=1 bash scripts/validate_sim.sh --level 3 <script.py> ...
-```
-
-## Feedback loop
-
-- Rejections feed back into the producing skill's failure-mode catalog.
-- Recurring failures become new validator rules.
-- Standing rubric: [`references/quality-criteria.md`](references/quality-criteria.md). Record each iteration in [`references/feedback-log.md`](references/feedback-log.md).
+Use [check_script.py](scripts/check_script.py) for a lightweight check of Python imports and
+literal filesystem paths. This does not replace runtime checks or establish that code is safe to execute.

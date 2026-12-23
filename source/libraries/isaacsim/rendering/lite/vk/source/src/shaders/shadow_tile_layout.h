@@ -1,0 +1,30 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#ifndef OVR_SHADOW_TILE_LAYOUT_H
+#define OVR_SHADOW_TILE_LAYOUT_H
+
+#include "shadow_reuse_layout.h"
+
+// Each face stores packed minimum/maximum XY in inclusive 8x8 atlas blocks.
+// Ten bits per coordinate also represent the empty minimum sentinel 512.
+#define OVR_SHADOW_TILE_SIDE 8u
+#define OVR_SHADOW_TILE_FACES 6u
+#define OVR_SHADOW_TILE_RECEIVER_WORDS OVR_SHADOW_REUSE_RECEIVER_DATA_WORDS
+#define OVR_SHADOW_TILE_RECORD_WORDS 13u
+#define OVR_SHADOW_TILE_QUEUE_HEADER_WORDS 4u
+#define OVR_SHADOW_TILE_SAT_WORDS (512u * 512u)
+#define OVR_SHADOW_TILE_DISPATCH_X 65535u
+#define OVR_SHADOW_TILE_COORD_BITS 10u
+#define OVR_SHADOW_TILE_COORD_MASK ((1u << OVR_SHADOW_TILE_COORD_BITS) - 1u)
+#define OVR_SHADOW_TILE_EMPTY_MIN OVR_SHADOW_REUSE_BLOCK_COLUMNS
+#define OVR_SHADOW_TILE_COUNTERS 19u
+#define OVR_SHADOW_TILE_CONSIDERED 12u
+#define OVR_SHADOW_TILE_SCHEDULED 13u
+#define OVR_SHADOW_TILE_RETAINED 14u
+#define OVR_SHADOW_TILE_RECEIVER_DIRTY 15u
+#define OVR_SHADOW_TILE_DEPENDENCY_DIRTY 16u
+#define OVR_SHADOW_TILE_FALLBACK 17u
+#define OVR_SHADOW_TILE_EXTENT_REJECTED 18u
+
+#endif

@@ -1,8 +1,8 @@
 Package: pefile
 Version: 2023.2.7
 Ecosystem: pypi
-License: MIT
-Homepage: https://github.com/erocarrera/pefile
+License: NOASSERTION
+Homepage: Not provided
 
 The MIT License (MIT)
 

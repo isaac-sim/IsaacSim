@@ -22,6 +22,4 @@ isaacsim_add_compat_python_module(
 isaacsim_add_python_tests(
     MODULE isaacsim.deprecated.core.experimental.prims
     REQUIRES_BINDINGS
-    LABELS
-        unit
 )

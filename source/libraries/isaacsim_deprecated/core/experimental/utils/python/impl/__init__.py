@@ -21,6 +21,6 @@ names, so this package facade intentionally exports nothing.
 """
 
 # Bind the bundled Kit-free OpenUSD into the process before importing anything that uses ``pxr``.
-import isaacsim.foundation.usd.openusd  # noqa: F401
+import isaacsim.usd.openusd  # noqa: F401
 
 __all__ = []

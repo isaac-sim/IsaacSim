@@ -21,8 +21,7 @@
 isaacsim.common.string
 ======================
 
-``isaacsim.common.string`` provides small, dependency-free string utilities shared
-across Isaac Sim components.
+``isaacsim.common.string`` provides string utilities with no dependencies.
 
 .. toctree::
     :maxdepth: 2

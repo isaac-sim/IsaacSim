@@ -42,7 +42,7 @@ from _scenario import (  # noqa: E402
     get_asset_root,
     pack_wrench,
 )
-from isaacsim.physics.manager.impl.tensors import EntityView  # noqa: E402
+from isaacsim.physics.manager import EntityView  # noqa: E402
 from pxr import Gf  # noqa: E402
 
 
@@ -293,6 +293,122 @@ class GetSetDofPositionTargetCommon(_ArticulationGetSetBase):
             self.finish()
 
 
+class GetSetDofPositionTargetRepeatedCommon(_ArticulationGetSetBase):
+    """Round-trip articulation joint position targets written on consecutive steps."""
+
+    def on_physics_step(self, sim: SimulationEntities, stepno: int, dt: float) -> None:
+        """Write new position targets on each step and verify every write before finishing.
+
+        The first write builds the joint layout. Later full writes reuse it, so each step
+        checks that every joint takes its own new value.
+
+        Args:
+            sim: Entity-view factory for the running simulation.
+            stepno: Zero-based physics step number.
+            dt: Duration of the physics step.
+
+        """
+        if 1 <= stepno <= 5:
+            n = self.ants.get_metadata("num-dofs")
+            ramp = np.linspace(-0.5, 0.5, n, dtype=np.float32)
+            submitted = (np.tile(ramp, (self.ants.count, 1)) * stepno + 0.01 * stepno).astype("float32")
+            self.ants.set_data("dof-position-targets", self.to_warp(submitted), self.all_indices)
+            new_tgt = self.ants.get_data("dof-position-targets").numpy().reshape(self.ants.count, n)
+            assert wp_utils.wp_allclose(
+                new_tgt, submitted, rtol=1e-3, atol=self.atol
+            ), f"DOF position targets should match what was set on step {stepno}"
+        if stepno == 6:
+            self.finish()
+
+
+class GetSetDofStateReadsTogetherCommon(_ArticulationGetSetBase):
+    """Read joint positions, velocities, and targets in one step, around writes from several views."""
+
+    _NAMES = ("dof-positions", "dof-velocities", "dof-position-targets")
+
+    def on_start(self, sim: SimulationEntities) -> None:
+        """Create a view in scene order and, for each joint state, a view that only reads it in another row order.
+
+        Args:
+            sim: Entity-view factory for the running simulation.
+
+        """
+        super().on_start(sim)
+        paths = [f"/envs/env{index}/ant/torso" for index in range(self.ants.count)]
+        self.ordered = sim.create_articulation_view(paths)
+        # A view that reads one name never fetches the others with it, so it is the reference for that name.
+        self.references = {}
+        for shift, name in enumerate(self._NAMES, start=1):
+            self.references[name] = (shift, sim.create_articulation_view(paths[shift:] + paths[:shift]))
+        self.reversed = sim.create_articulation_view(paths[::-1])
+        self._checks = 0
+
+    def _read(self, view: EntityView, name: str) -> np.ndarray:
+        return view.get_data(name).numpy().reshape(view.count, self.ants.get_metadata("num-dofs")).copy()
+
+    def _check_reads(self, stepno: int, moment: str) -> dict[str, np.ndarray]:
+        # The first name read in a step fetches the others, so each name takes a turn at going first.
+        self._checks += 1
+        first = self._checks % len(self._NAMES)
+        values = {name: self._read(self.ordered, name) for name in self._NAMES[first:] + self._NAMES[:first]}
+        for name in self._NAMES:
+            shift, reference = self.references[name]
+            expected = np.roll(self._read(reference, name), shift, axis=0)
+            assert np.allclose(
+                values[name], expected, atol=self.atol
+            ), f"'{name}' read with the other joint states should match a read of it alone ({moment}, step {stepno})"
+        return values
+
+    def on_physics_step(self, sim: SimulationEntities, stepno: int, dt: float) -> None:
+        """Write joint state through several views and check every joint state read after each write.
+
+        From the second step on, the view in scene order reads all three joint states in the same step,
+        so they are fetched together. Each read must match a view that reads that state alone.
+
+        Args:
+            sim: Entity-view factory for the running simulation.
+            stepno: Zero-based physics step number.
+            dt: Duration of the physics step.
+
+        """
+        if 1 <= stepno <= 8:
+            count = self.ants.count
+            dofs = self.ants.get_metadata("num-dofs")
+            rng = np.random.default_rng(stepno)
+            self._check_reads(stepno, "step start")
+
+            targets = rng.uniform(-0.5, 0.5, (count, dofs)).astype("float32")
+            self.ordered.set_data("dof-position-targets", self.to_warp(targets), self.all_indices)
+            values = self._check_reads(stepno, "after a full target write")
+            assert np.allclose(values["dof-position-targets"], targets, atol=self.atol), f"step {stepno}"
+
+            if stepno % 2 == 0:
+                # A write to some rows leaves the others as they were.
+                subset = np.array([0, count // 2, count - 1], dtype=np.int32)
+                targets[subset] = rng.uniform(-0.5, 0.5, (subset.size, dofs)).astype("float32")
+                self.ordered.set_data(
+                    "dof-position-targets",
+                    self.to_warp(targets),
+                    wp.array(subset, dtype=wp.int32, device=self.wp_device),
+                )
+                values = self._check_reads(stepno, "after a target write to some rows")
+                assert np.allclose(values["dof-position-targets"], targets, atol=self.atol), f"step {stepno}"
+
+            if stepno % 3 == 0:
+                # Another view writes in its own row order.
+                targets = rng.uniform(-0.5, 0.5, (count, dofs)).astype("float32")
+                self.reversed.set_data("dof-position-targets", self.to_warp(targets[::-1].copy()), self.all_indices)
+                values = self._check_reads(stepno, "after a target write in reversed order")
+                assert np.allclose(values["dof-position-targets"], targets, atol=self.atol), f"step {stepno}"
+
+                positions = rng.uniform(-0.3, 0.3, (count, dofs)).astype("float32")
+                self.ordered.set_data("dof-positions", self.to_warp(positions), self.all_indices)
+                values = self._check_reads(stepno, "after a full position write")
+                assert np.allclose(values["dof-positions"], positions, atol=self.atol), f"step {stepno}"
+        if stepno == 9:
+            self.finish()
+
+
 class GetSetDofVelocityTargetCommon(_ArticulationGetSetBase):
     """Round-trip articulation joint velocity targets."""
 
@@ -400,7 +516,7 @@ class GetSetAppliedForcesCommon(_ArticulationGetSetBase):
             # individual leg links below their initial Z, so we don't
             # assert `.all()` (the legacy test did, but with a
             # different ovphysx solver tolerance that no longer
-            # holds in MR-7884). Mean lift > 0 + torso lift > 0
+            # holds). Mean lift > 0 + torso lift > 0
             # captures the binding-write semantics that this test is
             # actually validating.
             torso_lift = (height[:, 0] - self.init_height[:, 0]).mean()

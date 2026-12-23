@@ -1,0 +1,108 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: Test Libraries (C++, Windows)
+
+# Build the cpp-tests profile locally and run its CTest suites.
+
+on:
+  workflow_call:
+    inputs:
+      platform:
+        required: true
+        type: string
+      config:
+        required: true
+        type: string
+
+jobs:
+  cpp-tests:
+    name: "C++ Tests (${{ inputs.platform }} / ${{ inputs.config }})"
+    runs-on: [self-hosted, gpu-windows]
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: powershell
+    env:
+      BUILD_PLATFORM: ${{ inputs.platform }}
+      BUILD_CONFIG: ${{ inputs.config }}
+      ISAACSIM_SKIP_PACKAGE_NOTICES: "1"
+      BUILD_DIR: _build/isaacsim-libraries-cpp-tests
+
+    steps:
+      - name: Validate build inputs
+        run: |
+          if ($env:BUILD_PLATFORM -ne 'windows-x86_64') { throw "Unsupported platform: $env:BUILD_PLATFORM" }
+          switch ($env:BUILD_CONFIG) {
+            'release' { "BUILD_FLAG=-r" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV }
+            'debug'   { "BUILD_FLAG=-d" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV }
+            default   { throw "Unsupported configuration: $env:BUILD_CONFIG" }
+          }
+
+      - name: Enable Git long paths
+        run: git config --global core.longpaths true
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          lfs: true
+
+      - name: Clean checkout
+        run: |
+          git clean -fdx
+          git reset --hard HEAD
+
+      - name: GPU info
+        run: |
+          nvidia-smi
+          $global:LASTEXITCODE = 0
+
+      # Short path: MSVC/CMake object paths easily exceed MAX_PATH under the runner workspace.
+      # A real short-path worktree instead of a junction. Python's Path.resolve() (build.py) and
+      # GetFinalPathNameByHandle expand a junction back to the long runner path, which pushes CMake try-compile
+      # paths in the install-contract tests past 260 characters. The worktree shares the checkout's object store
+      # (including LFS objects), so no network or token is needed.
+      - name: Create short-path worktree
+        run: |
+          # Cleanup goes through cmd: under PowerShell 5.1 (ErrorActionPreference=Stop) native stderr is fatal.
+          if (Test-Path 'C:\b') { cmd /c "rmdir C:\b >nul 2>&1" }
+          if (Test-Path 'C:\b') { cmd /c "git worktree remove --force C:\b >nul 2>&1" }
+          if (Test-Path 'C:\b') { cmd /c "rmdir /s /q C:\b >nul 2>&1" }
+          cmd /c "git worktree prune >nul 2>&1"
+          git worktree add --detach C:\b HEAD
+          if ($LASTEXITCODE -ne 0) { throw "git worktree add failed" }
+          git -C C:\b lfs checkout
+          if (!(Test-Path 'C:\b\build.bat')) { throw "Worktree verification failed" }
+          "Worktree path length check: " + 'C:\b\_build\isaacsim-libraries-cpp-tests'.Length
+
+      - name: Bootstrap Pixi environments
+        working-directory: C:\b
+        run: |
+          $env:PSModulePath = "$env:WINDIR\System32\WindowsPowerShell\v1.0\Modules"
+          cmd /c "cd /d C:\b && build.bat libraries --pull-only"
+          if ($LASTEXITCODE -ne 0) { throw "Pixi bootstrap failed with exit code $LASTEXITCODE" }
+
+      - name: Build and run C++ tests
+        working-directory: C:\b
+        run: |
+          # Windows PowerShell module path workaround used by the other Windows jobs (pixi.ps1 under 5.1).
+          $env:PSModulePath = "$env:WINDIR\System32\WindowsPowerShell\v1.0\Modules"
+          Write-Host "::group::C++ tests ($env:BUILD_CONFIG)"
+          cmd /c "cd /d C:\b && build.bat libraries $env:BUILD_FLAG --rebuild --profile cpp-tests --test --test-jobs 8 --test-timeout 600 --junit-output $env:BUILD_DIR/source-libraries-cpp-tests.xml"
+          if ($LASTEXITCODE -ne 0) { throw "C++ tests failed with exit code $LASTEXITCODE" }
+          Write-Host "::endgroup::"
+
+      - name: Upload test results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results-libraries-cpp-tests-${{ inputs.platform }}-${{ inputs.config }}
+          path: |
+            C:/b/${{ env.BUILD_DIR }}/source-libraries-*.xml
+            C:/b/${{ env.BUILD_DIR }}/Testing/Temporary/
+          retention-days: 7
+
+      - name: Remove worktree
+        if: always()
+        run: if (Test-Path 'C:\b') { cmd /c "git worktree remove --force C:\b >nul 2>&1"; if (Test-Path 'C:\b') { cmd /c "rmdir /s /q C:\b >nul 2>&1" }; $global:LASTEXITCODE = 0 }

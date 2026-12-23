@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "viewer"
+title = "Electron Viewer"
+summary = "Display simulation outputs with the shared Electron viewer."
+kind = "collection"
+
+[[step]]
+example = "viewer.viewport_direct"
+level = "intermediate"
+
+[[step]]
+example = "viewer.viewport_orchestrated"
+level = "intermediate"
+
+[[step]]
+example = "viewer.viewport_multiple"
+level = "intermediate"
+
+[[step]]
+example = "viewer.viewport_callback"
+level = "intermediate"

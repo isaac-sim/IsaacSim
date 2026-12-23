@@ -1,0 +1,51 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "sdg.capture_while_paused"
+title = "Capture Scene Variants While Paused"
+references = ["sdg.capture_without_simulation"]
+summary = "Capture a falling cube in several colors without changing its paused simulation state."
+owners = [
+    "isaacsim.client.prims",
+    "isaacsim.client.stage",
+    "isaacsim.common.system",
+    "isaacsim.context.local",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+    "isaacsim.simulation",
+    "isaacsim.usd.ovstage",
+]
+topics = ["physics", "python", "rendering", "synthetic_data", "usd"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+python_packages = [
+    "numpy==2.5.3",
+    "ovannotators==0.3.0",
+    "ovrtx==0.7.0.1794596436",
+    "warp-lang==1.18.0",
+    "pillow==13.0.0",
+]
+system = ["gpu", "python"]
+modules = [
+    { name = "isaacsim_common", surfaces = ["python"] },
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_usd", surfaces = ["python"] },
+]
+
+[[test]]
+name = "default"
+path = "test.py"
+# A cold renderer shader cache can take several minutes to prepare.
+timeout_seconds = 600
+stdout_contains = ["Paused capture validation passed."]

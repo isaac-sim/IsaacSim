@@ -15,19 +15,27 @@
 
 #pragma once
 
+#include "isaacsim/common/array/ArrayLike.hpp"
+#include "isaacsim/common/array/Axes.hpp"
 #include "isaacsim/common/array/Device.hpp"
 #include "isaacsim/common/array/Dtype.hpp"
 #include "isaacsim/common/array/Export.h"
+#include "isaacsim/common/array/Index.hpp"
 #include "isaacsim/common/array/ManagedAccess.hpp"
 #include "isaacsim/common/array/Shape.hpp"
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
-#include <variant>
+#include <utility>
 #include <vector>
 
 namespace isaacsim
@@ -43,29 +51,6 @@ namespace details
 class ArrayStorageFactory;
 class Storage;
 
-#define ISAACSIM_COMMON_ARRAY_DIM0(T) T
-#define ISAACSIM_COMMON_ARRAY_DIM1(T) std::vector<T>
-#define ISAACSIM_COMMON_ARRAY_DIM2(T) std::vector<std::vector<T>>
-#define ISAACSIM_COMMON_ARRAY_SCALARS(D)                                                                               \
-    D(bool), D(int8_t), D(int16_t), D(int32_t), D(int64_t), D(uint8_t), D(uint16_t), D(uint32_t), D(uint64_t),         \
-        D(float), D(double)
-
-/**
- * @brief Variant type covering all scalar, 1-D, and 2-D inputs accepted by the Array constructors and setters.
- * @details
- * Scalar alternatives produce a 0-D array. `std::vector<T>` alternatives produce a 1-D array.
- * `std::vector<std::vector<T>>` alternatives produce a 2-D array. Supported element types are
- * `bool`, the fixed-width integer types from `<cstdint>`, `float`, and `double`.
- */
-using SupportedInputSpecification = std::variant<ISAACSIM_COMMON_ARRAY_SCALARS(ISAACSIM_COMMON_ARRAY_DIM0),
-                                                 ISAACSIM_COMMON_ARRAY_SCALARS(ISAACSIM_COMMON_ARRAY_DIM1),
-                                                 ISAACSIM_COMMON_ARRAY_SCALARS(ISAACSIM_COMMON_ARRAY_DIM2)>;
-
-#undef ISAACSIM_COMMON_ARRAY_SCALARS
-#undef ISAACSIM_COMMON_ARRAY_DIM2
-#undef ISAACSIM_COMMON_ARRAY_DIM1
-#undef ISAACSIM_COMMON_ARRAY_DIM0
-
 } // namespace details
 
 /**
@@ -74,14 +59,14 @@ using SupportedInputSpecification = std::variant<ISAACSIM_COMMON_ARRAY_SCALARS(I
  * @details
  * An Array combines an element buffer with a @ref Shape, element strides, a @ref Dtype, and a
  * @ref Device. Multiple Array instances may share the same underlying buffer; operations
- * such as @ref reshape(), @ref broadcastView(), and @ref at() can return views over the original
+ * such as @ref reshape(), @ref broadcastTo(), and @ref at() can return views over the original
  * allocation without copying data. Copy-construction and copy-assignment are likewise cheap and
  * share the buffer; use @ref copy() to allocate an independent, contiguous buffer, or @ref clone()
  * when you also need to preserve the full buffer layout.
  *
- * Arrays can be constructed from scalar values, `std::vector`, or `std::vector<std::vector>`
- * via @c SupportedInputSpecification, or from an existing buffer via @ref fromBuffer(). Device and
- * dtype conversion are available through @ref toDevice() and @ref toDtype().
+ * Arrays can be constructed from scalar values, or from `std::vector` or `std::array` nested up to
+ * four levels deep, via @c ArrayLike, or from an existing buffer via @ref fromBuffer().
+ * Device and dtype conversion are available through @ref toDevice() and @ref toDtype().
  *
  * @note The element buffer is reference-counted; @ref reshape(), @ref at(), copy-construction,
  *       and copy-assignment all share it, while @ref copy() and @ref clone() each allocate a
@@ -91,19 +76,21 @@ class ISAACSIM_COMMON_ARRAY_API Array
 {
 public:
     /**
-     * @brief Constructs an Array from a scalar, 1-D, or 2-D value.
+     * @brief Constructs an Array from a scalar, or a 1-D to 4-D nested vector or `std::array`.
      * @details
-     * The element type is inferred from the active alternative of @p value unless
+     * The element type is inferred from the element type of @p value unless
      * @p dtype is specified, in which case elements are cast to that type. The array
      * is allocated on @p device.
      *
-     * @param[in] value  Scalar or nested vector providing the initial element data.
+     * @param[in] value  Scalar, nested vector, or nested `std::array` providing the initial element data.
      * @param[in] dtype  Element type for the resulting array. Inferred from @p value if omitted.
      * @param[in] device Target compute device. Defaults to the CPU.
+     * @throws std::runtime_error if @p device is a CUDA device that is not available.
+     * @throws std::invalid_argument if a nested @p value has an inhomogeneous shape, that is, sibling vectors
+     *         at the same depth have different lengths.
+     * @throws isaacsim::common::exceptions::CudaRuntimeError if allocating or filling the CUDA buffer fails.
      */
-    Array(const details::SupportedInputSpecification& value,
-          const std::optional<Dtype>& dtype = std::nullopt,
-          const Device& device = Device::Cpu());
+    Array(const ArrayLike& value, const std::optional<Dtype>& dtype = std::nullopt, const Device& device = Device::Cpu());
 
     /**
      * @brief Copy-constructs a shallow view of @p other sharing its storage.
@@ -115,7 +102,10 @@ public:
      * @see clone() for a deep copy that preserves the full buffer layout including any pre-element offset.
      */
     Array(const Array& other) = default;
-    /** @brief Move-constructs an Array and transfers ownership of its storage. */
+    /**
+     * @brief Move-constructs an Array and transfers ownership of its storage.
+     * @param[in,out] other The Array to move from.
+     */
     Array(Array&& other) = default;
     ~Array() = default;
 
@@ -128,10 +118,18 @@ public:
      * @return Reference to this Array.
      * @see copy() for an independent, compacted deep copy.
      * @see clone() for a deep copy that preserves the full buffer layout including any pre-element offset.
+     * @note Only a named array can be assigned to. Assigning to a temporary, such as
+     *       `array.at(0) = other`, does not compile because it would rebind the temporary and leave
+     *       the elements unchanged; call @ref set() to write elements instead.
      */
-    Array& operator=(const Array& other) = default;
-    /** @brief Move-assigns an Array and transfers ownership of its storage. */
-    Array& operator=(Array&& other) = default;
+    Array& operator=(const Array& other) & = default;
+    /**
+     * @brief Move-assigns an Array and transfers ownership of its storage.
+     * @param[in,out] other The Array to move from.
+     * @return Reference to this Array.
+     * @note Like copy assignment, only a named array can be assigned to.
+     */
+    Array& operator=(Array&& other) & = default;
 
     /**
      * @brief Returns the shape of this array.
@@ -156,26 +154,41 @@ public:
     /**
      * @brief Returns whether the element data may be written through this array.
      * @details
-     * An array is read-only when a zero stride replicates an axis longer than one element, which is
-     * what @ref broadcastView() produces along a broadcast axis: a write would resolve to one buffer
-     * location from many logical positions. Both @ref set() overloads and the mutable @ref data()
-     * overload throw on such an array.
+     * An array is read-only when any of these holds:
+     * - a zero stride replicates an axis longer than one element, which is what @ref broadcastTo()
+     *   and @ref fromBuffer() with such strides produce: a write would resolve to one buffer location
+     *   from many logical positions;
+     * - it was returned by @ref asReadOnly();
+     * - it was imported by fromDLPackVersioned() or fromDLPackVersionedDeferred() from a tensor that
+     *   sets the DLPack read-only flag;
+     * - it is a view of, or a @ref clone() of, a read-only array.
      *
-     * A view created from a read-only array inherits the flag, so slicing or reshaping cannot escape
-     * the restriction -- `a.broadcastView(shape).at(0)` stays read-only even though its own strides no
-     * longer replicate anything, because `at(0)` and `at(1)` still resolve to the same bytes.
-     * Allocating fresh storage clears it: @ref copy(), @ref broadcastView() with `copy = true`, and any
-     * @ref toDevice() or @ref toDtype() that transfers or converts.
+     * Both @ref set() overloads and the mutable @ref data() overload throw on a read-only array.
+     *
+     * A view created from a read-only array inherits the flag -- `a.broadcastTo(shape).at(0)` stays
+     * read-only even though its own strides no longer replicate anything, because `at(0)` and `at(1)`
+     * still resolve to the same bytes. Allocating fresh, compacted storage clears it: @ref copy(),
+     * @ref broadcastTo() with `copy = true`, any @ref toDevice() or @ref toDtype() that transfers or
+     * converts, and @ref reshape() or @ref flatten() of a non-contiguous array, which return a
+     * writeable copy.
      *
      * @ref contiguous() is not on that list: it decides purely on layout and has no flag to force an
      * allocation, so it returns an already-contiguous array unchanged and a read-only one stays
-     * read-only -- `a.broadcastView(shape).at(0).contiguous()` still rejects writes. Use @ref copy()
+     * read-only -- `a.broadcastTo(shape).at(0).contiguous()` still rejects writes. Use @ref copy()
      * when the goal is a writeable buffer rather than a dense layout.
      *
      * @return `true` if writes through this array are permitted, otherwise `false`.
      * @see fromBuffer() for the overlapping layouts this flag does not detect.
      */
     bool isWriteable() const;
+
+    /**
+     * @brief Return a read-only view sharing this array's storage and readiness state.
+     * @details Does not copy elements or synchronize a CUDA device. The original array retains its access rights;
+     *          its owner must not mutate storage while a published view is in use.
+     * @return A retained view rejecting writes; copy() creates an independently writeable allocation.
+     */
+    Array asReadOnly() const;
 
     /**
      * @brief Returns the compute device on which this array resides.
@@ -329,7 +342,8 @@ public:
      * @details
      * Duplicates the reachable buffer span, including any bytes preceding element 0, so the
      * offset and strides are preserved (unlike @ref copy(), which compacts the visible elements
-     * to offset 0). The returned array does not share storage with this array.
+     * to offset 0). The returned array does not share storage with this array, and keeps this
+     * array's @ref isWriteable() state; use @ref copy() for a writeable buffer.
      *
      * @return A new Array with the same shape, strides, dtype, device, offset, and copied element data.
      */
@@ -338,31 +352,33 @@ public:
     /**
      * @brief Constructs an Array that takes shared ownership of an existing byte buffer.
      * @details
-     * No data is copied. The resulting array shares ownership of @p data with the caller.
+     * No data is copied. The resulting array shares ownership of @p buffer with the caller.
      *
-     * When @p device is a CUDA device, @p data must hold a pointer to memory resident on it (as
+     * When @p device is a CUDA device, @p buffer must hold a pointer to memory resident on it (as
      * returned by @ref buffer() for a CUDA array); its deleter is preserved, so whatever owns the
      * device allocation keeps owning it.
      *
      * @p strides that replicate an axis (a zero stride on an axis longer than one element) make the
-     * result read-only, as for @ref broadcastView(). Layouts that overlap *without* a zero stride --
+     * result read-only, as for @ref broadcastTo(). Layouts that overlap *without* a zero stride --
      * shape `{2, 2}` with strides `{1, 1}`, say -- are not detected and are reported as
      * @ref isWriteable(); writing through one overwrites elements in an unspecified order. Supplying
      * an overlapping layout is the caller's responsibility.
      *
-     * @param[in] data   Shared pointer to the byte buffer.
-     * @param[in] capacity Size in bytes of the allocation beginning at @p data.
+     * @param[in] buffer Shared pointer to the byte buffer.
+     * @param[in] capacity Size in bytes of the allocation beginning at @p buffer.
      * @param[in] shape  Shape of the array.
      * @param[in] dtype  Element type. Required: raw bytes carry no type of their own.
      * @param[in] device Device on which the buffer resides. Defaults to the CPU.
-     * @param[in] offset Byte offset within @p data at which element 0 begins.
+     * @param[in] offset Byte offset within @p buffer at which element 0 begins.
      * @param[in] strides Element strides for each axis. An empty value selects a C-contiguous layout.
-     * @return A new Array backed by @p data.
-     * @throws std::invalid_argument if the stride rank differs from the shape rank, a stride is negative,
-     *         a non-empty array has a null buffer, or the view extends beyond @p capacity.
-     * @throws std::overflow_error if the strided buffer span cannot be represented.
+     * @return A new Array backed by @p buffer.
+     * @throws std::invalid_argument if the stride rank differs from the shape rank, a stride or a shape
+     *         dimension is negative, a non-empty array has a null buffer, the view extends beyond
+     *         @p capacity, a CUDA buffer does not reside on @p device, or @p buffer was obtained
+     *         from @ref buffer() and @p capacity exceeds that allocation's capacity.
+     * @throws std::overflow_error if the contiguous strides or the strided buffer span cannot be represented.
      */
-    static Array fromBuffer(std::shared_ptr<std::byte[]> data,
+    static Array fromBuffer(std::shared_ptr<std::byte[]> buffer,
                             size_t capacity,
                             const Shape& shape,
                             Dtype dtype,
@@ -371,35 +387,18 @@ public:
                             const std::vector<int64_t>& strides = {});
 
     /**
-     * @brief Adopts a contiguous buffer using its declared shape and dtype.
-     * @details The declared capacity is the byte offset plus the contiguous element span. The caller
-     * must ensure the allocation is at least that large; this overload cannot measure allocation size.
-     * Shared ownership and the original deleter are retained without copying elements.
-     * @param[in] data Shared pointer to the allocation beginning.
-     * @param[in] shape Shape of the array.
-     * @param[in] dtype Element type.
-     * @param[in] device Device on which the buffer resides.
-     * @param[in] offset Byte offset of the first element.
-     * @return An Array sharing the supplied buffer.
-     * @throws std::overflow_error if the declared span or offset cannot be represented.
-     * @throws std::invalid_argument if the shape, buffer, or device is invalid.
-     */
-    static Array fromBuffer(std::shared_ptr<std::byte[]> data,
-                            const Shape& shape,
-                            Dtype dtype,
-                            const Device& device = Device::Cpu(),
-                            size_t offset = 0);
-
-    /**
      * @brief Returns this array on the specified device, or a new array if a transfer or copy is required.
      * @details
      * If @p device matches this array's device and @p copy is `false`, the returned
      * array shares the underlying buffer. If @p copy is `true`, a fresh copy is always
-     * returned. When the target device differs, a transfer is performed.
+     * returned. When the target device differs, a transfer is performed; a transfer blocks the
+     * calling thread until the data has been copied.
      *
      * @param[in] device Target compute device.
      * @param[in] copy   If `true`, always return an independent copy.
      * @return An Array residing on @p device.
+     * @throws isaacsim::common::exceptions::CudaRuntimeError if @p device is a CUDA device that is not
+     *         available, or if a CUDA operation of the transfer fails.
      */
     Array toDevice(const Device& device, bool copy = false) const;
 
@@ -422,43 +421,50 @@ public:
      * @details
      * If the shape already matches and @p copy is `false`, the returned array shares
      * the underlying buffer. If @p copy is `true`, a fresh copy is always returned.
-     * Any changed shape, including insertion of singleton dimensions, returns an independent
-     * contiguous, writeable array. Use @ref broadcastView() for an explicit zero-copy view.
+     * When broadcasting is required and @p copy is `false`, the returned array is a zero-copy view
+     * with zero strides along broadcast axes. Such a view is read-only -- see @ref isWriteable() --
+     * because every position along a replicated axis resolves to the same buffer location. If
+     * @p copy is `true`, the broadcast result is materialized into an independent contiguous buffer
+     * that is writeable.
      *
      * @param[in] shape Target shape. Must be broadcast-compatible with this array's shape.
      * @param[in] copy  If `true`, always return an independent copy.
-     * @return An Array with shape @p shape.
+     * @return An Array with shape @p shape, read-only when it replicates elements.
      * @throws std::invalid_argument if this array's shape cannot be broadcast to @p shape.
      * @see Shape::canBroadcastTo()
      */
     Array broadcastTo(const Shape& shape, bool copy = false) const;
 
     /**
-     * @brief Returns a broadcast view, optionally materialized into independent storage.
-     * @details Replicated axes have zero strides and make the view read-only. Views preserve the
-     * source owner and writeability restrictions. A copy is contiguous and writeable.
-     * @param[in] shape Broadcast-compatible target shape.
-     * @param[in] copy Whether to return an independent copy instead of a view.
-     * @return An Array with the requested shape.
-     * @throws std::invalid_argument if the shapes cannot broadcast.
-     */
-    Array broadcastView(const Shape& shape, bool copy = false) const;
-
-
-    /**
-     * @brief Returns a mutable view of the slice at the given index along axis 0.
+     * @brief Returns the elements selected by a NumPy-style index expression.
      * @details
-     * Negative indices are supported and count from the last element along axis 0.
-     * The returned array shares the underlying buffer; no data is copied.
+     * `at(i)` is NumPy's `a[i]`, `at({i, j})` is `a[i, j]`, and `at({})` is `a[()]`, the whole array.
+     * Each item of @p index applies to one axis, from the first axis on; axes left without an item are
+     * selected whole. See @ref IndexItem for the item kinds. An expression may hold at most one
+     * @ref Ellipsis and at most one advanced item: a `std::vector<int64_t>`, or a 1-D integer or
+     * boolean Array. Negative positions count from the end of their axis.
      *
-     * @param[in] index Index along axis 0, in the range `[-shape()[0], shape()[0])`.
-     * @return An Array view with one fewer dimension than this array, inheriting
-     *         @ref isWriteable() from it.
-     * @throws std::out_of_range if this array is 0-D or if @p index is out of range.
-     * @throws std::overflow_error if the resulting byte offset exceeds `size_t`.
+     * Without an advanced item, the result is a view sharing this array's buffer that inherits
+     * @ref isWriteable(). With one, the result is a new, writeable array holding a copy of the selected
+     * elements, and the advanced axis takes the length of the selection. That axis stays in place,
+     * unless integer items and the advanced item are separated by a @ref Slice or an @ref Ellipsis; then
+     * it moves to the front, as in NumPy.
+     *
+     * An index Array may reside on any device. It is copied to the host, which blocks the calling
+     * thread until a CUDA index Array is ready.
+     *
+     * @param[in] index Index expression.
+     * @return The selected elements.
+     * @throws std::out_of_range if @p index holds more axis items than this array has dimensions, an
+     *         integer position is out of range, or a boolean Array's length differs from its axis.
+     * @throws std::invalid_argument if @p index holds more than one @ref Ellipsis or more than one
+     *         advanced item, a @ref Slice step is not positive, or an index Array is not integer or
+     *         boolean, or is not 1-D (0-D for an integer).
+     * @throws std::overflow_error if a resulting byte offset or stride cannot be represented.
+     * @throws isaacsim::common::exceptions::CudaRuntimeError if copying a CUDA index Array to the host or
+     *         gathering from a CUDA array fails.
      */
-    Array at(int64_t index);
-
+    Array at(const Index& index) const;
 
     /**
      * @brief Overwrites the contents of this array with the given value.
@@ -466,36 +472,79 @@ public:
      * Constructs a temporary Array from @p value and delegates to @ref set(const Array&).
      * The value is broadcast and cast to match this array's shape and dtype.
      *
-     * @param[in] value Scalar or nested vector to write into this array.
-     * @throws std::runtime_error if this array is not @ref isWriteable().
+     * @param[in] value Scalar, nested vector, or nested `std::array` to write into this array.
+     * @throws std::invalid_argument if a nested @p value has an inhomogeneous shape, or if @p value cannot
+     *         be broadcast to this array's shape.
+     * @throws std::runtime_error if this array is not @ref isWriteable(), or if this array is on a CUDA
+     *         device that is not available.
      */
-    void set(const details::SupportedInputSpecification& value);
+    void set(const ArrayLike& value);
 
     /**
-     * @brief Overwrites the contents of this array with the elements of @p other.
+     * @brief Overwrites the contents of this array with the elements of @p value.
      * @details
-     * @p other is cast to this array's dtype, transferred to this array's device,
+     * @p value is cast to this array's dtype, transferred to this array's device,
      * and broadcast to this array's shape before the data is copied.
      *
-     * @param[in] other Source array. Must be broadcast-compatible with this array's shape.
-     * @throws std::invalid_argument if @p other cannot be broadcast to this array's shape.
+     * @param[in] value Source array. Must be broadcast-compatible with this array's shape.
+     * @throws std::invalid_argument if @p value cannot be broadcast to this array's shape.
      * @throws std::runtime_error if this array is not @ref isWriteable().
      */
-    void set(const Array& other);
+    void set(const Array& value);
+
+    /**
+     * @brief Overwrites the elements selected by a NumPy-style index expression.
+     * @details
+     * Selects elements as @ref at() does, then writes @p value into them in this array.
+     * @p value is cast to this array's dtype, transferred to this array's device, and broadcast to the
+     * shape of the selection. When an advanced item lists a position more than once, which of the
+     * values lands there is unspecified.
+     *
+     * @param[in] index Index expression.
+     * @param[in] value Values to write.
+     * @throws std::out_of_range under the same conditions as @ref at().
+     * @throws std::invalid_argument under the same conditions as @ref at(), or if @p value
+     *         cannot be broadcast to the shape of the selection.
+     * @throws std::overflow_error if a resulting byte offset or stride cannot be represented.
+     * @throws std::runtime_error if this array is not @ref isWriteable().
+     * @throws isaacsim::common::exceptions::CudaRuntimeError if a CUDA operation of the write fails.
+     */
+    void set(const Index& index, const Array& value);
+
+    /**
+     * @brief Overwrites the elements selected by a NumPy-style index expression with a scalar or nested container.
+     * @details Constructs a temporary Array from @p value and delegates to @ref set(const Index&, const Array&).
+     * @param[in] index Index expression.
+     * @param[in] value Scalar, nested vector, or nested `std::array` to write.
+     * @throws std::out_of_range under the same conditions as @ref set(const Index&, const Array&).
+     * @throws std::invalid_argument under the same conditions as @ref set(const Index&, const Array&), or if
+     *         a nested @p value has an inhomogeneous shape.
+     * @throws std::overflow_error if a resulting byte offset or stride cannot be represented.
+     * @throws std::runtime_error if this array is not @ref isWriteable().
+     * @throws isaacsim::common::exceptions::CudaRuntimeError if a CUDA operation of the write fails.
+     */
+    void set(const Index& index, const ArrayLike& value);
 
     /**
      * @brief Returns the array contents as a C++ scalar or nested vector, with dtype conversion.
      * @details
      * The requested type `T` determines the output format:
      * - An arithmetic type returns a scalar; the array must contain exactly one element.
-     * - `std::vector<U>` returns a 1-D vector; the array must have `ndim() <= 1`.
-     * - `std::vector<std::vector<V>>` returns a 2-D vector; the array must have `ndim() <= 2`.
+     * - A `std::vector` nested N levels deep, for N from 1 to 4, returns an N-D vector; the array
+     *   must have `ndim() <= N`. A lower-rank array is read as if it had leading axes of length 1,
+     *   so a 0-D array read as `std::vector<std::vector<V>>` returns `{{x}}`.
+     * - A `std::array` nested N levels deep, for N from 1 to 4, returns an N-D array; the array must
+     *   have `ndim() <= N`, and its shape, with the same leading axes of length 1, must equal the
+     *   `std::array` lengths. A shape of (3) reads as `std::array<std::array<V, 3>, 1>` but not as
+     *   `std::array<V, 2>`.
      *
      * Elements are cast from the array's dtype to `T` (or its element type).
      *
-     * @tparam T Target type: an arithmetic scalar, `std::vector<U>`, or `std::vector<std::vector<V>>`.
+     * @tparam T Target type: an arithmetic scalar, or an arithmetic type nested in 1 to 4 levels of
+     *           `std::vector` or of `std::array`. Any other type fails to compile.
      * @return Array contents as `T`.
-     * @throws std::runtime_error if the array rank or element count is incompatible with `T`.
+     * @throws std::runtime_error if the array rank or element count is incompatible with `T`, or if `T` is
+     *         a `std::array` whose lengths do not match the array shape.
      */
     template <typename T>
     T get() const;
@@ -503,8 +552,8 @@ public:
     /**
      * @brief Returns the single element of this array as the requested arithmetic type.
      * @details
-     * Stricter than @ref get(): requires the array to contain exactly one element regardless
-     * of shape. The element is cast from the array's dtype to `T`.
+     * Requires the array to contain exactly one element regardless of shape. The element is cast
+     * from the array's dtype to `T`.
      *
      * @tparam T Target arithmetic type.
      * @return The sole element cast to `T`.
@@ -522,7 +571,7 @@ public:
 private:
     friend class details::ArrayStorageFactory;
 
-    std::shared_ptr<std::byte[]> _buildCpuBuffer(const details::SupportedInputSpecification& value);
+    std::shared_ptr<std::byte[]> _buildCpuBuffer(const ArrayLike& value);
 
     Array(std::shared_ptr<details::Storage> storage,
           size_t offset,
@@ -536,15 +585,19 @@ private:
      * @brief Returns a view of this array's storage under a different shape and stride layout.
      * @details Shares the buffer, dtype, and device, and inherits @ref isWriteable(). The offset
      *          defaults to this array's own.
+     * @param[in] shape Shape of the view.
+     * @param[in] strides Element strides of the view.
+     * @param[in] offset Byte offset of element 0, or this array's offset when empty.
+     * @return The view.
      */
     Array _viewWithLayout(Shape shape, std::vector<int64_t> strides, std::optional<size_t> offset = std::nullopt) const;
 
     size_t _storageSpanNbytes() const;
     void _requireWriteable(const std::string& callerName) const;
 
-    // transposeView() builds a permuted view over the operand's buffer and must carry the operand's
+    // transpose() builds a permuted view over the operand's buffer and must carry the operand's
     // writeability across, which the public fromBuffer() entry point cannot express.
-    friend ISAACSIM_COMMON_ARRAY_API Array transposeView(const Array& a, const std::optional<std::vector<int64_t>>& axes);
+    friend ISAACSIM_COMMON_ARRAY_API Array transpose(const Array& a, const Axes& axes);
 
     std::string _formatItem() const;
     std::string _formatData() const;
@@ -599,3 +652,4 @@ protected:
 #include "isaacsim/common/array/Array.tpp"
 #include "isaacsim/common/array/DLPack.hpp"
 #include "isaacsim/common/array/Functions.hpp"
+#include "isaacsim/common/array/Index.tpp"

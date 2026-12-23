@@ -2,7 +2,9 @@ Package: axum-core
 Version: 0.4.3
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/tokio-rs/axum
+Homepage: https://crates.io/crates/axum-core/0.4.3
+
+[LICENSE]
 
 Copyright 2021 Axum Contributors
 

@@ -20,6 +20,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <limits>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <variant>
@@ -59,6 +61,48 @@ using SupportedShapeSpecification = std::variant<int8_t,
                                                  std::vector<uint32_t>,
                                                  std::vector<uint64_t>>;
 
+/**
+ * @class ShapeDimension
+ * @brief One dimension size of a brace-enclosed shape, converted implicitly from any integral type.
+ * @details
+ * Lets a brace-enclosed list mix integral types, such as `{ count, 3 }` with an `int64_t` count or
+ * `{ values.size(), 1 }` with a `size_t` size, without casting each entry. Signed values are kept as given,
+ * so a `-1` entry still asks @ref Shape::resolve() to infer that dimension.
+ */
+class ShapeDimension
+{
+public:
+    /**
+     * @brief Converts an integral dimension size to a signed 64-bit size.
+     * @tparam T An integral type other than `bool`.
+     * @param[in] value The dimension size.
+     * @throws std::overflow_error if @p value is unsigned and exceeds the largest `int64_t`.
+     */
+    template <typename T, typename = std::enable_if_t<std::is_integral_v<T> && !std::is_same_v<T, bool>>>
+    ShapeDimension(T value) : m_value(static_cast<int64_t>(value))
+    {
+        if constexpr (std::is_unsigned_v<T> && sizeof(T) >= sizeof(int64_t))
+        {
+            if (value > static_cast<T>(std::numeric_limits<int64_t>::max()))
+            {
+                throw std::overflow_error("Shape dimension " + std::to_string(value) + " exceeds the int64 range");
+            }
+        }
+    }
+
+    /**
+     * @brief Returns the dimension size.
+     * @return The dimension size as a signed 64-bit integer.
+     */
+    int64_t value() const noexcept
+    {
+        return m_value;
+    }
+
+private:
+    int64_t m_value;
+};
+
 } // namespace details
 
 /**
@@ -70,8 +114,8 @@ using SupportedShapeSpecification = std::variant<int8_t,
  * are accessed by index via @ref operator[](), with negative indices counting from
  * the last axis.
  *
- * Shape supports NumPy-style broadcasting semantics via @ref canBroadcastTo() and
- * @ref resolve().
+ * @ref canBroadcastTo() checks NumPy-style broadcast compatibility, and @ref resolve() infers
+ * a reshape target.
  */
 class ISAACSIM_COMMON_ARRAY_API Shape
 {
@@ -88,30 +132,47 @@ public:
 
     /**
      * @brief Constructs a Shape from a brace-enclosed list of integral dimension sizes.
-     * @tparam T An integral type used to express the dimension sizes.
+     * @details
+     * The entries may have different integral types, so `array.reshape({ values.size(), 1 })` and
+     * `array.broadcastTo({ count, 3 })` need neither an explicit Shape nor per-entry casts.
+     *
      * @param[in] dimensions Ordered list of dimension sizes, one per axis.
+     * @throws std::overflow_error if an unsigned entry exceeds the largest `int64_t`.
      */
-    template <typename T, typename = std::enable_if_t<std::is_integral_v<T>>>
-    Shape(std::initializer_list<T> dimensions)
+    Shape(std::initializer_list<details::ShapeDimension> dimensions)
     {
         m_shape.reserve(dimensions.size());
         for (const auto& dimension : dimensions)
         {
-            m_shape.push_back(static_cast<int64_t>(dimension));
+            m_shape.push_back(dimension.value());
         }
     }
 
     /** @brief Constructs an empty, zero-dimensional shape. */
     Shape() = default;
-    /** @brief Copy-constructs a shape. */
+    /**
+     * @brief Copy-constructs a shape.
+     * @param[in] other The Shape to copy.
+     */
     Shape(const Shape& other) = default;
-    /** @brief Move-constructs a shape. */
+    /**
+     * @brief Move-constructs a shape.
+     * @param[in,out] other The Shape to move from.
+     */
     Shape(Shape&& other) = default;
     ~Shape() = default;
 
-    /** @brief Copy-assigns a shape. */
+    /**
+     * @brief Copy-assigns a shape.
+     * @param[in] other The Shape to copy.
+     * @return Reference to this Shape.
+     */
     Shape& operator=(const Shape& other) = default;
-    /** @brief Move-assigns a shape. */
+    /**
+     * @brief Move-assigns a shape.
+     * @param[in,out] other The Shape to move from.
+     * @return Reference to this Shape.
+     */
     Shape& operator=(Shape&& other) = default;
 
     /**
@@ -122,6 +183,7 @@ public:
      *
      * @param[in] index Axis index, in the range `[-ndim(), ndim())`.
      * @return Size of the specified dimension.
+     * @throws std::out_of_range if @p index is outside `[-ndim(), ndim())`.
      */
     int64_t operator[](int64_t index) const;
 
@@ -167,34 +229,34 @@ public:
     size_t size() const;
 
     /**
-     * @brief Returns whether this shape can be broadcast to @p other.
+     * @brief Returns whether this shape can be broadcast to @p shape.
      * @details
      * Follows NumPy broadcasting rules: dimensions are compared from the trailing
      * axis, and each dimension of this shape must either equal the corresponding
-     * dimension of @p other or be 1.
+     * dimension of @p shape or be 1.
      *
-     * @param[in] other The target shape to broadcast to.
-     * @return `true` if this shape is broadcast-compatible with @p other.
+     * @param[in] shape The target shape to broadcast to.
+     * @return `true` if this shape is broadcast-compatible with @p shape.
      */
-    bool canBroadcastTo(const Shape& other) const;
+    bool canBroadcastTo(const Shape& shape) const;
 
     /**
      * @brief Reshape helper: resolves a target shape against this shape's total element count.
      * @details
      * Returns a fully specified shape with the same total number of elements as this shape,
-     * suitable for use as a reshape target. At most one dimension in @p other may be -1,
+     * suitable for use as a reshape target. At most one dimension in @p shape may be -1,
      * in which case its size is inferred so that the total number of elements equals
-     * @ref size(). All other dimensions in @p other must be non-negative. This shape must
+     * @ref size(). All other dimensions in @p shape must be non-negative. This shape must
      * contain no negative dimensions.
      *
-     * @param[in] other Target shape, optionally containing one -1 dimension to infer.
+     * @param[in] shape Target shape, optionally containing one -1 dimension to infer.
      * @return A fully specified Shape with the same total element count as this shape.
      * @throws std::invalid_argument if this shape contains negative dimensions, if
-     *         @p other contains more than one -1 dimension, if @p other contains
+     *         @p shape contains more than one -1 dimension, if @p shape contains
      *         negative dimensions other than -1, or if the total element count is
-     *         incompatible with @p other.
+     *         incompatible with @p shape.
      */
-    Shape resolve(const Shape& other) const;
+    Shape resolve(const Shape& shape) const;
 
     /**
      * @brief Returns a human-readable string representation of this shape.

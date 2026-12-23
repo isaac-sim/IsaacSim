@@ -1,0 +1,10 @@
+/* SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved. */
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/* Fern's unversioned landing-page layout omits the sidebar tree. Keep the home
+ * page in the navigation graph and hide only its redundant desktop/mobile row;
+ * the header brand and links in page content remain available. */
+.fern-sidebar-group > li:has(> a.fern-sidebar-link[href="/isaacsim/overview"]),
+.fern-sidebar-group > li:has(> a.fern-sidebar-link[href="/isaacsim/overview/"]) {
+  display: none;
+}

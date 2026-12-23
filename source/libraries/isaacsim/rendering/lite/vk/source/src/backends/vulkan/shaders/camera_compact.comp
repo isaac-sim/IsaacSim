@@ -1,0 +1,31 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// A group owns consecutive, state-compatible blocks. Compact only within its
+// original command allocation, preserving instance and triangle order.
+layout(local_size_x=64) in;
+layout(binding=2,std430) buffer Commands { uint commands[]; };
+layout(binding=3,std430) buffer Counts { uint counts[]; };
+layout(binding=4,std430) readonly buffer Groups { uint metadata[]; };
+layout(push_constant) uniform Settings { uint runs; uint groupOffset; } settings;
+shared uint saved[64*8*5];
+void main() {
+    uint lane=gl_LocalInvocationID.x;
+    uint group=settings.groupOffset+gl_WorkGroupID.x*4u;
+    uint first=metadata[group],blocks=metadata[group+1u],outputCount=metadata[group+2u];
+    uint capacity=64u*settings.runs,base=first*capacity,total=0u;
+    for(uint block=first;block<first+blocks;++block) {
+        uint count=counts[block],source=block*capacity,destination=base+total;
+        if(count!=0u && destination!=source) {
+            // Output may overlap this source block. Stage all live commands
+            // before writing; output never reaches a future block's source.
+            for(uint i=lane;i<count*5u;i+=64u)saved[i]=commands[source*5u+i];
+            barrier();
+            for(uint i=lane;i<count*5u;i+=64u)commands[destination*5u+i]=saved[i];
+            memoryBarrierBuffer();barrier();
+        }
+        total+=count;
+    }
+    if(lane==0u)counts[outputCount]=total;
+}

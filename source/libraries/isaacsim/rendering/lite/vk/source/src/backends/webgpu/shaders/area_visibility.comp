@@ -1,0 +1,246 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// Ray-traced visibility of shadowed lights for WebGPU (OVR_AREA_SHADOW_RAY_PASS with scene-probe GI) on GI's software
+// scene, as the Vulkan visibility pass does (visibility.comp), on a reduced-resolution grid. Each pixel reconstructs
+// its receiver from the SSAO pass's depth and normals and traces one segment per plane against the software scene.
+// Plane 0 picks one shadowed rectangle with probability proportional to its unshadowed contribution (weighted reservoir
+// sampling) and samples it by solid angle; every traced rectangle at the pixel reads the one denoised ratio, which
+// keeps their summed diffuse light right as far as the weights track it. Plane 1, with OVR_AREA_SHADOW_SPHERES=1 /
+// _SUN=1, does the same over the traced spheres and spots (over the disc each presents) and distant lights (over the
+// sun's cone), with a pattern fixed from frame to frame and no history (area_denoise.comp only filters it spatially),
+// as the Vulkan pass's sphere and sun planes. Output per pixel and plane: visibility and the penumbra width its blocker
+// implies (half2); and the receiver (position, normal) for the denoiser. Settled plane-0 tiles trace sparsely: an 8x8
+// tile whose surface pixels' accumulated history (area_denoise.comp, the previous frame's) is converged and fully lit
+// or fully shadowed traces one pixel of each 2x2 a frame, in rotation; the others write "traced nothing" and keep their
+// history. A new sample that disagrees moves its mean at least 1/32 off 0 or 1 (32 samples at most), so the next frame
+// traces that tile fully again (OVR_AREA_SHADOW_SPARSE=0 traces every pixel).
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_nonuniform_qualifier : require
+// Partially covering blended surfaces (glass, fading props) attenuate the segment by their transmittance instead of
+// being ignored.
+#define OVR_SOFTWARE_TRANSMITTANCE
+#include "ao_common.glsl"
+#include "../../../shaders/cluster.h"
+#include "../../../shaders/emitter_sampling.h"
+#include "../../../../include/ovr/detail/shadow_metadata.h"
+#include "software_surface.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 8, std430) readonly buffer LightData { LightRecord lights[]; };
+layout(set = 0, binding = 30, std430) writeonly buffer RawVisibility { uint rawVisibility[]; };
+layout(set = 0, binding = 31, std430) writeonly buffer Receivers { vec4 receivers[]; };
+layout(set = 0, binding = 32, std140) uniform Parameters
+{
+    // Grid width, grid height, light count (bit 31: sparse settled tiles; bit 30: a fixed sample pattern, for frames
+    // without history; bit 29: plane 1 traces spheres, spots and suns), frame serial.
+    uvec4 extent;
+} params;
+// The denoiser's history, two halves by frame parity: half2 (mean, sample count) per pixel.
+layout(set = 0, binding = 34, std430) readonly buffer History { uint history[]; };
+shared uint unsettled[64];
+
+uint visibilityHash(uint x)
+{
+    x ^= x >> 16;
+    x *= 0x7feb352du;
+    x ^= x >> 15;
+    x *= 0x846ca68bu;
+    return x ^ (x >> 16);
+}
+// The rectangle's approximate unshadowed contribution (visibility.comp areaRayWeight).
+float rectangleWeight(LightRecord light, vec3 point, vec3 N)
+{
+    if (dot(light.intensityType.rgb, vec3(1)) <= 0)
+        return 0;
+    vec3 R = point - light.positionRange.xyz;
+    float distance2 = dot(R, R), facing = dot(R, light.directionOuter.xyz);
+    if (facing <= 1e-6 || distance2 >= light.positionRange.w * light.positionRange.w)
+        return 0;
+    if (dot(N, R) >= abs(dot(N, light.axisU.xyz)) + abs(dot(N, light.axisV.xyz)))
+        return 0;
+    float area = 4 * length(cross(light.axisU.xyz, light.axisV.xyz));
+    float distance = sqrt(distance2);
+    float receiverCosine = max(-dot(N, R) / distance, .1);
+    return dot(light.intensityType.rgb, vec3(.2126, .7152, .0722)) * area * (facing / distance) * receiverCosine /
+           max(distance2, area * .3183099);
+}
+
+// A traced sphere, spot or distant light's approximate unshadowed irradiance, in rectangleWeight's units
+// (diffuse_light.h without its 1/pi): intensity over squared distance, windowed and coned, or a sun's irradiance.
+// 0 where the receiver faces away from the whole emitter or lies inside it.
+float pointWeight(LightRecord light, vec3 point, vec3 N)
+{
+    if (dot(light.intensityType.rgb, vec3(1)) <= 0)
+        return 0;
+    float luminance = dot(light.intensityType.rgb, vec3(.2126, .7152, .0722));
+    if (light.intensityType.w < .5)
+    {
+        float cosine = dot(N, -light.directionOuter.xyz);
+        return cosine <= -max(light.params.y, 0) ? 0 : luminance * max(cosine, .1);
+    }
+    vec3 delta = light.positionRange.xyz - point;
+    float distance = length(delta);
+    if (!(distance > 0) || distance >= light.positionRange.w || light.params.y >= distance)
+        return 0;
+    float cosine = dot(N, delta) / distance;
+    if (cosine <= -max(light.params.y, 1e-4) / distance)
+        return 0;
+    float ratio = distance / light.positionRange.w, window = 1 - ratio * ratio * ratio * ratio;
+    float weight = luminance * window * window * max(cosine, .1) / max(distance * distance, light.params.y * light.params.y);
+    if (light.intensityType.w > 1.5)
+        weight *= spotConeFalloff(dot(-delta / distance, light.directionOuter.xyz), light.directionOuter.w,
+                                  light.params.x, light.params.y, distance);
+    return weight;
+}
+
+// Weighted reservoir sampling over one plane's traced lights (a positive view marker with no views; shadow_atlas.h
+// prepareShadows): rectangles for plane 0, spheres, spots and distant lights for plane 1. lightCount when none.
+uint pickLight(vec3 point, vec3 N, uint lightCount, bool points, inout uint seed)
+{
+    uint chosen = lightCount;
+    float total = 0;
+    for (uint i = 0u; i < lightCount; ++i)
+    {
+        LightRecord light = lights[i];
+        if (light.axisU.w <= 0 || (uint(light.axisV.w) & OVR_SHADOW_VIEW_MASK) != 0u ||
+            (light.intensityType.w > 2.5) == points)
+            continue;
+        float weight = points ? pointWeight(light, point, N) : rectangleWeight(light, point, N);
+        if (!(weight > 0))
+            continue;
+        total += weight;
+        seed = visibilityHash(seed + i);
+        if (float(seed >> 8) * (1.0 / 16777216.0) * total < weight)
+            chosen = i;
+    }
+    return chosen;
+}
+// One segment from the receiver to a sample of the light: (visibility, penumbra width at the receiver).
+vec2 traceLight(LightRecord light, vec3 point, vec3 N, vec2 xi)
+{
+    const bool rectangle = light.intensityType.w > 2.5, distant = light.intensityType.w < .5;
+    vec3 incident;
+    // The emitter's diameter (a sun's: its angular diameter's tangent) for the penumbra.
+    float diameter;
+    if (rectangle)
+    {
+        EmitterProposal proposal = prepareEmitterProposal(light.positionRange.xyz - point, light.axisU.xyz,
+                                                          light.axisV.xyz, N);
+        incident = proposal.count > 0u ? sampleEmitterPoint(proposal, xi) :
+                                         light.positionRange.xyz + light.axisU.xyz * (2 * xi.x - 1) +
+                                             light.axisV.xyz * (2 * xi.y - 1) - point;
+        diameter = 2 * max(length(light.axisU.xyz), length(light.axisV.xyz));
+    }
+    else
+    {
+        // A point of the disc a sphere or spot presents to the receiver, or a direction in a sun's cone to a point
+        // far beyond any scene (area_shadow_ray.glsl pointRayVisibility).
+        vec3 toLight = distant ? -light.directionOuter.xyz : light.positionRange.xyz - point;
+        float lightDistance = length(toLight);
+        vec3 w = toLight / lightDistance;
+        float tangent = distant ? max(light.params.y, 0) : max(light.params.y, 1e-4) / lightDistance;
+        vec3 t = normalize(abs(w.z) < .9 ? cross(w, vec3(0, 0, 1)) : cross(w, vec3(1, 0, 0))), b = cross(w, t);
+        float r = tangent * sqrt(xi.x), phi = 6.2831853 * xi.y;
+        incident = (w + (t * cos(phi) + b * sin(phi)) * r) * (distant ? 1e5 : lightDistance);
+        diameter = 2 * tangent * (distant ? 1 : lightDistance);
+    }
+    if (!(dot(N, incident) > 0))
+        return vec2(1, 0);
+    // The receiver comes from the depth buffer and GI's scene holds coarse LOD proxies (up to ~2 cm off a large
+    // scene's surfaces): start the segment past both errors.
+    float view = length(point - lighting.eye.xyz);
+    vec3 origin = point + N * max(.03, 2e-3 * view);
+    vec3 direction = point + incident - origin;
+    swTransmittance = 1;
+    swBlendedHit = -1;
+    float visible = 1, blocker = swNearestBlockerWorld(origin, direction, uintBitsToFloat(0x3f7fffffu));
+    if (blocker < uintBitsToFloat(0x3f7fffffu))
+        visible = 0;
+    else if (swBlendedHit >= 0)
+    {
+        visible = swTransmittance;
+        blocker = swBlendedHit;
+    }
+    if (!(blocker < uintBitsToFloat(0x3f7fffffu)))
+        return vec2(1, 0);
+    // The emitter's diameter seen from the blocker, at the receiver (a sun's angle times the distance).
+    float span = length(direction), distance = blocker * span;
+    return vec2(visible, distant ? diameter * distance : diameter * distance / max(span - distance, 1e-3 * span));
+}
+vec2 sampleXi(uint seed, uint frame)
+{
+    uint sampleSeed = visibilityHash(seed ^ visibilityHash(frame * 0x9e3779b9u + 7u));
+    return vec2(float(sampleSeed >> 8), float(visibilityHash(sampleSeed) >> 8)) * (1.0 / 16777216.0);
+}
+
+void main()
+{
+    const uvec2 pixel = gl_GlobalInvocationID.xy;
+    const uint width = params.extent.x, height = params.extent.y;
+    const uint lightCount = params.extent.z & 0x1fffffffu;
+    const bool inside = pixel.x < width && pixel.y < height;
+    const uint address = pixel.y * width + pixel.x, pixels = width * height;
+    // Plane 1 (spheres, spots and suns) follows plane 0 at a 256-byte boundary, so the denoiser binds it at an offset.
+    const bool pointPlane = (params.extent.z & 0x20000000u) != 0u;
+    const uint pointAddress = (pixels + 63u) / 64u * 64u + address;
+    const vec2 uv = (vec2(pixel) + .5) / vec2(width, height);
+    const float z = inside ? texture(cameraDepth, uv).r : 0;
+    vec3 N = inside ? texture(cameraNormal, uv).xyz : vec3(0);
+    const bool surface = inside && z > 0 && dot(N, N) >= 1e-8;
+    // Every invocation votes (no early return before the barrier): a surface pixel is settled when its previous
+    // history holds at least 4 samples with a mean of (nearly) 0 or 1.
+    bool settled = !surface;
+    if (surface && (params.extent.z & 0x80000000u) != 0u)
+    {
+        const vec2 kept = unpackHalf2x16(history[(1u - (params.extent.w & 1u)) * pixels + address]);
+        settled = kept.y >= 4 && (kept.x <= .02 || kept.x >= .98);
+    }
+    unsettled[gl_LocalInvocationIndex] = settled ? 0u : 1u;
+    barrier();
+    bool sparse = (params.extent.z & 0x80000000u) != 0u;
+    for (uint i = 0u; i < 64u; ++i)
+        sparse = sparse && unsettled[i] == 0u;
+    if (!inside)
+        return;
+    // Receivers alternate halves by frame parity (the denoiser reads the previous frame's).
+    const uint receiver = 2u * ((params.extent.w & 1u) * pixels + address);
+    if (!surface)
+    {
+        rawVisibility[address] = packHalf2x16(vec2(1, 0));
+        if (pointPlane)
+            rawVisibility[pointAddress] = packHalf2x16(vec2(1, 0));
+        receivers[receiver] = vec4(0);
+        receivers[receiver + 1u] = vec4(0);
+        return;
+    }
+    N = normalize(N);
+    const vec3 point = depthPosition(uv, z) + lighting.eye.xyz;
+    receivers[receiver] = vec4(point, 1);
+    receivers[receiver + 1u] = vec4(N, 0);
+    const uint pixelSeed = pixel.x + pixel.y * width;
+    // Plane 1 keeps no history (the denoiser filters each frame afresh, as the Vulkan pass's sphere and sun planes):
+    // every pixel traces, with a pattern fixed from frame to frame, since one shifted each frame would only flicker.
+    if (pointPlane)
+    {
+        uint seed = visibilityHash(pixelSeed + visibilityHash(0u) + 0x51ed27u);
+        uint chosen = pickLight(point, N, lightCount, true, seed);
+        vec2 traced = chosen < lightCount ? traceLight(lights[chosen], point, N, sampleXi(seed, 0u)) : vec2(1, 0);
+        rawVisibility[pointAddress] = packHalf2x16(vec2(traced.x, min(traced.y, 60000.)));
+    }
+    // A settled tile traces each 2x2's pixels in turn, one a frame.
+    const uint turn = (pixel.x & 1u) | ((pixel.y & 1u) << 1);
+    const uint order[4] = uint[4](0u, 3u, 1u, 2u);
+    if (sparse && turn != order[params.extent.w & 3u])
+    {
+        rawVisibility[address] = ~0u;
+        return;
+    }
+    // A fixed pattern when the denoiser keeps no history (the rectangles changed): one shifted each frame would only
+    // add flicker.
+    const uint frame = (params.extent.z & 0x40000000u) != 0u ? 0u : params.extent.w;
+    uint seed = visibilityHash(pixelSeed + visibilityHash(frame));
+    uint chosen = pickLight(point, N, lightCount, false, seed);
+    vec2 traced = chosen < lightCount ? traceLight(lights[chosen], point, N, sampleXi(seed, frame)) : vec2(1, 0);
+    rawVisibility[address] = packHalf2x16(vec2(traced.x, min(traced.y, 60000.)));
+}

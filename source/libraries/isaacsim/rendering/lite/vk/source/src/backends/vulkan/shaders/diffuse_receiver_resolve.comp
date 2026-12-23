@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_GOOGLE_include_directive : require
+#define OVR_SURFACE_COMPUTE
+#define OVR_DIFFUSE_RECEIVER_COMPUTE
+#include "surface_reconstruct.glsl"
+#include "lighting.glsl"
+layout(set=1,binding=3) uniform sampler2D textures[];
+#include "diffuse_irradiance.glsl"
+#include "diffuse_receiver_cache.glsl"
+#include "diffuse_receiver_resolve.glsl"
+layout(local_size_x=8,local_size_y=8) in;
+vec3 resolveSafeNormal(vec3 value,vec3 fallback) {
+    float lengthSquared=dot(value,value);
+    return lengthSquared>1e-20?value*inversesqrt(lengthSquared):fallback;
+}
+void main() {
+    uvec2 tile=gl_GlobalInvocationID.xy;
+    if(any(greaterThanEqual(tile,receiverResolveGeometry.zw)))return;
+    if(receiverProfile && all(equal(tile,uvec2(0))))receiverResolveCounts.w=receiverConfig.w;
+    uint at=tile.y*receiverResolveGeometry.z+tile.x;
+    uvec2 pixel=min(tile*receiverResolveExtent.z+receiverResolveExtent.z/2u,receiverResolveExtent.xy-1u);
+    uvec2 id=texelFetch(surfaceIds,ivec2(pixel),0).xy;
+    if(id.x==0xffffffffu) {
+        imageStore(resolvedGuideOutput,ivec2(tile),uvec4(id,0,0));
+        imageStore(resolvedIrradianceOutput,ivec2(tile),vec4(0));
+        return;
+    }
+    surfaceCamera.viewProjection=receiverResolveCamera;
+    surfaceCamera.vertexCount=receiverResolveGeometry.x;
+    surfaceCamera.splitVertices=receiverResolveGeometry.y;
+    receiverPixel=vec2(pixel)+.5;
+    reconstructSurfaceAt(receiverPixel);
+    vec3 geometric=resolveSafeNormal(cross(surfaceDx[surfaceLane>>1u],surfaceDy[surfaceLane&1u]),vec3(0,0,1));
+    vec3 normal=resolveSafeNormal(worldNormal,geometric);
+    vec3 view=resolveSafeNormal(lighting.eye.xyz-worldPosition,normal);
+    if(dot(geometric,view)<0)geometric=-geometric;
+    imageStore(resolvedGuideOutput,ivec2(tile),uvec4(id,packSnorm2x16(diffuseOct(normal)),0));
+    imageStore(resolvedIrradianceOutput,ivec2(tile),vec4(cachedDiffuseIrradiance(id,worldPosition,normal,geometric),0));
+    if(receiverProfile)atomicAdd(receiverResolveCounts.x,1u);
+}

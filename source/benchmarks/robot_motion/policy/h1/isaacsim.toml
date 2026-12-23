@@ -1,0 +1,74 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "benchmarks.robot_motion.policy.h1"
+title = "H1 Locomotion Policy Benchmark"
+summary = "Measure H1 locomotion with Warp-NN or ONNX Runtime, on CPU PhysX or PhysX DirectGPU, without rendering or with one camera."
+owners = [
+    "isaacsim.robot_motion.policy",
+    "isaacsim.robot_motion.motion_generation",
+    "isaacsim.performance.benchmarking",
+    "isaacsim.client.prims",
+    "isaacsim.client.stage",
+    "isaacsim.context.local",
+    "isaacsim.context.usd",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+    "isaacsim.simulation",
+    "isaacsim.storage.native",
+]
+topics = ["robot_policy", "locomotion", "physics", "cpu", "gpu"]
+references = ["robot_policy.locomotion"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+system = ["python"]
+python_packages = ["numpy==2.5.3", "warp-lang==1.18.0", "warp-nn==0.4.1", "onnx==1.23.2", "usd-exchange==3.1.0"]
+modules = [
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_common", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_performance", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_rendering", surfaces = ["python"] },
+    { name = "isaacsim_rendering_lite_gl", surfaces = ["python"] },
+    { name = "isaacsim_robot_motion", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_storage", surfaces = ["python"] },
+    { name = "isaacsim_usd", surfaces = ["python"] },
+    { name = "isaacsim_viewports", surfaces = ["python"] },
+]
+
+[[test]]
+name = "unit"
+path = "unit_tests.py"
+timeout_seconds = 300
+stdout_contains = ["H1 benchmark unit tests passed."]
+
+[[test]]
+name = "smoke"
+path = "test.py"
+timeout_seconds = 300
+stdout_contains = ["Benchmark smoke test passed."]
+
+[[test]]
+name = "render"
+path = "test.py"
+arguments = ["--render"]
+# The renderer can compile its shaders on a cold cache.
+timeout_seconds = 600
+stdout_contains = ["Benchmark smoke test passed."]
+
+[[test]]
+name = "multi_robot"
+path = "test.py"
+arguments = ["--num-robots", "2"]
+timeout_seconds = 300
+stdout_contains = ["Benchmark smoke test passed."]

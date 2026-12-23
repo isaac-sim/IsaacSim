@@ -23,17 +23,15 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-import _physics_setup  # noqa: F401
 import isaacsim.physics.registration as physics_registration
-from isaacsim.physics.manager.impl import (
+from isaacsim.physics.registration import (
     ContactDataVector,
     ContactEventHeaderVector,
-    DebugDataItemType,
     Float3,
     Float4,
     FrictionAnchorsDataVector,
     PhysicsStepContext,
-    Simulation,
+    SimulationBackend,
     k_invalid_simulation_id,
 )
 
@@ -41,7 +39,6 @@ from .common_backend_tests import CommonBackendTests
 
 ContactCallback = Callable[[ContactEventHeaderVector, ContactDataVector, FrictionAnchorsDataVector], None]
 StepCallback = Callable[[float, PhysicsStepContext], None]
-ProfileCallback = Callable[[object], None]
 HitCallback = Callable[[object], bool]
 
 
@@ -55,10 +52,9 @@ class MockBackend:
         self.change_tracking_paused = False
         self.contact_subs: dict[int, ContactCallback] = {}
         self.step_subs: dict[int, StepCallback] = {}
-        self.profile_subs: dict[int, ProfileCallback] = {}
         self._next_sub = 1
 
-    # SimulationFns
+    # SimulationFunctions
     def initialize(self, ovstage: int, usd_identifier: str) -> bool:
         """Attach the stage identifier supplied by the manager.
 
@@ -93,7 +89,7 @@ class MockBackend:
         """
         return self.attached_stage_id
 
-    def simulate_async(self, e: float, c: float) -> None:
+    def simulate_asynchronously(self, e: float, c: float) -> None:
         """Record one step and notify step subscribers.
 
         Args:
@@ -116,7 +112,7 @@ class MockBackend:
             c: Simulation time before the step.
 
         """
-        self.simulate_async(e, c)
+        self.simulate_asynchronously(e, c)
         self.fetch_results()
 
     def fetch_results(self) -> None:
@@ -252,23 +248,12 @@ class MockBackend:
         """
         return (True, [True for _ in names])
 
-    def handle_raycast(self, o: Float3, d: Float3, i: bool) -> None:
-        """Accept an interactive raycast request.
-
-        Args:
-            o: Ray origin.
-            d: Ray direction.
-            i: Whether the interaction input is active.
-
-        """
-        del o, d, i
-
-    # SceneQueryFns — minimal "no hit" implementations.
+    # SceneQueryFunctions — minimal "no hit" implementations.
     # `closest` variants take a hit out-parameter (5th / 7th arg).
     def raycast_closest(
         self,
         origin: Float3,
-        unit_dir: Float3,
+        unit_direction: Float3,
         distance: float,
         hit: object,
         both_sides: bool,
@@ -277,7 +262,7 @@ class MockBackend:
 
         Args:
             origin: Ray origin.
-            unit_dir: Normalized ray direction.
+            unit_direction: Normalized ray direction.
             distance: Maximum ray distance.
             hit: Output object that would receive hit data.
             both_sides: Whether both sides of mesh triangles are queried.
@@ -286,15 +271,15 @@ class MockBackend:
             False because the mock scene is empty.
 
         """
-        del origin, unit_dir, distance, hit, both_sides
+        del origin, unit_direction, distance, hit, both_sides
         return False
 
-    def raycast_any(self, origin: Float3, unit_dir: Float3, distance: float, both_sides: bool) -> bool:
+    def raycast_any(self, origin: Float3, unit_direction: Float3, distance: float, both_sides: bool) -> bool:
         """Report no hit for an any-hit raycast.
 
         Args:
             origin: Ray origin.
-            unit_dir: Normalized ray direction.
+            unit_direction: Normalized ray direction.
             distance: Maximum ray distance.
             both_sides: Whether both sides of mesh triangles are queried.
 
@@ -302,34 +287,34 @@ class MockBackend:
             False because the mock scene is empty.
 
         """
-        del origin, unit_dir, distance, both_sides
+        del origin, unit_direction, distance, both_sides
         return False
 
     def raycast_all(
         self,
         origin: Float3,
-        unit_dir: Float3,
+        unit_direction: Float3,
         distance: float,
-        report_fn: HitCallback,
+        report_function: HitCallback,
         both_sides: bool,
     ) -> None:
         """Complete an all-hits raycast without reporting hits.
 
         Args:
             origin: Ray origin.
-            unit_dir: Normalized ray direction.
+            unit_direction: Normalized ray direction.
             distance: Maximum ray distance.
-            report_fn: Function that would receive each hit.
+            report_function: Function that would receive each hit.
             both_sides: Whether both sides of mesh triangles are queried.
 
         """
-        del origin, unit_dir, distance, report_fn, both_sides
+        del origin, unit_direction, distance, report_function, both_sides
 
     def sweep_sphere_closest(
         self,
         radius: float,
         origin: Float3,
-        unit_dir: Float3,
+        unit_direction: Float3,
         distance: float,
         hit: object,
         both_sides: bool,
@@ -339,7 +324,7 @@ class MockBackend:
         Args:
             radius: Swept sphere radius.
             origin: Sweep origin.
-            unit_dir: Normalized sweep direction.
+            unit_direction: Normalized sweep direction.
             distance: Maximum sweep distance.
             hit: Output object that would receive hit data.
             both_sides: Whether both sides of mesh triangles are queried.
@@ -348,7 +333,7 @@ class MockBackend:
             False because the mock scene is empty.
 
         """
-        del radius, origin, unit_dir, distance, hit, both_sides
+        del radius, origin, unit_direction, distance, hit, both_sides
         return False
 
     def sweep_sphere_any(self, *a: object) -> bool:
@@ -378,7 +363,7 @@ class MockBackend:
         half_extent: Float3,
         position: Float3,
         rotation: Float4,
-        unit_dir: Float3,
+        unit_direction: Float3,
         distance: float,
         hit: object,
         both_sides: bool,
@@ -389,7 +374,7 @@ class MockBackend:
             half_extent: Box half extents.
             position: Initial box position.
             rotation: Initial box orientation.
-            unit_dir: Normalized sweep direction.
+            unit_direction: Normalized sweep direction.
             distance: Maximum sweep distance.
             hit: Output object that would receive hit data.
             both_sides: Whether both sides of mesh triangles are queried.
@@ -398,7 +383,7 @@ class MockBackend:
             False because the mock scene is empty.
 
         """
-        del half_extent, position, rotation, unit_dir, distance, hit, both_sides
+        del half_extent, position, rotation, unit_direction, distance, hit, both_sides
         return False
 
     def sweep_box_any(self, *a: object) -> bool:
@@ -419,52 +404,6 @@ class MockBackend:
 
         Args:
             *a: Box-sweep arguments supplied by the native callback wrapper.
-
-        """
-        del a
-
-    def sweep_shape_closest(
-        self,
-        g_prim_path: int,
-        unit_dir: Float3,
-        distance: float,
-        hit: object,
-        both_sides: bool,
-    ) -> bool:
-        """Report no closest hit for a geometry-prim sweep.
-
-        Args:
-            g_prim_path: Encoded path of the swept geometry prim.
-            unit_dir: Normalized sweep direction.
-            distance: Maximum sweep distance.
-            hit: Output object that would receive hit data.
-            both_sides: Whether both sides of mesh triangles are queried.
-
-        Returns:
-            False because the mock scene is empty.
-
-        """
-        del g_prim_path, unit_dir, distance, hit, both_sides
-        return False
-
-    def sweep_shape_any(self, *a: object) -> bool:
-        """Report no hit for an any-hit geometry-prim sweep.
-
-        Args:
-            *a: Geometry-prim sweep arguments supplied by the native callback wrapper.
-
-        Returns:
-            False because the mock scene is empty.
-
-        """
-        del a
-        return False
-
-    def sweep_shape_all(self, *a: object) -> None:
-        """Complete an all-hits geometry-prim sweep without reporting hits.
-
-        Args:
-            *a: Geometry-prim sweep arguments supplied by the native callback wrapper.
 
         """
         del a
@@ -535,81 +474,15 @@ class MockBackend:
         del h, p, r
         return False
 
-    def overlap_shape(self, g: int, fn: HitCallback) -> int:
-        """Report no overlaps for a geometry prim.
 
-        Args:
-            g: Encoded path of the query geometry prim.
-            fn: Function that would receive each overlap.
+def _build_backend(mock: MockBackend) -> SimulationBackend:
+    sim = SimulationBackend()
 
-        Returns:
-            Zero because the mock scene is empty.
-
-        """
-        del g, fn
-        return 0
-
-    def overlap_shape_any(self, g: int) -> bool:
-        """Report no overlap for an any-hit geometry-prim query.
-
-        Args:
-            g: Encoded path of the query geometry prim.
-
-        Returns:
-            False because the mock scene is empty.
-
-        """
-        del g
-        return False
-
-    # InteractionFns
-    def get_prim_debug_data(self, prim_path: str) -> dict[str, dict[str, object]]:
-        """Get deterministic debug data for a prim.
-
-        Args:
-            prim_path: Prim path requested by the manager.
-
-        Returns:
-            One string-valued debug entry for the mock.
-
-        """
-        del prim_path
-        return {"mock_key": {"type": DebugDataItemType.STRING, "value": "mock"}}
-
-    # BenchmarkFns
-    def subscribe_profile_stats_events(self, cb: ProfileCallback) -> int:
-        """Register a profile-statistics callback.
-
-        Args:
-            cb: Function notified with profile statistics.
-
-        Returns:
-            Subscription identifier assigned by the mock.
-
-        """
-        sid = self._next_sub
-        self._next_sub += 1
-        self.profile_subs[sid] = cb
-        return sid
-
-    def unsubscribe_profile_stats_events(self, sid: int) -> None:
-        """Remove a profile-statistics callback.
-
-        Args:
-            sid: Identifier returned during subscription.
-
-        """
-        self.profile_subs.pop(sid, None)
-
-
-def _build_simulation(mock: MockBackend) -> Simulation:
-    sim = Simulation()
-
-    s = sim.simulation_fns
+    s = sim.simulation_functions
     s.initialize = mock.initialize
     s.close = mock.close
     s.get_attached_stage = mock.get_attached_stage
-    s.simulate_async = mock.simulate_async
+    s.simulate_asynchronously = mock.simulate_asynchronously
     s.simulate = mock.simulate
     s.fetch_results = mock.fetch_results
     s.check_results = mock.check_results
@@ -625,7 +498,7 @@ def _build_simulation(mock: MockBackend) -> Simulation:
     s.unsubscribe_physics_on_step_events = mock.unsubscribe_physics_on_step_events
     s.is_capable_of_simulating = mock.is_capable_of_simulating
 
-    q = sim.scene_query_fns
+    q = sim.scene_query_functions
     q.raycast_closest = mock.raycast_closest
     q.raycast_any = mock.raycast_any
     q.raycast_all = mock.raycast_all
@@ -635,23 +508,10 @@ def _build_simulation(mock: MockBackend) -> Simulation:
     q.sweep_box_closest = mock.sweep_box_closest
     q.sweep_box_any = mock.sweep_box_any
     q.sweep_box_all = mock.sweep_box_all
-    q.sweep_shape_closest = mock.sweep_shape_closest
-    q.sweep_shape_any = mock.sweep_shape_any
-    q.sweep_shape_all = mock.sweep_shape_all
     q.overlap_sphere = mock.overlap_sphere
     q.overlap_sphere_any = mock.overlap_sphere_any
     q.overlap_box = mock.overlap_box
     q.overlap_box_any = mock.overlap_box_any
-    q.overlap_shape = mock.overlap_shape
-    q.overlap_shape_any = mock.overlap_shape_any
-
-    i = sim.interaction_fns
-    i.handle_raycast = mock.handle_raycast
-    i.get_prim_debug_data = mock.get_prim_debug_data
-
-    b = sim.benchmark_fns
-    b.subscribe_profile_stats_events = mock.subscribe_profile_stats_events
-    b.unsubscribe_profile_stats_events = mock.unsubscribe_profile_stats_events
 
     return sim
 
@@ -663,7 +523,7 @@ class TestMockBackend(CommonBackendTests):
         """Register a fresh mock backend before each test."""
         self.physics = physics_registration
         self.mock = MockBackend()
-        self.simulation = _build_simulation(self.mock)
+        self.simulation = _build_backend(self.mock)
         self.simulation_id = self.physics.register_simulation(self.simulation, "MockBackend")
         assert self.simulation_id != k_invalid_simulation_id
 

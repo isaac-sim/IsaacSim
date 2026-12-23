@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+#extension GL_EXT_spirv_intrinsics : require
+#extension GL_GOOGLE_include_directive : require
+#include "factor_encoding.glsl"
+#include "factor_pair.glsl"
+// SPIR-V capabilities/execution modes from SPV_KHR_float_controls (SPIR-V1.4).
+// DenormPreserve is deliberately absent: the encoded domain prevents every
+// nonzero intermediate from entering the subnormal range.
+spirv_execution_mode(capabilities = [4467], 4462, 32); // RoundingModeRTE
+spirv_execution_mode(capabilities = [4466], 4461, 32); // SignedZeroInfNanPreserve
+layout(local_size_x=64) in;
+struct Matrix { mat4 high; mat4 low; };
+#ifdef OVR_RAW_FACTORS
+layout(binding=0,std430) readonly buffer Parents { uvec2 parents[]; };
+layout(binding=1,std430) readonly buffer Locals { uvec2 locals[]; };
+#else
+layout(binding=0,std430) readonly buffer Parents { vec4 parents[]; };
+layout(binding=1,std430) readonly buffer Locals { vec4 locals[]; };
+#endif
+layout(binding=2,std430) readonly buffer LocalIndices { uint localIndices[]; };
+layout(binding=3,std430) writeonly buffer Worlds { mat4 worlds[]; };
+layout(binding=4,std430) buffer Status { uint failure; };
+layout(push_constant) uniform Work { uint first, count, parent, localCount, inheritedStatus; } work;
+shared uint inheritedFailure;
+
+// Two resident streams in each table: six linear vec4s, then two translation
+// vec4s per factor. Descriptor ranges contain exactly the used table bytes.
+#ifdef OVR_RAW_FACTORS
+void decodeComponent(inout Matrix result,uint i,uvec2 words) {
+    vec2 value;
+    bool valid=encodeFactorWords(words,value);
+    if(i==3u || i==7u || i==11u) valid=valid && words.x==0u && (words.y&0x7fffffffu)==0u;
+    if(i==15u) valid=valid && words==uvec2(0u,0x3ff00000u);
+    result.high[i/4u][i%4u]=valid?value.x:uintBitsToFloat(0x7fc00000u);
+    result.low[i/4u][i%4u]=value.y;
+}
+#endif
+Matrix load_parents(uint index) {
+#ifdef OVR_RAW_FACTORS
+    uint linear=index*12u, translation=uint(parents.length())/16u*12u+index*4u;
+    Matrix result=Matrix(mat4(0.0),mat4(0.0));
+    for(uint i=0u;i<16u;++i) decodeComponent(result,i,parents[i<12u?linear+i:translation+i-12u]);
+    return result;
+#else
+    uint linear=index*6u, translation=uint(parents.length())/8u*6u+index*2u;
+    return Matrix(mat4(parents[linear],parents[linear+1u],parents[linear+2u],parents[translation]),
+                  mat4(parents[linear+3u],parents[linear+4u],parents[linear+5u],parents[translation+1u]));
+#endif
+}
+Matrix load_locals(uint index) {
+#ifdef OVR_RAW_FACTORS
+    uint linear=index*12u, translation=uint(locals.length())/16u*12u+index*4u;
+    Matrix result=Matrix(mat4(0.0),mat4(0.0));
+    for(uint i=0u;i<16u;++i) decodeComponent(result,i,locals[i<12u?linear+i:translation+i-12u]);
+    return result;
+#else
+    uint linear=index*6u, translation=uint(locals.length())/8u*6u+index*2u;
+    return Matrix(mat4(locals[linear],locals[linear+1u],locals[linear+2u],locals[translation]),
+                  mat4(locals[linear+3u],locals[linear+4u],locals[linear+5u],locals[translation+1u]));
+#endif
+}
+
+
+// Every nonzero input has magnitude [2^-40,2^40], hence is a multiple of
+// 2^-63. Splitting preserves this grid, and products lie on the 2^-126 grid.
+// With at most 14 terms, no operation overflows or has a nonzero subnormal
+// result. This is the domain certified by encodeFactorMatrix(StrictRte).
+bool validScalar(float value) {
+    // Bit operations cannot flush a subnormal malformed input into a valid zero.
+    uint magnitude=floatBitsToUint(value)&0x7fffffffu;
+    return magnitude==0u || (magnitude>=0x2b800000u && magnitude<=0x53800000u);
+}
+bool validFactor(Matrix value) {
+    for(uint c=0;c<4;++c) for(uint r=0;r<4;++r)
+        if(!validScalar(value.high[c][r]) || !validScalar(value.low[c][r])) return false;
+    for(uint c=0;c<3;++c)
+        if((floatBitsToUint(value.high[c][3])&0x7fffffffu)!=0u ||
+           (floatBitsToUint(value.low[c][3])&0x7fffffffu)!=0u) return false;
+    return floatBitsToUint(value.high[3][3])==0x3f800000u &&
+           (floatBitsToUint(value.low[3][3])&0x7fffffffu)==0u;
+}
+float component(Matrix a,Matrix b,uint column,uint row) {
+    // Dot2, algorithm 5.3: the error certificate uses n=12 (linear) or 14
+    // (translation), in exactly this order, including zero products.
+    // Consume each pair directly instead of materializing two indexed arrays.
+    FactorAccumulator accumulator=factorBeginPair(vec2(a.high[0][row],a.low[0][row]),
+                                                 vec2(b.high[column][0],b.low[column][0]));
+    for(uint k=1;k<3;++k)
+        factorAccumulatePair(accumulator,vec2(a.high[k][row],a.low[k][row]),
+                                        vec2(b.high[column][k],b.low[column][k]));
+    if(column==3) {
+        factorAccumulate(accumulator,a.high[3][row],1.0);
+        factorAccumulate(accumulator,a.low[3][row],1.0);
+    }
+    precise float result=accumulator.sum+accumulator.correction;
+    return result;
+}
+void main() {
+    // The prior preparation dispatch completed behind a memory barrier. Read
+    // its status once per group; all lanes, including tail lanes, participate.
+    // The uniform push-constant branch leaves ordinary composition unchanged.
+    if(work.inheritedStatus!=0u) {
+        if(gl_LocalInvocationIndex==0u) inheritedFailure=atomicOr(failure,0u);
+        barrier();
+        if(inheritedFailure!=0u) return;
+    }
+    uint lane=gl_GlobalInvocationID.x;
+    if(lane>=work.count) return;
+    uint index=work.first+lane;
+    uint localIndex=localIndices[index];
+    if(localIndex>=work.localCount) { atomicOr(failure,2u); return; }
+    Matrix a=load_parents(work.parent),b=load_locals(localIndex);
+    if(!validFactor(a) || !validFactor(b)) { atomicOr(failure,4u); return; }
+    mat4 world=mat4(0.0);
+    world[3][3]=1.0;
+    bool valid=true;
+    for(uint column=0;column<4;++column) for(uint row=0;row<3;++row) {
+        float value=component(a,b,column,row);
+        valid=valid && !isnan(value) && !isinf(value);
+        world[column][row]=value;
+    }
+    if(!valid) { atomicOr(failure,1u); return; }
+    worlds[index]=world;
+}

@@ -1,0 +1,40 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+layout(local_size_x=64) in;
+layout(constant_id=0) const uint phase=0u;
+layout(binding=0,std430) readonly buffer Accepted { uint accepted[]; };
+layout(binding=1,std430) readonly buffer RegionalMap { uint regionalMap[]; };
+layout(binding=2,std430) readonly buffer Candidates { uvec4 candidates[]; };
+layout(binding=3,std430) readonly buffer RegionalFlags { uint regionalFlags[]; };
+layout(binding=4,std430) buffer MaskedCandidates { uvec4 masked[]; };
+layout(binding=5,std430) writeonly buffer SourceFlags { uint sourceFlags[]; };
+layout(binding=6,std430) readonly buffer ViewRequests { uvec4 requests[]; };
+layout(binding=7,std430) buffer SelectionControl { uint control[]; };
+layout(push_constant) uniform Parameters { uvec4 sizes,selection; } p;
+void main() {
+    if(phase==2u) {
+        for(uint r=gl_GlobalInvocationID.x;r<min(control[14],p.selection.x);r+=gl_NumWorkGroups.x*64u) {
+            uint source=regionalFlags[p.selection.y+r];
+            if(source>=p.sizes.y)control[16u+r]|=16u;
+            else if(masked[source].w==p.sizes.z)control[16u+r]|=p.sizes.z;
+        }
+        return;
+    }
+    for(uint source=gl_GlobalInvocationID.x;source<p.sizes.x;source+=gl_NumWorkGroups.x*64u) {
+        uint regional=regionalMap[source];
+        bool replaced=accepted[source]==1u;
+        if(phase==0u) {
+            // The publication-validated mapping covers each regional record
+            // exactly once. No scatter atomics or per-frame CPU scan needed.
+            if(regional<p.sizes.y) {
+                uvec4 candidate=candidates[regional];
+                if(replaced)candidate.w=p.sizes.z;
+                masked[regional]=candidate;
+            }
+        } else {
+            bool exclude=phase==3u?(p.selection.z!=0u?requests[source].w==1u:requests[source*2u+1u].y!=0u):replaced;
+            sourceFlags[source]=exclude?0u:regional<p.sizes.y?regionalFlags[p.sizes.w+regional]:1u;
+        }
+    }
+}

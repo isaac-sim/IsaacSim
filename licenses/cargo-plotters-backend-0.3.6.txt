@@ -2,7 +2,9 @@ Package: plotters-backend
 Version: 0.3.6
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/plotters-rs/plotters
+Homepage: https://crates.io/crates/plotters-backend/0.3.6
+
+[LICENSE]
 
 MIT License
 

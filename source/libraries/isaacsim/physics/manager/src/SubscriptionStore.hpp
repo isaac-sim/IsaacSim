@@ -31,15 +31,31 @@ namespace manager
 namespace details
 {
 
+/**
+ * @brief Subscription that one simulation backend issued for a manager-level subscription.
+ */
 struct SimulationSubscription
 {
+    /** @brief Simulation that issued the subscription. */
     registration::SimulationId simulationId;
+
+    /** @brief Identifier the simulation returned for the subscription. */
     registration::SubscriptionId subscriptionId;
 };
 
+/**
+ * @class SubscriptionStore
+ * @brief Thread-safe map from a manager-level subscription identifier to its per-simulation subscriptions.
+ */
 class SubscriptionStore
 {
 public:
+    /**
+     * @brief Stores per-simulation subscriptions under a new manager-level identifier.
+     *
+     * @param[in] subscriptions Per-simulation subscriptions to store.
+     * @return New identifier, starting at 1 and increasing with each call.
+     */
     registration::SubscriptionId add(std::vector<SimulationSubscription>&& subscriptions)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -49,6 +65,12 @@ public:
         return id;
     }
 
+    /**
+     * @brief Removes a manager-level identifier and returns its per-simulation subscriptions.
+     *
+     * @param[in] id Identifier returned by add().
+     * @return Stored subscriptions, or an empty vector if @p id is unknown or already removed.
+     */
     std::vector<SimulationSubscription> remove(registration::SubscriptionId id)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -63,8 +85,13 @@ public:
     }
 
 private:
+    /** @brief Guards every member. */
     std::mutex m_mutex;
+
+    /** @brief Identifier that the next add() call returns. */
     registration::SubscriptionId m_nextId{ 1 };
+
+    /** @brief Per-simulation subscriptions by manager-level identifier. */
     std::unordered_map<registration::SubscriptionId, std::vector<SimulationSubscription>, registration::SubscriptionIdHash>
         m_subscriptions;
 };

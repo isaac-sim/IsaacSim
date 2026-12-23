@@ -13,7 +13,7 @@ endif()
 
 find_package(Python "${ISAACSIM_PYTHON_VERSION}" EXACT REQUIRED COMPONENTS Interpreter Development.Module)
 find_package(isaacsim_common CONFIG REQUIRED)
-find_package(nlohmann_json 3.12.0 EXACT CONFIG REQUIRED)
+find_package(nlohmann_json CONFIG REQUIRED)
 
 Python_add_library(_json_pipeline_cpp MODULE WITH_SOABI Bindings.cpp)
 target_compile_features(_json_pipeline_cpp PRIVATE "cxx_std_${ISAACSIM_CXX_STANDARD}")

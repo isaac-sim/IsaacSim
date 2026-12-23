@@ -17,6 +17,7 @@
 
 #include "isaacsim/common/string/Export.h"
 
+#include <cstddef>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -43,15 +44,19 @@ struct ISAACSIM_COMMON_STRING_API VectorStringHasher
 
 /**
  * @brief Convert all characters in a string to lowercase.
+ * @details Each byte is converted with `std::tolower` in the current C locale, so in the default locale
+ *          only ASCII letters change; multibyte UTF-8 characters are not converted.
  * @param[in] text The string to convert.
- * @return A copy of @p text with all characters converted to lowercase.
+ * @return A copy of @p text with its characters converted to lowercase.
  */
 ISAACSIM_COMMON_STRING_API std::string toLower(const std::string& text);
 
 /**
  * @brief Convert all characters in a string to uppercase.
+ * @details Each byte is converted with `std::toupper` in the current C locale, so in the default locale
+ *          only ASCII letters change; multibyte UTF-8 characters are not converted.
  * @param[in] text The string to convert.
- * @return A copy of @p text with all characters converted to uppercase.
+ * @return A copy of @p text with its characters converted to uppercase.
  */
 ISAACSIM_COMMON_STRING_API std::string toUpper(const std::string& text);
 
@@ -65,9 +70,13 @@ ISAACSIM_COMMON_STRING_API std::string join(const std::vector<std::string>& stri
 
 /**
  * @brief Split a string into a vector of strings using a separator.
+ * @details Adjacent separators, and a separator at the start or end of @p text, produce empty strings,
+ *          so the result always has one more element than the number of separators found. An empty
+ *          @p text returns one empty string.
  * @param[in] text The string to split.
  * @param[in] separator The separator to use to split the string.
- * @return A vector of strings with the split strings.
+ * @return The parts of @p text between separators, or a single element holding @p text when
+ *         @p separator is empty.
  */
 ISAACSIM_COMMON_STRING_API std::vector<std::string> split(const std::string& text, const std::string& separator);
 

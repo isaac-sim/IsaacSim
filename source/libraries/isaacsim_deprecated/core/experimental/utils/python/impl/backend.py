@@ -52,19 +52,19 @@ class SimStateMode(str, Enum):
 
 
 def get_simstate_mode() -> SimStateMode:
-    """Get the current SimState mode from context manager or application settings.
+    """Get the current SimState mode from the context manager or the process default.
 
     The mode is determined using the following priority:
 
     1. **Context manager override**: If ``use_backend("simstate")`` is active,
-       EXCLUSIVE mode is used regardless of the application setting.
+       EXCLUSIVE mode is used regardless of the process default.
        This allows programmatic control for specific code blocks.
 
-    2. **Application setting**: Otherwise, the ``/isaacsim/articulation/simStateMode``
-       setting is used. Valid values are ``"disabled"``, ``"exclusive"``, and ``"mirror"``.
+    2. **Process default**: Otherwise, the module's process-wide default mode is used. It is
+       ``"disabled"`` unless an integration layer sets it; this function reads no application setting.
 
-    3. **Default**: If the setting is not configured or invalid, DISABLED is used,
-       which preserves the original tensor/usd backend behavior.
+    3. **Fallback**: If the process default is empty or not a valid mode, DISABLED is used (with a
+       warning for an invalid value), which preserves the original tensor/usd backend behavior.
 
     Returns:
         The current SimState mode.
@@ -75,27 +75,24 @@ def get_simstate_mode() -> SimStateMode:
 
         >>> import isaacsim.core.experimental.utils.backend as backend_utils
         >>>
-        >>> # Check the current mode (from setting)
+        >>> # Check the current mode (the process default)
         >>> mode = backend_utils.get_simstate_mode()
         >>> if mode == backend_utils.SimStateMode.MIRROR:
         ...     print("SimState is running in mirror mode")
         >>>
         >>> # Override with context manager for a specific block
         >>> with backend_utils.use_backend("simstate"):
-        ...     # Forces EXCLUSIVE mode, regardless of the setting
+        ...     # Forces EXCLUSIVE mode, regardless of the process default
         ...     pass
     """
     # Priority 1: Check if "simstate" backend is explicitly set via context manager.
-    # This allows code to programmatically override the application setting for
+    # This allows code to programmatically override the process default for
     # specific operations. The context manager always triggers EXCLUSIVE mode
     # (not MIRROR) because wrapping code implies redirecting those operations.
     if getattr(_context, "backend", None) == "simstate":
         return SimStateMode.EXCLUSIVE
 
-    # Priority 2: Use the application setting to determine the mode.
-    # This allows app-wide configuration via .kit files:
-    #   [settings.isaacsim.articulation]
-    #   simStateMode = "mirror"  # or "exclusive" or "disabled"
+    # Priority 2: Use the process default.
     # Standalone (Kit-free) execution has no application settings, so the simulation-state mode defaults to disabled.
     # A Kit adapter may set ``_default_simstate_mode`` to mirror the ``/isaacsim/articulation/simStateMode`` setting.
     mode_str = _default_simstate_mode or "disabled"
@@ -176,6 +173,12 @@ def get_current_backend(supported_backends: list[str], *, raise_on_unsupported: 
 
     Returns:
         The current backend value or the default value (first supported backend) if no backend is active.
+        An unsupported active backend also falls back to the first supported backend, with a warning, unless
+        raising is requested.
+
+    Raises:
+        RuntimeError: The active backend is not supported and ``raise_on_unsupported`` (or, when it is ``None``,
+            the context's raise-on-unsupported state) is set.
     """
     backend = getattr(_context, "backend", supported_backends[0])
     if backend not in supported_backends:

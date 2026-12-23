@@ -1,0 +1,91 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+#extension GL_GOOGLE_include_directive:require
+#include "moment_record.glsl"
+layout(local_size_x=64) in;
+layout(constant_id=0) const uint phase=0;
+struct Job {uvec4 key,meta;};
+struct View {mat4 matrix;uvec4 info,clear,draw,tail;};
+layout(set=0,binding=0,std430) readonly buffer Jobs {Job jobs[];};
+layout(set=0,binding=1,std430) readonly buffer Entries {Job entries[];};
+layout(set=0,binding=2,std430) readonly buffer Views {View views[];};
+layout(set=0,binding=3,std430) readonly buffer Captures {Job captures[];};
+layout(set=0,binding=4,std430) buffer Partials {vec4 partials[];};
+layout(set=0,binding=5,std430) writeonly buffer Records {CoverageMomentRecord records[];};
+layout(set=1,binding=0) uniform sampler2DArray depths;
+layout(set=1,binding=1) uniform sampler2DArray albedos;
+layout(set=1,binding=2) uniform sampler2DArray normals;
+layout(push_constant) uniform Parameters {uint budget,slots;} pc;
+shared vec4 sums[7][64];
+shared mat3 axes;
+shared float sampleArea;
+bool finite4(vec4 v) {return !any(isnan(v)) && !any(isinf(v));}
+void main() {
+    uint view=gl_WorkGroupID.y,lane=gl_LocalInvocationIndex,chunk=gl_WorkGroupID.x;
+    if(view>=pc.budget)return;
+    Job job=jobs[view];
+    bool owned=job.meta.w!=0u && job.meta.x<pc.slots;
+    if(owned)owned=entries[job.meta.x].meta.x==1u && entries[job.meta.x].meta.z==job.meta.y &&
+        all(equal(entries[job.meta.x].key,job.key));
+    bool valid=owned && captures[view].meta.y==1u && captures[view].meta.x==job.meta.y &&
+        all(equal(captures[view].key,job.key)) && views[view].info.z!=0u;
+    if(lane==0u) {
+        axes=valid ? inverse(mat3(views[view].matrix)) : mat3(0);
+        sampleArea=length(cross(axes[0],axes[1]))/(256.*256.);
+    }
+    for(uint k=0u;k<7u;++k)sums[k][lane]=vec4(0);
+    barrier();
+    if(phase==0u) {
+        if(!valid || !finite4(vec4(axes[0],sampleArea)) || !finite4(vec4(axes[1],0)) ||
+           !finite4(vec4(axes[2],0)) || !(sampleArea>0))sums[1][lane].w=1;
+        else for(uint p=chunk*64u+lane;p<512u*512u;p+=256u*64u) {
+            ivec3 at=ivec3(p%512u,p/512u,view);
+            float z=texelFetch(depths,at,0).r;
+            if(isnan(z) || isinf(z) || z<0 || z>1){sums[1][lane].w+=1;continue;}
+            if(z==1)continue;
+            vec4 color=texelFetch(albedos,at,0),normal=texelFetch(normals,at,0);
+            if(!finite4(color) || !finite4(normal) || color.w!=1 || normal.w!=1) {
+                sums[1][lane].w+=1;continue;
+            }
+            // Capture maps its prototype center to (0,0,.5). Work relative to
+            // that center so large authored offsets do not destroy covariance.
+            vec3 q=axes*vec3((float(at.x)+.5)/256.-1.,1.-(float(at.y)+.5)/256.,z-.5);
+            sums[0][lane]+=vec4(q,1);
+            sums[1][lane].xyz+=q.x*q.xyz;
+            sums[2][lane].xyz+=vec3(q.y*q.y,q.y*q.z,q.z*q.z);
+            sums[3][lane].xyz+=color.xyz;
+            sums[4][lane].xyz+=normal.xyz;
+            sums[5][lane].xyz+=normal.x*normal.xyz;
+            sums[6][lane].xyz+=vec3(normal.y*normal.y,normal.y*normal.z,normal.z*normal.z);
+        }
+    } else for(uint p=lane;p<256u;p+=64u)
+        for(uint k=0u;k<7u;++k)sums[k][lane]+=partials[(view*256u+p)*7u+k];
+    barrier();
+    for(uint step=32u;step!=0u;step>>=1u) {
+        if(lane<step)for(uint k=0u;k<7u;++k)sums[k][lane]+=sums[k][lane+step];
+        barrier();
+    }
+    if(lane!=0u)return;
+    if(phase==0u) {
+        for(uint k=0u;k<7u;++k)partials[(view*256u+chunk)*7u+k]=sums[k][0];
+        return;
+    }
+    float count=sums[0][0].w;
+    bool success=valid && sums[1][0].w==0 && count>=0 && count<=512.*512.;
+    CoverageMomentRecord result;result.key=job.key;result.meta=uvec4(job.meta.y,2,0,0);
+    for(uint k=0u;k<7u;++k)result.values[k]=vec4(0);
+    if(success && count>0) {
+        for(uint k=0u;k<7u;++k)result.values[k]=vec4(sums[k][0].xyz/count,0);
+        vec3 mean=result.values[0].xyz;
+        result.values[0].w=count*sampleArea;
+        result.values[1].xyz-=mean.x*mean.xyz;
+        result.values[2].xyz-=vec3(mean.y*mean.y,mean.y*mean.z,mean.z*mean.z);
+        result.values[1].x=max(result.values[1].x,0);
+        result.values[2].xz=max(result.values[2].xz,vec2(0));
+        for(uint k=0u;k<7u;++k)success=success && finite4(result.values[k]);
+    }
+    if(success)result.meta.yz=uvec2(1,uint(count));
+    else for(uint k=0u;k<7u;++k)result.values[k]=vec4(0);
+    records[view]=result;
+}

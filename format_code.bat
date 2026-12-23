@@ -14,4 +14,8 @@
 :: limitations under the License.
 
 @echo off
-call "%~dp0repo" format --force %*
+pushd "%~dp0"
+call tools\pixi.bat run --locked -e quality -- python tools/checks/format_code.py %*
+set "STATUS=%ERRORLEVEL%"
+popd
+exit /b %STATUS%

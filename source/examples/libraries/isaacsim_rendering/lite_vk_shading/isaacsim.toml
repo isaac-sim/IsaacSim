@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "rendering.lite_vk_shading"
+title = "Change Vulkan Shading While It Renders"
+summary = "Render a cube with Vulkan and switch its shading and ambient occlusion between frames."
+owners = [
+    "isaacsim.rendering.lite.vk",
+    "isaacsim.rendering.manager",
+    "isaacsim.common.frames",
+    "isaacsim.context.local",
+    "isaacsim.context.usd",
+    "isaacsim.simulation",
+]
+topics = ["rendering", "lite_vk", "usd"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+system = ["gpu", "python"]
+python_packages = ["numpy==2.5.3"]
+modules = [
+    { name = "isaacsim_common", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_rendering", surfaces = ["python"] },
+    { name = "isaacsim_rendering_lite_vk", surfaces = ["python"] },
+    { name = "isaacsim_usd", surfaces = ["python"] },
+]
+
+[[test]]
+name = "default"
+timeout_seconds = 600
+stdout_contains = [
+    "Lit: mean color",
+    "Diffuse changes the frame by",
+    "Turning ambient occlusion on changes it by",
+    "Rendered with three Vulkan configurations.",
+]

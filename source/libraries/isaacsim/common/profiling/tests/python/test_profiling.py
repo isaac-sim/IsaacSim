@@ -1,97 +1,84 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Test the public Python profiling facade without an application profiler."""
+"""Verify optional Python profiling without importing native package bindings."""
 
 from __future__ import annotations
 
-import asyncio
+import builtins
+import importlib.util
 import sys
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
 
-import isaacsim.common.profiling as profiling
 import pytest
+from isaacsim.common import profiling as profiling_module
+
+_PROFILING_PATH = Path(profiling_module.__file__)
 
 
-def test_standalone_nvtx_lifecycle() -> None:
-    """Verify explicit startup, duplicate-start validation, and idempotent shutdown."""
-    profiling.stop()
-    assert not profiling.is_enabled()
-
-    profiling.start()
-    try:
-        assert profiling.is_enabled()
-        with profiling.zone("test/standalone") as zone:
-            assert zone.active
-        with pytest.raises(RuntimeError, match="already running"):
-            profiling.start()
-    finally:
-        profiling.stop()
-
-    assert not profiling.is_enabled()
-    profiling.stop()
+def _load_profiling() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("isaacsim_test_optional_profiling", _PROFILING_PATH)
+    assert spec is not None and spec.loader is not None
+    profiling = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(profiling)
+    return profiling
 
 
-def test_no_application_profiler_is_a_lazy_noop() -> None:
-    """Verify disabled zones do not evaluate dynamic names."""
-    constructed = False
+@pytest.mark.parametrize("requested_modes", [("NVTX",), ("RECORD",), ("NVTX", "RECORD")])
+def test_optional_collector_preserves_function_identity_when_absent(
+    monkeypatch: pytest.MonkeyPatch, requested_modes: tuple[str, ...]
+) -> None:
+    monkeypatch.setitem(sys.modules, "ovperf_collector", None)
+    ovpc = _load_profiling().ovpc
 
-    def make_name() -> str:
-        nonlocal constructed
-        constructed = True
-        return "disabled"
+    def workload(value: int) -> int:
+        return value + 1
 
-    assert not profiling.is_enabled()
-    with profiling.zone(make_name) as zone:
-        assert not zone.active
-    assert not constructed
-
-
-def test_static_zone_names_are_validated() -> None:
-    """Verify that author errors are reported even when profiling is disabled."""
-    with pytest.raises(ValueError, match="must not be empty"):
-        profiling.zone("")
-    with pytest.raises(TypeError, match="must be strings"):
-        profiling.zone(1)  # type: ignore[arg-type]
+    modes = 0
+    for name in requested_modes:
+        modes |= getattr(ovpc.InstrumentationMode, name)
+    decorated = ovpc.profile(name="workload.run", category="isaacsim.asset.transformer", modes=modes)(workload)
+    assert decorated is workload
+    assert decorated(3) == 4
 
 
-def test_disabled_static_zone_does_not_capture_source(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify disabled static zones return before inspecting their caller frame.
+def test_optional_collector_preserves_installed_module(monkeypatch: pytest.MonkeyPatch) -> None:
+    collector = ModuleType("ovperf_collector")
+    collector.profile = Mock()
+    collector.InstrumentationMode = SimpleNamespace(NVTX=4)
+    monkeypatch.setitem(sys.modules, "ovperf_collector", collector)
 
-    Args:
-        monkeypatch: Pytest fixture used to reject source-frame inspection.
-    """
-
-    def fail_source_capture(*args: object) -> None:
-        raise AssertionError("disabled zone captured its source")
-
-    monkeypatch.setattr(sys, "_getframe", fail_source_capture)
-    with profiling.zone("disabled") as zone:
-        assert not zone.active
+    assert _load_profiling().ovpc is collector
+    collector.profile.assert_not_called()
 
 
-def test_decorators_preserve_sync_and_async_behavior() -> None:
-    """Verify decorators do not change calls when no profiler is attached."""
+@pytest.mark.parametrize("failure", [ModuleNotFoundError(name="collector_dependency"), OSError("Native load failed")])
+def test_optional_collector_keeps_installed_import_failures(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    original_import = builtins.__import__
 
-    @profiling.profile
-    def add(left: int, right: int) -> int:
-        return left + right
+    def import_with_failure(name: str, *args: object, **kwargs: object) -> object:
+        if name == "ovperf_collector":
+            raise failure
+        return original_import(name, *args, **kwargs)
 
-    @profiling.profile(zone_name="example/async")
-    async def multiply(left: int, right: int) -> int:
-        return left * right
-
-    assert add.__name__ == "add"
-    assert add(2, 3) == 5
-    assert multiply.__name__ == "multiply"
-    assert asyncio.run(multiply(3, 4)) == 12
+    monkeypatch.setattr(builtins, "__import__", import_with_failure)
+    with pytest.raises(type(failure)) as error:
+        _load_profiling()
+    assert error.value is failure
 
 
-def test_event_helpers_are_noops_without_a_profiler() -> None:
-    """Verify every explicit event helper is safe on the disabled path."""
-    profiling.frame("example/frame")
-    profiling.value("example/count", 3)
-    profiling.value("example/duration_ms", 1.5)
-    profiling.instant("example/ready", profiling.InstantType.PROCESS)
-    profiling.flow_begin(7, "example/handoff")
-    profiling.flow_end(7)
-    profiling.set_thread_name("example-worker")
+def test_optional_collector_keeps_installed_configuration_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    failure = RuntimeError("Invalid collector configuration")
+    collector = ModuleType("ovperf_collector")
+    collector.profile = Mock(side_effect=failure)
+    collector.InstrumentationMode = SimpleNamespace(NVTX=4)
+    monkeypatch.setitem(sys.modules, "ovperf_collector", collector)
+    ovpc = _load_profiling().ovpc
+
+    with pytest.raises(RuntimeError) as error:
+        ovpc.profile(name="workload.run", category="isaacsim.asset.transformer", modes=ovpc.InstrumentationMode.NVTX)
+    assert error.value is failure

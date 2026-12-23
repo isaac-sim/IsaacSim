@@ -70,10 +70,36 @@ class _CyclicStageRule(_AdditionalLayerRule):
 class TestPackageReplacement(unittest.TestCase):
     """Exercise replacement through the public standalone manager API."""
 
+    @unittest.skipUnless(os.name == "nt", "Requires Windows short-path aliases")
+    def test_replacement_refreshes_loaded_short_path_alias(self) -> None:
+        """Refresh an output layer opened through its Windows short-path spelling."""
+        import ctypes
+
+        with tempfile.TemporaryDirectory(prefix="asset transformer alias ") as temporary:
+            root = Path(temporary).resolve()
+            buffer = ctypes.create_unicode_buffer(32768)
+            length = ctypes.windll.kernel32.GetShortPathNameW(str(root), buffer, len(buffer))
+            if not length or length >= len(buffer) or Path(buffer.value) == root:
+                self.skipTest("The temporary volume does not provide short-path aliases")
+            short_root = Path(buffer.value)
+            source = Usd.Stage.CreateInMemory()
+            source.SetDefaultPrim(source.DefinePrim("/Robot", "Xform"))
+            profile = RuleProfile(profile_name="replacement", base_name="base.usda")
+            manager = AssetTransformerManager()
+            first = manager.run(source, profile, str(root / "out"))
+            output_relative = Path(first.output_stage_path).relative_to(root)
+            old_output = Usd.Stage.Open(str(short_root / output_relative))
+            old_output.DefinePrim("/Robot/Stale")
+            old_output.GetRootLayer().Save()
+            manager.run(source, profile, str(root / "out"))
+            self.assertFalse(old_output.GetPrimAtPath("/Robot/Stale"))
+            old_output = None
+            source = None
+
     def test_replacement_refreshes_loaded_layer_and_preserves_unrelated_files(self) -> None:
         """Replace existing opinions even when the old output is still open."""
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             source = Usd.Stage.CreateInMemory()
             source.SetDefaultPrim(source.DefinePrim("/Robot", "Xform"))
             source.GetRootLayer().Export(str(root / "input.usda"))
@@ -97,7 +123,7 @@ class TestPackageReplacement(unittest.TestCase):
     def test_failed_replacement_preserves_previous_package(self) -> None:
         """A rule failure must not overwrite the last successful export."""
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             source = Usd.Stage.CreateInMemory()
             source.SetDefaultPrim(source.DefinePrim("/Robot", "Xform"))
             source.GetRootLayer().Export(str(root / "input.usda"))
@@ -116,7 +142,7 @@ class TestPackageReplacement(unittest.TestCase):
     def test_replacement_preserves_external_composition_paths(self) -> None:
         """Nonflattened source references still resolve after staging is removed."""
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             external = Usd.Stage.CreateNew(str(root / "external.usda"))
             external.SetDefaultPrim(external.DefinePrim("/Model", "Xform"))
             external.DefinePrim("/Model/ExternalChild")
@@ -142,7 +168,7 @@ class TestPackageReplacement(unittest.TestCase):
     def test_internal_absolute_paths_and_publication_rollback(self) -> None:
         """Publish internal arcs correctly and undo a later filesystem failure."""
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             source = Usd.Stage.CreateNew(str(root / "input.usda"))
             source.SetDefaultPrim(source.DefinePrim("/Robot", "Xform"))
             source.GetRootLayer().Save()
@@ -165,7 +191,7 @@ class TestPackageReplacement(unittest.TestCase):
             opened = Usd.Stage.Open(report.output_stage_path)
             self.assertTrue(opened.GetPrimAtPath("/Robot/Current"))
             self.assertNotIn(".asset-transformer-", opened.GetRootLayer().ExportToString())
-            self.assertEqual(report.results[0].affected_stages, [str(output / "extra.usda")])
+            self.assertEqual(report.results[0].affected_stages, [str((output / "extra.usda").resolve())])
             before = {path: path.read_bytes() for path in output.rglob("*") if path.is_file()}
             cached_before = opened.GetRootLayer().ExportToString()
             source.DefinePrim("/Robot/NewContent")
@@ -215,7 +241,7 @@ class TestPackageReplacement(unittest.TestCase):
     def test_in_place_nonflattened_cycle_restores_package(self) -> None:
         """Roll back when retained source arcs become cyclic after replacement."""
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             output = root / "out"
             (output / "payloads").mkdir(parents=True)
             base = Usd.Stage.CreateNew(str(output / "payloads" / "base.usda"))
@@ -238,7 +264,7 @@ class TestPackageReplacement(unittest.TestCase):
     def test_staged_crate_handles_released_before_cleanup(self) -> None:
         """Successful and failed replacement must release cyclic USD owners before deletion."""
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             source = Usd.Stage.CreateNew(str(root / "input.usda"))
             source.SetDefaultPrim(source.DefinePrim("/Robot", "Xform"))
             source.GetRootLayer().Save()
@@ -305,7 +331,7 @@ class TestPackageReplacement(unittest.TestCase):
         """Discard cached destination opinions even after its files are deleted."""
         for remove_directory in (False, True):
             with self.subTest(remove_directory=remove_directory), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
+                root = Path(temporary).resolve()
                 source = Usd.Stage.CreateNew(str(root / "input.usda"))
                 source.SetDefaultPrim(source.DefinePrim("/Robot", "Xform"))
                 source.DefinePrim("/Robot/Current")
@@ -339,7 +365,7 @@ class TestPackageReplacement(unittest.TestCase):
         """Report locked destination files and restore any earlier publication."""
         for fail_at in (1, 2):
             with self.subTest(fail_at=fail_at), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
+                root = Path(temporary).resolve()
                 source = Usd.Stage.CreateNew(str(root / "input.usda"))
                 source.SetDefaultPrim(source.DefinePrim("/Robot", "Xform"))
                 source.GetRootLayer().Save()

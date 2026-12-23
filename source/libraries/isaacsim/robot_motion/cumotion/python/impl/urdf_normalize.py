@@ -15,7 +15,7 @@
 
 """URDF normalization helpers for the urdfdom parser used by cuMotion.
 
-cuMotion statically links ``urdfdom`` 4.0.1, which enforces several
+cuMotion statically links ``urdfdom`` 5.1.0, which enforces several
 strictnesses that go beyond what the URDF spec or other parsers
 (``PyBullet``, ``FastUrdfLoader``, MoveIt's earlier loader, ...) require.
 The most common one observed in practice is that ``<limit>`` elements lacking
@@ -197,7 +197,7 @@ def _normalize_joint(joint_elem: ET.Element) -> bool:
 
 
 def normalize_urdf_for_urdfdom(urdf_text: str) -> str:
-    """Return a URDF string normalized for ``urdfdom`` 4.0.1.
+    """Return a URDF string normalized for ``urdfdom`` 5.1.0.
 
     Applies the following idempotent fixups:
 

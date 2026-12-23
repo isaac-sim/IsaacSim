@@ -1,10 +1,10 @@
 Package: httpdate
 Version: 1.0.3
 Ecosystem: cargo
-License: Apache-2.0
-Homepage: https://github.com/pyfisch/httpdate
+License: MIT OR Apache-2.0
+Homepage: https://crates.io/crates/httpdate/1.0.3
 
---- Exact-version artifact: httpdate-1.0.3/LICENSE-APACHE ---
+[LICENSE-APACHE]
 
 Apache License
 Version 2.0, January 2004
@@ -208,8 +208,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-
---- Exact-version artifact: httpdate-1.0.3/LICENSE-MIT ---
+[LICENSE-MIT]
 
 Copyright (c) 2016 Pyfisch
 

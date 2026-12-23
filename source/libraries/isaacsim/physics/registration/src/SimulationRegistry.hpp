@@ -17,6 +17,10 @@
 
 #include <isaacsim/physics/registration/Physics.hpp>
 
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -28,105 +32,234 @@ namespace physics
 namespace registration
 {
 
+/**
+ * @brief Registry entry for one registered simulation.
+ */
 struct SimulationRecord
 {
-    Simulation simulation;
+    /**
+     * @brief Copy of the registered simulation function table, shared so that a snapshot taken under the registry's
+     * lock copies only a pointer: copying a Python-backed table takes the interpreter lock.
+     */
+    std::shared_ptr<const SimulationBackend> simulation;
+
+    /** @brief Name the simulation was registered under. */
     std::string simulationName;
+
+    /** @brief Whether the simulation is active. */
     bool isActive;
 };
 
+/** @brief Registered simulations keyed by identifier. */
 using SimulationMap = std::unordered_map<SimulationId, SimulationRecord, SimulationIdHash>;
 
+/** @brief Registry event callbacks keyed by subscription identifier. */
 using SimulationRegistryEventSubscribersMap =
-    std::unordered_map<SubscriptionId, std::pair<OnSimulationRegistryEventFunction, void*>, SubscriptionIdHash>;
+    std::unordered_map<SubscriptionId, std::shared_ptr<const OnSimulationRegistryEventFunction>, SubscriptionIdHash>;
 
-/// Simulation registry
-/// This class is used to register and unregister simulations
+/**
+ * @class SimulationRegistry
+ * @brief Stores registered simulations and dispatches registry events.
+ * @details
+ * Operations on an unregistered simulation identifier log an error. Every call is synchronized by one shared mutex,
+ * under which no callback runs and no function table is copied or destroyed, since a Python-backed one takes the
+ * interpreter lock: tables and callbacks are held by shared pointers, which snapshots copy instead. Each change
+ * delivers its own event on its own thread, after releasing the lock, to the subscriptions present when it was made.
+ */
 class SimulationRegistry
 {
 public:
-    /// Constructor
+    /**
+     * @brief Creates an empty registry.
+     */
     SimulationRegistry();
 
-    /// Destructor
+    /**
+     * @brief Destroys the registry.
+     */
     ~SimulationRegistry() = default;
 
-    /// Register a simulation
-    /// \param[in] simulation The simulation to register
-    /// \return The id of the simulation
-    SimulationId registerSimulation(const Simulation& simulation, const std::string& simulationName);
+    /**
+     * @brief Registers an active simulation and emits @c SimulationRegistryEventType::eSimulationRegistered.
+     *
+     * @param[in] simulation The simulation function table to copy into the registry.
+     * @param[in] simulationName The name to register the simulation under.
+     * @return The identifier assigned to the simulation.
+     */
+    SimulationId registerSimulation(const SimulationBackend& simulation, const std::string& simulationName);
 
-    /// Unregister a simulation
-    /// \param[in] simulationId The identifier of the simulation to unregister.
+    /**
+     * @brief Unregisters a simulation and emits @c SimulationRegistryEventType::eSimulationUnregistered.
+     *
+     * Logs an error and does nothing if @p simulationId is not registered.
+     *
+     * @param[in] simulationId The identifier of the simulation to unregister.
+     */
     void unregisterSimulation(const SimulationId& simulationId);
 
-    /// Get a simulation
-    /// \param[in] simulationId The identifier of the simulation to get.
-    /// \return The simulation.
-    const Simulation* getSimulation(const SimulationId& simulationId) const;
+    /**
+     * @brief Returns a registered simulation.
+     *
+     * @param[in] simulationId The identifier of the simulation to get.
+     * @return A registry-owned pointer to the simulation, valid until it is unregistered, or @c nullptr (with an
+     *         error logged) if @p simulationId is not registered.
+     */
+    const SimulationBackend* getSimulation(const SimulationId& simulationId) const;
 
-    /// Get a simulation name
-    /// \param[in] simulationId The identifier of the simulation to get.
-    /// \return The simulation name, or an empty string if the simulation id is not registered.
+    /**
+     * @brief Returns the name of a registered simulation.
+     *
+     * @param[in] simulationId The identifier of the simulation.
+     * @return The simulation name, or an empty string (with an error logged) if @p simulationId is not registered.
+     */
     std::string getSimulationName(const SimulationId& simulationId) const;
 
-    /// Get the number of registered simulations.
-    /// \return Number of registered simulations.
-    size_t getSimulationCount() const
-    {
-        return m_simulations.size();
-    }
+    /**
+     * @brief Returns the number of registered simulations.
+     *
+     * @return The number of registered simulations.
+     */
+    size_t getSimulationCount() const;
 
-    /// Get all simulations
-    /// \return All simulations
-    const SimulationMap& getSimulations() const
-    {
-        return m_simulations;
-    }
-    SimulationMap& getSimulations()
-    {
-        return m_simulations;
-    }
+    /**
+     * @brief Returns the identifiers of the registered simulations.
+     *
+     * @return The identifiers, in no particular order.
+     */
+    std::vector<SimulationId> getSimulationIds() const;
 
-    /// Activate a simulation
-    /// \param[in] simulationId The identifier of the simulation to activate.
+    /**
+     * @brief Returns every registered simulation as one consistent view.
+     *
+     * @return One entry per registered simulation, in no particular order.
+     */
+    std::vector<SimulationEntry> getSimulationEntries() const;
+
+    /**
+     * @brief Returns every registered simulation's identity and activation as one consistent view.
+     *
+     * @return One entry per registered simulation, in no particular order.
+     */
+    std::vector<SimulationInfo> getSimulationInfos() const;
+
+    /**
+     * @brief Returns one registered simulation with its function tables.
+     *
+     * @param[in] simulationId The identifier of the simulation.
+     * @return The entry, which keeps the tables alive, or no value if @p simulationId is not registered.
+     */
+    std::optional<SimulationEntry> getSimulationEntry(const SimulationId& simulationId) const;
+
+    /**
+     * @brief Marks a simulation active and emits @c SimulationRegistryEventType::eSimulationActivated.
+     *
+     * The event is emitted even if the simulation was already active. Logs an error and does nothing if
+     * @p simulationId is not registered.
+     *
+     * @param[in] simulationId The identifier of the simulation to activate.
+     */
     void activateSimulation(const SimulationId& simulationId);
 
-    /// Deactivate a simulation
-    /// \param[in] simulationId The identifier of the simulation to deactivate.
+    /**
+     * @brief Marks a simulation inactive and emits @c SimulationRegistryEventType::eSimulationDeactivated.
+     *
+     * The event is emitted even if the simulation was already inactive. Logs an error and does nothing if
+     * @p simulationId is not registered.
+     *
+     * @param[in] simulationId The identifier of the simulation to deactivate.
+     */
     void deactivateSimulation(const SimulationId& simulationId);
 
-    /// Check if a simulation is active
-    /// \param[in] simulationId The identifier of the simulation to check.
-    /// \return True if the simulation is active, false otherwise.
+    /**
+     * @brief Reports whether a simulation is active.
+     *
+     * @param[in] simulationId The identifier of the simulation to check.
+     * @return @c true if the simulation is registered and active; @c false otherwise. An unregistered identifier
+     *         also logs an error.
+     */
     bool isSimulationActive(const SimulationId& simulationId) const;
 
-    /// Subscribe to simulation registry events
-    /// \param[in] onEvent The callback function to be called on simulation registry events
-    /// \param[in] userData Pointer to user data to be passed to the callback function. Default is nullptr.
-    /// \return The subscription id used for unsubscribing.
-    SubscriptionId subscribeSimulationRegistryEvents(OnSimulationRegistryEventFunction onEvent, void* userData = nullptr);
+    /**
+     * @brief Subscribes to simulation registry events.
+     *
+     * @param[in] onEvent The callback to invoke for each registry event.
+     * @return The subscription identifier for unsubscribing, or @c g_kInvalidSubscriptionId (with an error logged) if
+     *         @p onEvent is empty.
+     */
+    SubscriptionId subscribeSimulationRegistryEvents(OnSimulationRegistryEventFunction onEvent);
 
-    /// Unsubscribe from simulation registry events
-    /// \param[in] subscriptionId The subscription id returned when subscribing.
+    /**
+     * @brief Unsubscribes from simulation registry events.
+     *
+     * An unknown identifier is ignored; @c g_kInvalidSubscriptionId logs an error.
+     *
+     * @param[in] subscriptionId The subscription identifier returned when subscribing.
+     */
     void unsubscribeSimulationRegistryEvents(SubscriptionId subscriptionId);
 
 private:
-    /// The number of simulations
+    /**
+     * @brief Guards every member below. Callbacks run, and the simulation function tables that a removal releases are
+     * destroyed, after it is released, so it is never held while foreign code runs.
+     */
+    mutable std::shared_mutex m_mutex;
+
+    /** @brief Identifier assigned to the next registered simulation. */
     size_t m_nextSimulationId;
 
-    /// All simulations
+    /** @brief Registered simulations. */
     SimulationMap m_simulations;
 
+    /** @brief Registry event subscriptions. */
     SimulationRegistryEventSubscribersMap m_simulationRegistryEventCallbacks;
+
+    /** @brief Identifier assigned to the next subscription. */
     size_t m_nextSubscriptionId;
 
-    void _notifyEvent(SimulationRegistryEventType eventType,
-                      const SimulationId& simulationId,
-                      const std::string& simulationName);
+    /** @brief A registry change to report, with the subscriptions present when it was made. */
+    struct Delivery
+    {
+        /** @brief What changed. */
+        SimulationRegistryEventType type;
+
+        /** @brief The simulation that changed. */
+        SimulationId simulationId;
+
+        /** @brief The simulation's name. */
+        std::string simulationName;
+
+        /** @brief The subscriptions to call. */
+        std::vector<std::shared_ptr<const OnSimulationRegistryEventFunction>> subscriptions;
+    };
+
+    /**
+     * @brief Marks a simulation active or inactive and emits the matching event, or logs an error if it is not
+     * registered.
+     *
+     * @param[in] simulationId The identifier of the simulation.
+     * @param[in] active Whether the simulation becomes active.
+     */
+    void _setActive(const SimulationId& simulationId, bool active);
+
+    /**
+     * @brief Copies the current subscriptions. The caller holds the registry's lock.
+     * @return Shared pointers to the subscribed callbacks.
+     */
+    std::vector<std::shared_ptr<const OnSimulationRegistryEventFunction>> _snapshotSubscriptions() const;
+
+    /**
+     * @brief Calls each subscription of a change, without the registry's lock, logging and discarding callback
+     * exceptions.
+     * @param[in] delivery The change and the subscriptions present when it was made.
+     */
+    static void _deliver(const Delivery& delivery);
 };
 
-/// Return the process-owned simulation registry.
+/**
+ * @brief Returns the process-owned simulation registry.
+ *
+ * @return A reference to the simulation registry singleton.
+ */
 SimulationRegistry& getSimulationRegistry();
 
 } // namespace registration

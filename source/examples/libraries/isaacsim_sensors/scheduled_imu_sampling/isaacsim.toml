@@ -1,0 +1,77 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "sensors.imu_simulation"
+title = "Schedule IMU Sampling at Multiple Rates"
+summary = "Sample IMUs at 15.5, 60, and 200 Hz on a cube under 60 Hz physics with ovsensors participants."
+owners = [
+    "isaacsim.sensors.participant",
+    "isaacsim.sensors.outputs",
+    "isaacsim.sensors.models",
+    "isaacsim.sensors.physics.providers",
+    "isaacsim.sensors.physics.sensor",
+    "isaacsim.common.ovstage",
+    "isaacsim.simulation",
+    "isaacsim.usd.ovstage",
+    "isaacsim.context.local",
+    "isaacsim.client.prims",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+    "isaacsim.physics_engines.newton",
+]
+topics = ["ovsensors", "imu", "ordinal_participant", "physics", "cpp", "python"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+system = ["python"]
+# The participant module links the ovsensors native library, so the environment needs the ovsensors wheel itself.
+python_packages = ["numpy==2.5.3", "ovsensors==0.2.0.1794902779"]
+modules = [
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_common", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_usd", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_newton", surfaces = ["python"] },
+    { name = "isaacsim_sensors_physics", surfaces = ["python"] },
+    { name = "isaacsim_sensors_outputs", surfaces = ["python"] },
+    { name = "isaacsim_sensors_participant", surfaces = ["python"] },
+]
+
+[[test]]
+name = "default"
+stdout_contains = [
+    # The first report, at 255 ms: each IMU's latest sample time follows its rate.
+    "t=0.200 s  /World/Cube/SlowImu",
+    "t=0.250 s  /World/Cube/Imu",
+    "t=0.255 s  /World/Cube/FastImu",
+    # The third report, at 765 ms: the 15.5 Hz IMU's sample at 710 ms lands on the next physics step.
+    "t=0.717 s  /World/Cube/SlowImu",
+    "Read 24 valid IMU samples from 3 IMUs.",
+    "IMU at rest reads 9.81 m/s^2 up",
+]
+
+[[test]]
+name = "newton"
+path = "test.py"
+# Newton compiles its Warp kernels on the first step, which takes about a minute when the cache is cold.
+timeout_seconds = 900
+arguments = ["--engine", "newton"]
+# The same schedule, and the same reading at rest, with Newton's MuJoCo-Warp solver, which reports its own accelerations.
+stdout_contains = [
+    "t=0.200 s  /World/Cube/SlowImu",
+    "t=0.250 s  /World/Cube/Imu",
+    "t=0.255 s  /World/Cube/FastImu",
+    "t=0.717 s  /World/Cube/SlowImu",
+    "Read 24 valid IMU samples from 3 IMUs.",
+    "IMU at rest reads 9.81 m/s^2 up",
+]

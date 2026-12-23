@@ -2,7 +2,9 @@ Package: tokio-util
 Version: 0.7.11
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/tokio-rs/tokio
+Homepage: https://crates.io/crates/tokio-util/0.7.11
+
+[LICENSE]
 
 Copyright (c) 2023 Tokio Contributors
 

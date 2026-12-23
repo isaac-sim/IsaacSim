@@ -1,0 +1,81 @@
+<!doctype html>
+<!-- SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+     SPDX-License-Identifier: Apache-2.0 -->
+
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Isaac Sim library coverage</title>
+  <style>
+    :root { color-scheme: dark; font: 16px/1.5 system-ui, sans-serif; background: #0d1117; color: #e6edf3; }
+    body { max-width: 1100px; margin: 40px auto; padding: 0 20px; }
+    h1 { margin-bottom: 8px; } a { color: #79c0ff; } small, .muted { color: #a7b2c0; }
+    nav { display: flex; gap: 20px; flex-wrap: wrap; margin: 22px 0; }
+    .panel { background: #161b22; padding: 18px; border: 1px solid #30363d; border-radius: 8px; }
+    input { width: min(90%, 420px); padding: 10px; margin: 20px 0; background: #161b22; color: inherit; border: 1px solid #8b949e; border-radius: 6px; }
+    .table { overflow-x: auto; } table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 12px; border-bottom: 1px solid #30363d; text-align: left; }
+    th button { background: none; border: 0; padding: 0; color: inherit; font: inherit; font-weight: inherit; cursor: pointer; white-space: nowrap; }
+    th button:hover { color: #79c0ff; }
+    th button:focus-visible { outline: 2px solid #79c0ff; outline-offset: 4px; }
+    th[aria-sort] span::after { content: ' ↕'; }
+    th[aria-sort="ascending"] span::after { content: ' ↑'; }
+    th[aria-sort="descending"] span::after { content: ' ↓'; }
+    tbody tr:hover { background: #161b22; } tfoot { font-weight: bold; background: #161b22; }
+  </style>
+</head>
+<body>
+  <h1>Isaac Sim library coverage</h1>
+  <p class="muted">Linux x86_64 · __COMMIT__ · __TIMESTAMP__</p>
+  __STATUS__
+  <nav aria-label="Detailed reports">
+    <a href="python/html/index.html">Python coverage</a>
+    <a href="native/index.html">C/C++ coverage — combined</a>
+    <a href="native/standard/index.html">C/C++ coverage — Python bindings enabled</a>
+    <a href="native/cpp-tests/index.html">C/C++ coverage — Python bindings disabled</a>
+    <a href="summary.json">Download summary</a>
+  </nav>
+  <label for="filter">Find a library</label><br>
+  <input id="filter" type="search" placeholder="For example: isaacsim.common">
+  <div class="table"><table>
+    <thead><tr>
+      <th scope="col">Library module</th>
+      <th scope="col" aria-sort="none"><button type="button" data-column="1">Python lines<span aria-hidden="true"></span></button></th>
+      <th scope="col" aria-sort="none"><button type="button" data-column="2">C/C++ lines<span aria-hidden="true"></span></button></th>
+    </tr></thead>
+    <tbody>__ROWS__</tbody>
+    <tfoot><tr><th scope="row">All measured libraries</th>__TOTALS__</tr></tfoot>
+  </table></div>
+  <script>
+    const body = document.querySelector('tbody');
+    const sortButtons = document.querySelectorAll('button[data-column]');
+    sortButtons.forEach(button => {
+      button.addEventListener('click', () => {
+        const heading = button.closest('th');
+        const order = heading.getAttribute('aria-sort') === 'ascending' ? 'descending' : 'ascending';
+        const direction = order === 'ascending' ? 1 : -1;
+        const column = Number(button.dataset.column);
+        const rows = Array.from(body.rows);
+        rows.sort((a, b) => {
+          const aValue = parseFloat(a.cells[column].textContent);
+          const bValue = parseFloat(b.cells[column].textContent);
+          const aEmpty = Number.isNaN(aValue);
+          const bEmpty = Number.isNaN(bValue);
+          if (aEmpty !== bEmpty) return aEmpty ? 1 : -1;
+          return direction * (aValue - bValue) || a.cells[0].textContent.localeCompare(b.cells[0].textContent);
+        });
+        rows.forEach(row => body.appendChild(row));
+        sortButtons.forEach(other => other.closest('th').setAttribute('aria-sort', 'none'));
+        heading.setAttribute('aria-sort', order);
+      });
+    });
+    document.getElementById('filter').addEventListener('input', event => {
+      const query = event.target.value.toLowerCase();
+      document.querySelectorAll('tbody tr').forEach(row => {
+        row.hidden = !row.querySelector('th').textContent.toLowerCase().includes(query);
+      });
+    });
+  </script>
+</body>
+</html>

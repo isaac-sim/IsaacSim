@@ -183,7 +183,8 @@ Example:
     nb::class_<GlobalLoggingConfiguration>(module, "GlobalLoggingConfig",
                                            R"doc(Application-level logging configuration patch.
 
-An attribute set to ``None`` leaves the corresponding scalar setting unchanged.
+An attribute set to ``None`` leaves the corresponding scalar setting unchanged, and an empty
+``channels`` list applies no channel patch.
 
 Example:
 
@@ -244,7 +245,8 @@ Example:
     nb::class_<Logger>(module, "Logger",
                        R"doc(Logger with one immutable channel.
 
-Construction caches the channel without selecting or initializing a logging backend.
+Construction caches the channel without selecting or initializing a logging backend. The logging
+and report methods release the GIL while the native backend delivers the record.
 
 Args:
     channel: Non-empty channel attached to every submitted record.
@@ -263,7 +265,15 @@ Example:
         .def(nb::init<const std::string&>(), nb::arg("channel"))
         .def_prop_ro(
             "channel", [](const Logger& logger) { return std::string(logger.getChannel()); },
-            "The logger's immutable channel.")
+            R"doc(The logger's immutable channel.
+
+Example:
+
+.. code-block:: python
+
+    >>> logger.channel
+    'isaacsim.simulation'
+)doc")
         .def("is_enabled", &Logger::isEnabled, nb::arg("severity"),
              R"doc(Return whether the backend currently admits a severity for this channel.
 
@@ -277,8 +287,10 @@ Example:
 
 .. code-block:: python
 
-    >>> logger.is_enabled(LogLevel.INFO)
-    True
+    >>> from isaacsim.common.logging import Logger, LogLevel
+    >>> logger = Logger("isaacsim.simulation")
+    >>> if logger.is_enabled(LogLevel.INFO):
+    ...     logger.info("Starting simulation")
 )doc")
         .def(
             "log",
@@ -356,7 +368,7 @@ Example:
             nb::arg("message"), nb::kw_only(), nb::arg("capture_source") = false,
             R"doc(Submit a WARNING record.
 
-This is a compatibility alias for :meth:`warning`.
+Alias for :meth:`warning`.
 
 Args:
     message: Message to submit.
@@ -406,6 +418,8 @@ Example:
     module.def("configure_global", &configureGlobalWithReleasedGil, nb::arg("config"),
                R"doc(Apply selected process-wide logging settings.
 
+The GIL is released while the settings are applied.
+
 Args:
     config: Configuration patch to apply.
 
@@ -416,6 +430,10 @@ Example:
 
 .. code-block:: python
 
+    >>> from isaacsim.common.logging import GlobalLoggingConfig, LogLevel, configure_global
+
+    >>> config = GlobalLoggingConfig()
+    >>> config.minimum_level = LogLevel.WARNING
     >>> configure_global(config)
     ConfigureResult.SUCCESS
 )doc");
@@ -428,9 +446,13 @@ Example:
         },
         R"doc(Flush records pending in the process-wide native logging backend.
 
+The GIL is released while the backend flushes.
+
 Example:
 
 .. code-block:: python
+
+    >>> from isaacsim.common.logging import flush
 
     >>> flush()
 )doc");

@@ -13,124 +13,147 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Visualize the falling-cube simulation with the OVGL debug viewport."""
+"""Visualize the falling-cube simulation with the shared Electron viewer."""
 
 from __future__ import annotations
 
-import os
-import time
+from collections.abc import Iterator
+from contextlib import ExitStack
 
-import isaacsim.physics_engines.ovphysx  # noqa: F401
-from isaacsim.foundation.objects import Cube, DistantLight, PhysicsScene, Stage
-from isaacsim.foundation.prims import ColliderBody, GroundPlane, RigidBody
-from isaacsim.ovgl_viewport.debug import Camera, Viewport, author_viewport
-from isaacsim.physics.entities import RigidBodyEntity
-from isaacsim.physics.manager import PhysicsManager
+import isaacsim.physics_engines.physx  # noqa: F401
+from isaacsim.client.prims.composites import GroundPlane
+from isaacsim.client.prims.lights import DistantLight
+from isaacsim.client.prims.physics import ColliderBody, RigidBody
+from isaacsim.client.prims.physics_scenes import PhysxScene
+from isaacsim.client.prims.sensors.rendered import CameraSensor
+from isaacsim.client.prims.shapes import Cube
+from isaacsim.client.stage import Stage
+from isaacsim.context.local import LocalContext, make_local_context
+from isaacsim.physics.manager import PhysicsConfig, make_physics
+from isaacsim.rendering.lite.gl import RENDERER_ID, GlConfig
+from isaacsim.rendering.manager import RendererConfig, make_renderer
+from isaacsim.simulation import FrameClock, PythonParticipant, RationalRate, make_simulation
+from isaacsim.viewer import Viewer, ViewerConfig
+from isaacsim.viewports import CameraNavigation, RenderProductSource, Viewport
 
-_PHYSICS_DT = 1.0 / 60.0
+RATE = RationalRate(60)
+_CAMERA_PATH = "/Viewer/Camera"
+_PRODUCT_PATH = f"{_CAMERA_PATH}/RenderProduct"
+
 _SIMULATION_STEPS = 120
-_MAX_STEPS_PER_FRAME = 15
-_MAX_FRAME_TIME = _MAX_STEPS_PER_FRAME * _PHYSICS_DT
 
 
-def _author_stage() -> str:
-    """Author the simulated and rendered scene as neutral USDA text.
+def _author_stage(context: LocalContext) -> None:
+    """Author the simulated and rendered scene.
 
-    Returns:
-        USDA representation of the authored root layer.
+    Args:
+        context: Local context in its authoring phase.
     """
-    stage = Stage("openusd").create_stage()
-    try:
-        stage.define_prim("/World")
+    Stage(context).define_prim("/World")
 
-        GroundPlane("/World/Ground", sizes=10.0)
-        Cube("/World/Cube", sizes=1.0).set_local_poses(translations=[0.0, 0.0, 2.0])
+    GroundPlane.define(context, "/World/Ground", sizes=10.0)
+    Cube.define(context, "/World/Cube", sizes=1.0).set_local_poses(translations=[0.0, 0.0, 2.0])
 
-        PhysicsScene("/World/PhysicsScene").set_gravities([0.0, 0.0, -9.81])
-        ColliderBody("/World/Cube")
-        RigidBody("/World/Cube")
+    scene = PhysxScene.define(context, "/World/PhysicsScene")
+    scene.set_enabled_gpu_dynamics(False)
+    scene.set_broadphase_types("MBP")
+    ColliderBody.apply(context, "/World/Cube")
+    RigidBody.apply(context, "/World/Cube")
 
-        light = DistantLight("/World/KeyLight")
-        light.set_intensities([[3000.0]])
-        light.set_colors([[1.0, 0.92, 0.78]])
+    light = DistantLight.define(context, "/World/KeyLight")
+    light.set_intensities([[3000.0]])
+    light.set_colors([[1.0, 0.92, 0.78]])
 
-        author_viewport(stage)
-        return stage.export_stage_to_string()
-    finally:
-        stage.close_stage()
+    # `CameraSensor.define` also defines the camera's RenderProduct, with an LdrColor output, at _PRODUCT_PATH.
+    camera = CameraSensor.define(context, _CAMERA_PATH, provider=RENDERER_ID)
+    camera.get_render_products().set_resolutions([1280, 720])
+    # A wide field of view, so the scene fits in view from the navigation eye.
+    camera.get_cameras().set_fields_of_view([60.0])
 
 
-def main() -> None:
-    """Simulate and render the falling cube in an interactive viewport."""
-    os.environ.setdefault("OVGL_SS", "1")
+def _run(context: LocalContext) -> Iterator[None]:
+    """Observe the cube before and after 120 scheduled physics steps.
 
-    stage = None
-    physics_manager = None
-    try:
-        stage = Stage("ovstage").import_stage_from_string(_author_stage())
-        physics_manager = PhysicsManager.get_instance()
-        if not physics_manager.switch_physics_engine("ovphysx"):
-            raise RuntimeError("OvPhysX physics engine is unavailable.")
-        physics_manager.setup(dt=_PHYSICS_DT)
-        if not physics_manager.initialize(stage.get_stage_ptr(), stage.get_stage_id()):
-            raise RuntimeError("Physics initialization failed.")
-        simulated_cube = RigidBodyEntity("ovphysx", "/World/Cube")
+    Args:
+        context: Finalized scene context used by the physics clients.
 
-        with Viewport(
-            stage,
-            title="Falling Cube Simulation",
-            camera=Camera(target=(0.0, 0.0, 0.75), distance=7.0),
-        ) as viewport:
-            if not viewport.poll_events():
-                raise RuntimeError("OVGL viewport closed before its initial render.")
-            frame = viewport.render()
+    Yields:
+        Control to the next physics and rendering activation.
+    """
+    cube = RigidBody(context, "/World/Cube")
+    initial_height = float(cube.get_world_poses()[0].numpy()[0, 2])
+    print("Dropping the cube now.")
+    # Time zero publishes the initialized state; integration starts on the next activation.
+    yield
+    for _ in range(_SIMULATION_STEPS):
+        yield
+    final_height = float(cube.get_world_poses()[0].numpy()[0, 2])
+    print(f"Cube height: {initial_height:.3f} -> {final_height:.3f}.")
 
-            print("Dropping the cube now.")
-            positions, _ = simulated_cube.get_world_poses()
-            initial_height = float(positions.numpy()[0, 2])
-            final_height = initial_height
-            simulation_step = 0
-            last_frame_time = time.monotonic()
-            accumulated_simulation_time = 0.0
 
-            while viewport.poll_events():
-                current_time = time.monotonic()
-                accumulated_simulation_time += min(current_time - last_frame_time, _MAX_FRAME_TIME)
-                last_frame_time = current_time
-                step_count = min(
-                    int(accumulated_simulation_time / _PHYSICS_DT),
-                    _MAX_STEPS_PER_FRAME,
-                    _SIMULATION_STEPS - simulation_step,
-                )
+def main(*, visible: bool = True) -> None:
+    """Run the example with explicitly scheduled control, physics and rendering.
 
-                if step_count:
-                    completed_steps = physics_manager.step(steps=step_count)
-                    simulation_step += completed_steps
-                    accumulated_simulation_time -= completed_steps * _PHYSICS_DT
-                    if not physics_manager.publish_transforms_to_stage():
-                        raise RuntimeError("Physics transform publication failed.")
-                    positions, _ = simulated_cube.get_world_poses()
-                    final_height = float(positions.numpy()[0, 2])
+    Args:
+        visible: Whether to open Electron; headless runs finish after the task completes.
+    """
+    physics_config = PhysicsConfig()
+    physics_config.rate = RATE
+    # Headless checks need sampled images, not a desktop stream.
+    render_rate = RATE if visible else RationalRate(2)
+    render_config = RendererConfig()
+    render_config.provider_config = GlConfig()
+    render_config.render_products = [_PRODUCT_PATH]
+    render_config.rate = render_rate
+    render_config.gpu_presentation = visible
+    render_config.cpu_readback = not visible
 
-                frame = viewport.render()
-                if simulation_step == _SIMULATION_STEPS:
-                    break
+    with ExitStack() as cleanup:
+        context = make_local_context()
+        context.create()
+        cleanup.callback(context.close)
+        _author_stage(context)
+        context.finalize()
+        renderer = make_renderer(render_config)
+        cleanup.callback(renderer.close)
+        simulation = make_simulation(context.stage_id, startup_timeout_ns=420_000_000_000)
+        cleanup.enter_context(simulation)
+        simulation.create()
+        control = PythonParticipant(lambda _: _run(context), rate=RATE)
+        viewport = Viewport(
+            RenderProductSource(context, _PRODUCT_PATH),
+            navigation=CameraNavigation(
+                path=_CAMERA_PATH, eye=(-5.183374, 3.905952, 3.372246), target=(0.0, 0.0, 0.75)
+            ),
+        )
+        cleanup.enter_context(viewport)
+        viewer = Viewer(
+            viewport,
+            ViewerConfig(
+                title="Falling Cube Simulation",
+                desktop=visible,
+                rate=render_rate,
+                clicks=False,
+                layout_editing=False,
+            ),
+        )
+        cleanup.enter_context(viewer)
+        simulation.attach_participant("viewer_control", viewer.control, position=1)
+        simulation.attach_participant("control", control, position=2)
+        simulation.attach_participant("physics", make_physics(physics_config), position=3)
+        simulation.attach_participant("renderer", renderer, position=4)
 
-            print(f"Cube height: {initial_height:.3f} -> {final_height:.3f}.")
-            print(
-                "Controls: drag with the left mouse button to look, hold WASD to move, hold Q/E for down/up, use the "
-                "wheel to dolly, press R to reset, and press Escape to quit."
-            )
-            while viewport.poll_events():
-                frame = viewport.render()
-            print(f"Viewport rendered {frame.frame_number} frame(s).")
-    finally:
-        try:
-            if physics_manager is not None and physics_manager.is_initialized():
-                physics_manager.invalidate()
-        finally:
-            if stage is not None:
-                stage.close_stage()
+        # Keep the initial scene still while Electron opens.
+        if visible:
+            viewer.wait_until_ready(simulation, suspend=("control", "physics"))
+
+        clock = FrameClock(RATE, realtime=visible)
+        while viewer.alive and not control.done:
+            simulation.step(clock.next_interval_ns())
+
+        # Leave completed scenes available for camera navigation.
+        if visible:
+            viewer.hold_until_closed(simulation, suspend=("control", "physics"))
 
 
 if __name__ == "__main__":

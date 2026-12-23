@@ -1,0 +1,35 @@
+Package: omniverse_connection.linux-x86_64-debug-omniverse_connection-LICENSES.txt
+Version: Not identified
+Ecosystem: unresolved-notice
+License: NOASSERTION
+Homepage: Not provided
+
+tinytoml-LICENSE.md
+idl.py-PIP-LICENSES.txt
+libcurl-LICENSE.txt
+omnitrace-LICENSE.txt
+idl.js-LICENSE.txt
+openssl-LICENSE.1.txt
+libprometheus-LICENSE.txt
+idl.cpp-LICENSE.txt
+omniverse_connection-LICENSE.txt
+pybind11-LICENSE.md
+protobuf-LICENSE.txt
+idl.py-LICENSE.txt
+prometheus-cpp-LICENSE.txt
+python-LICENSES.txt
+libnghttp2-LICENSE.txt
+civetweb-LICENSE.md
+openssl-LICENSE.txt
+omni-config-cpp-LICENSE.txt
+idl.js-PIP-LICENSES.txt
+pybind11-LICENSE.txt
+zlib-LICENSE.txt
+nlohmann-json-LICENSE.txt
+ctre-LICENSE.txt
+cpp-httplib-LICENSE.txt
+rapidjson-LICENSE.md
+idl.js-NPM-LICENSES.txt
+hiredis-LICENSE.txt
+nng-LICENSE.md
+openssl-LICENSE.txt.1

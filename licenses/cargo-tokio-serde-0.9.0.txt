@@ -1,12 +1,12 @@
 Package: tokio-serde
 Version: 0.9.0
 Ecosystem: cargo
-License: Apache-2.0
-Homepage: https://github.com/carllerche/tokio-serde
+License: MIT OR Apache-2.0
+Homepage: https://crates.io/crates/tokio-serde/0.9.0
 
---- Exact-version artifact: tokio-serde-0.9.0/LICENSE-APACHE ---
+[LICENSE-APACHE]
 
-Apache License
+                              Apache License
                         Version 2.0, January 2004
                      http://www.apache.org/licenses/
 
@@ -183,8 +183,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
 END OF TERMS AND CONDITIONS
 
-
---- Exact-version artifact: tokio-serde-0.9.0/LICENSE-MIT ---
+[LICENSE-MIT]
 
 Copyright (c) 2017 Carl Lerche
 Copyright (c) 2018 Bastian Köcher

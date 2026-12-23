@@ -1,0 +1,57 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "sdg.episode_replay"
+title = "Replay Recorded Episodes"
+summary = "Restore a saved scene, apply timestamped object poses, and render the recorded episode with a camera sensor."
+references = ["sdg.episode_writer"]
+owners = [
+    "isaacsim.client.prims",
+    "isaacsim.common.system",
+    "isaacsim.context.local",
+    "isaacsim.simulation",
+    "isaacsim.sensors.participant",
+    "isaacsim.sensors.rendered",
+    "isaacsim.sensors.outputs",
+    "isaacsim.rendering.full.rtx",
+]
+topics = ["python", "rendering", "synthetic_data", "usd"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+documentation_arguments = ["--recording", "RECORDING_DIR"]
+
+[requirements]
+python_packages = [
+    "numpy==2.5.3",
+    "ovannotators==0.3.0",
+    "ovsensors==0.2.0.1794902779",
+    "warp-lang==1.18.0",
+    "pyarrow==25.0.1",
+    "PyNvVideoCodec==2.2.3",
+    "av==17.1.0",
+    "pillow==13.0.0",
+]
+system = ["gpu", "python"]
+modules = [
+    { name = "isaacsim_common", surfaces = ["python"] },
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_sensors_outputs", surfaces = ["python"] },
+    { name = "isaacsim_sensors_participant", surfaces = ["python"] },
+    { name = "isaacsim_sensors_rendered", surfaces = ["python"] },
+    { name = "isaacsim_rendering_full_rtx", surfaces = ["python"] },
+]
+
+[[test]]
+name = "default"
+path = "test.py"
+# A cold renderer shader cache can take several minutes to prepare.
+# Allow for input validation and a second run against the same output directory.
+timeout_seconds = 1100
+stdout_contains = ["Episode replay validation passed."]

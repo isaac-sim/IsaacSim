@@ -7,17 +7,20 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "isaacsim-asset"
-dynamic = ["version"]
+dynamic = ["version", "dependencies"]
 description = "USD asset import, export, and transformation tools from NVIDIA Isaac Sim"
 requires-python = "==3.12.*"
 dependencies = [
-    "mujoco==3.12.0",
-    "mujoco-usd-converter==0.6.1",
+    "numpy>=2.1.0",
+    "Pillow>=11.3.0",
+    "mujoco==3.17.0",
+    "mujoco-usd-converter==0.9.0",
+    "tinyobjloader==2.0.0rc13",
     "newton-usd-schemas==0.5.0",
-    "urdf-usd-converter==0.3.2",
-    "usd-exchange==2.3.0",
+    "urdf-usd-converter==0.4.0",
+    "usd-exchange==3.1.0",
     # USD Optimize passes live stages to native code; keep its OpenUSD ABI aligned with usd-exchange.
-    "usd-optimize==1.1.0",
+    "usd-optimize==1.4.0",
 ]
 license = "Apache-2.0"
 keywords = ["nvidia", "isaac", "sim", "usd", "asset", "transformer", "importer", "exporter"]
@@ -34,6 +37,11 @@ field = "version"
 input = "../../VERSION"
 regex = '''^(?P<value>[^\r\n]+)$'''
 
+[[tool.dynamic-metadata]]
+provider = { path = "../../packaging", module = "isaacsim_libraries_metadata" }
+field = "dependencies"
+names = ["isaacsim-common", "isaacsim-robot-schema"]
+
 [tool.scikit-build]
 minimum-version = "build-system.requires"
 cmake.version = ">=3.26"
@@ -41,3 +49,6 @@ wheel.cmake = false
 wheel.packages = []
 wheel.platlib = false
 wheel.reproducible = true
+
+[tool.isaacsim-library]
+wheel-aliases = ["isaacsim-asset-isolated"]

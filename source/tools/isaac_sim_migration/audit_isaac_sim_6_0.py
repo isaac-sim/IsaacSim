@@ -23,7 +23,7 @@ import json
 import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Collection, Iterable
 
 SKIP_DIRS = {
     ".git",
@@ -266,7 +266,7 @@ RULES = [
     Rule(
         "Extension templates",
         r"\bisaacsim\.examples\.extension\b|Extension Template Generator",
-        "Generate new extensions with ./repo.sh template new instead of the deprecated extension template UI.",
+        "The legacy extension template UI is deprecated.",
         "isaac_sim_6_0/extension_template_generator_to_cli_templates",
         "required",
     ),
@@ -281,17 +281,22 @@ def is_binary_usd_crate(path: Path) -> bool:
         return False
 
 
-def should_scan(path: Path, relative_parts: tuple[str, ...]) -> bool:
+def should_scan(
+    path: Path,
+    relative_parts: tuple[str, ...],
+    suffixes: Collection[str] = TEXT_SUFFIXES,
+    names: Collection[str] = (),
+) -> bool:
     if any(part in SKIP_DIRS for part in relative_parts):
         return False
     if path.suffix == ".usd" and is_binary_usd_crate(path):
         return False
-    return path.suffix in TEXT_SUFFIXES
+    return path.suffix in suffixes or path.name in names
 
 
-def iter_files(root: Path) -> Iterable[Path]:
+def iter_files(root: Path, suffixes: Collection[str] = TEXT_SUFFIXES, names: Collection[str] = ()) -> Iterable[Path]:
     for path in root.rglob("*"):
-        if path.is_file() and should_scan(path, path.relative_to(root).parts):
+        if path.is_file() and should_scan(path, path.relative_to(root).parts, suffixes, names):
             yield path
 
 
@@ -355,7 +360,7 @@ def print_text(findings: list[Finding], max_results: int) -> None:
         print(f"\n{hidden} additional findings hidden. Re-run with --max-results 0 to show all findings.")
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, help="Project root to scan.")
     parser.add_argument("--json", action="store_true", help="Emit JSON instead of text.")
@@ -369,11 +374,11 @@ def parse_args() -> argparse.Namespace:
             "the report as migration inventory rather than a CI gate."
         ),
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
-def main() -> int:
-    args = parse_args()
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     root = args.root.expanduser().resolve()
     if not root.exists():
         raise SystemExit(f"Path does not exist: {root}")

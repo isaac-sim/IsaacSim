@@ -1,0 +1,39 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The docs-only guard also protects the pages listed here for ordered tutorial tests.
+tutorials = [
+    "docs/isaacsim_libraries/tutorials/falling-cube-workflow.rst",
+    "docs/isaacsim_libraries/tutorials/mobile-robot-drive.rst",
+    "docs/isaacsim_libraries/tutorials/physics-sensor-readings.rst",
+]
+
+[program.client_imports]
+page = "docs/isaacsim_libraries/api_and_build_system.rst"
+blocks = ["from isaacsim.client.prims.shapes import Cube"]
+check = "assert Cube and Stage"
+
+[program.usd_context]
+page = "source/libraries/isaacsim/context/usd/docs/api_python.rst"
+scene = "#usda 1.0"
+blocks = ["stage.create(\"scene.usda\")", "xforms = Xform(stage, paths)"]
+check = """
+assert is_cube == [True, True]
+assert xforms.get_world_poses()[0].numpy().tolist() == [[0.0, 0.0, 1.0], [0.0, 0.0, 0.0]]
+"""
+cleanup = """
+if "stage" in globals():
+    stage.close()
+"""

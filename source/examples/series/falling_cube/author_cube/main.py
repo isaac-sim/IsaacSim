@@ -1,38 +1,32 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-# http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 """Author a cube on a new stage."""
 
 from __future__ import annotations
 
-from isaacsim.foundation.objects import Cube, Stage
+import argparse
+
+from isaacsim.client.prims.shapes import Cube
+from isaacsim.context.local import make_local_context
 
 
 def main() -> None:
     """Create a stage and author a cube."""
-    stage = Stage("openusd").create_stage()
+    context = make_local_context()
+    context.create()
     try:
-        position = [0.0, 0.0, 2.0]
-        Cube("/World/Cube", sizes=1.0).set_world_poses(position)
+        cube = Cube.define(context, "/World/Cube", sizes=1.0)
+        cube.set_world_poses([0.0, 0.0, 2.0])
+        position = cube.get_world_poses()[0].numpy()[0]
         print(f"Authored /World/Cube at ({position[0]:.1f}, {position[1]:.1f}, {position[2]:.1f}).")
     finally:
-        stage.close_stage()
+        context.close()
 
 
 if __name__ == "__main__":
     try:
+        argparse.ArgumentParser(description=__doc__).parse_args()
         main()
     except KeyboardInterrupt:
         pass

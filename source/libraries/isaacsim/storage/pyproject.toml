@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+[build-system]
+requires = ["scikit-build-core>=1.0.3"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "isaacsim-storage"
+dynamic = ["version"]
+description = "Isaac Sim asset storage locations and SimReady asset retrieval"
+requires-python = "==3.12.*"
+license = "Apache-2.0"
+authors = [{ name = "NVIDIA Corporation" }]
+dependencies = []
+keywords = ["nvidia", "isaac", "sim", "usd", "asset", "storage", "simready"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+]
+
+[project.optional-dependencies]
+# SimReady's ingestion runtime ships wheels only for Linux x86-64 and Windows x64. USD Exchange and
+# USD Optimize match isaacsim-asset so SimReady can share an environment with the asset tools.
+retrieve = [
+    "simready-retrieve==2026.10.0.post1; (sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'win32' and platform_machine == 'AMD64')",
+    "simready-package==2026.10.0; (sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'win32' and platform_machine == 'AMD64')",
+    "simready-validate==2026.10.0; (sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'win32' and platform_machine == 'AMD64')",
+    "simready-foundation-tier-isaac[optimize]==2026.10.0; (sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'win32' and platform_machine == 'AMD64')",
+    "simready-foundation-tier-newton==2026.10.0; (sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'win32' and platform_machine == 'AMD64')",
+    "usd-exchange==3.1.0; (sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'win32' and platform_machine == 'AMD64')",
+    "usd-optimize==1.4.0; (sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'win32' and platform_machine == 'AMD64')",
+]
+
+[[tool.dynamic-metadata]]
+provider = "scikit_build_core.metadata.regex"
+field = "version"
+input = "../../VERSION"
+regex = '''^(?P<value>[^\r\n]+)$'''
+
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+cmake.version = ">=3.26"
+wheel.cmake = false
+wheel.packages = []
+wheel.platlib = false
+wheel.reproducible = true

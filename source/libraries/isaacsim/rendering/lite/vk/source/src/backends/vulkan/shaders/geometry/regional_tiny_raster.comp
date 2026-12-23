@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+#extension GL_GOOGLE_include_directive : require
+#include "regional_tiny_common.glsl"
+layout(local_size_x=64) in;
+layout(constant_id=0) const uint phase=0u;
+shared uint sums[64],offsets[64],firstJob,eligible;
+shared vec4 projected[128]; // window XY, normalized reversed Z, XY uncertainty
+shared float depthError[128];
+shared uvec4 boxes[128];
+shared uint coverage[128];
+shared mat4 model;
+shared uint localCounts[9];
+float edge(vec2 a,vec2 b,vec2 s) { vec2 x=a-s,y=b-s;return x.x*y.y-x.y*y.x; }
+float edgeBound(vec4 a,vec4 b,vec2 s) {
+    vec2 x=abs(a.xy-s),y=abs(b.xy-s);
+    return a.w*(y.x+y.y)+b.w*(x.x+x.y)+2.*a.w*b.w+
+        2e-6*(x.x*y.y+x.y*y.x+1.);
+}
+void jobs() {
+    uint lane=gl_LocalInvocationIndex;
+    for(uint request=gl_WorkGroupID.x;request<actualRequests();request+=gl_NumWorkGroups.x) {
+        uvec4 m=specs[p.limits.z+request];uint words=(m.y+31u)/32u;
+        bool okay=control[16u+request]==0u && validRange(m.x,m.y,uint(arena.length())/12u) &&
+            validRange(m.z,words,p.limits.y) && binFor(request,m)<p.limits.z;
+        uint n=0u;
+        if(okay)for(uint word=lane;word<words;word+=64u) {
+            uint bits=control[p.limits.w+m.z+word];
+            if(word==words-1u && m.y%32u!=0u)bits&=(1u<<(m.y%32u))-1u;
+            n+=uint(bitCount(bits));
+        }
+        sums[lane]=n;barrier();
+        if(lane==0u) {
+            uint total=0u;for(uint i=0u;i<64u;++i){offsets[i]=total;total+=sums[i];}
+            firstJob=atomicAdd(outputWords[4],total);countAdd(SELECTED,total);
+            if(firstJob>p.storage.x || total>p.storage.x-min(firstJob,p.storage.x))atomicOr(outputWords[5],1u);
+            if(control[16u+request]==0u && !okay)countAdd(INVALID,1u);
+        }
+        barrier();
+        uint dst=firstJob+offsets[lane];
+        if(okay)for(uint word=lane;word<words;word+=64u) {
+            uint bits=control[p.limits.w+m.z+word];
+            while(bits!=0u) {
+                uint relative=word*32u+uint(findLSB(bits));bits&=bits-1u;
+                if(relative>=m.y)continue;
+                if(dst<p.storage.x) {outputWords[HEADER+dst*2u]=request;outputWords[HEADER+dst*2u+1u]=m.x+relative;}
+                ++dst;
+            }
+        }
+        barrier();
+    }
+}
+bool projectVertex(uint cluster,uint vertex,out vec4 result,out float error) {
+    vec3 position;if(!positionAt(cluster,vertex,position))return false;
+    vec4 v=vec4(position,1.),world=model*v,clip=p.viewProjection*world;
+    if(!finite4(world)||!finite4(clip))return false;
+    // An explicit uncertainty screen, not a claim of hardware bit identity:
+    // include transform/divide/viewport arithmetic and a full subpixel quantum.
+    vec4 worldMagnitude=abs(model[0]*v.x)+abs(model[1]*v.y)+abs(model[2]*v.z)+abs(model[3]);
+    vec4 clipMagnitude=abs(p.viewProjection[0]*world.x)+abs(p.viewProjection[1]*world.y)+
+        abs(p.viewProjection[2]*world.z)+abs(p.viewProjection[3]*world.w);
+    vec4 propagated=abs(p.viewProjection[0])*worldMagnitude.x+abs(p.viewProjection[1])*worldMagnitude.y+
+        abs(p.viewProjection[2])*worldMagnitude.z+abs(p.viewProjection[3])*worldMagnitude.w;
+    vec4 ce=2e-6*(clipMagnitude+propagated);
+    if(!finite4(ce) || clip.w<=ce.w || clip.z<=ce.z || clip.w-clip.z<=ce.w+ce.z ||
+        clip.w-abs(clip.x)<=ce.w+ce.x || clip.w-abs(clip.y)<=ce.w+ce.y)return false;
+    vec3 ndc=clip.xyz/clip.w;
+    vec3 ne=(ce.xyz+abs(ndc)*ce.w)/(clip.w-ce.w);
+    vec2 window=vec2((ndc.x+1.)*.5*float(p.viewport.x),(1.-ndc.y)*.5*float(p.viewport.y));
+    float snap=exp2(-float(p.viewport.w));
+    vec2 uncertainty=ne.xy*.5*vec2(p.viewport.xy)+
+        1e-5*((abs(ndc.xy)+1.)*.5*vec2(p.viewport.xy)+1.)+snap;
+    result=vec4(window,ndc.z,max(uncertainty.x,uncertainty.y));
+    // Depth is a measured diagnostic equivalence: VS and CS use the same
+    // transform expression, but Vulkan does not promise identical arithmetic.
+    // Keep that assumption separate from the broad fixed-function XY bound.
+    error=8.*1.1920929e-7*abs(ndc.z)+1e-7;
+    return finite4(result) && !isnan(error) && !isinf(error);
+}
+bool classifyTriangle(uint t,uvec3 v,uint flags) {
+    vec4 a=projected[v.x],b=projected[v.y],c=projected[v.z];
+    vec2 lower=min(a.xy-vec2(a.w),min(b.xy-vec2(b.w),c.xy-vec2(c.w)));
+    vec2 upper=max(a.xy+vec2(a.w),max(b.xy+vec2(b.w),c.xy+vec2(c.w)));
+    ivec2 first=max(ivec2(ceil(lower-.5)),ivec2(0));
+    ivec2 last=min(ivec2(floor(upper-.5)),ivec2(p.viewport.xy)-1);
+    uvec2 count=uvec2(max(last-first+1,ivec2(0)));
+    if(any(greaterThan(count,uvec2(4))))return false;
+    boxes[t]=uvec4(uvec2(first),count);coverage[t]=0u;
+    if(any(equal(count,uvec2(0))))return true;
+    float area=edge(b.xy,c.xy,a.xy);
+    float ba=edgeBound(b,c,a.xy)+a.w*(abs(c.x-b.x)+abs(c.y-b.y))+4.*a.w*max(b.w,c.w);
+    if(abs(area)<=ba)return false;
+    bool front=(area>0.)==((flags&2u)!=0u);
+    if(!front && (flags&1u)!=0u)return true;
+    float sign=area>0.?1.:-1.;area=abs(area);
+    for(uint y=0u;y<count.y;++y)for(uint x=0u;x<count.x;++x) {
+        vec2 samplePoint=vec2(first)+vec2(x,y)+.5;
+        vec3 e=sign*vec3(edge(b.xy,c.xy,samplePoint),edge(c.xy,a.xy,samplePoint),edge(a.xy,b.xy,samplePoint));
+        vec3 be=vec3(edgeBound(b,c,samplePoint),edgeBound(c,a,samplePoint),edgeBound(a,b,samplePoint));
+        if(any(lessThan(e,-be)))continue;
+        if(any(lessThanEqual(e,be)))return false;
+        if(a.z!=b.z || a.z!=c.z) {
+            vec2 lambda=e.yz/area;
+            vec2 dl=(be.yz+abs(lambda)*ba)/(area-ba);
+            float dz=abs(b.z-a.z)*dl.x+abs(c.z-a.z)*dl.y+
+                max(depthError[v.x],max(depthError[v.y],depthError[v.z]));
+            if(dz>1.5e-6)return false;
+        }
+        coverage[t]|=1u<<(y*count.x+x);
+    }
+    return true;
+}
+void raster() {
+    uint lane=gl_LocalInvocationIndex;
+    if(lane<9u)localCounts[lane]=0u;
+    barrier();
+    for(uint job=gl_WorkGroupID.x;job<outputWords[4];job+=gl_NumWorkGroups.x) {
+        uint request=outputWords[HEADER+job*2u],cluster=outputWords[HEADER+job*2u+1u];
+        uvec4 m=specs[p.limits.z+request];uint bin=binFor(request,m);
+        uint vertices=arena[cluster*12u+5u],word=arena[cluster*12u+6u],triangles=arena[cluster*12u+7u];
+        uint instance=requests[request].original.z;
+        bool valid=vertices>0u && vertices<=128u && triangles>0u && triangles<=128u &&
+            validRange(word,(triangles*3u+3u)/4u,uint(arena.length())) &&
+            instance<uint(instances.length())/52u && bin<p.limits.z;
+        if(lane==0u) {
+            eligible=uint(valid);if(valid){model=instanceMatrix(instance);atomicAdd(localCounts[TRIANGLES],triangles);}
+            else atomicAdd(localCounts[INVALID],1u);
+        }
+        barrier();
+        if(valid) {
+            for(uint vertex=lane;vertex<vertices;vertex+=64u)
+                if(!projectVertex(cluster,vertex,projected[vertex],depthError[vertex]))atomicAnd(eligible,0u);
+            barrier();
+            // Snapshot before any lane can invalidate the classification. All
+            // lanes must participate even if a neighbor rejects its triangle.
+            bool projectedOkay=eligible!=0u;
+            barrier();
+            if(projectedOkay) {
+                for(uint t=lane;t<triangles;t+=64u) {
+                    uvec3 v=corners(word,t);
+                    if(any(greaterThanEqual(v,uvec3(vertices))) || !classifyTriangle(t,v,metadata[bin]))atomicAnd(eligible,0u);
+                }
+            }
+            barrier();
+            // No compute image or mask write occurs until the entire cluster
+            // has passed. Shared-edge uncertainty always stays on hardware.
+            if(eligible!=0u) {
+                for(uint t=lane;t<triangles;t+=64u) {
+                    uvec3 v=corners(word,t);vec4 a=projected[v.x],b=projected[v.y],c=projected[v.z];
+                    uvec4 box=boxes[t];uint bits=coverage[t];
+                    float area=edge(b.xy,c.xy,a.xy);
+                    while(bits!=0u) {
+                        uint bit=uint(findLSB(bits));bits&=bits-1u;
+                        uvec2 pixel=box.xy+uvec2(bit%box.z,bit/box.z);vec2 samplePoint=vec2(pixel)+.5;
+                        float l1=edge(c.xy,a.xy,samplePoint)/area,l2=edge(a.xy,b.xy,samplePoint)/area;
+                        float depth=a.z+l1*(b.z-a.z)+l2*(c.z-a.z);
+                        atomicMax(outputWords[p.storage.y+pixel.y*p.viewport.x+pixel.x],floatBitsToUint(depth));
+                        atomicAdd(localCounts[WRITES],1u);
+                    }
+                }
+                if(lane==0u) {
+                    uint relative=cluster-m.x;
+                    atomicAnd(control[p.limits.w+m.z+relative/32u],~(1u<<(relative%32u)));
+                    atomicAdd(localCounts[COMPUTE],1u);atomicAdd(localCounts[COMPUTE_TRIANGLES],triangles);
+                }
+            } else if(lane==0u) {atomicAdd(localCounts[HARDWARE],1u);atomicAdd(localCounts[AMBIGUOUS],1u);}
+        } else if(lane==0u)atomicAdd(localCounts[HARDWARE],1u);
+        barrier();
+    }
+    barrier();if(lane<9u && localCounts[lane]!=0u)countAdd(lane,localCounts[lane]);
+}
+void main() {
+    if(phase==0u)jobs();
+    else if(phase==1u && gl_GlobalInvocationID.x==0u) {
+        bool okay=outputWords[5]==0u && outputWords[4]<=p.storage.x;
+        outputWords[0]=okay?min(outputWords[4],p.viewport.z):0u;
+        outputWords[1]=outputWords[2]=1u;
+        if(!okay)countAdd(OVERFLOW,1u);
+    } else if(phase==2u)raster();
+}

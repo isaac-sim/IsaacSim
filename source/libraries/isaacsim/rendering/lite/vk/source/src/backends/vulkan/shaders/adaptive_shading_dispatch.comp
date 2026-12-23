@@ -1,0 +1,16 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+layout(set=5,binding=1,std430) readonly buffer QueueCounters { uint queueCounters[]; };
+layout(set=5,binding=3,std430) writeonly buffer IndirectDispatches { uint dispatches[]; };
+layout(local_size_x=1) in;
+void main() {
+    for(uint i=0u;i<2u;++i) {
+        uint groups=(queueCounters[i]+63u)/64u;
+        uint x=min(groups,4096u);
+        dispatches[i*3u]=x;
+        dispatches[i*3u+1u]=x>0u?(groups+x-1u)/x:1u;
+        dispatches[i*3u+2u]=1u;
+    }
+}

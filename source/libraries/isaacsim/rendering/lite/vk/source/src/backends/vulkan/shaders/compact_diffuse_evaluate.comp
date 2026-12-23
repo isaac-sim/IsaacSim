@@ -1,0 +1,46 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x=64) in;
+#include "lighting.glsl"
+#include "compact_diffuse_inputs.glsl"
+#include "compact_diffuse_record.glsl"
+const float PI=3.141592653589793;
+vec3 safeNormalize(vec3 value,vec3 fallback) {
+    float magnitude=dot(value,value);
+    return magnitude>1e-20?value*inversesqrt(magnitude):fallback;
+}
+#include "../../../shaders/cluster.h"
+#define OVR_AREA_DIFFUSE_ONLY
+#include "../../../shaders/area_light.h"
+#include "../../../shaders/diffuse_light.h"
+layout(set=0,binding=8,std430) readonly buffer LightData { LightRecord lights[]; };
+layout(set=0,binding=9,std430) readonly buffer Counts { uint counts[]; };
+layout(set=0,binding=10,std430) readonly buffer Indices { uint indices[]; };
+layout(set=0,binding=11,std140) uniform Parameters { ClusterParams clusters; };
+vec3 worldPosition;
+vec2 pixelCenter;
+#define OVR_PIXEL_COORD vec4(pixelCenter,0,1)
+#define OVR_DIFFUSE_IRRADIANCE_ONLY
+#include "minimal_diffuse.glsl"
+void main() {
+    uint task=(gl_WorkGroupID.x+gl_WorkGroupID.y*65535u)*64u+gl_LocalInvocationIndex;
+    if(task>=work.taskCount)return;
+    uint packed=work.tasks[task].x;
+    if(packed==0xffffffffu)return;
+    bool coarse=(packed&0x80000000u)!=0u;
+    uint index=packed&0x7fffffffu;
+    ivec2 size=textureSize(materialDepth,0),pixel=ivec2(index%uint(size.x),index/uint(size.x));
+    if(texelFetch(materialDepth,pixel,0).r<=0)return;
+    vec3 p=relativePosition(pixel),N=decodeNormal(texelFetch(materialNormal,pixel,0).xy);
+    if(coarse) {
+        p=(p+relativePosition(pixel+ivec2(1,0))+relativePosition(pixel+ivec2(0,1))+
+            relativePosition(pixel+1))*.25;
+    }
+    pixelCenter=vec2(pixel)+(coarse?1:.5);
+    worldPosition=p+lighting.eye.xyz;
+    vec3 value=minimalDiffuse(N,vec3(1));
+    work.tasks[task]=packDiffuseIrradiance(value);
+}

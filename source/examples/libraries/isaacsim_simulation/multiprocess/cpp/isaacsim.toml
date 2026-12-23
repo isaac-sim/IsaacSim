@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "simulation.multiprocess.cpp"
+title = "Multiprocess orchestration (C++)"
+summary = "Step a participant in another process, served by the host's simulation server."
+owners = ["isaacsim.simulation", "isaacsim.context.remote", "isaacsim.server.simulation", "isaacsim.transport.grpc"]
+topics = ["orchestration", "multiprocess"]
+
+[build]
+adapter = "cmake"
+targets = ["simulation_multiprocess"]
+
+[run]
+adapter = "executable"
+target = "simulation_multiprocess"
+
+[requirements]
+system = ["cmake", "cpp"]
+modules = [
+    { name = "isaacsim_common", surfaces = ["native_sdk"] },
+    { name = "isaacsim_context", surfaces = ["native_sdk"] },
+    { name = "isaacsim_simulation", surfaces = ["native_sdk"] },
+    { name = "isaacsim_context_remote", surfaces = ["native_sdk"] },
+    { name = "isaacsim_server_simulation", surfaces = ["native_sdk"] },
+    { name = "isaacsim_transport_grpc", surfaces = ["native_sdk"] },
+    { name = "isaacsim_usd", surfaces = ["native_sdk"] },
+]
+
+[[test]]
+name = "default"
+path = "test.py"
+timeout_seconds = 60
+stdout_contains = [
+    "Native multiprocess orchestration test passed.",
+]

@@ -207,7 +207,22 @@ inline const std::unordered_map<std::string, std::string> g_kNamedColors = {
 inline const std::array<std::string, 10> g_kDefaultColorCycle = { "#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd",
                                                                   "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22", "#17becf" };
 
+/**
+ * @brief Convert one hexadecimal digit to its value.
+ * @param[in] c Digit `0`-`9`, `a`-`f`, or `A`-`F`.
+ * @return The digit's value, from 0 to 15.
+ * @throws std::invalid_argument If @p c is not a hexadecimal digit.
+ */
 int hexDigit(char c);
+
+/**
+ * @brief Parse a `#rgb`, `#rgba`, `#rrggbb`, or `#rrggbbaa` color into RGB components.
+ * @details The alpha digits of the four- and eight-digit forms are ignored and not validated.
+ * @param[in] hex Color specifier starting with `#`.
+ * @return Three components (red, green, blue), each in [0, 1].
+ * @throws std::invalid_argument If @p hex does not start with `#`, does not have 3, 4, 6, or 8 digits, or
+ *         contains a non-hexadecimal RGB digit.
+ */
 std::vector<float> parseHexColor(const std::string& hex);
 
 } // namespace details

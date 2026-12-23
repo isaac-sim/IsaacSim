@@ -15,8 +15,3 @@
 
 from .impl.converter import URDFImporter as URDFImporter
 from .impl.converter import URDFImporterConfig as URDFImporterConfig
-
-try:
-    from .impl.extension import *
-except ImportError:
-    pass

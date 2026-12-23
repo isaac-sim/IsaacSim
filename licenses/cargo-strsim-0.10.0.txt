@@ -2,7 +2,9 @@ Package: strsim
 Version: 0.10.0
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/dguo/strsim-rs
+Homepage: https://crates.io/crates/strsim/0.10.0
+
+[LICENSE]
 
 The MIT License (MIT)
 

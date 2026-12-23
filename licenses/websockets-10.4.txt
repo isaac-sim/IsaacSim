@@ -1,8 +1,8 @@
 Package: websockets
 Version: 10.4
 Ecosystem: pypi
-License: BSD-3-Clause
-Homepage: https://github.com/aaugustin/websockets
+License: NOASSERTION
+Homepage: Not provided
 
 Copyright (c) 2013-2021 Aymeric Augustin and contributors.
 All rights reserved.

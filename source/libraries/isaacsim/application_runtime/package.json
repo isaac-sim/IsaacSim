@@ -1,0 +1,14 @@
+{
+  "name": "@isaacsim/application-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Electron runtime and native texture transport for Isaac Sim applications",
+  "main": "tools/runtime.cjs",
+  "scripts": {
+    "build:textures": "node tools/build-textures.cjs"
+  },
+  "devDependencies": {
+    "node-gyp": "13.2.0"
+  },
+  "electronVersion": "44.11.4"
+}

@@ -3,6 +3,8 @@
 
 """Run the Python Hello World example."""
 
+import argparse
+
 from isaacsim.common.logging import Logger
 
 
@@ -14,6 +16,7 @@ def main() -> None:
 
 if __name__ == "__main__":
     try:
+        argparse.ArgumentParser(description=__doc__).parse_args()
         main()
     except KeyboardInterrupt:
         pass

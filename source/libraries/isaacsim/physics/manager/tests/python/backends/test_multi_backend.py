@@ -17,15 +17,13 @@
 
 from __future__ import annotations
 
-import _physics_setup  # noqa: F401  -- auto-registers ovphysx
+import _physics_setup
 import isaacsim.physics.manager as physics_manager
 import isaacsim.physics.registration as physics_registration
-import isaacsim.physics_engines.ovnewton.impl as newton_backend
+import isaacsim.physics_engines.newton.impl as newton_backend
 import pytest
 from common.usd_fixtures import freefall_stage, populate_ovstage
-from isaacsim.physics.manager.impl import (
-    Float3,
-)
+from isaacsim.physics.registration import Float3
 
 
 class TestMultiBackend:
@@ -35,8 +33,8 @@ class TestMultiBackend:
         """Register Newton and resolve the process-wide OvPhysX backend."""
         self.physics = physics_registration
         self.newton_id = newton_backend.register()
-        self.ovphysx_id = _physics_setup.find_ovphysx_sim_id()
-        if self.ovphysx_id is None:
+        self.physx_id = _physics_setup.find_physx_sim_id()
+        if self.physx_id is None:
             pytest.skip("OvPhysX backend not registered")
 
     def teardown_method(self) -> None:
@@ -48,27 +46,27 @@ class TestMultiBackend:
         """Verify that registry enumeration contains Newton and OvPhysX."""
         ids = self.physics.get_simulation_ids()
         assert self.newton_id in ids
-        assert self.ovphysx_id in ids
+        assert self.physx_id in ids
 
     def test_both_backends_are_active(self) -> None:
         """Verify that Newton and OvPhysX are active after registration."""
         assert self.physics.is_simulation_active(self.newton_id)
-        assert self.physics.is_simulation_active(self.ovphysx_id)
+        assert self.physics.is_simulation_active(self.physx_id)
 
     def test_distinct_simulation_ids(self) -> None:
         """Verify that each backend receives a distinct simulation identifier."""
-        assert self.newton_id != self.ovphysx_id
+        assert self.newton_id != self.physx_id
 
+    @pytest.mark.usefixtures("initialized_physics_stage")
     def test_simulate_broadcasts_to_both(self) -> None:
         """Verify that one manager step advances both active backends."""
         sim = physics_manager
-        sim.initialize(0, "123")
         before_n = sim.get_simulation_step_count(self.newton_id)
-        before_o = sim.get_simulation_step_count(self.ovphysx_id)
-        sim.simulate_async(1.0 / 60.0, 0.0)
+        before_o = sim.get_simulation_step_count(self.physx_id)
+        sim.simulate_asynchronously(1.0 / 60.0, 0.0)
         sim.fetch_results()
         after_n = sim.get_simulation_step_count(self.newton_id)
-        after_o = sim.get_simulation_step_count(self.ovphysx_id)
+        after_o = sim.get_simulation_step_count(self.physx_id)
         assert after_n >= before_n + 1
         assert after_o >= before_o + 1
         sim.close()

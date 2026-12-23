@@ -14,12 +14,16 @@
 // limitations under the License.
 
 // clang-format off
+#include <isaacsim/physics/registration/simulator/SceneQuery.hpp>
 #include <isaacsim/physics/manager/PhysicsSceneQuery.hpp>
 // clang-format on
 
 #include "SimulationSnapshot.hpp"
 
-#include <isaacsim/physics/registration/Physics.hpp>
+#include <isaacsim/common/profiling/Profiling.hpp>
+#include <isaacsim/physics/registration/Types.hpp>
+
+#include <cstdint>
 
 
 namespace isaacsim
@@ -38,6 +42,9 @@ bool raycastClosest(const isaacsim::physics::registration::Float3& origin,
                     RaycastHit& hit,
                     bool bothSides)
 {
+    ISAACSIM_PROFILE_CATEGORY(s_kCategory, "isaacsim.physics.manager");
+    ISAACSIM_PROFILE_REGION(s_kCategory, OVPC_INSTRUMENT_NVTX, "SceneQuery.raycastClosest");
+
     const details::SimulationSnapshots simulations = details::getSimulationSnapshots();
     bool foundHit = false;
     float closestDistance = distance;
@@ -89,6 +96,9 @@ void raycastAll(const isaacsim::physics::registration::Float3& origin,
                 RaycastHitReportFunction reportFunction,
                 bool bothSides)
 {
+    ISAACSIM_PROFILE_CATEGORY(s_kCategory, "isaacsim.physics.manager");
+    ISAACSIM_PROFILE_REGION(s_kCategory, OVPC_INSTRUMENT_NVTX, "SceneQuery.raycastAll");
+
     const details::SimulationSnapshots simulations = details::getSimulationSnapshots();
     for (const auto& simulation : simulations)
     {
@@ -108,6 +118,9 @@ bool sweepSphereClosest(float radius,
                         SweepHit& hit,
                         bool bothSides)
 {
+    ISAACSIM_PROFILE_CATEGORY(s_kCategory, "isaacsim.physics.manager");
+    ISAACSIM_PROFILE_REGION(s_kCategory, OVPC_INSTRUMENT_NVTX, "SceneQuery.sweepSphereClosest");
+
     const details::SimulationSnapshots simulations = details::getSimulationSnapshots();
     bool foundHit = false;
     float closestDistance = distance;
@@ -162,6 +175,9 @@ void sweepSphereAll(float radius,
                     SweepHitReportFunction reportFunction,
                     bool bothSides)
 {
+    ISAACSIM_PROFILE_CATEGORY(s_kCategory, "isaacsim.physics.manager");
+    ISAACSIM_PROFILE_REGION(s_kCategory, OVPC_INSTRUMENT_NVTX, "SceneQuery.sweepSphereAll");
+
     const details::SimulationSnapshots simulations = details::getSimulationSnapshots();
     for (const auto& simulation : simulations)
     {
@@ -178,6 +194,9 @@ uint32_t overlapSphere(float radius,
                        const isaacsim::physics::registration::Float3& position,
                        OverlapHitReportFunction reportFunction)
 {
+    ISAACSIM_PROFILE_CATEGORY(s_kCategory, "isaacsim.physics.manager");
+    ISAACSIM_PROFILE_REGION(s_kCategory, OVPC_INSTRUMENT_NVTX, "SceneQuery.overlapSphere");
+
     uint32_t totalOverlaps = 0;
     const details::SimulationSnapshots simulations = details::getSimulationSnapshots();
     for (const auto& simulation : simulations)
@@ -214,6 +233,9 @@ uint32_t overlapBox(const isaacsim::physics::registration::Float3& halfExtent,
                     const isaacsim::physics::registration::Float4& rotation,
                     OverlapHitReportFunction reportFunction)
 {
+    ISAACSIM_PROFILE_CATEGORY(s_kCategory, "isaacsim.physics.manager");
+    ISAACSIM_PROFILE_REGION(s_kCategory, OVPC_INSTRUMENT_NVTX, "SceneQuery.overlapBox");
+
     uint32_t totalOverlaps = 0;
     const details::SimulationSnapshots simulations = details::getSimulationSnapshots();
     for (const auto& simulation : simulations)
@@ -246,39 +268,6 @@ bool overlapBoxAny(const isaacsim::physics::registration::Float3& halfExtent,
     return false;
 }
 
-// Overlap test of a UsdGeomGPrim against objects in the physics scene
-uint32_t overlapShape(PathToken geometryPrimitivePath, OverlapHitReportFunction reportFunction)
-{
-    uint32_t totalOverlaps = 0;
-    const details::SimulationSnapshots simulations = details::getSimulationSnapshots();
-    for (const auto& simulation : simulations)
-    {
-        if (simulation.second.isActive && simulation.second.simulation.sceneQueryFunctions.overlapShape)
-        {
-            totalOverlaps +=
-                simulation.second.simulation.sceneQueryFunctions.overlapShape(geometryPrimitivePath, reportFunction);
-        }
-    }
-    return totalOverlaps;
-}
-
-// Overlap test of a mesh against objects in the physics scene, reports only boolean
-bool overlapShapeAny(PathToken geometryPrimitivePath)
-{
-    const details::SimulationSnapshots simulations = details::getSimulationSnapshots();
-    for (const auto& simulation : simulations)
-    {
-        if (simulation.second.isActive && simulation.second.simulation.sceneQueryFunctions.overlapShapeAny)
-        {
-            if (simulation.second.simulation.sceneQueryFunctions.overlapShapeAny(geometryPrimitivePath))
-            {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
 // Sweep test of a box against all objects in the physics scene, returning the closest hit found.
 bool sweepBoxClosest(const isaacsim::physics::registration::Float3& halfExtent,
                      const isaacsim::physics::registration::Float3& position,
@@ -288,6 +277,9 @@ bool sweepBoxClosest(const isaacsim::physics::registration::Float3& halfExtent,
                      SweepHit& hit,
                      bool bothSides)
 {
+    ISAACSIM_PROFILE_CATEGORY(s_kCategory, "isaacsim.physics.manager");
+    ISAACSIM_PROFILE_REGION(s_kCategory, OVPC_INSTRUMENT_NVTX, "SceneQuery.sweepBoxClosest");
+
     const details::SimulationSnapshots simulations = details::getSimulationSnapshots();
     bool foundHit = false;
     float closestDistance = distance;
@@ -299,37 +291,6 @@ bool sweepBoxClosest(const isaacsim::physics::registration::Float3& halfExtent,
             SweepHit currentHit;
             if (simulation.second.simulation.sceneQueryFunctions.sweepBoxClosest(
                     halfExtent, position, rotation, unitDirection, closestDistance, currentHit, bothSides))
-            {
-                if (!foundHit || currentHit.distance < closestDistance)
-                {
-                    hit = currentHit;
-                    closestDistance = currentHit.distance;
-                    foundHit = true;
-                }
-            }
-        }
-    }
-    return foundHit;
-}
-
-// Sweep test of a UsdGeomGPrim against all objects in the physics scene, returning the closest hit found.
-bool sweepShapeClosest(PathToken geometryPrimitivePath,
-                       const isaacsim::physics::registration::Float3& unitDirection,
-                       float distance,
-                       SweepHit& hit,
-                       bool bothSides)
-{
-    const details::SimulationSnapshots simulations = details::getSimulationSnapshots();
-    bool foundHit = false;
-    float closestDistance = distance;
-
-    for (const auto& simulation : simulations)
-    {
-        if (simulation.second.isActive && simulation.second.simulation.sceneQueryFunctions.sweepShapeClosest)
-        {
-            SweepHit currentHit;
-            if (simulation.second.simulation.sceneQueryFunctions.sweepShapeClosest(
-                    geometryPrimitivePath, unitDirection, closestDistance, currentHit, bothSides))
             {
                 if (!foundHit || currentHit.distance < closestDistance)
                 {
@@ -366,27 +327,6 @@ bool sweepBoxAny(const isaacsim::physics::registration::Float3& halfExtent,
     return false;
 }
 
-// Sweep test of a UsdGeomGPrim against all objects in the physics scene, returning whether any hit was found.
-bool sweepShapeAny(PathToken geometryPrimitivePath,
-                   const isaacsim::physics::registration::Float3& unitDirection,
-                   float distance,
-                   bool bothSides)
-{
-    const details::SimulationSnapshots simulations = details::getSimulationSnapshots();
-    for (const auto& simulation : simulations)
-    {
-        if (simulation.second.isActive && simulation.second.simulation.sceneQueryFunctions.sweepShapeAny)
-        {
-            if (simulation.second.simulation.sceneQueryFunctions.sweepShapeAny(
-                    geometryPrimitivePath, unitDirection, distance, bothSides))
-            {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
 // Sweep test of a box against all objects in the physics scene, returning all the hits found.
 void sweepBoxAll(const isaacsim::physics::registration::Float3& halfExtent,
                  const isaacsim::physics::registration::Float3& position,
@@ -403,24 +343,6 @@ void sweepBoxAll(const isaacsim::physics::registration::Float3& halfExtent,
         {
             simulation.second.simulation.sceneQueryFunctions.sweepBoxAll(
                 halfExtent, position, rotation, unitDirection, distance, reportFunction, bothSides);
-        }
-    }
-}
-
-// Sweep test of a UsdGeomGPrim against all objects in the physics scene, returning all the hits found.
-void sweepShapeAll(PathToken geometryPrimitivePath,
-                   const isaacsim::physics::registration::Float3& unitDirection,
-                   float distance,
-                   SweepHitReportFunction reportFunction,
-                   bool bothSides)
-{
-    const details::SimulationSnapshots simulations = details::getSimulationSnapshots();
-    for (const auto& simulation : simulations)
-    {
-        if (simulation.second.isActive && simulation.second.simulation.sceneQueryFunctions.sweepShapeAll)
-        {
-            simulation.second.simulation.sceneQueryFunctions.sweepShapeAll(
-                geometryPrimitivePath, unitDirection, distance, reportFunction, bothSides);
         }
     }
 }

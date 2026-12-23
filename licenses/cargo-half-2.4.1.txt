@@ -1,15 +1,10 @@
 Package: half
 Version: 2.4.1
 Ecosystem: cargo
-License: Apache-2.0
-Homepage: https://github.com/starkat99/half-rs
+License: MIT OR Apache-2.0
+Homepage: https://crates.io/crates/half/2.4.1
 
---- Exact-version artifact: half-2.4.1/LICENSE ---
-
-MIT OR Apache-2.0
-
-
---- Exact-version artifact: half-2.4.1/LICENSES/Apache-2.0.txt ---
+[LICENSES/Apache-2.0.txt]
 
 Apache License
 Version 2.0, January 2004
@@ -85,8 +80,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-
---- Exact-version artifact: half-2.4.1/LICENSES/MIT.txt ---
+[LICENSES/MIT.txt]
 
 MIT License
 

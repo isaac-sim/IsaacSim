@@ -66,7 +66,23 @@ class Array;
 namespace details
 {
 class Storage;
-}
+
+/**
+ * @brief Schedules `callback(context)` to run on this thread once the retirement worker finishes its current batch of
+ *        releases.
+ * @details
+ * Only the array library's retirement worker makes batches: when CUDA work that kept allocations alive completes, it
+ * releases them one after another, then runs the scheduled callbacks with no array lock held. An allocation's
+ * deleter that runs there can schedule a callback to do costly work once for the whole batch, such as taking a lock
+ * and releasing everything the batch left to it. Each successful call runs the callback once.
+ *
+ * @param[in] callback Function to run; must not throw.
+ * @param[in] context Argument passed to `callback`.
+ * @return Whether the callback was scheduled. It is not on any thread other than the retirement worker in the middle
+ *         of a batch, including inside a scheduled callback.
+ */
+ISAACSIM_COMMON_ARRAY_API bool deferUntilReleaseBatchEnds(void (*callback)(void*), void* context) noexcept;
+} // namespace details
 
 /**
  * @class ArrayReadAccess
@@ -102,13 +118,34 @@ public:
     ArrayReadAccess(const ArrayReadAccess&) = delete;
     ArrayReadAccess& operator=(const ArrayReadAccess&) = delete;
 
-    /** @brief Returns whether this object owns an active access. */
+    /**
+     * @brief Returns whether this object owns an active access.
+     * @return `true` until the access is released or moved from, otherwise `false`.
+     */
     explicit operator bool() const noexcept;
-    /** @brief Returns the offset-adjusted read-only pointer for this access. */
+    /**
+     * @brief Returns the offset-adjusted read-only pointer for this access.
+     * @return Pointer to element 0, or null for an empty access.
+     */
     const void* data() const noexcept;
-    /** @brief Returns the logical number of visible element bytes. */
+    /**
+     * @brief Returns the logical number of visible element bytes.
+     * @return Byte count of the visible elements, or 0 for an empty access.
+     */
     size_t nbytes() const noexcept;
-    /** @brief Releases this access and records CUDA consumer completion when applicable. */
+    /**
+     * @brief Waits on the host for this access's CUDA stream to finish.
+     * @details Use before passing the pointer to a blocking API that cannot accept
+     *          a CUDA stream or event. Retains the access; CPU and empty scopes are no-ops.
+     * @throws isaacsim::common::exceptions::CudaRuntimeError if CUDA synchronization fails.
+     */
+    void synchronize() const;
+    /**
+     * @brief Releases this access and records CUDA consumer completion when applicable.
+     * @details The access is released even when this throws. An empty access is a no-op. The destructor
+     *          releases the access the same way but does not throw.
+     * @throws isaacsim::common::exceptions::CudaRuntimeError if recording CUDA completion fails.
+     */
     void release();
 
 private:
@@ -165,13 +202,34 @@ public:
     ArrayWriteAccess(const ArrayWriteAccess&) = delete;
     ArrayWriteAccess& operator=(const ArrayWriteAccess&) = delete;
 
-    /** @brief Returns whether this object owns an active access. */
+    /**
+     * @brief Returns whether this object owns an active access.
+     * @return `true` until the access is released or moved from, otherwise `false`.
+     */
     explicit operator bool() const noexcept;
-    /** @brief Returns the offset-adjusted mutable pointer for this access. */
+    /**
+     * @brief Returns the offset-adjusted mutable pointer for this access.
+     * @return Pointer to element 0, or null for an empty access.
+     */
     void* data() const noexcept;
-    /** @brief Returns the logical number of visible element bytes. */
+    /**
+     * @brief Returns the logical number of visible element bytes.
+     * @return Byte count of the visible elements, or 0 for an empty access.
+     */
     size_t nbytes() const noexcept;
-    /** @brief Releases this access and publishes CUDA producer completion when applicable. */
+    /**
+     * @brief Waits on the host for this access's CUDA stream to finish.
+     * @details Completes prior producers and readers before a blocking external API
+     *          overwrites the pointer. Retains the access; CPU and empty scopes are no-ops.
+     * @throws isaacsim::common::exceptions::CudaRuntimeError if CUDA synchronization fails.
+     */
+    void synchronize() const;
+    /**
+     * @brief Releases this access and publishes CUDA producer completion when applicable.
+     * @details The access is released even when this throws. An empty access is a no-op. The destructor
+     *          releases the access the same way but does not throw.
+     * @throws isaacsim::common::exceptions::CudaRuntimeError if recording CUDA completion fails.
+     */
     void release();
 
 private:
@@ -204,7 +262,10 @@ private:
  * @return A move-only scoped access retaining the underlying allocation.
  * @throws std::invalid_argument if @p cudaStream does not belong to the array's device, or is
  *         `CU_STREAM_PER_THREAD`, which scoped access does not support.
- * @throws std::runtime_error if the calling thread already holds a scope that would block the wait.
+ * @throws std::runtime_error if the calling thread already holds a scope that would block the wait, or
+ *         if the storage was quarantined after a CUDA synchronization failure.
+ * @throws isaacsim::common::exceptions::CudaRuntimeError if querying the stream's device or ordering
+ *         @p cudaStream after the last write fails.
  */
 ISAACSIM_COMMON_ARRAY_API ArrayReadAccess acquireRead(const Array& array, std::uintptr_t cudaStream = 0);
 
@@ -216,10 +277,13 @@ ISAACSIM_COMMON_ARRAY_API ArrayReadAccess acquireRead(const Array& array, std::u
  * @param[in] array      Array whose allocation is retained and serialized for the lifetime of the scope.
  * @param[in] cudaStream Writer CUDA stream, or 0 for CPU access and the CUDA legacy default stream.
  * @return A move-only scoped access retaining and serializing the underlying allocation.
- * @throws std::runtime_error if @p array is read-only, or if the calling thread already holds a
- *         scope that would block the wait.
+ * @throws std::runtime_error if @p array is read-only, if the calling thread already holds a
+ *         scope that would block the wait, or if the storage was quarantined after a CUDA
+ *         synchronization failure.
  * @throws std::invalid_argument if @p cudaStream does not belong to the array's device, or is
  *         `CU_STREAM_PER_THREAD`, which scoped access does not support.
+ * @throws isaacsim::common::exceptions::CudaRuntimeError if querying the stream's device or ordering
+ *         @p cudaStream after prior GPU work fails.
  */
 ISAACSIM_COMMON_ARRAY_API ArrayWriteAccess acquireWrite(Array& array, std::uintptr_t cudaStream = 0);
 
@@ -227,15 +291,20 @@ ISAACSIM_COMMON_ARRAY_API ArrayWriteAccess acquireWrite(Array& array, std::uintp
  * @brief Acquires exclusive retained write access, or reports contention without waiting.
  * @details Identical to @ref acquireWrite() when the allocation is idle. When another access
  *          scope over any view of the same allocation is still open, this returns an empty
- *          optional instead of waiting for it. Use it when the caller can publish a fresh
- *          allocation rather than block -- for example a reusable staging buffer whose previous
- *          contents are still held by an exported DLPack tensor.
+ *          optional instead of waiting for it. It also returns an empty optional while the producer
+ *          of an array imported by fromDLPackVersionedDeferred() has not yet signaled completion.
+ *          Use it when the caller can publish a fresh allocation rather than block -- for example a
+ *          reusable staging buffer whose previous contents are still held by an exported DLPack tensor.
  * @param[in] array      Array whose allocation is retained and serialized for the lifetime of the scope.
  * @param[in] cudaStream Writer CUDA stream, or 0 for CPU access and the CUDA legacy default stream.
- * @return A scoped access, or `std::nullopt` if the allocation is currently in use.
- * @throws std::runtime_error if @p array is read-only.
+ * @return A scoped access, or `std::nullopt` if the allocation is currently in use or its producer
+ *         has not yet signaled completion.
+ * @throws std::runtime_error if @p array is read-only, or if the storage was quarantined after a CUDA
+ *         synchronization failure.
  * @throws std::invalid_argument if @p cudaStream does not belong to the array's device, or is
  *         `CU_STREAM_PER_THREAD`, which scoped access does not support.
+ * @throws isaacsim::common::exceptions::CudaRuntimeError if querying the stream's device or ordering
+ *         @p cudaStream after prior GPU work fails.
  */
 ISAACSIM_COMMON_ARRAY_API std::optional<ArrayWriteAccess> tryAcquireWrite(Array& array, std::uintptr_t cudaStream = 0);
 
@@ -248,7 +317,10 @@ ISAACSIM_COMMON_ARRAY_API std::optional<ArrayWriteAccess> tryAcquireWrite(Array&
  * @param[in] cudaStream Stream on which the external writes were enqueued.
  * @throws std::invalid_argument if @p array is not a CUDA array, or if @p cudaStream does not
  *         belong to its device.
- * @throws std::runtime_error if a scoped access over the allocation is currently open.
+ * @throws std::runtime_error if a scoped access over the allocation is currently open, or if the storage
+ *         was quarantined after a CUDA synchronization failure.
+ * @throws isaacsim::common::exceptions::CudaRuntimeError if querying the stream's device or recording
+ *         the CUDA completion event fails.
  */
 ISAACSIM_COMMON_ARRAY_API void recordCudaWrite(Array& array, std::uintptr_t cudaStream = 0);
 

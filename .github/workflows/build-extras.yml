@@ -1,0 +1,97 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: Build Extras
+
+# Builds that do not depend on the library build tree: the application clients check and the CLI package.
+
+on:
+  workflow_call:
+
+jobs:
+  clients-check:
+    name: "Application Clients Check"
+    runs-on: [self-hosted, cpu]
+    timeout-minutes: 60
+    container:
+      image: ubuntu:24.04
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      PM_PACKAGES_ROOT: ${{ github.workspace }}/_build/cache/packman
+      OMNI_KIT_ALLOW_ROOT: 1
+
+    steps:
+      - name: Install container prerequisites
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git git-lfs tar xz-utils unzip sudo libegl1 libgl1 binutils pkg-config tini
+          git lfs install --system
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          lfs: true
+
+      - name: Run application clients checks
+        run: |
+          set -euo pipefail
+          git lfs checkout
+          chmod -R u+w .
+          find . -type f -iname "*.sh" -exec chmod +x {} +
+          touch .eula_accepted
+          # The launcher cleanup tests orphan desktop processes and treat any still-visible PID as a survivor. The
+          # container has no init to reap them (the k8s runner ignores `--init`), so run under tini as a subreaper.
+          tini -s -- ./tools/pixi.sh run --locked -e build-driver clients-check
+
+  cli-build:
+    name: "CLI Build"
+    runs-on: [self-hosted, cpu]
+    timeout-minutes: 60
+    container:
+      image: ubuntu:24.04
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      PM_PACKAGES_ROOT: ${{ github.workspace }}/_build/cache/packman
+      OMNI_KIT_ALLOW_ROOT: 1
+
+    steps:
+      - name: Install container prerequisites
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git git-lfs tar xz-utils unzip sudo libegl1 libgl1 binutils pkg-config
+          git lfs install --system
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          lfs: true
+
+      - name: Build CLI
+        run: |
+          set -euo pipefail
+          git lfs checkout
+          chmod -R u+w .
+          find . -type f -iname "*.sh" -exec chmod +x {} +
+          touch .eula_accepted
+          ./build.sh cli
+
+      - name: Upload CLI package
+        uses: actions/upload-artifact@v4
+        with:
+          name: isaacsim-cli-linux-x86_64
+          path: _build/packages/cli/
+          retention-days: 7

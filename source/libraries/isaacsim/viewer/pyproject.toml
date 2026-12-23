@@ -1,0 +1,58 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+[build-system]
+requires = ["scikit-build-core>=1.0.3"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "isaacsim-viewer"
+dynamic = ["version", "dependencies", "optional-dependencies"]
+description = "Attach an Electron or browser viewer to a simulation owned by a Python program"
+requires-python = "==3.12.*"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "NVIDIA Corporation" }]
+dependencies = []
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+]
+
+[[tool.dynamic-metadata]]
+provider = { path = "../../packaging", module = "isaacsim_libraries_metadata" }
+field = "dependencies"
+names = ["isaacsim-application", "isaacsim-common", "isaacsim-simulation", "isaacsim-viewports"]
+
+[[tool.dynamic-metadata]]
+provider = { path = "../../packaging", module = "isaacsim_libraries_metadata" }
+field = "optional-dependencies"
+extra = "lite-gl"
+names = ["isaacsim-rendering[lite-gl]"]
+
+[[tool.dynamic-metadata]]
+provider = { path = "../../packaging", module = "isaacsim_libraries_metadata" }
+field = "optional-dependencies"
+extra = "full-rtx"
+names = ["isaacsim-rendering[full-rtx]"]
+
+[[tool.dynamic-metadata]]
+provider = { path = "../../packaging", module = "isaacsim_libraries_metadata" }
+field = "optional-dependencies"
+extra = "lite-vk"
+names = ["isaacsim-rendering[lite-vk]"]
+
+[[tool.dynamic-metadata]]
+provider = "scikit_build_core.metadata.regex"
+field = "version"
+input = "../../VERSION"
+regex = '''^(?P<value>[^\r\n]+)$'''
+
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+cmake.version = ">=3.26"
+wheel.cmake = false
+wheel.packages = []
+wheel.platlib = false
+wheel.reproducible = true

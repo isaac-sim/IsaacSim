@@ -1,12 +1,12 @@
 Package: thiserror
 Version: 1.0.63
 Ecosystem: cargo
-License: Apache-2.0
-Homepage: https://github.com/dtolnay/thiserror
+License: MIT OR Apache-2.0
+Homepage: https://crates.io/crates/thiserror/1.0.63
 
---- Exact-version artifact: thiserror-1.0.63/LICENSE-APACHE ---
+[LICENSE-APACHE]
 
-Apache License
+                              Apache License
                         Version 2.0, January 2004
                      http://www.apache.org/licenses/
 
@@ -183,8 +183,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
 END OF TERMS AND CONDITIONS
 
-
---- Exact-version artifact: thiserror-1.0.63/LICENSE-MIT ---
+[LICENSE-MIT]
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated

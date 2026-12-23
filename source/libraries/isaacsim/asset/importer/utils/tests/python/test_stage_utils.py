@@ -1,0 +1,39 @@
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Test stage utils functionality."""
+
+import os
+import tempfile
+import unittest
+
+from isaacsim.asset.importer.utils.impl import stage_utils
+from pxr import Usd
+
+
+class TestStageUtils(unittest.TestCase):
+    """Test helpers in :mod:`isaacsim.asset.importer.utils.impl.stage_utils`."""
+
+    def test_stage_utils(self) -> None:
+        """Save the current stage to disk and open it again."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+            usd_path = os.path.join(tmp_dir, "test_stage_utils.usd")
+            stage = Usd.Stage.CreateInMemory()
+            self.assertTrue(stage_utils.save_stage(stage, usd_path))
+            stage = stage_utils.open_stage(usd_path)
+            stage_id = stage_utils.get_stage_id(stage)
+            self.assertIsNotNone(stage)
+            self.assertIsInstance(stage_id, int)
+            self.assertGreaterEqual(stage_id, 0)

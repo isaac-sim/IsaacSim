@@ -1,9 +1,11 @@
 Package: py_spy
 Version: 0.3.14
 Ecosystem: pypi
-License: MIT
-Homepage: https://github.com/benfred/py-spy
+License: NOASSERTION
+Homepage: Not provided
 
+py_spy-0.3.14
+-------------
 The MIT License (MIT)
 
 Copyright (c) 2018-2019 Ben Frederickson

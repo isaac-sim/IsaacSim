@@ -16,7 +16,10 @@
 #include <doctest/doctest.h>
 #include <isaacsim/physics/manager/PhysicsSimulation.hpp>
 #include <isaacsim/physics/registration/Physics.hpp>
+#include <isaacsim/physics/registration/simulator/Simulation.hpp>
+#include <isaacsim/physics/registration/simulator/Simulator.hpp>
 
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -36,12 +39,12 @@ struct MockBackend
     bool closeResult = true;
     bool hasStage = false;
     bool hasStageThrows = false;
-    long stageId = 0;
+    int64_t stageId = 0;
 };
 
-Simulation makeSimulation(MockBackend& backend)
+SimulationBackend makeBackend(MockBackend& backend)
 {
-    Simulation simulation;
+    SimulationBackend simulation;
     simulation.simulationFunctions.initialize = [&backend](void*, const char*) -> bool
     {
         if (backend.order)
@@ -51,7 +54,7 @@ Simulation makeSimulation(MockBackend& backend)
         return backend.initializeResult;
     };
     simulation.simulationFunctions.close = [&backend]() -> bool { return backend.closeResult; };
-    simulation.simulationFunctions.getAttachedStage = [&backend]() -> long { return backend.stageId; };
+    simulation.simulationFunctions.getAttachedStage = [&backend]() -> int64_t { return backend.stageId; };
     simulation.simulationFunctions.hasAttachedStage = [&backend]() -> bool
     {
         if (backend.hasStageThrows)
@@ -70,7 +73,7 @@ TEST_CASE("initialize: clean single-backend failure returns eFailed")
     MockBackend backend{ "clean" };
     backend.initializeResult = false;
     backend.hasStage = false; // nothing left attached
-    Simulation engine = makeSimulation(backend);
+    SimulationBackend engine = makeBackend(backend);
     SimulationId id = registerSimulation(engine, "CleanFail");
 
     CHECK(initialize(nullptr, "0") == InitializeResult::eFailed);
@@ -85,7 +88,7 @@ TEST_CASE("initialize: a retained stage with a zero StageCache id returns eFaile
     backend.initializeResult = false;
     backend.hasStage = true; // a stage is still attached ...
     backend.stageId = 0; // ... but its StageCache id is legally 0
-    Simulation engine = makeSimulation(backend);
+    SimulationBackend engine = makeBackend(backend);
     SimulationId id = registerSimulation(engine, "RetainedZeroId");
 
     CHECK(initialize(nullptr, "") == InitializeResult::eFailedDirty);
@@ -99,7 +102,7 @@ TEST_CASE("initialize: a throwing state query returns eFailedDirty and does not 
     MockBackend backend{ "thrower" };
     backend.initializeResult = false;
     backend.hasStageThrows = true;
-    Simulation engine = makeSimulation(backend);
+    SimulationBackend engine = makeBackend(backend);
     SimulationId id = registerSimulation(engine, "ThrowingQuery");
 
     InitializeResult result = InitializeResult::eOk;
@@ -124,7 +127,7 @@ TEST_CASE("initialize: a dirty rollback returns eFailedDirty")
     std::vector<SimulationId> ids;
     for (auto& backend : mocks)
     {
-        Simulation engine = makeSimulation(backend);
+        SimulationBackend engine = makeBackend(backend);
         ids.push_back(registerSimulation(engine, backend.name));
     }
 
@@ -154,5 +157,34 @@ TEST_CASE("initialize: a dirty rollback returns eFailedDirty")
     for (SimulationId id : ids)
     {
         unregisterSimulation(id);
+    }
+}
+
+TEST_CASE("initialize: no simulation active at dispatch returns eFailed and invokes nothing")
+{
+    // As when another thread deactivates the only active engine after a caller checked for one.
+    std::vector<SimulationId> reactivate;
+    for (const SimulationInfo& info : getSimulationInfos())
+    {
+        if (info.isActive)
+        {
+            deactivateSimulation(info.id);
+            reactivate.push_back(info.id);
+        }
+    }
+    std::vector<std::string> order;
+    MockBackend backend{ "inactive" };
+    backend.order = &order;
+    SimulationBackend engine = makeBackend(backend);
+    SimulationId id = registerSimulation(engine, "Inactive");
+    deactivateSimulation(id);
+
+    CHECK(initialize(nullptr, "0") == InitializeResult::eFailed);
+    CHECK(order.empty());
+
+    unregisterSimulation(id);
+    for (const SimulationId& active : reactivate)
+    {
+        activateSimulation(active);
     }
 }

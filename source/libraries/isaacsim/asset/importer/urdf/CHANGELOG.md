@@ -2,14 +2,26 @@
 
 ## [Unreleased]
 
-### Added
-- Reconstruct exporter-tagged diffuse UDIM materials with shared bindings and portable tile sets, including textures renamed to avoid filename collisions.
+## [7.0.0a2] - 2026-12-21
 
-### Fixed
-- Honor declared XML encodings and byte-order marks when scanning URDF files for UDIM metadata.
-- Preserve backend input-validation errors and accept XML declarations preceded by whitespace or comments when reading UDIM metadata.
+### Added
+
+- `URDFImporter` imports URDF 1.1 quaternion origins and URDF 1.2 joint limits. `URDFImporterConfig` controls
+  OpenPBR material import and visual mesh decimation.
+- The importer restores UDIM materials from exporter metadata and distinguishes authored joint limits from
+  inferred or placeholder values when converting drives and mimic joints.
 
 ### Changed
-- Package `isaacsim.asset.importer.urdf` in the independently built `isaacsim-asset` wheel.
-- Restore unbounded independent mimic limits identified by exporter metadata instead of applying inferred URDF limits as additional solver constraints. Preserve explicitly authored limits.
-- Remove synthesized force-limit opinions after physics conversion when verified export metadata records an unauthored source limit.
+
+- `URDFImporter` ships in the `isaacsim-asset` wheel instead of a Kit extension; the
+  `isaacsim.asset.importer.urdf` import path is unchanged. The Kit extension remains on 6.x.
+
+### Removed
+
+- The deprecated `_urdf` compatibility wrapper. Use `URDFImporter` and `URDFImporterConfig`.
+
+### Fixed
+
+- Fixed-joint merging keeps merged child links as frames with their accumulated transforms, keeps geometry and
+  joint orientations at a pitch near -pi/2, and respects `dont_collapse` on individual joints.
+- Imported position drives keep zero damping and angular gain units when converted to MJCF actuators.

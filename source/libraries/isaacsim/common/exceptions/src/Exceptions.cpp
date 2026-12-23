@@ -15,6 +15,11 @@
 
 #include "isaacsim/common/exceptions/Exceptions.hpp"
 
+#include <cstddef>
+#include <optional>
+#include <string>
+#include <vector>
+
 namespace isaacsim
 {
 namespace common

@@ -19,6 +19,10 @@ example = "motion_generation.follow_target"
 level = "intermediate"
 
 [[step]]
+example = "motion_generation.pink_follow_target"
+level = "intermediate"
+
+[[step]]
 example = "motion_generation.follow_trajectory"
 level = "intermediate"
 

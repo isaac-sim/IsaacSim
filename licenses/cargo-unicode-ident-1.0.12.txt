@@ -2,11 +2,11 @@ Package: unicode-ident
 Version: 1.0.12
 Ecosystem: cargo
 License: (MIT OR Apache-2.0) AND Unicode-DFS-2016
-Homepage: https://github.com/dtolnay/unicode-ident
+Homepage: https://crates.io/crates/unicode-ident/1.0.12
 
---- Exact-version artifact: unicode-ident-1.0.12/LICENSE-APACHE ---
+[LICENSE-APACHE]
 
-Apache License
+                              Apache License
                         Version 2.0, January 2004
                      http://www.apache.org/licenses/
 
@@ -183,8 +183,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
 END OF TERMS AND CONDITIONS
 
-
---- Exact-version artifact: unicode-ident-1.0.12/LICENSE-MIT ---
+[LICENSE-MIT]
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -210,8 +209,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-
---- Exact-version artifact: unicode-ident-1.0.12/LICENSE-UNICODE ---
+[LICENSE-UNICODE]
 
 UNICODE, INC. LICENSE AGREEMENT - DATA FILES AND SOFTWARE
 

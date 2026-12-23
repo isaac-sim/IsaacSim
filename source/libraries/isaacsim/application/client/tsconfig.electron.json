@@ -1,0 +1,6 @@
+{
+  "extends": "../../../../../tools/typescript/electron.json",
+  "include": [
+    "electron/**/*"
+  ]
+}

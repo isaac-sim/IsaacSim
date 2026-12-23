@@ -1,0 +1,624 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+@import url("./panels.css");
+/* Native X11 select popups can use a visual that NVIDIA EGL cannot bind,
+   losing the viewports' graphics contexts. Keep their popups in the page. */
+select, select.attr-typing, ::picker(select) { appearance: base-select; }
+::picker(select) { background: var(--panel); color: var(--text); border: 1px solid var(--line); }
+:root {
+  /* Native controls -- checkboxes, selects, scrollbars -- are drawn by the engine, and by
+     default it draws them for a light page: a #efefef select with black text in the middle
+     of a dark inspector. This one declaration makes the engine pick its dark rendering for
+     all of them, which is the supported way to do it and is why there is no hand-built
+     checkbox anywhere in this file. */
+  color-scheme: dark;
+  --bg: #1b1d21; --panel: #24272c; --line: #34383f;
+  --text: #d8dbe0; --muted: #878d97; --accent: #76b900; --bad: #e06c75;
+  /* Values the host says are not writable. Dimmer than --text so "you cannot change
+     this" reads at a glance, but nowhere near --muted, which is for LABELS: these are
+     11px monospace numbers a user actually has to read. Contrast against the two
+     backgrounds a value sits on (#212429 rows, #1b1d21 inline chips) is 6.9:1 and 7.5:1,
+     against WCAG AA's 4.5 -- --muted would have been 4.7 and 5.1, passing on paper and
+     uncomfortable in practice. */
+  --text-locked: #a8adb6;
+  /* Width of a single-value field. A MINIMUM, not a fixed size: it is wide enough for a
+     three-decimal float and a short token, so those rows -- almost all of them -- line up
+     on both edges, while a longer token still grows rather than being truncated into
+     something unreadable. Sized in ch so it tracks the monospace face the values use. */
+  --attr-value-w: 11ch;
+  /* The stage tree's two right-hand columns. Fixed so the type text starts at the same x
+     on every row and the eye sits under the eye above it, whatever the name length --
+     and, crucially, whether or not a given prim HAS an eye. 12ch covers the longest type
+     in this scene (PhysicsScene, DistantLight); longer ones ellipsise and carry the full
+     name as a tooltip. */
+  --stage-type-w: 12ch;
+  --stage-eye-w: 18px;
+  /* Horizontal inset of the side panes. Full-bleed rows cancel it by the same
+     amount, so it lives here rather than being repeated as a literal. */
+  --pane-pad: 12px;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; height: 100vh; display: grid;
+  /* Menu bar / panes / status bar. The first row collapses to nothing under Electron,
+     where the menu is native OS chrome rather than part of the page. The transport
+     controls have no row of their own: they are a strip beside the dock. */
+  grid-template-rows: auto 1fr auto;
+  font: 13px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: var(--bg); color: var(--text);
+}
+/* Placed explicitly, never by auto-placement.
+   The menu bar is hidden whenever a native one exists, which is every Electron run --
+   and `[hidden]` sets display:none, so it stops being a grid item altogether. Auto-placed,
+   the two survivors then slid up a row: <main> landed in the `auto` row and shrank to its
+   content, the status bar landed in `1fr` and left the rest of the window empty beneath
+   it. Measured at 560px of nothing under a 28px bar.
+   Naming the rows means hiding one child cannot move the others. */
+#menubar { grid-row: 1; }
+main { grid-row: 2; }
+#statusbar { grid-row: 3; }
+/* A vertical strip down the viewport's left edge. Width is whatever a square icon button
+   needs plus the padding, so it costs the viewport as little as possible. */
+.application-toolbar {
+  display: flex; flex-direction: column; align-items: center;
+  padding: 10px 7px; background: var(--panel); border-right: 1px solid var(--line);
+}
+.transport { display: flex; flex-direction: column; gap: 6px; }
+/* Icon-only, so square rather than the default label padding. */
+.transport button { padding: 6px; }
+.transform-tools { display: flex; flex-direction: column; gap: 6px; padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+.transform-tools button { padding: 6px; }
+.transform-tools button[aria-pressed="true"] { color: #a5d36a; background: #39462e; }
+.transform-space-icon { position: relative; display: inline-flex; width: 20px; height: 20px; flex-shrink: 0; }
+.transform-space-badge { position: absolute; right: -2px; bottom: -3px; font-size: 9px; font-weight: 700; line-height: 11px; }
+.transform-tools button[aria-haspopup="menu"] { position: relative; padding: 4px; }
+.context-menu button[role="menuitemradio"][aria-checked="true"] { color: #a5d36a; background: #39462e; }
+.context-menu button[role="menuitemradio"] { display: flex; align-items: center; gap: 12px; }
+/* `hidden` must actually hide.
+
+   The UA stylesheet's [hidden] { display: none } is the weakest rule there is: ANY author
+   rule that sets display outranks it. Two here did -- `button { display: inline-flex }`
+   and `.viewport-overlay { display: flex }` -- so `element.hidden = true` silently did
+   nothing for them. The overlay one meant the HUD had never hidden at all: it sat over the
+   "Loading scene..." placeholder during a switch still reading "view 1" and a stale 5 fps.
+
+   A per-element guard already existed for one of them, which is the point: one rule
+   instead of a guard per element, because the next element to grow a display is not going
+   to remember. !important is the point: it has to outrank whatever comes later. */
+[hidden] { display: none !important; }
+
+button {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: #2e3238; color: var(--text); border: 1px solid var(--line);
+  border-radius: 4px; padding: 5px 11px; cursor: pointer; font-size: 13px;
+}
+button:hover:not(:disabled) { background: #383d45; border-color: #4a5058; }
+button:disabled { opacity: .4; cursor: not-allowed; }
+/* Icons inherit their host's colour through currentColor; block display drops the inline
+   baseline gap that would otherwise misalign them against the label. */
+.icon { display: block; flex: 0 0 auto; }
+/* Play/Pause is one toggle. The play glyph carries the NVIDIA accent as the primary
+   action; while playing it shows a neutral pause glyph, so the colour reads as "start". */
+#playpause:hover:not(:disabled) { border-color: var(--accent); }
+#playpause:not(.is-playing) .icon { color: var(--accent); }
+/* Run state and timing read in the status bar now, so they are plain spans like the rest
+   of that line rather than bordered chips. Tabular figures stop the time and step counts
+   from jittering as they tick. */
+#run-state { color: var(--accent); font-weight: 600; text-transform: uppercase; }
+#sim-time, #step-count { font-variant-numeric: tabular-nums; }
+.status { font-size: 12px; }
+.status-ready { color: var(--accent); }
+.status-starting { color: #d19a66; }
+.status-failed, .status-stopped { color: var(--bad); }
+#menubar {
+  display: flex; align-items: center; gap: 2px; padding: 0 6px;
+  background: var(--panel); border-bottom: 1px solid var(--line);
+}
+.menubar-item {
+  background: none; border: none; border-radius: 3px;
+  padding: 4px 10px; font-family: inherit; font-size: 12px; color: var(--text);
+}
+.menubar-item:hover { background: #2e3238; }
+
+main {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* The dock, and the containers it builds.
+   ----------------------------------------------------------------------------------
+   Every level is the same shape: a grid whose tracks alternate pane, splitter, pane. The
+   track sizes are written as `fr` weights by dock-view.js, from the fractions the model
+   holds -- fractions rather than pixels because a stored layout outlives the window it was
+   made in.
+
+   min-height/min-width:0 on every box is what stops a long list from forcing its pane
+   wider than its track instead of scrolling itself. Grid items default to min-content,
+   which for a monospace prim path is very wide indeed.
+
+   The CROSS axis is pinned to 100% at every level rather than left to stretch. A row
+   writes only grid-template-columns and a column only grid-template-rows, so the other
+   axis is a single implicit track -- and an implicit track sized by its content is exactly
+   how a pane ends up as tall as its longest prim path instead of as tall as its box. */
+#dock-root {
+  display: grid; grid-template: 100% / 100%;
+  overflow: hidden; min-width: 0; min-height: 0;
+}
+.dock-split { display: grid; overflow: hidden; min-width: 0; min-height: 0; }
+.dock-row { grid-auto-flow: column; grid-template-rows: 100%; }
+.dock-col { grid-auto-flow: row; grid-template-columns: 100%; }
+.dock-leaf {
+  display: grid; grid-template-rows: auto 1fr; grid-template-columns: 100%;
+  overflow: hidden; min-width: 0; min-height: 0;
+}
+.dock-body {
+  display: grid; grid-template: 100% / 100%;
+  overflow: hidden; min-width: 0; min-height: 0;
+}
+/* What you grab to move a pane. Every pane has one, including the viewport -- reusing each
+   pane's own heading would have meant four different affordances, and the pane with no
+   natural handle is the one most worth moving. */
+.dock-grip {
+  display: flex; align-items: stretch; gap: 2px;
+  padding: 0 4px; background: var(--panel);
+  border-bottom: 1px solid var(--line); user-select: none;
+  overflow-x: auto; scrollbar-width: none;
+}
+/* A tab is the drag handle, whether or not it has siblings: a lone tab reads as the pane's
+   title, which is why a leaf and a group render identically. Styled from scratch rather
+   than inheriting `button`, which is sized for the transport controls. */
+.dock-tab {
+  display: inline-flex; align-items: center; gap: 4px; flex: 0 1 auto;
+  max-width: 220px; padding: 4px 8px; cursor: grab;
+  background: none; border: none; border-bottom: 2px solid transparent; border-radius: 0;
+  /* font-family explicitly, because a <button> does NOT inherit it: the UA stylesheet
+     sets its own, so these tabs rendered in a different typeface from the <h2> headings
+     they replaced. Everything else here matches what those headings used. */
+  font-family: inherit;
+  font-size: 11px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dock-tab:hover { background: #2e3238; color: var(--text); }
+.dock-tab:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.dock-tab.active { color: var(--text); border-bottom-color: #3e571b; }
+.dock-leaf.focused > .dock-grip > .dock-tab.active { border-bottom-color: var(--accent); }
+.dock-tab.dragging { cursor: grabbing; background: #2e3238; color: var(--text); }
+.dock-tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Beside the name, inside the tab. It used to live on the viewport's overlay, which sits
+   on the picture and only appears with it -- so the way to close a viewport was hidden
+   exactly when the viewport was failing to show one. */
+.dock-tab-close {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: 0 0 auto; width: 14px; height: 14px; padding: 0;
+  background: none; border: none; border-radius: 2px;
+  color: var(--muted); cursor: pointer; opacity: .55;
+}
+.dock-tab:hover .dock-tab-close { opacity: 1; }
+.dock-tab-close:hover { background: var(--bad); color: #fff; opacity: 1; }
+.dock-tab-close .icon { width: 10px; height: 10px; }
+/* While a drag is in flight the pointer must keep reaching the panes underneath, so the
+   cursor is set on the body rather than by hovering anything. */
+body.docking { cursor: grabbing; user-select: none; }
+/* The band a drop would occupy. On the body rather than in the dock, because a re-render
+   replaces the dock's children wholesale; pointer-events:none keeps it out of the
+   elementFromPoint test the drag runs on every move. */
+#dock-drop {
+  position: fixed; z-index: 50; pointer-events: none;
+  background: rgba(118, 185, 0, .18); border: 1px solid var(--accent);
+}
+/* The pane inside a leaf fills it. Panes were written as children of a fixed column and
+   carry their own internal layout, so the leaf only has to get out of the way -- and must
+   not impose an overflow, because several panes set their own and the leaf already clips. */
+.dock-leaf > * { min-width: 0; min-height: 0; }
+h2 {
+  margin: 0 0 8px; font-size: 11px; text-transform: uppercase;
+  letter-spacing: .8px; color: var(--muted);
+}
+ul { list-style: none; margin: 0; padding: 0; }
+li { padding: 4px 6px; border-radius: 3px; cursor: default; font-family: ui-monospace, monospace; }
+li:hover { background: #2e3238; }
+.muted { color: var(--muted); font-style: italic; }
+/* A viewport is a docked pane now, so it fills the leaf it was placed in rather than
+   claiming a share of a flex row. The flex-grow arithmetic that used to divide that row
+   is gone with it -- the dock's splitters resize viewports and every other pane the same
+   way. */
+.viewport-pane {
+  min-width: 0; min-height: 0; position: relative;
+  display: grid; place-items: center; background: #101216; overflow: hidden;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  outline: 1px solid transparent; outline-offset: -1px;
+}
+#viewport-source-dialog, .save-as-dialog {
+  width: min(420px, calc(100vw - 32px)); padding: 20px;
+  color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+}
+#viewport-source-dialog::backdrop, .save-as-dialog::backdrop { background: rgb(0 0 0 / 45%); }
+.save-as-dialog { width: min(560px, calc(100vw - 32px)); }
+.save-as-form, .save-as-form label { display: grid; gap: 8px; }
+.save-as-form h2 { margin: 0 0 8px; font-size: 16px; }
+.save-as-form input, .save-as-files { width: 100%; box-sizing: border-box; padding: 6px; color: var(--text); background: var(--bg); border: 1px solid var(--line); }
+.save-as-navigation { display: flex; gap: 8px; }
+.save-as-error { color: var(--bad); margin: 0; }
+#viewport-source-form { display: grid; gap: 12px; }
+#viewport-source-title { margin: 0 0 4px; font-size: 16px; }
+#viewport-source { width: 100%; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+/* The surface and its placeholder occupy the same cell; auto-placement would create two
+   rows and shift the picture. Intrinsic image dimensions must not enlarge the cell in a
+   small docked pane. */
+.viewport-image {
+  grid-area: 1 / 1; min-width: 0; min-height: 0; width: 100%; height: 100%;
+  object-fit: contain; object-position: center; z-index: 0;
+}
+/* The active dock tab marks viewport focus; the render surface must not add a browser outline. */
+.viewport-image:focus { outline: none; }
+.viewport-pane > .placeholder { grid-area: 1 / 1; }
+.placeholder { text-align: center; color: var(--muted); padding: 24px; max-width: 42ch; }
+.managed-image-error { z-index: 1; background: var(--panel); pointer-events: none; }
+/* A FIXED height, not an auto one.
+   The status bar is a grid row in <body>, so anything that changes its height resizes
+   everything above it -- including the viewport, whose ResizeObserver then rebuilds the
+   host's render target. A long error wrapped to two lines, which made the window jump and
+   the viewport rebuild; when the error cleared it jumped back. An error that comes and
+   goes made the whole UI flicker. Pinning the height means no message can reflow the
+   layout, whatever it says. */
+#statusbar {
+  display: flex; align-items: center; gap: 18px; padding: 0 12px;
+  height: 28px; flex: 0 0 28px; overflow: hidden;
+  background: var(--panel); border-top: 1px solid var(--line);
+  color: var(--muted); font-size: 12px; white-space: nowrap;
+}
+#transport-chip { border: 0; padding: 0; background: none; font: inherit; cursor: default; }
+#transport-chip[aria-haspopup] { cursor: pointer; }
+/* The one item allowed to be long, so it is the one that has to truncate. The full text
+   stays reachable as the element's title. */
+#error-chip {
+  color: var(--bad); margin-left: auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* Selection is the contract three separate panes read; it needs to be unmistakable. */
+li.selected, li.selected:hover {
+  background: #2f3a1c; color: #e8f0dc;
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+li[data-path] { cursor: pointer; }
+.hint { color: var(--muted); font-size: 12px; margin: 0 0 10px; }
+
+/* Viewport transport and pointer-capture status. */
+.freshness-ok { color: var(--muted); }
+.freshness-warn { color: #d19a66; }
+.twisty {
+  width: 11px; flex: 0 0 11px; text-align: center;
+  color: var(--muted); font-size: 10px;
+}
+/* Reserve the expander's width on leaves so siblings line up. */
+.twisty.leaf { visibility: hidden; }
+.twisty:hover:not(.leaf) { color: var(--text); }
+.viewport-marquee {
+  position: absolute; z-index: 5; pointer-events: none;
+  border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 15%, transparent);
+  box-sizing: border-box;
+}
+.mono { font-family: ui-monospace, monospace; word-break: break-all; }
+
+/* -- viewport navigation -------------------------------------------------- */
+.viewport-image { cursor: default; user-select: none; -webkit-user-drag: none; }
+.viewport-image.navigating { cursor: grabbing; }
+/* Selection remains available while locked; show refusal only during a camera gesture. */
+.viewport-image.locked.navigating { cursor: not-allowed; }
+/* Read-only outputs are not loading. Only an actual pending transition shows wait. */
+.viewport-image.navigation-disabled { cursor: default; }
+.viewport-pane.renderer-switching .viewport-image { cursor: wait; }
+/* Above the render surface, and on its own compositing layer, so a surface promoted to a
+   composited layer cannot paint over it: translateZ(0) puts the overlay in the
+   composited layer tree too, where the z-index is honoured. */
+.viewport-overlay {
+  position: absolute; top: 8px; right: 8px; z-index: 2;
+  transform: translateZ(0);
+  display: flex; align-items: center; gap: 8px;
+  padding: 3px 4px 3px 10px; border-radius: 4px;
+  background: rgba(16, 18, 22, .72); border: 1px solid var(--line);
+  /* Anchored on the right and free to grow left, so it has to be told where the pane
+     ends. Without this a narrow pane -- a viewport split three ways, or docked beside the
+     stage tree -- let the HUD run off the left edge, where `.viewport-pane`'s
+     `overflow: hidden` cut the renderer and render-result pickers away entirely. Clipped
+     silently: the controls were still there, still focusable, just not on screen. */
+  max-width: calc(100% - 16px);
+  /* Wrap rather than clip, once shrinking has hit the floor below. A second row costs a
+     strip of picture; a cut-off row costs the control. */
+  flex-wrap: wrap; justify-content: flex-end;
+}
+/* A <select> is a flex item with `min-width: auto`, which resolves to its longest option
+   -- so the row refused to shrink and overflowed instead, whatever the pane could give
+   it. Let them shrink, with a floor: narrower than this a picker shows no useful text and
+   reads as the empty control it looks like. base-select lays out the text and arrow as
+   flex items at the top, so center them in the control's height. */
+.viewport-overlay select { min-width: 72px; align-items: center; }
+.nav-lock { padding: 2px 7px; font-size: 12px; line-height: 1.2; }
+/* Locked is RED, not the accent green it used to be. Green reads as "on" or "good"; this
+   state stops the viewport responding to input, which is a thing a user needs to spot
+   immediately when a drag does nothing. The icon, border and fill all move together so it
+   is not carried by hue alone -- the glyph is a closed padlock either way. Contrast of the
+   icon on its fill is 6.2:1, against WCAG AA's 4.5. */
+.nav-lock.locked {
+  border-color: var(--bad); background: #3a1f22; color: #ff8087;
+}
+.nav-lock.locked:hover { background: #4a2529; }
+/* A bound scene camera that this session may not author greys the lock out rather than
+   accepting a click that would do nothing. On its own camera there is no sensor to lock, so
+   the control is hidden instead; a lock set on a scene camera shows again when it is bound. */
+.nav-lock.unavailable { opacity: .4; cursor: default; }
+.nav-lock.unavailable:hover { background: none; border-color: var(--line); }
+
+/* -- content browser ------------------------------------------------------ */
+#content-pane {
+  /* Size comes from the dock track this pane is placed in, never from here. min-height:0
+     lets the inner list scroll instead of the pane growing to fit it. */
+  display: flex; flex-direction: column; min-height: 0;
+  background: var(--panel);
+}
+#content-bar {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 10px; border-bottom: 1px solid var(--line);
+}
+#content-bar button { padding: 3px 8px; font-size: 12px; line-height: 1.2; }
+#content-filter.active { border-color: var(--accent); background: #2f3a1c; }
+#content-crumbs {
+  display: flex; align-items: center; gap: 2px; overflow-x: auto;
+  flex: 1; white-space: nowrap;
+}
+.crumb {
+  background: transparent; border: none; color: var(--muted);
+  padding: 2px 4px; font-size: 12px; cursor: pointer;
+}
+.crumb:hover { color: var(--text); text-decoration: underline; }
+.crumb:not(:last-child)::after { content: "/"; color: var(--line); margin-left: 4px; }
+/* Tree on the left, directory contents on the right -- the shape a file browser is
+   expected to have. The tree's width is a CSS variable so its splitter can write it. */
+#content-body {
+  flex: 1 1 auto; display: flex; min-height: 0; min-width: 0;
+}
+#content-tree {
+  flex: 0 0 var(--content-tree-w, 240px);
+  min-width: 0; overflow: auto; padding: 4px 0;
+  border-right: 1px solid var(--line); background: #1f2226;
+}
+#content-body > .splitter { flex: 0 0 6px; }
+.tree-row {
+  display: flex; align-items: center; gap: 4px;
+  padding: 2px 6px; white-space: nowrap; cursor: pointer;
+  font-family: inherit;
+}
+.tree-row:hover { background: #2e3238; }
+.tree-row.selected, .tree-row.selected:hover {
+  background: #2f3a1c; color: #e8f0dc; box-shadow: inset 2px 0 0 var(--accent);
+}
+.tree-row .twisty { cursor: pointer; }
+.tree-name {
+  display: flex; align-items: center; gap: 5px;
+  overflow: hidden; text-overflow: ellipsis;
+}
+.tree-name .icon { color: #c7b56a; flex: 0 0 auto; }
+.tree-row.selected .tree-name .icon { color: var(--accent); }
+
+#content-list {
+  flex: 1 1 auto; min-width: 0;
+  overflow: auto; margin: 0; padding: 4px 0;
+  list-style: none;
+}
+.content-row {
+  display: grid; grid-template-columns: 22px 1fr auto auto; align-items: center;
+  gap: 8px; padding: 3px 12px; cursor: default; font-family: inherit;
+}
+.content-row:hover { background: #2e3238; }
+.content-icon { display: flex; align-items: center; justify-content: center; color: var(--muted); }
+.content-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.content-size, .content-date {
+  color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.content-row.is-folder .content-name { color: var(--text); }
+.content-row.is-folder .content-icon { color: #c7b56a; }
+.content-row.is-openable { cursor: pointer; }
+.content-row.is-openable .content-name,
+.content-row.is-openable .content-icon { color: var(--accent); }
+.content-status { padding: 3px 12px; font-size: 12px; color: var(--muted); }
+.content-status.warn { color: #d19a66; }
+.content-status.bad { color: var(--bad); }
+
+/* -- splitters (drag to resize panels) ------------------------------------ */
+.splitter { background: var(--line); }
+.splitter.vertical { cursor: col-resize; }
+.splitter.horizontal { cursor: row-resize; }
+/* A wider invisible hit area than the 6px track, so the handle is easy to grab without a
+   thick visible seam. */
+.splitter { position: relative; }
+.splitter.vertical::after {
+  content: ""; position: absolute; inset: 0 -3px; cursor: col-resize;
+}
+.splitter.horizontal::after {
+  content: ""; position: absolute; inset: -3px 0; cursor: row-resize;
+}
+.splitter:hover, .splitter.dragging { background: var(--accent); }
+/* A fixed layout keeps the seam without the resize affordance. */
+.splitter.fixed, .splitter.fixed::after { cursor: default; }
+.splitter.fixed:hover { background: var(--line); }
+body.resizing { user-select: none; }
+body.resizing.col { cursor: col-resize; }
+body.resizing.row { cursor: row-resize; }
+
+/* -- scrollbars ----------------------------------------------------------- */
+/* Firefox / standards. */
+* { scrollbar-width: thin; scrollbar-color: #3a3f47 transparent; }
+/* Chromium (Electron): a slim, rounded thumb inset from a transparent track, so it reads
+   as part of the panel rather than a heavy OS bar. */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: #3a3f47; border-radius: 6px;
+  border: 2px solid transparent; background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover { background: #4a5058; background-clip: padding-box; }
+::-webkit-scrollbar-corner { background: transparent; }
+
+/* Which render result a viewport shows. Non-displayable results stay listed but
+   disabled, so a depth or id AOV reads as "exists, cannot be drawn here". */
+.render-var-picker {
+  background: #1b1d21; color: var(--text);
+  border: 1px solid var(--line); border-radius: 4px;
+  padding: 1px 4px; font-size: 11px; max-width: 180px;
+}
+.render-var-picker:focus { outline: none; border-color: var(--accent); }
+.render-var-picker option:disabled { color: #777d87; }
+
+/* Renderer mode is distinct from the render-result picker: it replaces the View that
+   produces this viewport's stable colour stream rather than selecting another stream. */
+.renderer-select {
+  background: #1b1d21; color: var(--text);
+  border: 1px solid var(--line); border-radius: 4px;
+  padding: 1px 4px; font-size: 11px; max-width: 205px;
+}
+.renderer-select:focus { outline: none; border-color: var(--accent); }
+.renderer-select:disabled { cursor: default; opacity: .72; }
+.viewport-pane.renderer-switching .renderer-select:disabled { cursor: wait; }
+
+/* Frames per second reaching a viewport. */
+.fps-readout, .frame-identity {
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  color: var(--text-dim, #9aa4b2);
+  background: rgba(0, 0, 0, 0.35);
+}
+/* A stalled stream is a fault and reads as one. Same amber as the freshness warning,
+   because it means the same kind of thing. */
+.fps-readout[data-rate="warn"] { color: #d19a66; }
+.fps-readout:empty { display: none; }
+
+/* The startup phase, shown in the empty viewport area before any pane exists. Centred and
+   muted: it is a status, not content, and it is replaced the moment a viewport opens. */
+.placeholder-note {
+  margin: auto; color: var(--muted); font-size: 13px; text-align: center;
+}
+#viewport-area:has(> .placeholder-note) { display: flex; }
+
+/* The play/pause toggle while a click is in flight. /state is polled every 200 ms and the
+   host needs another 136-344 ms to reconcile, so without this the button sat unchanged
+   for up to half a second and the click read as ignored. See panes/toolbar.js. */
+#playpause.is-pending { opacity: .72; }
+
+/* The viewport's camera selector, in the overlay beside the FPS readout. Sized to the
+   overlay's other controls rather than the browser default, which is a full-height form
+   widget and swamps a strip that is meant to sit lightly over the render. */
+/* The label wrapping the selector, not the selector, is the overlay's flex item, so it takes
+   the shrink floor and lets the selector inside shrink with it; otherwise a narrow pane clips
+   the selector at its longest option instead of narrowing it. */
+.camera-control {
+  position: relative; display: inline-flex; align-items: center; min-width: 72px; max-width: 150px;
+}
+.camera-control > .icon { position: absolute; left: 4px; pointer-events: none; }
+.camera-control > .camera-select { flex: 1 1 auto; min-width: 0; }
+.camera-select {
+  background: #14161a; color: var(--text); border: 1px solid var(--line);
+  border-radius: 3px; font-size: 11px; line-height: 1.2; padding: 2px 4px 2px 24px;
+  max-width: 150px;
+}
+
+/* Right-click menu, and the address bar's edit mode.
+   Both belong to the content browser but the menu is deliberately generic: it is mounted
+   on <body> so it can escape a pane's overflow, which is why it is positioned rather than
+   flowed. */
+.context-menu {
+  position: fixed; z-index: 100; margin: 0; padding: 4px 0; list-style: none;
+  min-width: min(180px, calc(100vw - 8px)); max-width: calc(100vw - 8px);
+  max-height: calc(100vh - 8px); overflow-y: auto;
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: 4px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+/* The generic `li` rule dresses a list item as a data row: monospace, its own padding,
+   its own hover band. Right for the prim and property lists, wrong for a menu -- these
+   are verbs in the UI font, and the button inside draws the full-width band itself.
+   .content-row opts out of the font the same way, for the same reason; this also has to
+   drop the padding, so the band spans the item instead of being inset by it. */
+.context-menu li { padding: 0; border-radius: 0; font: inherit; }
+.context-menu li:hover { background: transparent; }
+.context-menu button {
+  display: block; width: 100%; text-align: left; background: transparent;
+  border: none; border-radius: 0; color: var(--text); padding: 5px 14px;
+  cursor: pointer; font: inherit;
+}
+/* The same band every other hovered row in the app uses. */
+.context-menu button:hover:not(:disabled),
+.context-menu button:focus-visible { background: #2e3238; outline: none; }
+/* `button:disabled` already fades it; only the cursor differs, because an item that is
+   merely unavailable should not read as forbidden. */
+.context-menu button:disabled { cursor: default; }
+.context-menu button[aria-haspopup="menu"] { position: relative; padding-right: 30px; }
+.context-menu button[aria-haspopup="menu"]::after {
+  content: '\203a'; position: absolute; right: 12px;
+}
+.context-menu button[aria-expanded="true"] { background: #2e3238; }
+.context-menu button[aria-checked]::before { content: ''; width: 1em; flex: none; }
+.context-menu button[aria-checked="true"]::before { content: '\2713'; }
+.context-separator {
+  height: 1px; margin: 4px 0; background: var(--line);
+}
+/* Fills the strip so the whole bar reads as one field, the way an address bar does. */
+.crumb-input {
+  flex: 1 1 auto; min-width: 0; background: var(--bg); color: var(--text);
+  border: 1px solid var(--accent); border-radius: 3px;
+  padding: 2px 6px; font-size: 12px; font-family: inherit;
+}
+/* Naming a file, in the cell the name will occupy. Sized to the row rather than to the
+   input's own content so the row does not change height while it is being typed into. */
+.name-input {
+  width: 100%; min-width: 0; background: var(--bg); color: var(--text);
+  border: 1px solid var(--accent); border-radius: 3px;
+  padding: 0 4px; font: inherit;
+}
+
+/* The strip is clickable empty space when not editing, so say so. */
+#content-crumbs { cursor: text; }
+#content-crumbs .crumb { cursor: pointer; }
+
+select.attr-typing { cursor: pointer; }
+
+/* Registered sources share dock sizing with the existing viewport surface. */
+.viewport-embedded,
+.managed-viewport > .viewport-pane {
+  grid-area: 1 / 1;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+}
+
+/* Each viewport owns its manipulation handles and pointer capture. */
+.live-transform {
+  position: absolute; bottom: 12px; left: 12px; z-index: 8;
+  background: #202328df; padding: 4px 8px; border-radius: 4px; font-size: 11px;
+}
+.live-transform span { margin-left: 6px; color: #b9bec6; }
+.transform-gizmo { position: absolute; inset: 0; z-index: 7; pointer-events: none; }
+.transform-gizmo svg { width: 100%; height: 100%; overflow: hidden; pointer-events: none; touch-action: none; }
+.transform-gizmo .gizmo-handle { pointer-events: visiblePainted; cursor: grab; }
+.transform-gizmo .gizmo-handle:hover { stroke: #ffe18a; stroke-opacity: 0.7; }
+
+/* Application-owned panel containers. */
+.application-panel { width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: auto; padding: 12px; }
+
+/* Empty panel regions occupy no space; all placements share the panel registry. */
+main > #dock-root { grid-row: 2; grid-column: 2; }
+.panel-region { display: flex; min-width: 0; min-height: 0; overflow: auto; }
+.panel-region[data-panel-region="left"] { grid-row: 2; grid-column: 1; flex-direction: column; }
+.panel-region[data-panel-region="right"] { grid-row: 2; grid-column: 3; flex-direction: column; }
+.panel-region[data-panel-region="top"] { grid-row: 1; grid-column: 1 / -1; }
+.panel-region[data-panel-region="bottom"] { grid-row: 3; grid-column: 1 / -1; }
+
+.panel-region > .application-panel { width: auto; height: auto; flex: 0 0 auto; }
+.panel-region > .application-toolbar { padding: 10px 7px; }

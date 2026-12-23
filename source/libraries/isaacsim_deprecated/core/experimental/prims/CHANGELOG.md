@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [7.0.0a2] - 2026-12-21
+
+### Changed
+
+- The deprecated wrappers now use `isaacsim.client.prims` and retain their paths-only calls. `Prim` is a
+  separate subclass, so `isinstance(obj, Prim)` no longer matches `XformPrim` or `GeomPrim`.
+
 ## [7.0.0a1] - 2026-09-16
 
 ### Added

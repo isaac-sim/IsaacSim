@@ -21,8 +21,14 @@ from typing import Any
 
 import numpy as np
 import warp as wp
-from isaacsim.core.experimental.utils import transform as transform_utils
-from isaacsim.robot_motion.experimental.motion_generation import BaseController, JointState, RobotState, SpatialState
+from isaacsim.common.math import conjugate_quaternion, multiply_quaternions, rotate_by_quaternion
+from isaacsim.robot_motion.motion_generation import (
+    BaseController,
+    RobotSpec,
+    RobotState,
+    SpatialState,
+    check_robot_state_specs,
+)
 
 from ._impl.controller_holonomic_drive import ControllerHolonomicDrive
 from ._logging import get_logger
@@ -43,7 +49,7 @@ def _build_plane_basis(normal: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     Returns:
         Tuple of two orthonormal in-plane axes.
     """
-    seed = np.zeros(3, dtype=np.float64)
+    seed = np.zeros(3)
     seed[int(np.argmin(np.abs(normal)))] = 1.0
     axis_u = seed - np.dot(seed, normal) * normal
     axis_u = axis_u / np.linalg.norm(axis_u)
@@ -106,12 +112,11 @@ def _build_kinematics(
             angle corresponds to ``cos γ = 0`` (0 or 180 degrees).
     """
     num_wheels = len(wheel_positions)
-    m = np.zeros((num_wheels, 3), dtype=np.float64)
-    k = np.zeros(num_wheels, dtype=np.float64)
+    m = np.zeros((num_wheels, 3))
+    k = np.zeros(num_wheels)
 
     for i in range(num_wheels):
-        rotation = transform_utils.quaternion_to_rotation_matrix(wheel_orientations[i]).numpy()
-        axle = rotation @ wheel_axis
+        axle = rotate_by_quaternion(wheel_orientations[i], wheel_axis, rotation_format="xyzw").numpy()
         axle = axle / np.linalg.norm(axle)
 
         cross = np.cross(axle, rotation_direction)
@@ -207,18 +212,18 @@ class HolonomicController(BaseController):
     no CPU–GPU round-trips.
 
     Args:
-        robot_joint_space: The ordered list of joint names defining the joint space
+        robot_spec: Shared joint and site interface for states and controllers.
             of the controlled robot (for example, ``Articulation.dof_names``).
         wheel_joint_names: Names of the wheel joints, one per wheel, ordered to
             match ``wheel_positions[i]`` / ``wheel_orientations[i]`` /
             ``mecanum_angles[i]``.  Each name must be unique and present in
-            ``robot_joint_space``.
+            ``robot_spec.joint_space``.
         wheel_radius: Radius of each wheel (scalar broadcast to all wheels, or
             per-wheel array).
         wheel_positions: Positions of each wheel, in the same frame as
             ``command_site_position``.
         wheel_orientations: Quaternion orientations of each wheel, in the same frame
-            as ``command_site_quaternion``, in ``[w, x, y, z]`` order.
+            as ``command_site_quaternion``, in ``[x, y, z, w]`` order.
         mecanum_angles: Mecanum roller angle of each wheel in degrees, measured
             from the wheel axle (90 = omni / plain wheel, 45 or 135 = standard
             mecanum).  This is the legacy ``isaacmecanumwheel:angle`` convention
@@ -228,7 +233,7 @@ class HolonomicController(BaseController):
         command_site_position: Position of the command site, in the same frame as
             ``wheel_positions``. Defaults to the origin of that frame.
         command_site_quaternion: Orientation of the command site, in the same frame as
-            ``wheel_orientations``, in ``[w, x, y, z]`` order. Defaults to identity,
+            ``wheel_orientations``, in ``[x, y, z, w]`` order. Defaults to identity,
             in which case the wheel frame is used as the command-site frame directly.
         rotation_direction: Yaw axis, expressed in the command-site frame. Defaults to
             that frame's ``[0, 0, 1]``.
@@ -247,7 +252,7 @@ class HolonomicController(BaseController):
         ValueError: If ``wheel_radius``, ``wheel_positions``, or
             ``wheel_orientations`` is ``None``.
         ValueError: If ``wheel_joint_names`` contains duplicates, has a name not
-            in ``robot_joint_space``, or does not have one entry per wheel.
+            in ``robot_spec.joint_space``, or does not have one entry per wheel.
         ValueError: If ``rotation_direction`` is zero, ``command_site_position`` does
             not have shape ``(3,)``, or ``command_site_quaternion`` does not have
             shape ``(4,)`` or is zero.
@@ -259,7 +264,7 @@ class HolonomicController(BaseController):
     def __init__(
         self,
         *,
-        robot_joint_space: list[str],
+        robot_spec: RobotSpec,
         wheel_joint_names: list[str],
         wheel_radius: list | np.ndarray | None = None,
         wheel_positions: list | np.ndarray | None = None,
@@ -275,6 +280,11 @@ class HolonomicController(BaseController):
         control_point_name: str = "control_point",
         device: wp.DeviceLike = None,
     ) -> None:
+        self._robot_spec: RobotSpec = robot_spec
+        if not isinstance(self._robot_spec, RobotSpec):
+            raise ValueError("robot_spec must be a RobotSpec.")
+        self._robot_joint_space = robot_spec.joint_space
+        robot_joint_space = robot_spec.joint_space
         for param_name, param_val in (
             ("wheel_radius", wheel_radius),
             ("wheel_positions", wheel_positions),
@@ -298,7 +308,7 @@ class HolonomicController(BaseController):
         if command_site_position is None:
             command_site_position = np.zeros(3)
         if command_site_quaternion is None:
-            command_site_quaternion = np.array([1.0, 0.0, 0.0, 0.0])
+            command_site_quaternion = np.array([0.0, 0.0, 0.0, 1.0])
 
         rot_arr = np.asarray(rotation_direction, dtype=np.float64)
         up_norm = np.linalg.norm(rot_arr)
@@ -363,12 +373,12 @@ class HolonomicController(BaseController):
 
         # Re-express the wheel geometry in the command-site frame, so that the kinematics
         # take the site as the origin of the moment arms and as the frame of the command.
-        site_quaternion_inv = transform_utils.quaternion_conjugate(site_quaternion_arr).numpy()
-        wheel_positions = transform_utils.rotate_vectors_by_quaternion(
-            wheel_positions - site_position_arr, site_quaternion_inv
+        site_quaternion_inv = conjugate_quaternion(site_quaternion_arr, rotation_format="xyzw").numpy()
+        wheel_positions = rotate_by_quaternion(
+            site_quaternion_inv, wheel_positions - site_position_arr, rotation_format="xyzw"
         ).numpy()
-        wheel_orientations_arr = transform_utils.quaternion_multiplication(
-            np.tile(site_quaternion_inv, (num_wheels, 1)), wheel_orientations_arr
+        wheel_orientations_arr = multiply_quaternions(
+            site_quaternion_inv, wheel_orientations_arr, rotation_format="xyzw"
         ).numpy()
 
         m, k = _build_kinematics(
@@ -384,7 +394,6 @@ class HolonomicController(BaseController):
 
         self._m = m
         self._k = k
-        self._robot_joint_space = list(robot_joint_space)
         self._wheel_joint_names = list(wheel_joint_names)
         self._control_point_name = control_point_name
 
@@ -419,6 +428,22 @@ class HolonomicController(BaseController):
                 self._run_kernels(self._linear_velocity_buf, self._angular_velocity_buf)
             self._graph = capture.graph
 
+    @property
+    def robot_spec(self) -> RobotSpec:
+        """Return the shared robot interface.
+
+        Returns:
+            The spec supplied when constructing this controller.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> controller.robot_spec is spec
+                True
+        """
+        return self._robot_spec
+
     def _run_kernels(self, linear_velocity: wp.array, angular_velocity: wp.array) -> None:
         """Launch the extraction kernel then the holonomic compute kernels.
 
@@ -445,8 +470,9 @@ class HolonomicController(BaseController):
 
     def reset(
         self,
-        estimated_state: RobotState,
-        setpoint_state: RobotState | None,
+        *,
+        estimated_state: RobotState | None = None,
+        setpoint_state: RobotState | None = None,
         t: float,
         **kwargs: object,
     ) -> bool:
@@ -455,27 +481,30 @@ class HolonomicController(BaseController):
         The holonomic controller is stateless, so this always succeeds.
 
         Args:
-            estimated_state: Current estimated state of the robot (unused).
+            estimated_state: Optional estimated state of the robot (unused).
             setpoint_state: Desired setpoint state (unused).
             t: Current clock time (unused).
             **kwargs: Additional keyword arguments (unused).
 
         Returns:
-            Always ``True``.
+            True if supplied states have compatible specs; False otherwise.
         """
+        if not check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return False
         return True
 
     def forward(
         self,
-        estimated_state: RobotState,
-        setpoint_state: RobotState | None,
+        *,
+        estimated_state: RobotState | None = None,
+        setpoint_state: RobotState | None = None,
         t: float,
         **kwargs: object,
     ) -> RobotState | None:
         """Convert a command-site twist setpoint into per-wheel velocity targets.
 
         Args:
-            estimated_state: Current estimated state of the robot (unused).
+            estimated_state: Optional estimated state of the robot (unused).
             setpoint_state: Desired robot state containing the named command-site
                 with both linear and angular velocities.
             t: Current clock time (unused).
@@ -486,6 +515,8 @@ class HolonomicController(BaseController):
             the wheel joints, or ``None`` if the command-site or its velocities
             are absent.
         """
+        if not check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return None
         name = self._control_point_name
         sites: SpatialState | None = None if setpoint_state is None else setpoint_state.sites
         if sites is None:
@@ -511,12 +542,6 @@ class HolonomicController(BaseController):
         else:
             self._run_kernels(lin_vel, ang_vel)
 
-        return RobotState(
-            joints=JointState.from_name(
-                robot_joint_space=self._robot_joint_space,
-                velocities=(
-                    self._wheel_joint_names,
-                    self._output.joint_target_qd,
-                ),
-            )
+        return self.robot_spec.joint_state(
+            names=self._wheel_joint_names, velocities=self._output.joint_target_qd, as_robot_state=True
         )

@@ -1,8 +1,8 @@
 Package: tomli
 Version: 2.2.1
 Ecosystem: pypi
-License: MIT
-Homepage: https://github.com/hukkin/tomli
+License: NOASSERTION
+Homepage: Not provided
 
 MIT License
 

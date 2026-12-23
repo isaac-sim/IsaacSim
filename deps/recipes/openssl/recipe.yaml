@@ -1,0 +1,65 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+package:
+  name: openssl
+  version: "3.5.10"
+
+source:
+  url: https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz
+  sha256: 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
+
+build:
+  number: 0
+  script:
+    content:
+      - if: win
+        then: python "%RECIPE_DIR%/build_windows.py"
+        else: bash "$RECIPE_DIR/build.sh"
+
+requirements:
+  build:
+    - if: win
+      then:
+        - python ==3.12.13
+        - perl ==5.32.1.1
+        - nasm ==2.16.03
+      else:
+        - ${{ compiler('c') }}
+        - ${{ stdlib('c') }}
+        - make
+        - perl
+  run:
+    - ca-certificates
+    - if: win
+      then:
+        - vc >=14.3,<15
+        - vc14_runtime >=14.44.35208
+        - ucrt >=10.0.20348.0
+  run_exports:
+    - ${{ pin_subpackage('openssl', upper_bound='x') }}
+
+tests:
+  - package_contents:
+      files:
+        - if: win
+          then:
+            - Library/bin/openssl.exe
+            - Library/bin/libcrypto-3-x64.dll
+            - Library/bin/libssl-3-x64.dll
+            - Library/lib/libcrypto.lib
+            - Library/lib/libssl.lib
+            - Library/lib/pkgconfig/openssl.pc
+            - Library/include/openssl/ssl.h
+          else:
+            - bin/openssl
+            - lib/libcrypto.so.3
+            - lib/libssl.so.3
+            - lib/pkgconfig/openssl.pc
+            - include/openssl/ssl.h
+
+about:
+  homepage: https://openssl-library.org/
+  license: Apache-2.0
+  license_file: LICENSE.txt
+  summary: OpenSSL TLS and cryptography libraries.

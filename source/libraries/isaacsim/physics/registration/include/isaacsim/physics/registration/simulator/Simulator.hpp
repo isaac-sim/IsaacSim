@@ -15,9 +15,8 @@
 
 #pragma once
 
+#include "../EngineExecution.hpp"
 #include "../Types.hpp"
-#include "Benchmark.hpp"
-#include "Interaction.hpp"
 #include "SceneQuery.hpp"
 #include "Simulation.hpp"
 
@@ -31,19 +30,18 @@ namespace registration
 /**
  * @brief Aggregates the function tables implemented by a physics simulation backend.
  */
-struct Simulation
+struct SimulationBackend
 {
-    /** @brief The physics profiling function table. */
-    BenchmarkFunctions benchmarkFunctions;
-
-    /** @brief The interactive debugging function table. */
-    InteractionFunctions interactionFunctions;
-
     /** @brief The scene-query function table. */
     SceneQueryFunctions sceneQueryFunctions;
 
     /** @brief The simulation lifecycle and stepping function table. */
     SimulationFunctions simulationFunctions;
+
+    /**
+     * @brief Creates the engine's execution for a simulation host, or empty if the engine has none.
+     */
+    EngineExecutionFactory executionFactory{};
 };
 
 } // namespace registration

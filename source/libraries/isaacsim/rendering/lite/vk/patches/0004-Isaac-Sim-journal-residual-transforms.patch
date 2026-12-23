@@ -1,0 +1,982 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: NVIDIA Isaac Sim Team <info@nvidia.com>
+Date: Fri, 11 Dec 2026 12:00:00 -0800
+Subject: [PATCH 4/5] Isaac Sim journal residual transforms
+
+The named residual proof also accepts transform changes it can explain, so
+a journal step covers kinematic bodies that keep their stack and the
+cameras and prims that ride on moving bodies.
+
+- A journal entry that does not reset its stack is a soft driver: its
+  journal world is ignored and it is posed like a non-driver. A soft
+  driver makes the binding pose-only ineligible.
+- The all-prims residual read accepts omni:xform, omni:fabric:localMatrix
+  and xformOp:* rows of soft drivers and non-drivers. A row equal to the
+  retained value is a restamp. A changed value needs a retained canonical
+  world on its prim and a retained cell of the same layout; an alias name
+  without a cell is dropped only beside its partner's identical row. Any
+  other row refuses as before, localMatrix included.
+- A polled world that changed since the previous step, in a world range
+  row or in the current-world poll, needs an explanation: the prim, or an
+  ancestor reached without passing a reset, is a resetting driver or a
+  prim with a changed local. The walk uses graph parents and the
+  snapshot's resets, which bind() copies because a world-only graph does
+  not keep node resets current.
+- The step folds every accepted row with its own value and ordinal, as
+  the ordinary range read does, and never writes a polled world that has
+  no row.
+- A world-only graph gives every polled node whose graph world differs
+  from its poll that world. A hierarchy graph takes, for each prim with a
+  changed transform row, the edit the ordinary path decodes from its
+  folded record, and recomposes the rest.
+- A step that folds a changed local marks the private mirror stale. The
+  OVRJOURNAL line reports the residual counts.
+- The driver binding is rebuilt after any step that was not a journal
+  publication, as before patch 0003's revalidation: the soft/hard driver
+  partition, the snapshot resets the walk copies and the polled baseline
+  all come from snapshot values. Patch 0003's revalidate() is removed. A
+  window that prepare() refuses before binding still does not bind.
+
+diff --git a/src/provider/stage/journal_ingestion.cpp b/src/provider/stage/journal_ingestion.cpp
+index 8bc96ed2..53b3108a 100644
+--- a/src/provider/stage/journal_ingestion.cpp
++++ b/src/provider/stage/journal_ingestion.cpp
+@@ -3,18 +3,25 @@
+ #include "journal_ingestion.h"
+ 
+ #include "ovgl_viewport_lights.h"
++#include "range_change_classification.h"
+ #include "provider/source/column_value_view.h"
+ #include "provider/source/path_name_reader.h"
+ #include "provider/source/preserved_history.h"
+ #include "provider/source/read_group_rows.h"
+ #include "provider/source/scene_attributes.h"
+ #include "provider/source/stage_api.h"
++#include "provider/source/transform_input.h"
++#include <isaacsim/common/profiling/Profiling.hpp>
+ #include <ovx/path_dictionary/path_dictionary.h>
+ #include <algorithm>
+ #include <chrono>
+ #include <cstdlib>
+ #include <cstring>
+ #include <iterator>
++#include <functional>
++#include <map>
++#include <set>
++#include <span>
+ #include <type_traits>
+ #include <utility>
+ 
+@@ -84,6 +91,16 @@ public:
+         restamps_ = &restamps;
+         previous_ = previous;
+     }
++    // Residual transforms (named proof): local value rows of soft drivers and
++    // non-drivers, kept as the newest row per (prim, name) for the caller to
++    // check and fold.
++    struct Row {
++        ovx_primpath_t prim{};
++        ovx_token_t attribute = OVX_INVALID_TOKEN;
++        PulledColumn value;
++    };
++    void acceptResidual(const std::vector<uint8_t>& soft) { soft_ = &soft; }
++    const std::vector<Row>& residualRows() const { return residual_; }
+     bool needs_path_names() const override { return false; }
+     bool record(const ReadPathEntry& source, const ovr::source::ReadColumn& group, const uint8_t* bytes,
+                 size_t count, bool deleted) override {
+@@ -100,6 +117,8 @@ public:
+         if (world_tokens_ && ((*world_tokens_)[0] == group.attribute || (*world_tokens_)[1] == group.attribute))
+             return recordWorld(source.source_id, driver == drivers_.end() ? SIZE_MAX : driver->second, group,
+                                bytes, count, deleted);
++        if (soft_ && (driver == drivers_.end() || (*soft_)[driver->second]))
++            return recordResidual(source.source_id, group, bytes, count, deleted);
+         if (driver == drivers_.end()) return false;
+         const auto i = driver->second;
+         size_t k = 0;
+@@ -134,6 +153,46 @@ public:
+     }
+ 
+ private:
++    bool localValueAttribute(ovx_token_t attribute) {
++        for (const auto& [token, local] : local_values_)
++            if (token == attribute) return local;
++        std::string name;
++        const bool local = dict_token_string(dictionary_, attribute, &name) &&
++            (name == "omni:xform" || name == "omni:fabric:localMatrix" || name.rfind("xformOp:", 0) == 0);
++        local_values_.emplace_back(attribute, local);
++        return local;
++    }
++    bool recordResidual(ovx_primpath_t prim, const ovr::source::ReadColumn& group, const uint8_t* bytes, size_t count,
++                        bool deleted) {
++        if (deleted || group.ordinal > end_ || !localValueAttribute(group.attribute) || !group.data.tensors ||
++            group.data.tensor_count != 1)
++            return false;
++        const auto [entry, added] =
++            residual_index_.try_emplace({prim.raw_id, group.attribute.raw_id}, residual_.size());
++        if (added) residual_.push_back({prim, group.attribute, {}});
++        auto& value = residual_[entry->second].value;
++        if (!added && value.ordinal > group.ordinal) return accepted();
++        // Group order sets no precedence between two rows at one ordinal.
++        if (!added && value.ordinal == group.ordinal &&
++            (value.bytes.size() != count || std::memcmp(value.bytes.data(), bytes, count) != 0))
++            return false;
++        value.bytes.assign(bytes, bytes + count);
++        value.dtype = group.data.tensors[0].dtype;
++        value.semantic = group.semantic;
++        value.is_array = group.is_array;
++        value.ordinal = group.ordinal;
++        value.recorded = true;
++        return accepted();
++    }
++    bool accepted() {
++        refused_prim_ = {};
++        refused_attribute_ = OVX_INVALID_TOKEN;
++        return true;
++    }
++    const std::vector<uint8_t>* soft_{};
++    std::vector<std::pair<ovx_token_t, bool>> local_values_;
++    std::map<std::pair<uint64_t, uint64_t>, size_t> residual_index_;
++    std::vector<Row> residual_;
+     bool outputAttribute(ovx_token_t attribute) {
+         for (const auto& [token, output] : outputs_)
+             if (token == attribute) return output;
+@@ -193,6 +252,16 @@ private:
+     ovx_token_t refused_attribute_ = OVX_INVALID_TOKEN;
+ };
+ 
++// Whether a retained prim's reset columns hold true in the snapshot.
++bool retainedReset(const NumericSnapshotRead& snapshot, ovx_primpath_t prim, const std::array<ovx_token_t, 2>& tokens) {
++    for (const auto token : tokens) {
++        const auto* reset = snapshot.find(prim, token);
++        const auto bytes = reset && !reset->deleted ? ovr::source::columnBytes(*reset) : std::span<const uint8_t>{};
++        if (bytes.size() == 1 && bytes[0] != 0) return true;
++    }
++    return false;
++}
++
+ std::string describe_first(const ovr::source::PulledScene& rows) {
+     if (rows.empty()) return {};
+     const auto& [path, columns] = *rows.begin();
+@@ -338,6 +407,17 @@ bool JournalIngestion::reset() {
+     world_tokens_ = {OVX_INVALID_TOKEN, OVX_INVALID_TOKEN};
+     edited_.clear();
+     unchanged_.clear();
++    soft_.clear();
++    parent_of_.clear();
++    resets_at_.clear();
++    driver_nodes_.clear();
++    polled_nodes_.clear();
++    other_nodes_.clear();
++    baseline_.clear();
++    residual_.clear();
++    pending_residual_locals_.clear();
++    fold_rows_.clear();
++    folded_local_values_ = false;
+     return ok;
+ }
+ 
+@@ -438,10 +518,12 @@ bool JournalIngestion::bind(const Inputs& in) {
+     for (size_t i = 0; same && i < count; ++i) same = drivers_[i] == ovx_primpath_t{journal_.path(i)};
+     // Any step that is not a journal publication may change snapshot values
+     // in place without changing this key (a fold, or a complete reread that
+-    // diffs as a delta), so every binding cache derived from values (such as
+-    // the drivers' resets) is then checked again; any difference rebinds.
+-    if (same && !continuesPublication(in.previous))
+-        same = (!pending_ || flush(in.stage, *in.snapshot, in.previous)) && revalidate(in);
++    // diffs as a delta). The binding derives much from values: besides the
++    // retained prims, worlds, locals and resets, the soft/hard driver
++    // partition and resets_at_ (resets), the polled baseline_ (other worlds)
++    // and the pose-only structure. It is therefore rebuilt after any such
++    // step. A window refused before binding (prepare()) does not rebind.
++    if (!continuesPublication(in.previous)) same = false;
+     if (same) return true;
+ 
+     // Pending folds live in this binding's columns.
+@@ -494,6 +576,7 @@ bool JournalIngestion::bind(const Inputs& in) {
+     retained_.assign(count, 0);
+     world_slots_.assign(count, kUnretained);
+     resets_.assign(count, 0);
++    soft_.assign(count, 0);
+     local_columns_.assign(count, {});
+     local_rows_.clear();
+     local_count_ = 0;
+@@ -510,14 +593,23 @@ bool JournalIngestion::bind(const Inputs& in) {
+     for (size_t i = 0; i < count; ++i) {
+         if (!in.snapshot->contains_prim(drivers_[i])) continue; // Not a renderer input.
+         retained_[i] = 1;
++        const std::string* name = in.snapshot->primName(drivers_[i]);
++        if (!name) return refuse("journal prim name");
++        // A reset stack makes the driver's local its world: only then can the
++        // journal certify the producer's local writes.
++        resets_[i] = retainedReset(*in.snapshot, drivers_[i], reset_tokens_);
++        if (!resets_[i] && !pattern_proof_setting()) {
++            // A soft driver: the named proof poses it from the stage, as a
++            // non-driver (residual transforms).
++            soft_[i] = 1;
++            continue;
++        }
+         // apply() refreshes this column after advancing the snapshot. Check it
+         // now, while nothing has changed: a retained canonical world column.
+         const auto* world = in.snapshot->find(drivers_[i], world_tokens_[0]);
+         if (!world || !canonicalTransformColumn(*world)) return refuse("journal driver world layout");
+         world_slots_[i] = world_ids.size();
+         world_ids.push_back(drivers_[i]);
+-        const std::string* name = in.snapshot->primName(drivers_[i]);
+-        if (!name) return refuse("journal prim name");
+         bool locals = false;
+         for (size_t k = 0; k < kLocalSpellings; ++k) {
+             const auto* local = in.snapshot->find(drivers_[i], local_tokens_[k]);
+@@ -548,17 +640,55 @@ bool JournalIngestion::bind(const Inputs& in) {
+     std::vector<ovx_primpath_t> retained;
+     in.snapshot->collected_prim_ids(retained);
+     std::sort(retained.begin(), retained.end());
++    // Soft drivers join the non-drivers: the proof polls their worlds.
++    std::vector<ovx_primpath_t> hard;
++    hard.reserve(count);
++    for (size_t i = 0; i < count; ++i)
++        if (!soft_[i]) hard.push_back(drivers_[i]);
++    std::sort(hard.begin(), hard.end());
+     std::vector<ovx_primpath_t> others;
+     others.reserve(retained.size());
+-    std::set_difference(retained.begin(), retained.end(), sorted.begin(), sorted.end(), std::back_inserter(others));
++    std::set_difference(retained.begin(), retained.end(), hard.begin(), hard.end(), std::back_inserter(others));
+     other_worlds_.clear();
++    other_nodes_.clear();
++    baseline_.clear();
+     for (const auto prim : others)
+         if (const auto* world = in.snapshot->find(prim, world_tokens_[0]);
+             world && !world->deleted && canonicalTransformColumn(*world)) {
+             other_worlds_.emplace_back(prim, world_ids.size());
+             world_ids.push_back(prim);
++            const std::string* name = in.snapshot->primName(prim);
++            other_nodes_.push_back(name ? state.id(*name) : ovr::scene::TransformState::noParent);
++            auto& baseline = baseline_.emplace_back();
++            std::memcpy(baseline.data(), ovr::source::columnBytes(*world).data(), sizeof(baseline));
+         }
+     restamps_.assign(other_worlds_.size(), std::nullopt);
++    // The proof's hierarchy walk: graph parents, the hard drivers' nodes, and
++    // resets from the snapshot's reset columns (a world-only graph does not
++    // keep node resets current).
++    parent_of_.assign(state.size(), ovr::scene::TransformState::noParent);
++    resets_at_.assign(state.size(), 0);
++    driver_nodes_.assign(state.size(), 0);
++    polled_nodes_.assign(state.size(), 0);
++    for (const auto prim : retained)
++        if (const std::string* name = in.snapshot->primName(prim)) {
++            const auto node = state.id(*name);
++            if (node == ovr::scene::TransformState::noParent || node >= state.size()) continue;
++            parent_of_[node] = state.parent(node);
++            resets_at_[node] = retainedReset(*in.snapshot, prim, reset_tokens_);
++        }
++    for (size_t i = 0; i < count; ++i)
++        if (retained_[i] && !soft_[i] && nodes_[i] < state.size()) driver_nodes_[nodes_[i]] = 1;
++    for (const auto node : other_nodes_)
++        if (node < state.size()) polled_nodes_[node] = 1;
++    world_only_ = state.worldOnly();
++    for (size_t k = 0; k < transform_tokens_.size(); ++k) {
++        const char* name = ovr::source::kTransformNames[k];
++        const ovx_string_t text{name, std::strlen(name)};
++        if (path_dictionary_create_tokens_from_strings(dictionary, &text, 1, &transform_tokens_[k]).status !=
++            OVX_API_SUCCESS)
++            return refuse("transform token");
++    }
+     PulledColumn world;
+     world.dtype = {kDLFloat, 64, 16};
+     world.semantic = OVSTAGE_SEMANTIC_MATRIX;
+@@ -579,7 +709,7 @@ bool JournalIngestion::bind(const Inputs& in) {
+     // so a driver that retains the independent localMatrix, which producers
+     // do not write, is excluded too.
+     bound_spellings_ = {};
+-    pose_only_structure_ = true;
++    pose_only_structure_ = std::find(soft_.begin(), soft_.end(), uint8_t{1}) == soft_.end();
+     for (size_t i = 0; i < count; ++i) {
+         for (size_t k = 0; k < kLocalSpellings; ++k) bound_spellings_[k] += local_columns_[i][k] != nullptr;
+         if (local_columns_[i][kIndependentLocal]) pose_only_structure_ = false;
+@@ -630,6 +760,9 @@ bool JournalIngestion::checkWindow(const Inputs& in) {
+ }
+ 
+ bool JournalIngestion::proveResidual(const Inputs& in) {
++    ISAACSIM_PROFILE_CATEGORY(s_kCategory, "isaacsim.rendering");
++    ISAACSIM_PROFILE_REGION(s_kCategory, OVPC_INSTRUMENT_NVTX | OVPC_INSTRUMENT_RECORD,
++                            "journal_ingestion.prove_residual");
+     // prepare() checks the window unless the caller may certify it pose-only.
+     // The frontier only advances, so the check after both reads below keeps
+     // the proof sound when the first one ran earlier.
+@@ -641,6 +774,8 @@ bool JournalIngestion::proveResidual(const Inputs& in) {
+                       ovstage_get_path_dictionary(in.stage));
+     std::fill(restamps_.begin(), restamps_.end(), std::nullopt);
+     const bool pattern = pattern_proof_setting();
++    residual_.clear();
++    if (!pattern) rows.acceptResidual(soft_);
+     if (pattern)
+         rows.acceptWorlds(world_tokens_, *in.snapshot, other_worlds_, restamps_, in.previous, journal_prim_,
+                           journal_token_);
+@@ -670,30 +805,105 @@ bool JournalIngestion::proveResidual(const Inputs& in) {
+     }
+     locals_changed_ = rows.rows() != 0;
+     stats_.restamped_worlds = rows.worldRows();
++    // Residual transforms: the step folds every accepted row as the ordinary
++    // range read does. A changed value needs a polled prim; a name without a
++    // cell is dropped only beside its alias partner's identical row, which the
++    // partner's retained cell receives.
++    residual_.world_at.assign(other_worlds_.size(), kNoFold);
++    residual_.queued.assign(parent_of_.size(), 0);
++    std::vector<uint8_t> changed(parent_of_.size(), 0);
++    const std::function<void(NodeId, const std::string&)> queue = [&](NodeId node, const std::string& path) {
++        if (residual_.queued[node]) return;
++        residual_.queued[node] = 1;
++        residual_.changed.push_back(path);
++    };
++    auto* dictionary = ovstage_get_path_dictionary(in.stage);
++    const auto& captured = rows.residualRows();
++    for (const auto& row : captured) {
++        const std::string* path = in.snapshot->primName(row.prim);
++        std::string name;
++        if (!path || !dictionary || !dict_token_string(dictionary, row.attribute, &name))
++            return refuse("residual transform name");
++        const auto* current = currentLocal(*in.snapshot, row.prim, *path, name, row.attribute);
++        if (!current) {
++            const auto alias = row.attribute == local_tokens_[0] ? local_tokens_[1]
++                : row.attribute == local_tokens_[1] ? local_tokens_[0] : OVX_INVALID_TOKEN;
++            const auto partner = std::find_if(captured.begin(), captured.end(),
++                [&](const auto& other) { return other.prim == row.prim && other.attribute == alias; });
++            if (alias == OVX_INVALID_TOKEN || partner == captured.end() || !in.snapshot->find(row.prim, alias) ||
++                partner->value.ordinal != row.value.ordinal || !(partner->value.bytes == row.value.bytes))
++                return refuse("residual transform first value " + *path + ":" + name);
++            continue;
++        }
++        const auto& value = row.value;
++        if (current->deleted || current->is_array != value.is_array || current->semantic != value.semantic ||
++            current->dtype.code != value.dtype.code || current->dtype.bits != value.dtype.bits ||
++            current->dtype.lanes != value.dtype.lanes || current->bytes.size() != value.bytes.size() ||
++            (authoredXformAttribute(name) && in.snapshot->transformsSkipped(row.prim)))
++            return refuse("residual transform layout " + *path + ":" + name);
++        residual_.locals[*path][name] = value;
++        if (current->bytes == value.bytes) continue; // A restamp; classifyResidual() checks its authority.
++        // An authored operation is metadata only beside the prim's canonical
++        // local and world, which already include it (as the ordinary path's
++        // resolved_native_xform_metadata() requires); else no edit expresses it.
++        if (authoredXformAttribute(name)) {
++            const auto* local = in.snapshot->find(row.prim, local_tokens_[1]);
++            const auto* world = in.snapshot->find(row.prim, world_tokens_[0]);
++            if (!local || local->deleted || !canonicalTransformColumn(*local) || !world || world->deleted ||
++                !canonicalTransformColumn(*world))
++                return refuse("residual transform operation " + *path + ":" + name);
++        }
++        const auto slot = polledSlot(row.prim);
++        if (!slot || other_nodes_[*slot] >= changed.size())
++            return refuse("residual transform unpolled " + *path + ":" + name);
++        const auto node = other_nodes_[*slot];
++        if (!changed[node]) {
++            changed[node] = 1;
++            ++residual_.residual_prims;
++        }
++        if (row.attribute == local_tokens_[0] || row.attribute == local_tokens_[1]) queue(node, *path);
++    }
++    // Changed world rows, checked against the explanations once every local
++    // (and, in a hierarchy graph, every authority change) is known.
++    std::vector<std::pair<const std::string*, size_t>> moved;
+     if (!pattern && others_query_.query != OVSTAGE_INVALID_QUERY_HANDLE) {
+         if (!pull_scene(in.stage, in.end, &residual_rows_, &start, &world_attributes_, true, &others_query_,
+                         nullptr, false, nullptr, false, false, nullptr, in.storage))
+             return refuse("residual world read: " + g_be_err);
+         discard_viewport_lights(residual_rows_);
+         stats_.residual_rows = residual_rows_.size();
+-        // A hierarchy pass may restamp unchanged derived worlds. Accept only a
++        // A hierarchy pass may restamp unchanged derived worlds, and OVStage
++        // records a derived world that an ancestor's write changed. Accept a
+         // canonical world row inside the window whose bytes equal the retained
+-        // world; anything else is a pose change the journal cannot certify.
++        // world, or whose change the hierarchy explains (residual transforms);
++        // anything else is a pose change the journal cannot certify.
+         for (const auto& [path, columns] : residual_rows_) {
+-            const auto prim = in.snapshot->primId(path);
+-            const auto slot = std::lower_bound(other_worlds_.begin(), other_worlds_.end(), prim,
+-                [](const auto& entry, ovx_primpath_t id) { return entry.first < id; });
++            const auto slot = polledSlot(in.snapshot->primId(path));
+             for (const auto& [name, value] : columns) {
+-                const auto* retained = slot != other_worlds_.end() && slot->first == prim && name == kWorldSpellings[0]
+-                    ? in.snapshot->find(prim, world_tokens_[0]) : nullptr;
++                const auto* retained = slot && name == kWorldSpellings[0]
++                    ? currentWorld(*in.snapshot, other_worlds_[*slot].first, other_worlds_[*slot].second) : nullptr;
+                 if (!retained || value.deleted || !canonicalTransformColumn(value) || value.ordinal <= in.previous ||
+-                    value.ordinal > in.end || !equalColumnValue(*retained, value))
++                    value.ordinal > in.end)
+                     return refuse("residual world change " + path + ":" + name);
+-                restamps_[size_t(slot - other_worlds_.begin())] = value.ordinal;
+-                ++stats_.restamped_worlds;
++                const size_t j = *slot;
++                // Every accepted row folds with its ordinal; the hierarchy
++                // decode reads it (a restamp can select world authority).
++                residual_.world_at[j] = uint32_t(residual_.worlds.size());
++                residual_.worlds.push_back({j, value});
++                if (equalColumnValue(*retained, value)) {
++                    ++stats_.restamped_worlds;
++                    continue;
++                }
++                moved.emplace_back(&path, j);
+             }
+         }
+     }
++    if (!world_only_ && !classifyResidual(in, queue)) return false;
++    for (const auto& [path, j] : moved) {
++        if (!explained(other_nodes_[j], changed))
++            return refuse("residual world change " + *path + ":" + kWorldSpellings[0]);
++        if (other_nodes_[j] < residual_.queued.size()) queue(other_nodes_[j], *path);
++    }
+     // Derived worlds are current values, not a complete change stream: like
+     // the ordinary path, compare every retained non-driver world with its
+     // latest value. Drivers' worlds come from the journal itself.
+@@ -709,12 +919,27 @@ bool JournalIngestion::proveResidual(const Inputs& in) {
+                 if (const auto* column = in.snapshot->find(prim, token); column && !column->deleted)
+                     ++retained_worlds;
+         size_t current_worlds = 0;
++        residual_.polled = baseline_;
+         for (const auto& [path, columns] : residual_rows_) {
+             const auto prim = in.snapshot->primId(path);
+             for (const auto& [name, value] : columns) {
+                 if (value.deleted) continue;
+                 ++current_worlds;
+                 const auto token = name == kWorldSpellings[0] ? world_tokens_[0] : world_tokens_[1];
++                const auto slot = token == world_tokens_[0] ? polledSlot(prim) : std::nullopt;
++                if (!pattern && slot) {
++                    // A polled world: compare with the world the previous step
++                    // left; a change needs the hierarchy's explanation.
++                    const size_t j = *slot;
++                    const auto bytes = ovr::source::columnBytes(value);
++                    if (canonicalTransformColumn(value) &&
++                        std::memcmp(bytes.data(), baseline_[j].data(), sizeof(ovr::scene::Transform)) == 0)
++                        continue;
++                    if (!canonicalTransformColumn(value) || !explained(other_nodes_[j], changed))
++                        return refuse("current world change " + path + ":" + name);
++                    std::memcpy(residual_.polled[j].data(), bytes.data(), sizeof(ovr::scene::Transform));
++                    continue;
++                }
+                 const auto* retained = prim.raw_id ? in.snapshot->find(prim, token) : nullptr;
+                 if (!retained || retained->deleted ||
+                     !(ovr::source::columnBytes(*retained).size() == ovr::source::columnBytes(value).size() &&
+@@ -740,6 +965,109 @@ bool JournalIngestion::proveResidual(const Inputs& in) {
+     ovstage_ordinal_t after = 0;
+     if (!ovr::source::preservedHistoryFrontier(in.stage, after)) return refuse("frontier: " + g_be_err);
+     if (after > start) return refuse("history changed during proof");
++    residual_.valid = !pattern;
++    stats_.residual_prims = residual_.residual_prims;
++    return true;
++}
++
++const PulledColumn* JournalIngestion::currentLocal(const NumericSnapshotRead& snapshot, ovx_primpath_t prim,
++        const std::string& path, const std::string& name, ovx_token_t token) const {
++    // Committed steps fold lazily: their rows stand in for the snapshot.
++    if (const auto columns = pending_residual_locals_.find(path); columns != pending_residual_locals_.end())
++        if (const auto column = columns->second.find(name); column != columns->second.end()) return &column->second;
++    return snapshot.find(prim, token);
++}
++
++const PulledColumn* JournalIngestion::currentWorld(const NumericSnapshotRead& snapshot, ovx_primpath_t prim,
++                                                   size_t slot) const {
++    // While steps are pending, the snapshot-form columns hold the newest
++    // worlds and ordinals (commitPending()).
++    return pending_ ? &world_columns_[slot] : snapshot.find(prim, world_tokens_[0]);
++}
++
++bool JournalIngestion::explained(NodeId node, const std::vector<uint8_t>& changed) const {
++    // The prim, or an ancestor reached without passing a reset, is a resetting
++    // driver or changed a local in this window. A reset node is checked itself.
++    for (; node < parent_of_.size(); node = parent_of_[node]) {
++        if (driver_nodes_[node] || (node < changed.size() && changed[node])) return true;
++        if (resets_at_[node]) return false;
++    }
++    return false;
++}
++
++std::optional<size_t> JournalIngestion::polledSlot(ovx_primpath_t prim) const {
++    const auto slot = std::lower_bound(other_worlds_.begin(), other_worlds_.end(), prim,
++        [](const auto& entry, ovx_primpath_t id) { return entry.first < id; });
++    if (slot == other_worlds_.end() || slot->first != prim) return std::nullopt;
++    return size_t(slot - other_worlds_.begin());
++}
++
++const PulledColumn* JournalIngestion::inputValue(const NumericSnapshotRead& snapshot, const Residual* residual,
++                                                ovx_primpath_t prim, const std::string& path, const char* name) const {
++    if (residual)
++        if (const auto columns = residual->locals.find(path); columns != residual->locals.end())
++            if (const auto found = columns->second.find(name); found != columns->second.end()) return &found->second;
++    using Names = std::pair<std::span<const char* const>, std::span<const ovx_token_t>>;
++    for (const auto& [names, tokens] : {Names{ovr::source::kTransformNames, transform_tokens_},
++                                        Names{kResetNames, reset_tokens_}})
++        for (size_t k = 0; k < names.size(); ++k) {
++            if (std::strcmp(name, names[k]) != 0) continue;
++            if (tokens[k] == world_tokens_[0])
++                if (const auto slot = polledSlot(prim)) {
++                    if (residual)
++                        if (const auto at = residual->world_at[*slot]; at != kNoFold)
++                            return &residual->worlds[at].value;
++                    return currentWorld(snapshot, prim, other_worlds_[*slot].second);
++                }
++            return currentLocal(snapshot, prim, path, name, tokens[k]);
++        }
++    return nullptr;
++}
++
++bool JournalIngestion::classifyResidual(const Inputs& in,
++                                        const std::function<void(NodeId, const std::string&)>& queue) {
++    // A hierarchy graph decodes what the ordinary range classifier reports
++    // changed: a transform row whose bytes differ, or one whose ordinal moves
++    // the selected authority (a restamp of an older spelling can win). Its
++    // retained input is this binding's current value; a scene with native
++    // instances takes no journal step, so no prim is a proxy.
++    PulledScene delta;
++    for (const auto& [path, columns] : residual_.locals)
++        for (const auto& [name, value] : columns)
++            if (is_transform_authority_column(name)) delta[path][name] = value;
++    for (const auto& fold : residual_.worlds)
++        if (const std::string* path = in.snapshot->primName(other_worlds_[fold.other].first))
++            delta[*path][kWorldSpellings[0]] = fold.value;
++    if (delta.empty()) return true;
++    std::set<std::string> mirrored;
++    for (const auto& [path, columns] : delta) mirrored.insert(path);
++    struct Known {
++        const JournalIngestion& self;
++        const NumericSnapshotRead& snapshot;
++        ovx_primpath_t prim;
++        const std::string& path;
++        const PulledColumn* find(const char* name) const {
++            return self.inputValue(snapshot, nullptr, prim, path, name);
++        }
++    };
++    std::map<std::string, std::vector<std::string>> effective;
++    try {
++        range_change_detail::classify(delta, mirrored, [](const std::string&) { return false; }, effective,
++            RangeChangeOptions{}, [&](const std::string& path, auto visit) {
++                const Known known{*this, *in.snapshot, in.snapshot->primId(path), path};
++                visit(&known);
++            });
++    } catch (const std::exception& error) {
++        return refuse(std::string("residual transform classification: ") + error.what());
++    }
++    // Only a changed local value explains a world below it (proveResidual());
++    // an authority change from a restamp just takes the decode.
++    for (const auto& [path, names] : effective) {
++        const auto slot = polledSlot(in.snapshot->primId(path));
++        if (!slot || other_nodes_[*slot] >= residual_.queued.size())
++            return refuse("residual transform unpolled " + path + ":" + names.front());
++        queue(other_nodes_[*slot], path);
++    }
+     return true;
+ }
+ 
+@@ -754,6 +1082,7 @@ bool JournalIngestion::prepare(const Inputs& in) {
+     stats_ = {};
+     refusal_.clear();
+     retained_changed_ = false;
++    residual_.clear(); // What a refused proof left; valid only once a named proof holds.
+     if (!in.stage || !in.snapshot || !in.universe || !in.state || !in.workspace)
+         return refuse("inputs");
+     if (in.end <= in.previous) return refuse("ordinal");
+@@ -770,53 +1099,12 @@ bool JournalIngestion::prepare(const Inputs& in) {
+     return bind(in);
+ }
+ 
+-bool JournalIngestion::revalidate(const Inputs& in) {
+-    // Every bind() input that a snapshot value decides: the retained prim set,
+-    // each retained driver's canonical world and retained local spellings, and
+-    // the other prims' retained worlds. The drivers' resets only refine
+-    // eligibility and are read again. Tokens, names, graph nodes and attribute
+-    // sets follow the reuse key.
+-    // The prim set is unchanged when every retained driver keeps its world,
+-    // every other prim stays, and the count matches: a driver that became a
+-    // snapshot prim would raise the count unless another prim left.
+-    size_t retained = 0;
+-    for (size_t i = 0; i < drivers_.size(); ++i) {
+-        if (!retained_[i]) continue;
+-        ++retained;
+-        const auto* world = in.snapshot->find(drivers_[i], world_tokens_[0]);
+-        if (!world || !canonicalTransformColumn(*world)) return false;
+-        for (size_t k = 0; k < kLocalSpellings; ++k) {
+-            const auto* local = in.snapshot->find(drivers_[i], local_tokens_[k]);
+-            const bool present = local && !local->deleted && canonicalTransformColumn(*local);
+-            if (present != (local_columns_[i][k] != nullptr)) return false;
+-        }
+-    }
+-    if (in.snapshot->primCount() != retained + others_.size()) return false;
+-    size_t bound = 0; // other_worlds_ follows others_ order.
+-    for (const auto prim : others_) {
+-        if (!in.snapshot->contains_prim(prim)) return false;
+-        const auto* world = in.snapshot->find(prim, world_tokens_[0]);
+-        const bool present = world && !world->deleted && canonicalTransformColumn(*world);
+-        const bool was = bound < other_worlds_.size() && other_worlds_[bound].first == prim;
+-        if (present != was) return false;
+-        bound += was;
+-    }
+-    readResets(in);
+-    return true;
+-}
+-
+ void JournalIngestion::readResets(const Inputs& in) {
+     // A reset stack makes the driver's local its world: only then can the
+     // journal certify the producer's local writes, or pose-only write them.
+     pose_only_eligible_ = pose_only_structure_;
+     for (size_t i = 0; i < drivers_.size(); ++i) {
+-        resets_[i] = 0;
+-        if (!retained_[i]) continue;
+-        for (const auto token : reset_tokens_) {
+-            const auto* reset = in.snapshot->find(drivers_[i], token);
+-            const auto bytes = reset && !reset->deleted ? ovr::source::columnBytes(*reset) : std::span<const uint8_t>{};
+-            if (bytes.size() == 1 && bytes[0] != 0) resets_[i] = 1;
+-        }
++        resets_[i] = retained_[i] && retainedReset(*in.snapshot, drivers_[i], reset_tokens_);
+         if (local_columns_[i] != decltype(local_columns_)::value_type{} && !resets_[i]) pose_only_eligible_ = false;
+     }
+ }
+@@ -844,6 +1132,47 @@ bool JournalIngestion::certifyPoseOnly(const Inputs& in) {
+     return true;
+ }
+ 
++bool JournalIngestion::residualEdits(const Inputs& in) {
++    auto& state = *in.state;
++    if (state.worldOnly()) {
++        // The ordinary path publishes current stage worlds: give every polled
++        // node whose graph world differs its polled world.
++        for (size_t j = 0; j < other_worlds_.size(); ++j) {
++            const auto node = other_nodes_[j];
++            if (node >= state.size()) return refuse("polled prim not in graph");
++            if (edited_[node] ||
++                std::memcmp(state.world(node).data(), residual_.polled[j].data(), sizeof(ovr::scene::Transform)) == 0)
++                continue;
++            edits_.push_back({node, residual_.polled[j], ovr::scene::Authority::World, state.reset(node), true});
++            edited_[node] = 1;
++            ++stats_.pins;
++        }
++        return true;
++    }
++    // A hierarchy graph: each prim with a changed transform row takes the edit
++    // the ordinary path decodes from its folded record; the transaction then
++    // recomposes the rest from cached locals, as the ordinary path does.
++    for (const auto& path : residual_.changed) {
++        const auto node = state.id(path);
++        const auto prim = in.snapshot->primId(path);
++        if (node == ovr::scene::TransformState::noParent) return refuse("residual transform not in graph " + path);
++        if (edited_[node]) continue;
++        // The folded record: this window's rows (restamps included, with their
++        // ordinals) over the pending and retained values.
++        const auto lookup = [&](const char* name) { return inputValue(*in.snapshot, &residual_, prim, path, name); };
++        ovr::scene::TransformEdit edit;
++        edit.id = node;
++        try {
++            ovr::source::decodeTransformInput(path, lookup, false, edit);
++        } catch (const std::exception& error) {
++            return refuse(std::string("residual transform: ") + error.what());
++        }
++        edits_.push_back(edit);
++        edited_[node] = 1;
++    }
++    return true;
++}
++
+ bool JournalIngestion::certify(const Inputs& in) {
+     return prepare(in) && prove(in);
+ }
+@@ -868,6 +1197,7 @@ bool JournalIngestion::apply(const Inputs& in, std::optional<ovr::scene::Transfo
+         double world[16];
+         if (!journal_.world(i, world)) return refuse("non-finite journal world");
+         std::copy(std::begin(world), std::end(world), worlds_[i].begin());
++        if (soft_[i]) continue; // Posed from the stage (residual transforms).
+         const auto node = nodes_[i];
+         if (node == ovr::scene::TransformState::noParent) continue;
+         if (std::memcmp(state.world(node).data(), worlds_[i].data(), sizeof(ovr::scene::Transform)) == 0) {
+@@ -877,6 +1207,8 @@ bool JournalIngestion::apply(const Inputs& in, std::optional<ovr::scene::Transfo
+         edits_.push_back({node, worlds_[i], ovr::scene::Authority::World, state.reset(node), true});
+         edited_[node] = 1;
+     }
++    // Residual transforms, after a proven named proof only.
++    if (residual_.valid && !residualEdits(in)) return false;
+     // A bitwise-unchanged world (a resting body) needs no edit unless an
+     // ancestor is edited: the transaction would otherwise recompose it from
+     // its cached local under the moved ancestor. A reset severs inheritance.
+@@ -895,10 +1227,22 @@ bool JournalIngestion::apply(const Inputs& in, std::optional<ovr::scene::Transfo
+     const auto edited = Clock::now();
+     try {
+         // A world-only graph cannot propagate through cached parents. Absolute
+-        // worlds suffice only while no driver has a retained descendant.
++        // worlds suffice only while no driver has a retained descendant, or,
++        // after a named proof, while every descendant is edited or polled.
+         if (state.worldOnly())
+-            for (const auto& edit : edits_)
+-                if (!state.children(edit.id).empty()) return refuse("world-only graph with driver descendants");
++            for (const auto& edit : edits_) {
++                std::vector<ovr::scene::TransformState::NodeId> below(state.children(edit.id).begin(),
++                                                                       state.children(edit.id).end());
++                while (!below.empty()) {
++                    const auto node = below.back();
++                    below.pop_back();
++                    // A polled descendant is the proof's: residualEdits() gave
++                    // it its polled world.
++                    if (!edited_[node] && !(polled_nodes_[node] && residual_.valid))
++                        return refuse("world-only graph with driver descendants");
++                    below.insert(below.end(), state.children(node).begin(), state.children(node).end());
++                }
++            }
+         auto pending = state.worldOnly()
+             ? ovr::scene::TransformTransaction::prepareWorlds(state, *in.workspace, state.generation(), edits_)
+             : ovr::scene::TransformTransaction::prepare(state, *in.workspace, state.generation(), edits_);
+@@ -946,6 +1290,21 @@ void JournalIngestion::commitPending(const Inputs& in) {
+     // A restamp of an unchanged non-driver world records its newest ordinal.
+     for (size_t j = 0; j < other_worlds_.size(); ++j)
+         if (restamps_[j]) world_columns_[other_worlds_[j].second].ordinal = *restamps_[j];
++    // Residual transforms: the window's rows, as the ordinary range fold
++    // writes them, and the polled worlds the next proof compares with.
++    folded_local_values_ = residual_.residual_prims != 0;
++    if (residual_.valid) {
++        for (auto& [path, columns] : residual_.locals)
++            for (auto& [name, value] : columns) pending_residual_locals_[path][name] = std::move(value);
++        for (const auto& fold : residual_.worlds) {
++            auto& column = world_columns_[other_worlds_[fold.other].second];
++            std::memcpy(column.bytes.writeData(), ovr::source::columnBytes(fold.value).data(),
++                        sizeof(ovr::scene::Transform));
++            column.ordinal = fold.value.ordinal;
++        }
++        baseline_ = residual_.polled;
++    }
++    residual_.clear();
+     pending_locals_ = pending_locals_ || locals_changed_;
+     pending_end_ = in.end;
+ }
+@@ -980,8 +1339,16 @@ bool JournalIngestion::flush(ovstage_instance_t* stage, NumericSnapshotRead& sna
+         // pending windows' named delta (the producer locals the proofs
+         // accepted, if any) to advance the snapshot, then refresh its current
+         // worlds at the new ordinal.
+-        if (!snapshot.foldExistingValues(stage, folded_ordinal_, pending_end_,
+-                pending_locals_ ? local_rows_ : no_changes_, advance_scratch_))
++        const PulledScene* fold = pending_locals_ ? &local_rows_ : &no_changes_;
++        if (!pending_residual_locals_.empty()) {
++            // Residual transform rows join the named delta; their prims are
++            // not hard drivers, so the two never share a cell.
++            fold_rows_ = *fold;
++            for (const auto& [path, columns] : pending_residual_locals_)
++                for (const auto& [name, value] : columns) fold_rows_[path][name] = value;
++            fold = &fold_rows_;
++        }
++        if (!snapshot.foldExistingValues(stage, folded_ordinal_, pending_end_, *fold, advance_scratch_))
+             return refuse("snapshot advance");
+         retained_changed_ = true;
+         if (!snapshot.refreshWorlds(stage, pending_end_, world_layout_, world_columns_, refresh_scratch_))
+@@ -992,6 +1359,8 @@ bool JournalIngestion::flush(ovstage_instance_t* stage, NumericSnapshotRead& sna
+     retained_changed_ = false;
+     pending_ = false;
+     pending_locals_ = false;
++    pending_residual_locals_.clear();
++    fold_rows_.clear();
+     stats_.fold_ms = elapsed_ms(start, Clock::now());
+     return true;
+ }
+diff --git a/src/provider/stage/journal_ingestion.h b/src/provider/stage/journal_ingestion.h
+index 4f8a623d..88d61b73 100644
+--- a/src/provider/stage/journal_ingestion.h
++++ b/src/provider/stage/journal_ingestion.h
+@@ -6,6 +6,7 @@
+ #include "provider/source/transform_journal.h"
+ #include "provider/source/world_read.h"
+ #include "provider/scene/transform_transaction.h"
++#include "provider/source/attribute_snapshot.h"
+ #include <ovr/host_byte_storage.h>
+ #include <array>
+ #include <cstdint>
+@@ -45,15 +46,42 @@ using ovr::source::PulledScene;
+ // rows: retained local spellings of reset drivers, at the journal ordinal,
+ // bitwise equal to the journal world. The second accepts only unchanged
+ // restamps of other retained worlds by the producer's hierarchy pass.
+-// Both residual reads are normally empty (proveResidual). Their window starts
+-// at Inputs::window_start, which the caller derives from the previous step and
+-// an optional host input-window declaration. Derived hierarchy changes have no
+-// change history; the caller keeps the ordinary membership and parent proof.
+ //
+-// Success yields a pending world-authority transaction on the retained
+-// transform graph and publishes the same worlds into the retained snapshot as
+-// the ordinary path does for a transform-only window: an (empty) named-delta
+-// fold advances the snapshot, then a world refresh writes the current worlds.
++// The named proof also accepts transform changes it can explain (residual
++// transforms). A journal entry that keeps its stack is a soft driver: its
++// journal world is ignored and it is posed like a non-driver (one whose
++// producer writes only its world therefore refuses, as an unexplained world
++// change). The first read then also accepts omni:xform,
++// omni:fabric:localMatrix and xformOp:* rows of soft drivers and non-drivers
++// (the newest per prim and name; two different values at one ordinal refuse).
++// A changed value needs a retained canonical world on its prim (a polled prim)
++// and a retained cell of the same layout, and a changed xformOp:* value needs
++// the prim's canonical local and world (the ordinary path's resolved-metadata
++// rule), or the step refuses; an alias name without a cell is dropped only
++// when its partner has one and the same row. The second read and the
++// current-world poll accept a polled prim's world change when the prim, or an
++// ancestor reached without passing a reset, is a resetting driver or a prim
++// with a changed local. The step keeps each accepted row (value and ordinal),
++// restamps included, and folds it as the ordinary range read does; it never
++// writes a polled world that has no row. Its graph then matches the ordinary
++// path's: a world-only graph takes every polled prim's current world (an edit
++// wherever the graph differs), and a hierarchy graph takes the edit the
++// ordinary path decodes for every prim the ordinary range classifier reports
++// changed (a restamp can change the selected authority) and recomposes the
++// rest. The localMatrix and worldMatrix spellings, unpolled changed prims and
++// unexplained world changes still refuse, and the pattern proof and pose-only
++// windows keep the rules above.
++// Both residual reads cover the window from Inputs::window_start, which the
++// caller derives from the previous step and an optional host input-window
++// declaration (proveResidual). OVStage records a derived world that a written
++// ancestor changed as a range row; the current-world poll still compares every
++// polled world, and the caller keeps the ordinary membership and parent proof.
++//
++// Success yields a pending transaction on the retained transform graph and
++// publishes into the retained snapshot what the ordinary path does for a
++// transform-only window: a named-delta fold (the drivers' producer locals and
++// the accepted residual rows) advances the snapshot, then a world refresh
++// writes the drivers' worlds and the folded polled worlds.
+ // The snapshot then matches what the ordinary incremental path would retain.
+ // Any refusal changes nothing (see retainedChanged()); callers fall back to
+ // the ordinary path.
+@@ -90,6 +118,9 @@ public:
+     };
+     struct Stats {
+         size_t entries{}, edits{}, changed{}, residual_rows{}, local_rows{}, restamped_worlds{};
++        // Residual transforms: prims with a changed local, and world-only
++        // nodes the step gave their polled world.
++        size_t residual_prims{}, pins{};
+         // Local rows per spelling (kLocalSpellings order) that the step folds:
+         // proven producer rows, or on a pose-only step the retained spellings
+         // it writes.
+@@ -117,14 +148,19 @@ public:
+     // Stands in for prove() when the host certifies a pose-only window
+     // (ovrtx.raster.input_window.v2): only journal producers wrote it, each
+     // its row, its bodies' resetting locals and the derived worlds. Eligible
+-    // when no retained non-driver world lies below a driver, every driver
+-    // with a retained local resets its stack, and no driver retains the
+-    // independent localMatrix spelling.
++    // when no driver is soft (posed from the stage by the named proof), no
++    // retained non-driver world lies below a driver, every driver with a
++    // retained local resets its stack, and no driver retains the independent
++    // localMatrix spelling.
+     bool poseOnlyEligible() const { return bound_ && pose_only_eligible_; }
+     bool certifyPoseOnly(const Inputs& inputs);
+     bool certify(const Inputs& inputs);
++    // Whether the newest committed step changed a retained local value that
++    // the private mirror does not receive.
++    bool foldedLocalValues() const { return folded_local_values_; }
+     // Phase 2, all-or-nothing after prepare(): stage the journal worlds as a
+-    // pending transaction (possibly empty). Changes no retained value.
++    // pending transaction (possibly empty). Changes no retained value. After
++    // a proven named proof it also stages the proof's residual transforms.
+     bool apply(const Inputs& inputs, std::optional<ovr::scene::TransformTransaction>& transaction);
+     // After the step published this window (proof finished): record its poses
+     // and restamps for the retained snapshot. The snapshot itself is folded
+@@ -174,9 +210,6 @@ private:
+     bool proveResidual(const Inputs& inputs);
+     // The window's ordinals and the history frontier (prepare() or prove()).
+     bool checkWindow(const Inputs& inputs);
+-    // After a step that was not a journal publication: whether every
+-    // value-derived binding input still matches the snapshot.
+-    bool revalidate(const Inputs& inputs);
+     bool createPathQuery(ovstage_instance_t* stage, std::span<const ovx_primpath_t> ids,
+                          ovx_primpath_list_t& list, PullQuery& query);
+     bool releasePathQuery(ovx_primpath_list_t& list, PullQuery& query, const char* operation);
+@@ -193,7 +226,7 @@ private:
+     ovx_token_t journal_read_token_ = OVX_INVALID_TOKEN;
+     ovr::source::TransformJournalView journal_;
+     // Driver binding, valid for one graph generation, snapshot and driver
+-    // list, and for the snapshot values it derives from (revalidate()).
++    // list while journal publications continue (bind()).
+     std::vector<ovx_primpath_t> drivers_;
+     std::vector<ovr::scene::TransformState::NodeId> nodes_;
+     std::vector<uint8_t> retained_; // Driver is a retained snapshot prim.
+@@ -267,6 +300,63 @@ private:
+     // Read the drivers' reset values and derive pose-only eligibility (bind()).
+     void readResets(const Inputs& inputs);
+     void scatterCommitted();
++    // Residual transforms (see the class comment), named proof only.
++    using NodeId = ovr::scene::TransformState::NodeId;
++    std::vector<uint8_t> soft_; // Per journal entry: keeps its stack; posed from the stage.
++    // Made by bind() for the proof's hierarchy walk: graph parents, the hard
++    // drivers' nodes, and resets from the snapshot's reset columns (a
++    // world-only graph does not keep node resets current).
++    std::vector<NodeId> parent_of_;
++    std::vector<uint8_t> resets_at_, driver_nodes_, polled_nodes_;
++    std::vector<NodeId> other_nodes_; // Per other_worlds_ entry.
++    // Per other_worlds_ entry: the world the step before this one left, which
++    // a poll compares with (the snapshot's at bind, then each step's poll).
++    std::vector<ovr::scene::Transform> baseline_;
++    bool world_only_{}; // The graph mode at bind; only ordinary steps change it.
++    std::array<ovx_token_t, 5> transform_tokens_{}; // ovr::source::kTransformNames.
++    static constexpr uint32_t kNoFold = UINT32_MAX;
++    struct WorldFold {
++        size_t other{};                   // other_worlds_ entry.
++        ovr::source::PulledColumn value;  // The window's row.
++    };
++    struct Residual {
++        PulledScene locals;               // Accepted local rows to fold.
++        std::vector<WorldFold> worlds;    // Accepted world rows to fold, restamps included.
++        std::vector<uint32_t> world_at;   // Per other_worlds_ entry: its worlds index, or kNoFold.
++        std::vector<ovr::scene::Transform> polled; // Per other_worlds_ entry.
++        std::vector<std::string> changed; // Prims that take the ordinary decode (hierarchy graph).
++        std::vector<uint8_t> queued;      // Per node: in changed.
++        size_t residual_prims{};
++        bool valid{};
++        void clear() {
++            locals.clear();
++            worlds.clear();
++            world_at.clear();
++            polled.clear();
++            changed.clear();
++            queued.clear();
++            residual_prims = 0;
++            valid = false;
++        }
++    } residual_; // Filled as the named proof runs; valid only once it holds. prepare() clears it.
++    PulledScene pending_residual_locals_; // Committed, not yet folded.
++    PulledScene fold_rows_;
++    bool folded_local_values_{};
++    const ovr::source::PulledColumn* currentLocal(const ovr::source::NumericSnapshotRead& snapshot, ovx_primpath_t prim,
++                                                  const std::string& path, const std::string& name,
++                                                  ovx_token_t token) const;
++    const ovr::source::PulledColumn* currentWorld(const ovr::source::NumericSnapshotRead& snapshot, ovx_primpath_t prim,
++                                                  size_t slot) const;
++    bool explained(NodeId node, const std::vector<uint8_t>& changed) const;
++    std::optional<size_t> polledSlot(ovx_primpath_t prim) const; // other_worlds_ index.
++    // The value a decode or classification reads for @p name: this step's row
++    // (when @p residual is given), then the pending fold, then the snapshot.
++    const ovr::source::PulledColumn* inputValue(const ovr::source::NumericSnapshotRead& snapshot,
++                                                const Residual* residual, ovx_primpath_t prim,
++                                                const std::string& path, const char* name) const;
++    bool classifyResidual(const Inputs& inputs,
++                          const std::function<void(NodeId, const std::string&)>& queue);
++    bool residualEdits(const Inputs& inputs);
+     std::optional<ovstage_ordinal_t> published_ordinal_; // Every ordinal is valid.
+     bool journal_seen_{};
+     uint64_t attempts_{};
+diff --git a/src/provider/stage_backend.cpp b/src/provider/stage_backend.cpp
+index 6113e130..e8bc5f1a 100644
+--- a/src/provider/stage_backend.cpp
++++ b/src/provider/stage_backend.cpp
+@@ -694,6 +694,8 @@ int be_step_attached(be_ctx* be, int64_t ordinal,
+             be->direct_force_full_publication = false;
+             be->direct_transforms_valid = true;
+             if (!folded) journal.commitPending(inputs);
++            // Nor does it receive retained local values a step folds.
++            be->direct_mirror_stale |= journal.foldedLocalValues();
+             const auto& stats = journal.stats();
+             // Declared-window bindings record the snapshot ordinal they last
+             // published; journal steps advance the retained step independently.
+@@ -712,13 +714,15 @@ int be_step_attached(be_ctx* be, int64_t ordinal,
+                 std::fprintf(stderr, "OVRJOURNAL ordinal=%llu entries=%zu edits=%zu changed=%zu window=%llu "
+                     "frontier=%llu journal_ms=%.3f proof_ms=%.3f (poll=%.3f registry=%.3f) apply_ms=%.3f "
+                     "(edit=%.3f tx=%.3f fold=%.3f) rebound=%d "
+-                    "local_rows=xform:%zu,fabric:%zu,localMatrix:%zu\n",
++                    "local_rows=xform:%zu,fabric:%zu,localMatrix:%zu "
++                    "residual=prims:%zu,pins:%zu\n",
+                     static_cast<unsigned long long>(end_ordinal), stats.entries, stats.edits, stats.changed,
+                     static_cast<unsigned long long>(stats.window_start),
+                     static_cast<unsigned long long>(stats.frontier), stats.journal_ms, stats.proof_ms,
+                     stats.poll_ms, stats.registry_ms, stats.apply_ms, stats.edit_ms, stats.transaction_ms,
+                     stats.fold_ms, int(stats.rebound),
+-                    stats.local_spelling_rows[0], stats.local_spelling_rows[1], stats.local_spelling_rows[2]);
++                    stats.local_spelling_rows[0], stats.local_spelling_rows[1], stats.local_spelling_rows[2],
++                    stats.residual_prims, stats.pins);
+             return 0;
+         }
+     }

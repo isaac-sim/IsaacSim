@@ -1,0 +1,40 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+layout(set=0,binding=0) uniform sampler2DArray sourceDepth;
+layout(set=0,binding=1,rgba32f) uniform writeonly image2DArray destination;
+layout(set=0,binding=2,rgba32f) uniform readonly image2DArray previous;
+layout(push_constant) uniform Level {uint mip,firstLayer,layerCount;uint rectangles[24];} level;
+layout(local_size_x=8,local_size_y=8) in;
+void main() {
+    ivec3 p=ivec3(gl_GlobalInvocationID);
+    if(level.layerCount!=0u) {
+        uint layer=gl_GlobalInvocationID.z%level.layerCount;
+        uint rect=level.rectangles[layer];
+        p.xy+=ivec2(rect&255u,(rect>>8u)&255u);
+        if(any(greaterThanEqual(p.xy,ivec2((rect>>16u)&255u,rect>>24u))))return;
+        p.x+=int(gl_GlobalInvocationID.z/level.layerCount)*imageSize(destination).y;
+        p.z=int(level.firstLayer+layer);
+    }
+    if(any(greaterThanEqual(p,imageSize(destination))))return;
+    int side=imageSize(destination).y,plane=p.x/side;
+    ivec2 local=ivec2(p.x%side,p.y);
+    vec4 value=vec4(0);
+    if(level.mip==0u) {
+        ivec2 extent=textureSize(sourceDepth,0).xy;
+        for(int y=0;y<2;++y)for(int x=0;x<2;++x) {
+            ivec2 q=clamp(local*2+ivec2(x,y),ivec2(0),extent-1);
+            float z=texelFetch(sourceDepth,ivec3(q,p.z),0).r;
+            if(z>=1)continue; // Empty sky is not a geometric depth sample.
+            vec2 uv=(vec2(q)+.5)/vec2(extent);
+            if(plane==0)value+=vec4(z,z*z,uv*z)*.25;
+            else if(plane==1)value+=vec4(1,uv,uv.x*uv.x)*.25;
+            else value+=vec4(uv.y*uv.y,uv.x*uv.y,0,0)*.25;
+        }
+    } else {
+        for(int y=0;y<2;++y)for(int x=0;x<2;++x)
+            value+=imageLoad(previous,ivec3(local*2+ivec2(x+plane*side*2,y),p.z))*.25;
+    }
+    imageStore(destination,p,value);
+}

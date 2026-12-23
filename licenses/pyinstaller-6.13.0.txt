@@ -1,70 +1,13 @@
 Package: pyinstaller
 Version: 6.13.0
 Ecosystem: pypi
-License: GPL-2.0-or-later WITH Bootloader-exception
-Homepage: https://www.pyinstaller.org/
+License: NOASSERTION
+Homepage: Not provided
 
---- Exact-version artifact: pyinstaller-6.13.0/bootloader/waflib/LICENSE ---
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions
-are met:
-
-1. Redistributions of source code must retain the above copyright
-   notice, this list of conditions and the following disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright
-   notice, this list of conditions and the following disclaimer in the
-   documentation and/or other materials provided with the distribution.
-
-3. The name of the author may not be used to endorse or promote products
-   derived from this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE AUTHOR "AS IS" AND ANY EXPRESS OR
-IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
-WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-DISCLAIMED. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT,
-INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
-(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
-SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
-HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
-STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING
-IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-POSSIBILITY OF SUCH DAMAGE.
-
-
---- Exact-version artifact: pyinstaller-6.13.0/bootloader/zlib/LICENSE ---
-
-Copyright notice:
-
- (C) 1995-2024 Jean-loup Gailly and Mark Adler
-
-  This software is provided 'as-is', without any express or implied
-  warranty.  In no event will the authors be held liable for any damages
-  arising from the use of this software.
-
-  Permission is granted to anyone to use this software for any purpose,
-  including commercial applications, and to alter it and redistribute it
-  freely, subject to the following restrictions:
-
-  1. The origin of this software must not be misrepresented; you must not
-     claim that you wrote the original software. If you use this software
-     in a product, an acknowledgment in the product documentation would be
-     appreciated but is not required.
-  2. Altered source versions must be plainly marked as such, and must not be
-     misrepresented as being the original software.
-  3. This notice may not be removed or altered from any source distribution.
-
-  Jean-loup Gailly        Mark Adler
-  jloup@gzip.org          madler@alumni.caltech.edu
-
-
---- Exact-version artifact: pyinstaller-6.13.0/COPYING.txt ---
-
- ================================
+================================
  The PyInstaller licensing terms
- ================================
-
+================================
+ 
 
 Copyright (c) 2010-2023, PyInstaller Development Team
 Copyright (c) 2005-2009, Giovanni Bajo
@@ -86,8 +29,8 @@ those combinations without any restriction coming from the use of those
 files. (The General Public License restrictions do apply in other respects;
 for example, they cover modification of the files, and distribution when
 not linked into a combined executable.)
-
-
+ 
+ 
 Bootloader and Related Files
 ----------------------------
 
@@ -182,22 +125,22 @@ For run-time hooks, the following banner should be used:
 #-----------------------------------------------------------------------------
 
 
- ================================
+================================
 GNU General Public License
- ================================
+================================
 
 https://gnu.org/licenses/gpl-2.0.html
 
 
-                    GNU GENERAL PUBLIC LICENSE
-                       Version 2, June 1991
+		    GNU GENERAL PUBLIC LICENSE
+		       Version 2, June 1991
 
  Copyright (C) 1989, 1991 Free Software Foundation, Inc.
  51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA
  Everyone is permitted to copy and distribute verbatim copies
  of this license document, but changing it is not allowed.
 
-                            Preamble
+			    Preamble
 
   The licenses for most software are designed to take away your
 freedom to share and change it.  By contrast, the GNU General Public
@@ -247,7 +190,7 @@ patent must be licensed for everyone's free use or not licensed at all.
   The precise terms and conditions for copying, distribution and
 modification follow.
 
-                    GNU GENERAL PUBLIC LICENSE
+		    GNU GENERAL PUBLIC LICENSE
    TERMS AND CONDITIONS FOR COPYING, DISTRIBUTION AND MODIFICATION
 
   0. This License applies to any program or other work which contains
@@ -446,7 +389,7 @@ make exceptions for this.  Our decision will be guided by the two goals
 of preserving the free status of all derivatives of our free software and
 of promoting the sharing and reuse of software generally.
 
-                            NO WARRANTY
+			    NO WARRANTY
 
   11. BECAUSE THE PROGRAM IS LICENSED FREE OF CHARGE, THERE IS NO WARRANTY
 FOR THE PROGRAM, TO THE EXTENT PERMITTED BY APPLICABLE LAW.  EXCEPT WHEN
@@ -468,11 +411,11 @@ YOU OR THIRD PARTIES OR A FAILURE OF THE PROGRAM TO OPERATE WITH ANY OTHER
 PROGRAMS), EVEN IF SUCH HOLDER OR OTHER PARTY HAS BEEN ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGES.
 
-                     END OF TERMS AND CONDITIONS
+		     END OF TERMS AND CONDITIONS
 
- ================================
+================================
 Apache License 2.0
- ================================
+================================
 
                                  Apache License
                            Version 2.0, January 2004
@@ -676,9 +619,9 @@ Apache License 2.0
    See the License for the specific language governing permissions and
    limitations under the License.
 
- ===========
+===========
 MIT License
- ===========
+===========
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -697,31 +640,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
-
---- Exact-version artifact: pyinstaller-6.13.0/doc/license.rst ---
-
-License
- =======
-
-PyInstaller is distributed under a dual-licensing scheme using both the GPL 2.0 License, with
-an exception that allows you to use it to build commercial products - listed below - and the
-Apache License, version 2.0, which only applies to a certain few files. To see which files the Apache
-license applies to, and to which the GPL applies, please see the `COPYING.txt` file which can be
-found in the root of the PyInstaller source repository.
-
-A quick summary of the GPL license exceptions:
-
-  - You may use PyInstaller to bundle commercial applications out of your
-    source code.
-
-  - The executable bundles generated by PyInstaller from your source code can be
-    shipped with whatever license you want, as long as it complies with the
-    licenses of your dependencies. You do not need to include PyInstaller's
-    license file with your application, nor do you have to provide any form of
-    acknowledgements or credits to PyInstaller (e.g. in an *About* dialog).
-
-  - You may modify PyInstaller for your own needs but changes to the
-    PyInstaller source code fall under the terms of the GPL license.
-    That is, if you distribute your modifications you must distribute
-    them under GPL terms.

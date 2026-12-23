@@ -1,0 +1,34 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -279,3 +279,3 @@
+     if(MSVC)
+-        set_target_properties(zlib PROPERTIES OUTPUT_NAME libz)
++        set_target_properties(zlib PROPERTIES OUTPUT_NAME zlib)
+     else(MSVC)
+@@ -326,3 +326,3 @@
+             PROPERTIES
+-                ARCHIVE_OUTPUT_NAME libz${zlib_static_suffix})
++                ARCHIVE_OUTPUT_NAME zlibstatic)
+     else(MSVC)
+--- a/zconf.h.in
++++ b/zconf.h.in
+@@ -522,3 +522,7 @@
+ #ifndef z_off_t
+-#  define z_off_t long
++#  if defined(_WIN32) && !defined(Z_SOLO)
++#    define z_off_t long long
++#  else
++#    define z_off_t long
++#  endif
+ #endif
+--- a/zconf.h
++++ b/zconf.h
+@@ -522,3 +522,7 @@
+ #ifndef z_off_t
+-#  define z_off_t long
++#  if defined(_WIN32) && !defined(Z_SOLO)
++#    define z_off_t long long
++#  else
++#    define z_off_t long
++#  endif
+ #endif

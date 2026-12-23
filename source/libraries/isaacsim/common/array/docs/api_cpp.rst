@@ -22,11 +22,11 @@ C++ guide
 
 .. isaacsim-libraries-api-guide-start
 
-Include ``isaacsim/common/array/Array.hpp`` and link ``isaacsim::common-array``.
-The header transitively includes ``Device.hpp``, ``DLPack.hpp``, ``Dtype.hpp``,
-``Functions.hpp``, ``ManagedAccess.hpp``, and ``Shape.hpp``.
+Include ``isaacsim/common/array/Array.hpp``. Link ``isaacsim::common-array``. The header
+transitively includes ``ArrayLike.hpp``, ``Axes.hpp``, ``Device.hpp``, ``DLPack.hpp``,
+``Dtype.hpp``, ``Functions.hpp``, ``Half.hpp``, ``ManagedAccess.hpp``, and ``Shape.hpp``.
 
-All examples on this page assume the following namespace alias:
+All examples on this page assume this namespace alias:
 
 .. code-block:: cpp
 
@@ -39,15 +39,16 @@ All examples on this page assume the following namespace alias:
 Array
 =====
 
-``array::Array`` is a multi-dimensional array backed by a reference-counted buffer
-on either the CPU or a CUDA device.
+``array::Array`` is a multi-dimensional array backed by a reference-counted buffer on either the CPU
+or a CUDA device.
 
 Construction
 ------------
 
-Construct an ``array::Array`` from a scalar, a ``std::vector``, or a
-``std::vector<std::vector>``. The element type is inferred from the value unless
-you supply an explicit ``array::Dtype``:
+Construct an ``array::Array`` from a scalar, or from a ``std::vector`` or ``std::array`` nested up to
+four levels deep.
+Unless you supply an explicit ``array::Dtype``, the constructor infers the element type from the
+value:
 
 .. code-block:: cpp
 
@@ -61,6 +62,12 @@ you supply an explicit ``array::Dtype``:
     array::Array matrix(std::vector<std::vector<int32_t>>{{1, 2, 3}, {4, 5, 6}},
                         array::Dtype::Int32());
 
+    // 3-D --- produces a float32 array of shape (2, 1, 2). Every nesting level must be rectangular.
+    array::Array volume(std::vector<std::vector<std::vector<float>>>{{{1.0f, 2.0f}}, {{3.0f, 4.0f}}});
+
+    // std::array --- produces a float32 array of shape (2, 3). The shape comes from the array lengths.
+    array::Array fixed(std::array<std::array<float, 3>, 2>{{{1.0f, 2.0f, 3.0f}, {4.0f, 5.0f, 6.0f}}});
+
     // On a CUDA device.
     array::Array cuda_array(std::vector<float>{1.0f, 2.0f, 3.0f}, std::nullopt, array::Device::Cuda());
 
@@ -69,63 +76,63 @@ Inspection
 
 .. code-block:: cpp
 
-    array::Array a(std::vector<float>{1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f});
-    a = a.reshape(array::Shape({2, 3}));
+    array::Array sample(std::vector<float>{1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f});
+    sample = sample.reshape(array::Shape({2, 3}));
 
-    a.shape();   // array::Shape({2, 3})
-    a.strides(); // std::vector<int64_t>{3, 1}, measured in elements
-    a.isContiguous(); // true
-    a.isWriteable(); // true
-    a.ndim();    // 2
-    a.size();            // 6
-    a.nbytes();  // 24
-    a.dtype();   // array::Dtype::Float32()
-    a.device();  // array::Device::Cpu()
+    sample.shape();   // array::Shape({2, 3})
+    sample.strides(); // std::vector<int64_t>{3, 1}, measured in elements
+    sample.isContiguous(); // true
+    sample.isWriteable(); // true
+    sample.ndim();    // 2
+    sample.size();            // 6
+    sample.nbytes();  // 24
+    sample.dtype();   // array::Dtype::Float32()
+    sample.device();  // array::Device::Cpu()
 
-Use ``data()`` to obtain a raw pointer to element 0, or ``buffer()`` to retrieve
-the underlying shared allocation (which may start before element 0 for sliced views):
+Use ``data()`` to get a raw pointer to element 0. Use ``buffer()`` to get the underlying shared
+allocation. For sliced views, this allocation can start before element 0:
 
 .. code-block:: cpp
 
-    const float* ptr = static_cast<const float*>(a.data());
+    const float* ptr = static_cast<const float*>(sample.data());
 
 Views and reshaping
 -------------------
 
 ``reshape()`` and ``at()`` return views over the same buffer when the requested layout permits it,
-as do copy-construction and copy-assignment. ``copy()`` produces an independent,
-compacted deep copy, and ``contiguous()`` performs that compaction only when needed:
+as do copy-construction and copy-assignment. ``copy()`` produces an independent, compacted deep
+copy. ``contiguous()`` does that compaction only when necessary:
 
 .. code-block:: cpp
 
     array::Array flat(std::vector<float>{1.0f, 2.0f, 3.0f, 4.0f});
 
     // Infer the second dimension with -1.
-    array::Array matrix = flat.reshape(array::Shape({2, -1}));  // shape (2, 2)
+    array::Array grid = flat.reshape(array::Shape({2, -1}));  // shape (2, 2)
 
     // Slice along axis 0 --- returns a (2,) view.
-    array::Array row = matrix.at(0);
+    array::Array firstRow = grid.at(0);
 
     // Negative indices count from the end.
-    array::Array last_row = matrix.at(-1);
+    array::Array last_row = grid.at(-1);
 
     // Shallow copy --- shares the buffer, shape, dtype and offset of the source.
-    array::Array alias = matrix;
+    array::Array alias = grid;
 
     // Deep copy --- independent, compacted buffer (offset reset to 0).
-    array::Array compact = matrix.copy();
+    array::Array compact = grid.copy();
 
     // No-op for a contiguous layout; otherwise returns a compacted array.
-    array::Array dense = matrix.contiguous();
+    array::Array dense = grid.contiguous();
 
     // Deep copy --- preserves full buffer layout including any pre-element offset.
-    array::Array independent = matrix.clone();
+    array::Array independent = grid.clone();
 
 Device and dtype conversion
 ---------------------------
 
-``toDevice()`` and ``toDtype()`` return the same array if no conversion is needed
-(optionally forcing a copy with the second argument), or a new array otherwise:
+``toDevice()`` and ``toDtype()`` return the same array if no conversion is necessary (optionally
+forcing a copy with the second argument), or a new array otherwise:
 
 .. code-block:: cpp
 
@@ -143,54 +150,130 @@ Device and dtype conversion
 Broadcasting
 ------------
 
-``broadcastTo()`` follows NumPy broadcasting rules but materializes an independent,
-writeable contiguous array whenever the shape changes, including rank-only expansion.
-An unchanged shape shares storage unless ``copy`` is true.
+``broadcastTo()`` follows NumPy broadcasting rules and returns a zero-copy view with zero strides
+along broadcast axes. A view that replicates elements is read-only, because every position along a
+replicated axis resolves to the same buffer location. On such an array, ``set()`` and the mutable
+``data()`` overload throw ``std::runtime_error``. Views derived from it with ``at()``,
+``reshape()``, or ``transpose()`` inherit the restriction. Pass ``true`` as the second argument to
+materialize an independent, writeable contiguous copy:
 
-Use ``broadcastView()`` for a zero-copy view. Replicated axes have zero strides and
-make the view read-only; derived ``at()``, ``reshape()``, and ``transposeView()`` views
-retain that restriction. ``contiguous()`` only compacts layout and does not promise
-writeability; use ``copy()`` or ``broadcastView(shape, true)`` for independent storage.
+.. note::
+
+   ``contiguous()`` does not remove the restriction. It checks only the layout. It returns an
+   already contiguous derived view, such as ``row.broadcastTo(shape).at(0)``, unchanged. The view
+   stays read-only. Use ``copy()``, or ``broadcastTo()`` with ``copy = true``, when a writeable
+   buffer is necessary.
 
 .. code-block:: cpp
 
-    array::Array row(std::vector<float>{1.0f, 2.0f, 3.0f});
-    array::Array tiled = row.broadcastTo(array::Shape({4, 3})); // independent
-    array::Array view = row.broadcastView(array::Shape({4, 3})); // shared, read-only
+    array::Array row(std::vector<float>{1.0f, 2.0f, 3.0f});   // shape (3,)
+    array::Array tiled = row.broadcastTo(array::Shape({4, 3})); // shape (4, 3)
 
 Reading and writing elements
 ----------------------------
 
-Use ``get<T>()`` to extract the array contents as a C++ scalar or nested vector.
-The template argument selects the output rank:
+Use ``get<T>()`` to extract the array contents as a C++ scalar, nested vector, or nested
+``std::array``. The template argument selects the output rank, and a ``std::array`` must also match
+the array shape:
 
 .. code-block:: cpp
 
-    array::Array a(std::vector<std::vector<float>>{{1.0f, 2.0f}, {3.0f, 4.0f}});
+    array::Array square(std::vector<std::vector<float>>{{1.0f, 2.0f}, {3.0f, 4.0f}});
 
     // 2-D output.
-    auto matrix = a.get<std::vector<std::vector<float>>>();
+    auto nested = square.get<std::vector<std::vector<float>>>();
+    auto nestedFixed = square.get<std::array<std::array<float, 2>, 2>>();
 
     // Scalar --- array must contain exactly one element.
-    array::Array scalar(42.0f);
-    float value = scalar.get<float>();
+    array::Array single(42.0f);
+    float value = single.get<float>();
 
-    // item() is stricter: requires exactly one element regardless of shape.
-    float value = scalar.item<float>();
+    // item() also accepts a single element in an array of any shape.
+    float element = single.item<float>();
 
-Use ``set()`` to overwrite the array's contents. The argument is broadcast and cast
-to match the array's shape and dtype:
+Use ``set()`` to overwrite the array contents. The method broadcasts and casts the argument to match
+the array shape and dtype:
 
 .. code-block:: cpp
 
-    array::Array a(std::vector<float>{1.0f, 2.0f, 3.0f});
+    array::Array target(std::vector<float>{1.0f, 2.0f, 3.0f});
 
     // From a scalar or vector.
-    a.set(std::vector<float>{4.0f, 5.0f, 6.0f});
+    target.set(std::vector<float>{4.0f, 5.0f, 6.0f});
 
     // From another array --- broadcast and cast automatically.
-    array::Array b(7.0f);
-    a.set(b);
+    array::Array seven(7.0f);
+    target.set(seven);
+
+Indexing and slicing
+--------------------
+
+``at(index)`` reads and ``set(index, value)`` writes the elements selected by a NumPy-style index
+expression. Each item applies to one axis, in order, and axes without an item are selected whole.
+An index is a single item, a braced list of items, or a ``std::vector<array::IndexItem>`` built at
+run time: ``a.at(1)`` is NumPy's ``a[1]``, ``a.at({1, 2})`` is ``a[1, 2]``, and ``a.at({})`` is
+``a[()]``, the whole array.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 20 40
+
+   * - Item
+     - NumPy
+     - Effect
+   * - ``int64_t``
+     - ``i``
+     - Selects one position and removes the axis. Negative positions count from the end.
+   * - ``array::slice(start, stop, step)``
+     - ``start:stop:step``
+     - Selects a range and keeps the axis. Bounds clamp to the axis. The step must be positive.
+   * - ``array::Ellipsis{}``
+     - ``...``
+     - Expands to whole axes. At most one per expression.
+   * - ``std::vector<int64_t>``, or a 1-D integer ``array::Array``
+     - ``[i, j]``
+     - Selects the listed positions along the axis.
+   * - 1-D boolean ``array::Array``
+     - ``mask``
+     - Selects the positions where the mask is ``true``. Its length must match the axis.
+
+An expression may hold at most one advanced item: an integer list, or an integer or boolean
+``array::Array``. Integers and slices alone return a view that shares the buffer. An advanced item
+returns a new array that holds a copy. As in NumPy, the advanced axis moves to the front when a
+slice or an ellipsis separates it from an integer item:
+
+.. code-block:: cpp
+
+    array::Array poses = array::zeros(array::Shape({4, 10, 7}), array::Dtype::Float32());  // (N, links, 7)
+
+    // View of the first three components of every link --- shape (4, 10, 3).
+    array::Array positions = poses.at({array::slice(), array::slice(), array::slice(0, 3)});
+
+    // Copy of two links --- shape (4, 2, 7).
+    std::vector<int64_t> links{2, 5};
+    array::Array selected = poses.at({array::slice(), links});
+
+    // Last component of every link --- shape (4, 10).
+    array::Array last = poses.at({array::Ellipsis{}, -1});
+
+``set(index, value)`` casts ``value`` to the array's dtype, transfers it to the array's device, and
+broadcasts it to the shape of the selection. It writes in place, also through strided views:
+
+.. code-block:: cpp
+
+    // Write one quaternion into links 2 and 5 of every pose.
+    poses.set({array::slice(), links, array::slice(3, std::nullopt)},
+              std::vector<float>{0.0f, 0.0f, 0.0f, 1.0f});
+
+    // Zero the poses selected by a mask.
+    array::Array mask(std::vector<bool>{true, false, true, false});
+    poses.set(mask, 0.0f);
+
+.. note::
+
+   Writing into the array returned by ``at()`` with an advanced item does not change the source,
+   because that array is a copy. Use ``set(index, value)`` on the source instead. Assigning to the
+   result, as in ``array.at(0) = value``, does not compile; call ``array.set(0, value)`` instead.
 
 String representation
 ---------------------
@@ -199,8 +282,8 @@ String representation
 
 .. code-block:: cpp
 
-    array::Array a(std::vector<float>{1.0f, 2.0f});
-    a.toString();
+    array::Array pair(std::vector<float>{1.0f, 2.0f});
+    pair.toString();
     // Array([1, 2], shape=(2,), dtype='float32', device='cpu')
 
 .. _isaacsim-common-array-api-cpp-dtype:
@@ -208,24 +291,30 @@ String representation
 Dtype
 =====
 
-``array::Dtype`` identifies the scalar element type of an array. Supported element
-types are ``bool``, the fixed-width integer types from ``<cstdint>``, ``float``, and ``double``.
+``array::Dtype`` identifies the scalar element type of an array. Supported element types are
+``bool``, the fixed-width integer types from ``<cstdint>``, ``array::Half``, ``float``, and ``double``.
+
+``array::Half`` is IEEE half precision (``float16``), held as its 16-bit pattern. Half arrays support
+storage, copies, device transfers, DLPack, element access, and casts to and from every other type,
+but not arithmetic: an operation that would compute in ``float16`` raises ``std::invalid_argument``.
+Cast to ``float32`` first. Comparisons, logical operations, and value tests such as ``isNan()``
+accept ``float16`` operands. Conversions to ``float16`` round to nearest, ties to even; conversions
+from ``float16`` are exact for floating types and truncate toward zero for in-range integers.
 
 Construction
 ------------
 
-Construct an ``array::Dtype`` from a ``Kind`` enumerator, a string name, or a named
-factory:
+Construct an ``array::Dtype`` from a ``Kind`` enumerator, a string name, or a named factory:
 
 .. code-block:: cpp
 
-    array::Dtype a = array::Dtype::Float32();
-    array::Dtype b = array::Dtype(array::Dtype::Kind::eFloat32);
-    array::Dtype c = array::Dtype("float32");       // equivalent to both above
-    array::Dtype d = array::Dtype::fromString("float32");
+    array::Dtype byFactory = array::Dtype::Float32();
+    array::Dtype byKind = array::Dtype(array::Dtype::Kind::eFloat32);
+    array::Dtype byName = array::Dtype("float32");       // equivalent to both above
+    array::Dtype parsed = array::Dtype::fromString("float32");
 
     // Compile-time mapping from a C++ type.
-    array::Dtype e = array::Dtype::fromType<float>();  // array::Dtype::Float32()
+    array::Dtype mapped = array::Dtype::fromType<float>();  // array::Dtype::Float32()
 
 Named factories
 ---------------
@@ -264,6 +353,9 @@ Named factories
    * - ``Dtype::UInt64()``
      - ``eUInt64``
      - 8
+   * - ``Dtype::Float16()``
+     - ``eFloat16``
+     - 2
    * - ``Dtype::Float32()``
      - ``eFloat32``
      - 4
@@ -294,8 +386,8 @@ Queries
 Shape
 =====
 
-``array::Shape`` holds an ordered sequence of dimension sizes as signed 64-bit
-integers. An empty ``Shape`` is zero-dimensional (scalar).
+``array::Shape`` holds an ordered sequence of dimension sizes as signed 64-bit integers. An empty
+``Shape`` is zero-dimensional (scalar).
 
 Construction
 ------------
@@ -323,8 +415,8 @@ Queries
 Broadcasting and reshape
 ------------------------
 
-``canBroadcastTo()`` checks NumPy broadcasting compatibility. ``resolve()`` expands
-a -1 placeholder in a target shape to the correct dimension size:
+``canBroadcastTo()`` checks NumPy broadcasting compatibility. ``resolve()`` expands a -1 placeholder
+in a target shape to the correct dimension size:
 
 .. code-block:: cpp
 
@@ -340,8 +432,8 @@ a -1 placeholder in a target shape to the correct dimension size:
 Device
 ======
 
-``array::Device`` identifies a compute device: the CPU (ordinal -1) or a CUDA GPU
-(non-negative ordinal).
+``array::Device`` identifies a compute device: the CPU (ordinal -1) or a CUDA GPU (non-negative
+ordinal).
 
 Construction
 ------------
@@ -362,13 +454,13 @@ Queries
 
 .. code-block:: cpp
 
-    array::Device d = array::Device::Cuda(1);
+    array::Device device = array::Device::Cuda(1);
 
-    d.ordinal();      // 1
-    d.isCpu();        // false
-    d.isCuda();       // true
-    d.isAvailable();  // true if CUDA device 1 is present
-    d.toString();     // "cuda:1"
+    device.ordinal();      // 1
+    device.isCpu();        // false
+    device.isCuda();       // true
+    device.isAvailable();  // true if CUDA device 1 is present
+    device.toString();     // "cuda:1"
 
     array::Device::Cpu() == array::Device::Cpu();   // true
     array::Device::Cpu() != array::Device::Cuda();  // true
@@ -378,9 +470,8 @@ Queries
 DeviceGuard
 ===========
 
-``array::DeviceGuard`` is an RAII guard that sets the active CUDA device on
-construction and restores the previous device on destruction. It has no effect when
-targeting the CPU.
+``array::DeviceGuard`` is an RAII guard that sets the active CUDA device on construction and
+restores the previous device on destruction. It has no effect for the CPU.
 
 ``DeviceGuard`` is non-copyable and non-movable.
 
@@ -404,24 +495,45 @@ targeting the CPU.
 Functions
 =========
 
-Free functions in ``isaacsim/common/array/Functions.hpp`` that create ``array::Array``
-instances, rearrange their elements, and apply element-wise arithmetic and logical
-operations, all following NumPy broadcasting and type-promotion rules. Some functions
-have an operator alias and overloads accepting a scalar, ``std::vector``, or
-``std::vector<std::vector>`` operand in place of an ``Array``.
+Free functions in ``isaacsim/common/array/Functions.hpp`` create ``array::Array`` instances,
+rearrange their elements, and apply element-wise arithmetic and logical operations. These functions
+follow NumPy broadcasting and type-promotion rules. Some functions have an operator alias. Some
+functions have overloads that accept a scalar, or a ``std::vector`` or ``std::array`` nested up to
+four levels deep, as an operand in place of an ``Array``.
+
+A vector or ``std::array`` operand keeps the dtype of its elements. A scalar operand is weak, as a
+Python number is in NumPy 2: it takes the other operand's dtype when both are integers or both are
+floating point, and an integer scalar takes a floating-point operand's dtype. ``a + 0.1`` therefore stays ``float32``
+for a ``float32`` array, and ``a == 0.1`` is true for an element that holds ``0.1f``. Against a
+``bool`` operand an integer scalar is ``int64``, and against a ``bool`` or integer operand a
+floating-point scalar is ``float64``.
+
+.. code-block:: cpp
+
+    array::Array bytes(std::vector<uint8_t>{1, 200});
+    bytes + 1;    // uint8 --- {2, 201}
+    bytes * 0.5;  // float64 --- {0.5, 100.0}
+    bytes + 300;  // throws std::overflow_error: 300 is out of range for uint8
+    bytes < 300;  // bool --- {true, true}: comparisons stay exact
+
+An integer scalar outside the range of an integer operand's dtype raises ``std::overflow_error`` in
+arithmetic, as NumPy raises ``OverflowError``, while comparisons still compare it by value and
+``divide()`` computes it in ``float64``. Against a ``float16`` operand a scalar is ``float32`` in
+arithmetic, since ``float16`` arrays support no arithmetic, and stays ``float16`` in comparisons. To
+keep a scalar's own dtype, pass it as a 0-D ``Array``, as NumPy treats ``np.float64(0.1)``.
 
 Creation
 --------
 
-``empty()``, ``zeros()``, and ``ones()`` allocate a new array of a given shape.
-``empty()`` leaves the elements unspecified and is for buffers you
-are about to overwrite entirely; the other two fill every element:
+``empty()``, ``zeros()``, and ``ones()`` allocate a new array of a given shape. ``empty()`` leaves
+the elements unspecified. Use it for buffers that you will overwrite completely. The other two
+functions fill every element:
 
 .. code-block:: cpp
 
-    array::Array a = array::empty({2, 3});                          // uninitialized, float64, CPU
-    array::Array b = array::zeros({2, 3}, array::Dtype::Int32());   // all 0
-    array::Array c = array::ones(
+    array::Array uninitialized = array::empty({2, 3});                          // uninitialized, float64, CPU
+    array::Array integers = array::zeros({2, 3}, array::Dtype::Int32());   // all 0
+    array::Array gpuOnes = array::ones(
         {4}, array::Dtype::Float32(), array::Device::Cuda());  // all 1.0f, on the GPU
 
     array::zeros({4}, array::Dtype::Bool());  // all false
@@ -431,36 +543,40 @@ are about to overwrite entirely; the other two fill every element:
 
 .. note::
 
-   The dtype defaults to ``float64``, as in NumPy. Isaac Sim generally works in
-   single precision, so pass an explicit ``array::Dtype::Float32()`` where that is
-   what you want --- the default doubles the footprint and costs a conversion at the
-   boundary otherwise.
+   The dtype defaults to ``float64``, as in NumPy. Isaac Sim usually uses single precision. To use
+   single precision, pass ``array::Dtype::Float32()``. The default uses twice as much memory and
+   makes a conversion necessary at a single-precision boundary.
 
 Element-wise operations and reductions
 --------------------------------------
 
-The reductions --- ``all()``, ``any()``, ``sum()``, ``prod()``, ``amin()``, and
-``amax()`` --- reduce the whole array, regardless of its rank, to a 0-D
-``array::Array`` on the operand's device, so a CUDA result stays on the device.
-Read the result with ``item<T>()``. ``all()`` and ``any()`` always produce ``bool``,
-counting an element as true when it is non-zero, so ``NaN`` is true.
-``sum()`` and ``prod()`` accumulate in a wider dtype so narrow integers do not overflow:
-``bool`` and the signed integers widen to ``int64``, the unsigned integers to ``uint64``,
-while ``float32`` and ``float64`` keep their own dtype. ``amin()`` and ``amax()`` keep the
-operand's dtype.
+The reductions --- ``all()``, ``any()``, ``sum()``, ``prod()``, ``amin()``, ``amax()``, ``mean()``,
+and ``norm()`` --- reduce the full array to a 0-D ``array::Array`` by default. This applies to all
+ranks. Pass a list of axes to reduce only those axes, as NumPy's ``axis`` argument does, and pass
+``true`` after it to keep each reduced axis with length 1, as ``keepdims`` does. The axis argument is
+an ``array::Axes``, which converts from a single axis (``1`` or ``{1}``) or a braced list
+(``{0, 2}``) of any integral type, as well as from a ``std::vector`` of any integral type built at
+run time. ``std::nullopt`` (or ``{}``) selects every axis, and an empty vector selects none. The
+result stays on the operand device, including a CUDA device. Read a 0-D result with
+``item<T>()``. ``all()`` and ``any()`` always produce ``bool``. They count a non-zero element as true, so ``NaN`` is true. ``sum()`` and
+``prod()`` accumulate in a wider dtype so narrow integers do not overflow. The ``bool`` and signed
+integer dtypes widen to ``int64``. The unsigned integers widen to ``uint64``. The ``float32`` and
+``float64`` dtypes keep their own dtype. ``amin()`` and ``amax()`` keep the operand's dtype.
+``mean()`` and ``norm()`` compute in floating point: ``float32`` and ``float64`` keep their dtype, and
+other dtypes produce ``float64``. ``norm()`` is the Euclidean norm, the square root of the sum of
+squares, after ``numpy.linalg.norm``.
 
-Empty arrays reduce to the operation's identity: ``true`` for
-``all()``, ``false`` for ``any()``, ``0`` for ``sum()``, and ``1`` for ``prod()``.
-``amin()`` and ``amax()`` have no identity and throw ``std::invalid_argument``.
+An empty reduction yields the operation's identity: ``true`` for ``all()``, ``false`` for ``any()``,
+``0`` for ``sum()`` and ``norm()``, and ``1`` for ``prod()``. ``mean()`` yields ``NaN``. ``amin()``
+and ``amax()`` have no identity and throw ``std::invalid_argument``.
 
 .. note::
 
-   ``amin()`` and ``amax()`` are named after NumPy's ``numpy.amin``/``numpy.amax``
-   aliases rather than ``min``/``max`` because ``<windows.h>`` defines ``min`` and
-   ``max`` as function-like macros. The preprocessor runs before name lookup, so
-   the namespace does not protect the call: ``array::min(a)`` would expand the
-   macro and fail to compile wherever ``<windows.h>`` is included without
-   ``NOMINMAX``.
+   ``amin()`` and ``amax()`` are named after NumPy's ``numpy.amin``/``numpy.amax`` aliases rather
+   than ``min``/``max`` because ``<windows.h>`` defines ``min`` and ``max`` as function-like macros.
+   The preprocessor runs before name lookup, so the namespace does not protect the call. Without
+   ``NOMINMAX``, an include of ``<windows.h>`` causes ``array::min(a)`` to expand the macro and fail
+   to compile.
 
 .. code-block:: cpp
 
@@ -476,7 +592,22 @@ Empty arrays reduce to the operation's identity: ``true`` for
 
     array::negative(a);      // same as -a
     array::absolute(a);      // element-wise |x|
+
+    array::less(a, b);          // same as a < b, always bool
+    array::lessEqual(a, b);     // same as a <= b
+    array::greater(a, b);       // same as a > b
+    array::greaterEqual(a, b);  // same as a >= b
+    array::equal(a, b);         // same as a == b
+    array::notEqual(a, b);      // same as a != b
+
     array::logicalNot(a);    // same as !a, always bool
+    array::logicalAnd(a, c);  // same as a && c
+    array::logicalOr(a, c);   // same as a || c
+    array::logicalXor(a, c);  // no operator form
+
+    array::isFinite(a);    // numpy.isfinite, always bool
+    array::isNan(a);       // numpy.isnan
+    array::isInfinite(a);  // numpy.isinf
 
     array::all(c).item<bool>();   // false --- element 1 is zero
     array::any(c).item<bool>();   // true
@@ -484,50 +615,142 @@ Empty arrays reduce to the operation's identity: ``true`` for
     array::prod(c).item<float>(); // 0.0f
     array::amin(c).item<float>(); // 0.0f
     array::amax(c).item<float>(); // 3.0f
+    array::mean(c).item<float>(); // 1.333...f
+
+    array::Array points(std::vector<std::vector<float>>{{3.0f, 4.0f}, {6.0f, 8.0f}});
+    array::sum(points, 0);                 // {9.0f, 12.0f}, one sum per column
+    array::norm(points, -1);               // {5.0f, 10.0f}, one length per row
+    points / array::norm(points, -1, true);  // unit rows: keepdims gives the norms shape {2, 1}
+    array::all(points > 0.0f, 1);          // {true, true}, one test per row
+
+The comparisons, the logical operations, and the value tests return a ``bool`` array. Combine them
+with ``all()`` and ``any()`` to validate input without copying it to the host:
+
+.. code-block:: cpp
+
+    if (!array::all(array::isFinite(values) && values >= 0.0f).item<bool>())
+    {
+        throw std::invalid_argument("Values must be finite and non-negative");
+    }
+
+The comparisons broadcast and promote their operands like the arithmetic operations, with two
+exceptions that keep the result exact. A signed integer and a ``uint64`` operand are compared by
+value, although they promote to ``float64``. Operands that promote to ``float16`` are compared in
+``float32``. Every comparison with ``NaN`` is false, except ``notEqual()``. The logical operations
+treat a non-zero element as true, so ``NaN`` is true. The comparisons, the logical operations
+including ``logicalNot()``, and the value tests accept ``float16`` operands.
+
+.. note::
+
+   ``a == b`` returns an element-wise ``bool`` array, as in NumPy, not a single ``bool``. Use
+   ``array::all(a == b).item<bool>()`` to test whether two arrays are equal. The overloaded ``&&``
+   and ``||`` evaluate both operands; they do not short-circuit like the built-in operators.
+
+In-place operators
+------------------
+
+``+=``, ``-=``, ``*=``, and ``/=`` compute the result like ``+``, ``-``, ``*``, and ``/``, then
+write it into the buffer the array already refers to, as NumPy's in-place operators do. Every array
+that shares the buffer sees the change, including a copy-constructed handle or a view from ``at()``.
+Write ``a = a + b`` instead to bind ``a`` to a new buffer.
+
+.. code-block:: cpp
+
+    array::Array table(std::vector<std::vector<float>>{{1.0f, 2.0f}, {3.0f, 4.0f}});
+    array::Array tableRow = table.at(1);  // a view of row 1
+    tableRow *= 10.0f;                     // table is now {{1, 2}, {30, 40}}
+    table += array::transpose(table);  // the operand may overlap: {{2, 32}, {32, 80}}
+
+The result must keep the array's shape and fit its dtype, as in NumPy:
+
+- The operand broadcasts to the array but may not enlarge it. A ``{3}`` array cannot take a
+  ``{2, 1}`` operand.
+- The result's dtype is cast to the array's dtype under NumPy's ``same_kind`` rule. A cast may
+  narrow within a kind, or move up the order ``bool``, unsigned integer, signed integer, floating
+  point, but never down it. An ``int32`` array accepts an ``int64`` operand but not ``0.5``, and
+  only a floating-point array can be divided in place.
+
+Both failures throw ``std::invalid_argument`` and leave the array unchanged. A read-only array, such
+as a ``broadcastTo()`` view, throws ``std::runtime_error``. As with assignment, only a named array
+can be updated: ``a.at(0) += b`` does not compile. Bind the view to a name first, or call ``set()``.
+
+When the result keeps the array's dtype, the in-place operators write it straight into the array's
+buffer, also through a strided view such as a column, without a temporary array.
+
+A broadcast operand that needs no dtype cast is read in place through zero strides by the binary
+element-wise functions, so ``points + offset`` with a ``{3}`` offset and ``{N, 3}`` points of the same
+dtype does not first copy the offset to ``N`` rows.
 
 Rearranging elements
 --------------------
 
-``transpose()`` returns an independent array with permuted axes, while ``take()``
-gathers elements along a single axis. ``transpose()`` reverses the axes when ``axes`` is
-omitted; with an explicit permutation, axis ``i`` of the result is axis ``axes[i]``
-of the operand. ``take()`` selects the listed positions along ``axis``, resizing that axis
-to the number of indices, and gathers from the flattened operand when ``axis`` is
-omitted. Negative axes count from the last dimension and negative indices from the
-end of the axis:
+``transpose()`` returns a zero-copy view with permuted shape and strides. ``take()`` gathers
+elements along a single axis. If you omit ``axes``, ``transpose()`` reverses the axes. With an
+explicit permutation, axis ``i`` of the result is axis ``axes[i]`` of the operand. ``take()``
+selects the listed positions along ``axis``. It resizes that axis to the number of indices. If you
+omit ``axis``, it gathers from the flattened operand. Negative axes count from the last dimension
+and negative indices from the end of the axis:
 
 .. code-block:: cpp
 
-    array::Array a(std::vector<std::vector<float>>{{1.0f, 2.0f, 3.0f}, {4.0f, 5.0f, 6.0f}});
+    array::Array grid23(std::vector<std::vector<float>>{{1.0f, 2.0f, 3.0f}, {4.0f, 5.0f, 6.0f}});
 
-    array::transpose(a);  // shape (3, 2) --- {{1, 4}, {2, 5}, {3, 6}}
+    array::transpose(grid23);  // shape (3, 2) --- {{1, 4}, {2, 5}, {3, 6}}
 
-    // Same, with axes given explicitly. `axes` is an std::optional, so a braced
-    // permutation needs its type spelled out.
-    array::transpose(a, std::vector<int64_t>{-1, -2});
+    // Same, with axes given explicitly.
+    array::transpose(grid23, {-1, -2});
 
-    array::take(a, {2, 1}, 1);  // shape (2, 2) --- {{3, 2}, {6, 5}}
-    array::take(a, {0, -1});    // shape (2,)   --- {1, 6}, from the flattened operand
+    array::take(grid23, {2, 1}, 1);  // shape (2, 2) --- {{3, 2}, {6, 5}}
+    array::take(grid23, {0, -1});    // shape (2,)   --- {1, 6}, from the flattened operand
 
-The two are distinct operations, and only ``take()`` reorders the components *within*
-an axis. Converting an ``(N, 4)`` array of ``w, x, y, z`` quaternions to ``x, y, z, w``
-is a ``take()`` along the last axis --- ``transpose()`` would instead give a ``(4, N)``
-array with the component order untouched:
+The two operations are different. Only ``take()`` changes the component order *within* an axis. For
+an ``(N, 4)`` quaternion array, ``take()`` along the last axis changes ``w, x, y, z`` to
+``x, y, z, w``. In contrast, ``transpose()`` gives a ``(4, N)`` array with the component order
+unchanged:
 
 .. code-block:: cpp
 
     array::Array xyzw = array::take(wxyz, {1, 2, 3, 0}, 1);
     array::Array back = array::take(xyzw, {3, 0, 1, 2}, 1);
 
-An out-of-range axis throws ``std::invalid_argument`` and an out-of-range index
-throws ``std::out_of_range``, mirroring NumPy's split between ``AxisError`` (a
-``ValueError``) and ``IndexError``.
+An out-of-range axis throws ``std::invalid_argument`` and an out-of-range index throws
+``std::out_of_range``, mirroring NumPy's split between ``AxisError`` (a ``ValueError``) and
+``IndexError``.
 
 .. note::
 
-   ``transpose()`` always returns independent contiguous storage, including an identity
-   permutation. ``transposeView()`` shares the operand's buffer with permuted strides. ``take()`` gathers into a newly allocated array, because an
-   arbitrary index list is not expressible as a strided view.
+   ``transpose()`` returns a zero-copy view that shares the operand buffer. Writes through either
+   array are visible through the other. Call ``copy()`` on the result for an independent, compacted
+   array. ``take()`` gathers into a newly allocated array because a strided view cannot represent an
+   arbitrary index list.
+
+Joining and splitting
+---------------------
+
+``concatenate()`` joins arrays along an existing axis, and ``stack()`` joins same-shaped arrays along
+a new one. Both promote the operands to a common dtype, as NumPy does, and return a new array.
+``split()`` is the inverse of ``concatenate()``: give it a number of equal sections or a list of
+positions, and it returns views of the operand, so writes through a part change the operand:
+
+.. code-block:: cpp
+
+    array::Array first(std::vector<float>{1.0f, 2.0f, 3.0f});
+    array::Array second(std::vector<float>{4.0f, 5.0f, 6.0f});
+
+    array::concatenate({first, second});      // shape (6,)   --- {1, 2, 3, 4, 5, 6}
+    array::stack({first, second});            // shape (2, 3) --- {{1, 2, 3}, {4, 5, 6}}
+    array::stack({first, second}, -1);        // shape (3, 2) --- {{1, 4}, {2, 5}, {3, 6}}
+
+    array::Array m = array::stack({first, second});
+    array::concatenate({m, m}, 1);   // shape (2, 6)
+    array::concatenate({m, first}, std::nullopt);  // shape (9,), from the flattened operands
+
+    array::split(m, 3, 1);           // three (2, 1) views: the columns of m
+    array::split(first, {1});            // two views: {1} and {2, 3}
+
+A braced list passed to ``split()`` is a list of positions even when it has one entry:
+``split(a, {1})`` splits at position 1, like ``numpy.split(a, [1])``, while ``split(a, 1)`` asks for
+one section.
 
 
 .. _isaacsim-common-array-api-cpp-managed-access:
@@ -535,53 +758,35 @@ throws ``std::out_of_range``, mirroring NumPy's split between ``AxisError`` (a
 Managed access
 ==============
 
-Free functions in ``isaacsim/common/array/ManagedAccess.hpp`` that hand out retained,
-stream-aware access to the allocation behind an ``array::Array``. ``array::Array`` itself
-covers allocation, layout, and computation; ``data()`` returns a bare pointer that neither
-keeps the allocation alive nor orders CUDA work. Reach for the scopes here whenever a buffer
-crosses a lifetime or stream boundary --- an asynchronous CUDA consumer, a DLPack export, a
-provider filling a staging buffer --- and use the plain accessors for ordinary synchronous work.
+Free functions in ``isaacsim/common/array/ManagedAccess.hpp`` give retained, stream-aware access to
+the allocation of an ``array::Array``. ``array::Array`` manages allocation, layout, and computation.
+``data()`` returns a bare pointer. This pointer does not keep the allocation alive or control the
+order of CUDA work.
 
-``acquireRead()`` and ``acquireWrite()`` return move-only scopes. While a scope is held the
-allocation cannot be freed, even if every ``array::Array`` naming it is destroyed; releasing the
-scope records the CUDA completion event and lets retirement proceed. Readers may overlap, a
-writer is exclusive, and the serialization spans every view of one allocation --- a scope taken
-on ``a.at(0)`` blocks one taken on ``a``.
+When a buffer crosses a lifetime or stream boundary, use the ``acquireRead()``/``acquireWrite()``
+scopes. Examples include an asynchronous CUDA consumer, a DLPack export, or a provider that fills
+a staging buffer. For synchronous work, use the plain accessors.
 
-That last point is the one worth picturing. Scopes serialize against the *allocation*, not
-against the ``array::Array`` you happened to call them on, and several arrays routinely name one
-allocation:
+``acquireRead()`` and ``acquireWrite()`` return move-only scopes. While a scope is held, the
+allocation cannot be freed, even if you destroy every ``array::Array`` that refers to it. When you
+release the scope, it records the CUDA completion event and lets retirement continue. Readers can
+overlap. A writer is exclusive.
 
-.. code-block:: text
+Serialization spans every view of one allocation. A scope on ``a.at(0)`` blocks a conflicting scope
+on ``a``. Scopes serialize against the *allocation*, not against the ``array::Array`` that you call
+them on. Several arrays can refer to one allocation:
 
-        a                a.at(0)           transposeView(a)
-   ┌─────────┐         ┌─────────┐         ┌─────────┐
-   │  Array  │         │  Array  │         │  Array  │   shape, strides, offset,
-   └────┬────┘         └────┬────┘         └────┬────┘   dtype, writeability
-        │                   │                   │
-        └───────────────────┼───────────────────┘
-                            │  every view shares one
-                            ▼  reference-counted allocation
-              ┌────────────────────────────┐
-              │   allocation (internal)    │  base pointer, capacity, device,
-              │                            │  producer event, reader events
-              └─────────────┬──────────────┘
-                            │
-     acquireRead(view)      │  acquireWrite(view) / tryAcquireWrite(view)
-             ┌──────────────┴─────────────────────┐
-             ▼                                    ▼
-   ┌──────────────────┐                 ┌───────────────────┐
-   │ ArrayReadAccess  │    mutually     │ ArrayWriteAccess  │
-   │   const void*    │◀── exclusive ──▶│      void*        │
-   ├──────────────────┤                 ├───────────────────┤
-   │ readers overlap  │                 │ at most one, and  │
-   │ with each other  │                 │ it blocks every   │
-   │                  │                 │ reader            │
-   └──────────────────┘                 └───────────────────┘
+.. figure:: /libraries/isaacsim-common/isaacsim-common-array/images/array_views_and_access.svg
+   :alt: Three Array views, a, a.at(0) and transpose(a), share one internal allocation. acquireRead returns an
+         ArrayReadAccess and acquireWrite or tryAcquireWrite returns an ArrayWriteAccess; the two are mutually
+         exclusive.
+   :align: center
+   :width: 100%
 
-Each scope runs the same three-stage protocol, and the release stage is what makes an
-asynchronous hand-off safe --- it is where the CUDA event that later consumers wait on gets
-recorded:
+   Every view shares one allocation, and access scopes serialize on that allocation.
+
+Each scope runs the same three-stage protocol. During release, it records the CUDA event that later
+consumers wait for. This makes the asynchronous transfer safe:
 
 .. list-table::
    :header-rows: 1
@@ -622,13 +827,23 @@ The stream argument is a native ``cudaStream_t`` reinterpreted as ``std::uintptr
 selects the CUDA legacy default stream, and is the only accepted value for a CPU array. A stream
 belonging to a different device than the array throws ``std::invalid_argument``.
 
+For a blocking external API that accepts only a pointer, call ``access.synchronize()`` before you
+give it the buffer. Acquisition orders CUDA work on the selected stream, but it does not wait on the
+host for that work. Synchronization completes those dependencies and keeps the access. This applies
+to reads and writes. It also applies to a destination whose earlier initialization could otherwise
+overwrite the result of the external API. The external call must finish its use of the buffer
+before the access is released. Repeated ``synchronize()`` calls keep the scope. For CPU accesses and
+for default-constructed, moved-from, or released scopes, the call does nothing. A zero-element array
+can still hold a live scope. CUDA synchronization failures raise
+``isaacsim::common::exceptions::CudaRuntimeError``.
+
 Non-blocking acquisition and external writes
 --------------------------------------------
 
-``tryAcquireWrite()`` is ``acquireWrite()`` without the wait: it returns ``std::nullopt`` when
-another scope over the allocation is still open. Use it when the caller can publish a fresh
-allocation rather than block --- a reusable staging buffer whose previous contents are still
-held by an exported DLPack tensor, say:
+``tryAcquireWrite()`` is ``acquireWrite()`` without the wait. It returns ``std::nullopt`` when
+another scope over the allocation is still open. If the caller can publish a new allocation, use
+this method to prevent a blocking wait. For example, use it for a reusable staging buffer when an
+exported DLPack tensor still holds its previous contents:
 
 .. code-block:: cpp
 
@@ -643,16 +858,17 @@ held by an exported DLPack tensor, say:
         return array::acquireWrite(staging);
     }
 
-``recordCudaWrite()`` republishes producer readiness for a CUDA write this library did not admit.
-It neither admits nor serializes the write, so prefer ``acquireWrite()``; call it only after
-externally synchronizing every alias and submitting the final write through a raw ``data()``
-pointer. It throws if the array is not CUDA-resident or if a scope is currently open.
+``recordCudaWrite()`` republishes producer readiness for a CUDA write this library did not admit. It
+does not admit or serialize the write, so you should use ``acquireWrite()`` where possible. Call
+``recordCudaWrite()`` only after you externally synchronize every alias and submit the final write
+through a raw ``data()`` pointer. It throws if the array is not CUDA-resident or if a scope is
+currently open.
 
 .. note::
 
-   Acquiring a scope that the calling thread is itself blocking throws ``std::runtime_error``
-   rather than deadlocking. Holding a read access and then asking the same thread for a write
-   over the same allocation can never succeed, so it is reported instead of waiting forever.
+   If the calling thread blocks the requested scope, acquisition throws ``std::runtime_error``. This
+   prevents a deadlock. For example, a thread cannot acquire write access while it holds read access
+   to the same allocation. The library reports the conflict instead of an indefinite wait.
    Contention between *different* threads still waits normally.
 
 .. _isaacsim-common-array-api-cpp-dlpack-conversion:
@@ -660,17 +876,16 @@ pointer. It throws if the array is not CUDA-resident or if a scope is currently 
 DLPack conversion
 =================
 
-Non-negative element strides are preserved; a null DLPack strides pointer denotes a
-C-contiguous layout. The conversion supports the Array scalar dtypes on CPU and CUDA
-devices. Every export addresses element 0 through ``data`` and leaves ``byte_offset`` at 0,
-so consumers that ignore ``byte_offset`` still read the right elements from an offset view;
-imports honor a producer's ``byte_offset``.
+Conversion preserves non-negative element strides. A null DLPack strides pointer specifies a
+C-contiguous layout. The conversion supports the Array scalar dtypes on CPU and CUDA devices. Every
+export addresses element 0 through ``data`` and leaves ``byte_offset`` at 0, so consumers that
+ignore ``byte_offset`` still read the correct elements from an offset view. Imports use the
+producer's ``byte_offset``.
 
 Borrowed conversion
 -------------------
 
-``fromDLPackBorrowed()`` and ``toDLPackBorrowed()`` create zero-copy views that carry no
-ownership:
+``fromDLPackBorrowed()`` and ``toDLPackBorrowed()`` create zero-copy views that carry no ownership:
 
 .. code-block:: cpp
 
@@ -682,17 +897,16 @@ ownership:
     // The Array borrows the DLTensor's data allocation and copies its metadata.
     array::Array view = array::fromDLPackBorrowed(tensor);
 
-The source allocation must outlive a view imported with ``fromDLPackBorrowed()``. An Array
-exported with ``toDLPackBorrowed()`` must remain alive and must not be moved from or
-assigned while the ``DLTensor`` is in use. These conversions do not synchronize CUDA
-streams.
+The source allocation must outlive a view imported with ``fromDLPackBorrowed()``. An Array exported
+with ``toDLPackBorrowed()`` must remain alive and must not be moved from or assigned while the
+``DLTensor`` is in use. These conversions do not synchronize CUDA streams.
 
 Owning conversion
 -----------------
 
-Prefer the owning entry points when the buffer crosses a lifetime boundary. They retain the
-allocation for as long as the peer holds it and perform the CUDA stream handshake. Each name
-carries the DLPack ABI it speaks, so import and export pair up by suffix:
+When the buffer crosses a lifetime boundary, use the owning entry points. They keep the allocation
+for as long as the peer holds it and do the CUDA stream handshake. Each name identifies its DLPack
+ABI. Import and export names have matching suffixes:
 
 .. list-table::
    :header-rows: 1
@@ -715,15 +929,15 @@ carries the DLPack ABI it speaks, so import and export pair up by suffix:
 
     // Export: the caller owns the result and must eventually call its deleter. Scoped read
     // access is retained until then, and consumerStream is ordered after the last write.
-    DLManagedTensorVersioned* exported = array::toDLPackVersioned(values);
+    DLManagedTensorVersioned* exported = array::toDLPackVersioned(values, consumerStream);
     exported->deleter(exported);
 
-    // Import: ownership of the managed tensor transfers to the Array, whose storage calls
-    // the tensor's deleter once every derived view and GPU access has finished.
-    array::Array owned = array::fromDLPackVersioned(exported, producerStream);
+    // Import a tensor that another library produced: ownership of the managed tensor transfers
+    // to the Array, whose storage calls the tensor's deleter once every derived view and GPU
+    // access has finished.
+    array::Array owned = array::fromDLPackVersioned(produced, producerStream);
 
-``toDLPackVersioned()`` advertises ``DLPACK_FLAG_BITMASK_READ_ONLY`` and
-``fromDLPackVersioned()`` propagates that flag to the imported Array.
-``toDLPackManaged()`` produces the unversioned ``DLManagedTensor``, which has no field in
-which to advertise read-only status, so treat its published view as read-only by
-convention; ``fromDLPackManaged()`` correspondingly imports a writeable Array.
+``toDLPackVersioned()`` advertises ``DLPACK_FLAG_BITMASK_READ_ONLY`` and ``fromDLPackVersioned()``
+propagates that flag to the imported Array. ``toDLPackManaged()`` produces the unversioned
+``DLManagedTensor``. This type has no field for read-only status. Treat its published view as
+read-only by convention. ``fromDLPackManaged()`` imports a writeable Array.

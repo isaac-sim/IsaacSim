@@ -1,0 +1,69 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "benchmarks.sensors.camera_scene_updates"
+title = "Camera Scene Update Benchmark"
+summary = "Measure a camera below the physics rate through the sensor or the renderer participant."
+owners = [
+    "isaacsim.sensors.participant",
+    "isaacsim.sensors.rendered",
+    "isaacsim.rendering.manager",
+    "isaacsim.rendering.lite.gl",
+    "isaacsim.rendering.lite.vk",
+    "isaacsim.rendering.full.rtx",
+    "isaacsim.performance.benchmarking",
+    "isaacsim.physics.manager",
+]
+topics = ["benchmark", "physics", "python", "rendering", "sensors"]
+references = ["benchmarks.viewer.pyramid", "falling_cube.render_cube.python"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+python_packages = ["numpy==2.5.3", "ovsensors==0.2.0.1794902779"]
+system = ["gpu", "python"]
+modules = [
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_common", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_performance", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_rendering", surfaces = ["python"] },
+    { name = "isaacsim_rendering_lite_gl", surfaces = ["python"] },
+    { name = "isaacsim_rendering_lite_vk", surfaces = ["python"] },
+    { name = "isaacsim_rendering_full_rtx", surfaces = ["python"] },
+    { name = "isaacsim_sensors_outputs", surfaces = ["python"] },
+    { name = "isaacsim_sensors_participant", surfaces = ["python"] },
+    { name = "isaacsim_sensors_rendered", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+]
+
+[[test]]
+name = "sensor_participant_lite_gl"
+path = "test.py"
+arguments = ["--camera-path", "sensor-participant", "--renderer", "lite.gl"]
+# The first render compiles shaders against a cold cache.
+timeout_seconds = 600
+stdout_contains = ["Camera scene update benchmark smoke test passed."]
+
+[[test]]
+name = "renderer_participant_lite_gl"
+path = "test.py"
+arguments = ["--camera-path", "renderer-participant", "--renderer", "lite.gl"]
+# The first render compiles shaders against a cold cache.
+timeout_seconds = 600
+stdout_contains = ["Camera scene update benchmark smoke test passed."]
+
+[[test]]
+name = "physics_only"
+path = "test.py"
+# No camera: physics alone, the reference that camera paths subtract.
+arguments = ["--camera-path", "none", "--renderer", "lite.gl"]
+timeout_seconds = 300
+stdout_contains = ["Camera scene update benchmark smoke test passed."]

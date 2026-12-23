@@ -2,7 +2,9 @@ Package: tracing-appender
 Version: 0.2.3
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/tokio-rs/tracing
+Homepage: https://crates.io/crates/tracing-appender/0.2.3
+
+[LICENSE]
 
 Copyright (c) 2019 Tokio Contributors
 

@@ -1,0 +1,277 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x=64) in;
+layout(constant_id=0) const bool wireframe=false;
+layout(constant_id=1) const bool meshEdges=false;
+layout(constant_id=2) const uint occluderIndices=0u;
+// Edge mode reads externally prepared counts. Indexed diagnostic mode writes
+// one rejection reason per input record; shipping indexed mode never uses it.
+#ifdef OVR_CAMERA_DIAGNOSTICS
+layout(binding=4,std430) buffer Auxiliary { uint auxiliary[]; };
+#else
+layout(binding=4,std430) readonly buffer Auxiliary { uint auxiliary[]; };
+#endif
+struct Record { vec4 lower, upper; uvec4 draw; };
+layout(binding=0,std430) readonly buffer Records { Record records[]; };
+layout(binding=1,std430) readonly buffer Instances { float instances[]; };
+layout(binding=2,std430) writeonly buffer Commands { uint commands[]; };
+layout(binding=3,std430) writeonly buffer Counts { uint counts[]; };
+#ifdef OVR_CAMERA_GPU_CLASSES
+layout(binding=8,std430) readonly buffer TransformClasses { uint transformClasses[]; };
+#include "scene/raster_transform_class.glsl"
+#endif
+#ifdef OVR_CAMERA_OCCLUSION
+layout(binding=5,std430) writeonly buffer SeedHistory { uint seedHistory[]; };
+#elif defined(OVR_CAMERA_SEED_HISTORY)
+layout(binding=5,std430) readonly buffer SeedHistory { uint seedHistory[]; };
+#endif
+layout(push_constant) uniform Camera { mat4 viewProjection;
+#if defined(OVR_CAMERA_OCCLUSION) || defined(OVR_CAMERA_SEED_HISTORY) || defined(OVR_CAMERA_HIERARCHY) || defined(OVR_CAMERA_GPU_CLASSES)
+    uvec4 work; // viewport width/height, reuse seeds, commands per input
+#endif
+#ifdef OVR_CAMERA_GPU_CLASSES
+    layout(offset=80) uvec4 classes; // cull collapsed, first GPU instance, plane-map offset, cull-block count
+#endif
+} camera;
+shared uint masks[2];
+#include "camera_bounds.glsl"
+#ifdef OVR_CAMERA_LOD
+// Whole-range LOD projected-error threshold in pixels (OVR_GEOMETRY_LOD_PIXELS);
+// the currently selected level is kept up to 1.5x this, for hysteresis.
+layout(constant_id=5) const float lodPixels=.8;
+#include "camera_lod.glsl"
+#endif
+#ifdef OVR_CAMERA_OCCLUSION
+layout(set=1,binding=0) uniform sampler2D cameraDepth;
+#include "camera_depth_test.glsl"
+uint occlusionReason(Record r, int cellBudget, out bool inFront) {
+    inFront=false;
+    // Preserve the early invalid-bounds return before loading instance data.
+    if(!finite4(r.lower)||!finite4(r.upper)||any(greaterThan(r.lower.xyz,r.upper.xyz)))return 3u;
+    uint base=r.draw.z*16u;
+    mat4 transform;
+    for(uint c=0u;c<4u;++c)for(uint row=0u;row<4u;++row)transform[c][row]=instances[base+4u*c+row];
+    return cameraDepthOcclusionReason(r.lower,r.upper,transform,
+        camera.viewProjection,camera.work.xy,cameraDepth,cellBudget,inFront);
+}
+#endif
+#ifdef OVR_CAMERA_HIERARCHY
+#include "camera_tree.glsl"
+#endif
+#if defined(OVR_CAMERA_OCCLUSION) || defined(OVR_CAMERA_SEED_HISTORY) || defined(OVR_CAMERA_HIERARCHY) || defined(OVR_CAMERA_GPU_CLASSES)
+#define OVR_CAMERA_VIEWPORT 1
+// Contribution culling (zero disables): skip an instance whose complete
+// projected bounds span fewer pixels than this on both axes. Bounds that
+// cross the eye plane or are not finite are always kept.
+layout(constant_id=3) const float minimumFeaturePixels=0.;
+// Seed passes admit only occluders whose projected bounds span at least this
+// many pixels on one axis (zero admits every seed). Small distant records
+// occlude little but dominate seed raster work on wide views. Selection only
+// affects how much is culled; occlusion itself stays conservative.
+layout(constant_id=4) const float minimumSeedPixels=0.;
+// Largest projected bounds extent in pixels; huge when it cannot be bounded
+// (eye-crossing or non-finite), so such records are always kept.
+float projectedPixels(Record r) {
+    if(any(equal(camera.work.xy,uvec2(0))))return 1e30;
+    if(!finite4(r.lower)||!finite4(r.upper)||any(greaterThan(r.lower.xyz,r.upper.xyz)))return 1e30;
+    uint base=r.draw.z*16u;
+    mat4 transform;
+    for(uint c=0u;c<4u;++c)for(uint row=0u;row<4u;++row)transform[c][row]=instances[base+4u*c+row];
+    mat4 projection=camera.viewProjection*transform;
+    vec2 lo=vec2(1e30),hi=vec2(-1e30);
+    for(uint i=0u;i<8u;++i) {
+        vec4 clip=projection*vec4(mix(r.lower.xyz,r.upper.xyz,bvec3((i&1u)!=0u,(i&2u)!=0u,(i&4u)!=0u)),1);
+        if(!finite4(clip)||clip.w<=1e-5)return 1e30;
+        vec2 ndc=clip.xy/clip.w;
+        lo=min(lo,ndc);hi=max(hi,ndc);
+    }
+    vec2 pixels=(hi-lo)*.5*vec2(camera.work.xy);
+    return max(pixels.x,pixels.y);
+}
+bool smallFeature(Record r) {
+    return minimumFeaturePixels>0. && projectedPixels(r)<minimumFeaturePixels;
+}
+#endif
+bool replaced(Record r) {
+    // Seed only geometry retained in this frame. A successful alternate cut
+    // may move vertices or reveal holes, so its original cannot prove coverage.
+    // Zero also includes successful visibility rejection; nonzero retains the
+    // original for both seed and final drawing after producer failure.
+    return r.lower.w>0. &&
+        auxiliary[uint(auxiliary.length())-uint(r.upper.w)+uint(r.lower.w)-1u]==0u;
+}
+#ifdef OVR_CAMERA_GPU_CLASSES
+uint transformClass(uint instance) {
+    if(instance>=camera.classes.y)
+        return instance<uint(transformClasses.length())?transformClasses[instance]:0u;
+    mat4 world;
+    for(uint c=0u;c<4u;++c) for(uint r=0u;r<4u;++r)world[c][r]=instances[instance*16u+c*4u+r];
+    return rasterTransformClass(world);
+}
+#endif
+void main() {
+    uint lane=gl_LocalInvocationID.x, block=gl_WorkGroupID.x;
+    Record r=records[block*64u+lane];
+    uint vertexOffset=0u;
+    if(!wireframe && !meshEdges) {
+        // Immutable group metadata follows optional diagnostics. Its fourth
+        // word names the record-parallel base-vertex array; zero keeps the
+        // canonical stream. Every nonempty indexed plan has a group.
+        uint group=0u;
+#ifdef OVR_CAMERA_DIAGNOSTICS
+#ifdef OVR_CAMERA_HIERARCHY
+        group=gl_NumWorkGroups.x*64u*3u;
+#else
+        group=gl_NumWorkGroups.x*64u;
+#endif
+#endif
+        uint base=auxiliary[group+3u];
+        if(base!=0u)vertexOffset=auxiliary[base+block*64u+lane];
+    }
+    if(meshEdges && r.draw.y!=0u) r.draw.y=auxiliary[r.draw.w];
+#ifdef OVR_CAMERA_GPU_CLASSES
+    uint transformFlags=r.draw.y!=0u?transformClass(r.draw.z):0u;
+    bool keep=r.draw.y!=0u && (transformFlags&rasterValid)!=0u && (transformFlags&~15u)==0u &&
+        (camera.classes.x==0u || (transformFlags&rasterCollapsed)==0u);
+    uint classification=keep?classifyBounds(r.lower,r.upper,r.draw.z):0u;
+    keep=keep && classification!=0u;
+    uint reflectedPlane=auxiliary[camera.classes.z+block];
+    bool cull=reflectedPlane!=0xffffffffu;
+    uint transformBin=!cull?0u:(transformFlags&rasterUncertain)!=0u?2u:(transformFlags&rasterReversed)!=0u?1u:0u;
+#else
+    uint classification=classifyBounds(r.lower,r.upper,r.draw.z);
+    bool keep=r.draw.y!=0u && classification!=0u;
+#endif
+#ifdef OVR_CAMERA_LOD
+    uint lodDiagnostic=applyLod(r,block*64u+lane,keep);
+#else
+    uint lodDiagnostic=0u;
+#endif
+    bool inFront=true;
+    uint reason=r.draw.y==0u?0u:keep?2u:1u;
+#ifdef OVR_CAMERA_VIEWPORT
+    if(keep && smallFeature(r)){keep=false;reason=13u;}
+#endif
+    // Only opaque/cutout draws enter this work list. The occluder raster pass
+    // runs the actual material coverage program, preserving holes and masks.
+    if(occluderIndices!=0u && keep && r.draw.y>occluderIndices){keep=false;reason=7u;}
+#ifdef OVR_CAMERA_SEED_HISTORY
+    // History selects only which CURRENT geometry to rasterize as occluders.
+    // Missing/stale candidates reduce efficiency, never hide scene geometry.
+    if((camera.work.z&1u)!=0u && keep && seedHistory[block*64u+lane]==0u) {
+        keep=false;reason=7u;
+    }
+    if(minimumSeedPixels>0. && keep && projectedPixels(r)<minimumSeedPixels){keep=false;reason=7u;}
+#endif
+#ifdef OVR_CAMERA_OCCLUSION
+    if(keep){reason=occlusionReason(r,256,inFront);keep=reason!=6u;}
+#endif
+#ifdef OVR_CAMERA_HIERARCHY
+    uvec2 runs[8];
+    uint count=0u,limits=0u;
+    if(keep) {
+        count=1u;runs[0]=r.draw.xy;
+#ifndef OVR_CAMERA_SEED_HISTORY
+        if((classification!=2u || !inFront) && r.draw.w!=0xffffffffu && camera.work.w>1u) {
+            count=geometryRuns(r,classification!=2u,!inFront,runs,limits);
+            if(count==0u){keep=false;reason=11u;}
+        }
+#endif
+    }
+#ifdef OVR_CAMERA_OCCLUSION
+    seedHistory[block*64u+lane]=uint(keep);
+#endif
+    if(keep && replaced(r)){keep=false;count=0u;reason=12u;}
+#ifdef OVR_CAMERA_DIAGNOSTICS
+    uint emitted=0u;for(uint i=0u;i<count;++i)emitted+=runs[i].y;
+    auxiliary[(block*64u+lane)*3u]=reason|limits|lodDiagnostic;
+    auxiliary[(block*64u+lane)*3u+1u]=count;
+    auxiliary[(block*64u+lane)*3u+2u]=emitted;
+#endif
+#ifdef OVR_CAMERA_GPU_CLASSES
+    // The static block map is uniform across the entire workgroup, including
+    // padded lanes. No-cull blocks have no other output planes or scans.
+    for(uint bin=0u;bin<(cull?3u:1u);++bin) {
+        uint emittedCount=transformBin==bin?count:0u;
+        uint rank=scanCommands(emittedCount);
+        uint outputBlock=bin==0u?block:reflectedPlane+(bin==2u?camera.classes.w:0u);
+        if(lane==63u)counts[outputBlock]=rank;
+        rank-=emittedCount;
+        for(uint i=0u;i<emittedCount;++i) {
+            uint destination=(outputBlock*64u*camera.work.w+rank+i)*5u;
+            commands[destination]=runs[i].y;commands[destination+1u]=1u;
+            commands[destination+2u]=runs[i].x;commands[destination+3u]=vertexOffset;
+            commands[destination+4u]=r.draw.z;
+        }
+        // Reusing scan scratch must not overlap another lane's prior reads.
+        barrier();
+    }
+#else
+    uint rank=scanCommands(count);
+    if(lane==63u)counts[block]=rank;
+    rank-=count;
+    for(uint i=0u;i<count;++i) {
+        uint destination=(block*64u*camera.work.w+rank+i)*5u;
+        commands[destination]=runs[i].y;commands[destination+1u]=1u;
+        commands[destination+2u]=runs[i].x;commands[destination+3u]=vertexOffset;
+        commands[destination+4u]=r.draw.z;
+    }
+#endif
+#else
+#ifdef OVR_CAMERA_OCCLUSION
+    seedHistory[block*64u+lane]=uint(keep);
+#endif
+    if(keep && replaced(r)){keep=false;reason=12u;}
+#ifdef OVR_CAMERA_DIAGNOSTICS
+    auxiliary[block*64u+lane]=reason;
+#endif
+#ifdef OVR_CAMERA_GPU_CLASSES
+    for(uint bin=0u;bin<(cull?3u:1u);++bin) {
+        if(lane<2u)masks[lane]=0u;
+        barrier();
+        bool emit=keep && transformBin==bin;
+        if(emit)atomicOr(masks[lane/32u],1u<<(lane%32u));
+        barrier();
+        uint outputBlock=bin==0u?block:reflectedPlane+(bin==2u?camera.classes.w:0u);
+        if(lane==63u)counts[outputBlock]=uint(bitCount(masks[0])+bitCount(masks[1]));
+        if(emit) {
+            uint rank=uint(bitCount(masks[lane/32u]&((1u<<(lane%32u))-1u)));
+            if(lane>=32u)rank+=uint(bitCount(masks[0]));
+            uint destination=(outputBlock*64u+rank)*5u;
+            commands[destination]=r.draw.y;commands[destination+1u]=1u;
+            commands[destination+2u]=r.draw.x;commands[destination+3u]=vertexOffset;commands[destination+4u]=r.draw.z;
+        }
+        barrier();
+    }
+#else
+    if(lane<2u) masks[lane]=0u;
+    barrier();
+    if(keep) atomicOr(masks[lane/32u],1u<<(lane%32u));
+    barrier();
+    // Counting earlier visible bits preserves original order, including strict
+    // depth ties. All invocations reach both barriers, including padding.
+    if(lane==63u) counts[block]=uint(bitCount(masks[0])+bitCount(masks[1]));
+    if(!keep) return;
+    uint rank=uint(bitCount(masks[lane/32u]&((1u<<(lane%32u))-1u)));
+    if(lane>=32u) rank+=uint(bitCount(masks[0]));
+    uint destination=(block*64u+rank)*5u;
+    if(wireframe) {
+        // Non-indexed edge expansion; retain the shared 20-byte command stride.
+        // Host enables this path only for triangle-aligned, signed-safe ranges.
+        commands[destination]=r.draw.y*6u;
+        commands[destination+1u]=1u;
+        commands[destination+2u]=r.draw.x*6u;
+        commands[destination+3u]=r.draw.z;
+        return;
+    }
+    commands[destination]=r.draw.y;
+    commands[destination+1u]=1u;
+    commands[destination+2u]=r.draw.x;
+    commands[destination+3u]=vertexOffset;
+    commands[destination+4u]=r.draw.z;
+#endif
+#endif
+}

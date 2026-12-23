@@ -1,0 +1,9 @@
+isaac:Description scalar
+isaac:NameOverride scalar
+isaac:changelog array
+isaac:description scalar
+isaac:nameOverride scalar
+isaac:namespace scalar
+isaac:source scalar
+isaac:version scalar
+omni:sensor:modelName scalar

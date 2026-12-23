@@ -1,0 +1,48 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#include "../../../shaders/shadow_tile_layout.h"
+layout(local_size_x=64) in;
+layout(push_constant) uniform ShadowTilePhase { layout(offset=92) uint phase; };
+layout(set=0,binding=12,std430) buffer Visibility { uint visibility[]; };
+layout(set=1,binding=1,std140) uniform ShadowReuseParameters {
+    uvec4 dataLayout;
+    uvec4 control;
+    uvec4 atlas;
+    uvec4 reserved;
+} shadowReuse;
+shared uint prefix[512];
+void main() {
+    // Both phases dispatch 512 groups. A storage barrier between dispatches
+    // makes the horizontal prefixes available to the vertical scan.
+    uint line=gl_WorkGroupID.x;
+    if(line>=OVR_SHADOW_REUSE_BLOCK_COLUMNS)return;
+    uint lane=gl_LocalInvocationIndex;
+    for(uint i=0u;i<8u;++i) {
+        uint coordinate=lane+64u*i;
+        uint index=phase==0u?line*512u+coordinate:coordinate*512u+line;
+        uint source=phase==0u
+            ?shadowReuse.dataLayout.x+OVR_SHADOW_REUSE_MASK_OFFSET
+            :shadowReuse.reserved.x;
+        prefix[coordinate]=visibility[source+index];
+    }
+    barrier();
+    for(uint distance=1u;distance<512u;distance*=2u) {
+        uint addend[8];
+        for(uint i=0u;i<8u;++i) {
+            uint coordinate=lane+64u*i;
+            addend[i]=coordinate>=distance?prefix[coordinate-distance]:0u;
+        }
+        // All reads of the preceding iteration finish before any write.
+        barrier();
+        for(uint i=0u;i<8u;++i)prefix[lane+64u*i]+=addend[i];
+        barrier();
+    }
+    for(uint i=0u;i<8u;++i) {
+        uint coordinate=lane+64u*i;
+        uint index=phase==0u?line*512u+coordinate:coordinate*512u+line;
+        visibility[shadowReuse.reserved.x+index]=prefix[coordinate];
+    }
+}

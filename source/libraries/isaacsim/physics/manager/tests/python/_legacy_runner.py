@@ -24,6 +24,7 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import Callable, Sequence
+from contextvars import ContextVar
 from functools import partial
 from types import TracebackType
 from typing import TypeVar
@@ -37,11 +38,24 @@ if _TENSORS_DIR not in sys.path:
 
 from _scenario import DeviceParams, RunnerInMemory, ScenarioBase, SimulationEntities  # noqa: E402
 
+# `scenario_batch_scope` is the last field of each `_SCENARIO_BATCH_RESULTS` key.
+#
+# A `ContextVar` is local to the current thread and asyncio task. `.get()` returns the default until
+# `.set()`. `.set()` returns a token, and `.reset(token)` restores the previous value.
+#
+# `run_scenario` only calls `.get()`. The Newton `newton_solver` fixture
+# (`newton/tests/python/conftest.py`) calls `.set(_solver_pytest_id(solver))` before the test body
+# and `.reset(token)` in its `finally`. The ids `mujoco-warp`, `mujoco-cpu`, `xpbd`, and
+# `featherstone` therefore keep separate cached batch outcomes. Other engines never call `.set()`,
+# so their keys stay on the default `None`.
+#
+scenario_batch_scope: ContextVar[object] = ContextVar("scenario_batch_scope", default=None)
+
 TestClass = TypeVar("TestClass", bound=type[object])
 _ScenarioOutcome = tuple[BaseException, TracebackType | None] | None
 _SCENARIO_BATCHES: dict[tuple[str, type[ScenarioBase]], tuple[type[ScenarioBase], ...]] = {}
 _SCENARIO_BATCH_RESULTS: dict[
-    tuple[str, str, bool, bool, int | None, tuple[type[ScenarioBase], ...]],
+    tuple[str, str, bool, bool, int | None, tuple[type[ScenarioBase], ...], object],
     dict[type[ScenarioBase], _ScenarioOutcome],
 ] = {}
 
@@ -74,7 +88,8 @@ def register_scenario_batches(
 
     Args:
         engine: Registered physics engine name.
-        batches: Groups of scenarios with identical stages and warmup needs.
+        batches: Groups of scenarios with identical stages and warmup needs. Constructors must accept
+            ``shared_scene`` and avoid authoring into the borrowed stage.
 
     Raises:
         ValueError: If a batch is too small or registers one scenario more than once.
@@ -116,6 +131,7 @@ def _run_scenario_check(
     scenario_cls: type[ScenarioBase],
     device: DeviceParams,
     simulation: SimulationEntities,
+    shared_scene: ScenarioBase,
 ) -> None:
     """Initialize and check one scenario against an already-warmed simulation.
 
@@ -124,9 +140,10 @@ def _run_scenario_check(
         scenario_cls: Scenario class whose assertions should run.
         device: Simulation and tensor device selection.
         simulation: Entity-view factory for the attached backend.
+        shared_scene: Scene already attached to the batch's simulation.
 
     """
-    scenario = scenario_cls(test_case, device)
+    scenario = scenario_cls(test_case, device, shared_scene=shared_scene)
     scenario.on_start(simulation)
     scenario.check_cell()
 
@@ -171,6 +188,7 @@ def _run_scenario_batch(
                     scenario_cls,
                     device,
                     first_scenario.sim,
+                    first_scenario,
                 )
             )
     finally:
@@ -212,6 +230,7 @@ def run_scenario(
             device.use_gpu_pipeline,
             device.num_workers,
             batch,
+            scenario_batch_scope.get(),
         )
         outcomes = _SCENARIO_BATCH_RESULTS.get(batch_key)
         if outcomes is None:

@@ -1,0 +1,151 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// Denoising of the WebGPU ray-traced rectangle visibility grid (area_visibility.comp), as the Vulkan
+// area_shadow_temporal.comp does with buffers in place of the receiver images, temporal first: mode 0 reprojects each
+// receiver into the previous frame, keeps that history where its receiver lay on the same plane and adds this frame's
+// sample (mean and count); mode 1 filters the accumulated means spatially, weighted by their counts, over a disc sized
+// by the widest nearby penumbra, on the receiver's plane.
+#extension GL_GOOGLE_include_directive : require
+#include "lighting.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+// Raw samples: half2 (visibility, penumbra width), or ~0u where this frame traced nothing.
+layout(set = 0, binding = 30, std430) readonly buffer RawVisibility { uint rawVisibility[]; };
+// Receivers, two halves by parity: (position, valid) then (normal, 0) per pixel.
+layout(set = 0, binding = 31, std430) readonly buffer Receivers { vec4 receivers[]; };
+// History, two halves by parity: half2 (mean, sample count; count 0 = nothing yet) per pixel.
+layout(set = 0, binding = 34, std430) buffer History { uint history[]; };
+// Resolved, per pixel: half2 (visibility, receiver distance from the eye; 0 = no surface), and the receiver normal
+// octahedrally encoded (snorm2x16), for mesh.frag's depth- and normal-aware upsampling.
+layout(set = 0, binding = 35, std430) writeonly buffer Resolved { uvec2 resolved[]; };
+layout(set = 0, binding = 36, std140) uniform Parameters
+{
+    mat4 previousViewProjection; // eye-relative, as lighting.viewProjection
+    vec4 previousEye;
+    uvec4 extent; // half width, half height, parity, frame serial
+    vec4 control; // maximum samples, history valid (1/0), position tolerance, relative tolerance
+} params;
+// Mode 0 or 1, one translated module each (cmake/OvrtxLiteWebGPU.cmake).
+const uint passMode = OVR_AREA_MODE;
+
+const uint kTaps = 16u;
+const float kMaximumRadius = 8.0;
+
+float gradientNoise(vec2 p)
+{
+    return fract(52.9829189 * fract(dot(p, vec2(.06711056, .00583715))));
+}
+vec2 octahedralEncode(vec3 n)
+{
+    n /= abs(n.x) + abs(n.y) + abs(n.z);
+    return n.z >= 0 ? n.xy : (1 - abs(n.yx)) * vec2(n.x >= 0 ? 1 : -1, n.y >= 0 ? 1 : -1);
+}
+vec4 receiverAt(uint half_, uint address, uint pixels)
+{
+    return receivers[2u * (half_ * pixels + address)];
+}
+vec3 normalAt(uint half_, uint address, uint pixels)
+{
+    return receivers[2u * (half_ * pixels + address) + 1u].xyz;
+}
+
+void main()
+{
+    const uvec2 pixel = gl_GlobalInvocationID.xy;
+    const uint width = params.extent.x, height = params.extent.y, parity = params.extent.z;
+    if (pixel.x >= width || pixel.y >= height)
+        return;
+    const uint pixels = width * height, address = pixel.y * width + pixel.x;
+    const ivec2 last = ivec2(width - 1u, height - 1u);
+    const vec4 receiver = receiverAt(parity, address, pixels);
+    const vec3 normal = normalAt(parity, address, pixels);
+    const bool surface = receiver.w > 0;
+    const uint current = parity * pixels;
+    if (passMode == 0u)
+    {
+        // Temporal: this pixel's samples over frames.
+        if (!surface)
+        {
+            history[current + address] = packHalf2x16(vec2(1, 0));
+            return;
+        }
+        const uint raw = rawVisibility[address];
+        vec2 kept = vec2(0);
+        if (params.control.y > 0)
+        {
+            const vec4 now = lighting.viewProjection * vec4(receiver.xyz - lighting.eye.xyz, 1);
+            const vec4 then = params.previousViewProjection * vec4(receiver.xyz - params.previousEye.xyz, 1);
+            if (now.w > 0 && then.w > 0)
+            {
+                const vec2 motion = (then.xy / then.w - now.xy / now.w) * .5 * vec2(width, -float(height));
+                const ivec2 q = ivec2(floor(vec2(pixel) + .5 + motion));
+                if (all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, ivec2(width, height))))
+                {
+                    const uint candidate = uint(q.y) * width + uint(q.x);
+                    const vec4 position = receiverAt(1u - parity, candidate, pixels);
+                    const float tolerance = max(params.control.z, params.control.w * now.w);
+                    const vec3 offset = position.xyz - receiver.xyz;
+                    if (position.w > 0 && abs(dot(offset, normal)) < tolerance &&
+                        dot(offset, offset) < 64 * tolerance * tolerance)
+                        kept = unpackHalf2x16(history[(1u - parity) * pixels + candidate]);
+                }
+            }
+        }
+        float mean = kept.x, samples = kept.y;
+        if (raw != ~0u)
+        {
+            samples = min(samples + 1, params.control.x);
+            mean = mix(mean, unpackHalf2x16(raw).x, 1 / samples);
+        }
+        history[current + address] = packHalf2x16(vec2(mean, samples));
+        return;
+    }
+    // Mode 1: spatial, over the accumulated means weighted by their counts.
+    if (!surface)
+    {
+        resolved[address] = uvec2(packHalf2x16(vec2(1, 0)), 0u);
+        return;
+    }
+    float footprint = 0;
+    for (int i = 0; i < 4; ++i)
+    {
+        const ivec2 q = clamp(ivec2(pixel) + ivec2(i == 0 ? 1 : i == 1 ? -1 : 0, i == 2 ? 1 : i == 3 ? -1 : 0),
+                              ivec2(0), last);
+        const vec4 other = receiverAt(parity, uint(q.y) * width + uint(q.x), pixels);
+        if (other.w > 0 && abs(dot(other.xyz - receiver.xyz, normal)) <= .05)
+            footprint = max(footprint, distance(other.xyz, receiver.xyz));
+    }
+    const float tolerance = max(.02, 2 * footprint);
+    float penumbra = 0;
+    for (int dy = -3; dy <= 3; dy += 2)
+        for (int dx = -3; dx <= 3; dx += 2)
+        {
+            const ivec2 q = clamp(ivec2(pixel) + ivec2(dx, dy), ivec2(0), last);
+            const uint raw = rawVisibility[uint(q.y) * width + uint(q.x)];
+            if (raw != ~0u)
+                penumbra = max(penumbra, unpackHalf2x16(raw).y);
+        }
+    const float radius = clamp(footprint > 0 ? .5 * penumbra / footprint : 1.5, 1.5, kMaximumRadius);
+    const float angle = 6.2831853 * gradientNoise(vec2(pixel) + 5.588238 * float(params.extent.w & 63u));
+    const vec2 center = unpackHalf2x16(history[current + address]);
+    float sum = center.x * center.y, weight = center.y;
+    for (uint k = 0u; k < kTaps; ++k)
+    {
+        const float r = radius * sqrt((float(k) + .5) / float(kTaps));
+        const float theta = float(k) * 2.39996323 + angle;
+        const ivec2 q = ivec2(round(vec2(pixel) + r * vec2(cos(theta), sin(theta))));
+        if (any(lessThan(q, ivec2(0))) || any(greaterThan(q, last)))
+            continue;
+        const uint other = uint(q.y) * width + uint(q.x);
+        const vec4 position = receiverAt(parity, other, pixels);
+        if (!(position.w > 0) || abs(dot(position.xyz - receiver.xyz, normal)) > tolerance * (1 + r))
+            continue;
+        const vec2 accumulated = unpackHalf2x16(history[current + other]);
+        const float w = (1 - .5 * (r * r) / (radius * radius)) * accumulated.y;
+        sum += w * accumulated.x;
+        weight += w;
+    }
+    resolved[address] = uvec2(packHalf2x16(vec2(weight > 0 ? sum / weight : 1, distance(receiver.xyz, lighting.eye.xyz))),
+                              packSnorm2x16(octahedralEncode(normal)));
+}

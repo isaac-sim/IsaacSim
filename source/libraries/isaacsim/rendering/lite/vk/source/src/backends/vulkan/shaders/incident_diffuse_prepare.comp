@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_nonuniform_qualifier : require
+#define OVR_INCIDENT_PREPARATION
+#include "incident_diffuse_layout.glsl"
+#include "incident_moments_project.glsl"
+#include "../../../shaders/cluster.h"
+#include "../../../shaders/emitter_sampling.h"
+layout(set=0,binding=1,std430) readonly buffer IncidentLights { LightRecord incidentLights[]; };
+layout(set=1,binding=3) uniform sampler2D textures[];
+#define OVR_SOFTWARE_SET 2
+#define OVR_SOFTWARE_OPAQUE_COVERAGE
+#include "software_visibility.glsl"
+#ifdef OVR_INCIDENT_COMPACT
+layout(set=0,binding=4,std430) readonly buffer IncidentWork {
+    uvec4 incidentDispatch; uint incidentQueue[];
+};
+#endif
+layout(local_size_x=64) in;
+shared EmitterProposal incidentProposal;
+shared vec3 incidentRadiance;
+shared uint incidentSourceValid;
+shared float incidentSourceMass;
+shared vec4 incidentInterval;
+shared EmitterTriangle incidentTriangles[5];
+uint incidentHash(uint x) {x^=x>>16u;x*=0x7feb352du;x^=x>>15u;x*=0x846ca68bu;return x^(x>>16u);}
+vec3 incidentSamplePoint(vec2 xi) {
+    float target=xi.x*incidentProposal.area;uint selected=0u;
+    for(uint i=0u;i<incidentProposal.count;++i) {
+        if(incidentProposal.triangleAreas[i]<=0)continue;
+        selected=i;
+        if(target<=incidentProposal.triangleAreas[i])break;
+        target-=incidentProposal.triangleAreas[i];
+    }
+    float u=clamp(target/incidentProposal.triangleAreas[selected],0,1);
+    if(!incidentProposal.solidAngle) {
+        vec3 a=incidentProposal.wide?incidentProposal.centerVertex:incidentProposal.vertices[0];
+        vec3 b=incidentProposal.vertices[incidentProposal.wide?selected:selected+1u];
+        vec3 c=incidentProposal.vertices[incidentProposal.wide?(selected+1u)%incidentProposal.vertexCount:selected+2u];
+        float root=sqrt(u);return (1-root)*a+root*(1-xi.y)*b+root*xi.y*c;
+    }
+    vec3 direction=sampleEmitterDirection(incidentTriangles[selected],vec2(u,xi.y));
+    return direction*(incidentProposal.planeDistance/dot(incidentProposal.plane,direction));
+}
+float incidentPrepareSource(LightRecord light,vec3 position,out EmitterProposal proposal,out vec3 radiance) {
+    radiance=vec3(0);
+    vec3 delta=light.positionRange.xyz-position;
+    float range2=light.positionRange.w*light.positionRange.w,distance2=dot(delta,delta);
+    if(light.intensityType.w<=2.5 || !any(greaterThan(light.intensityType.rgb*light.params.z,vec3(0))) || !(range2>0 && distance2<range2) ||
+       dot(-delta,light.directionOuter.xyz)<=0)return 0;
+    vec3 plane;
+    if(!incidentUnit(cross(light.axisU.xyz,light.axisV.xyz),plane))return 0;
+    if(dot(plane,delta)<0)plane=-plane;
+    proposal=prepareEmitterProposal(delta,light.axisU.xyz,light.axisV.xyz,plane);
+    if(proposal.count==0u)return 0;
+    float window=1-(distance2/range2)*(distance2/range2);
+    radiance=light.intensityType.rgb*(light.params.z*window*window);
+    float importance=max(radiance.r,max(radiance.g,radiance.b));
+    float solidAngle=proposal.solidAngle?proposal.area:
+        proposal.area*abs(dot(plane,delta))/max(distance2*sqrt(distance2),1e-30);
+    return importance*solidAngle;
+}
+void main() {
+    uint index=gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x;
+#ifdef OVR_INCIDENT_COMPACT
+    if(index>=incidentDispatch.w)return;
+    index=incidentQueue[index];
+#endif
+    if(index>=incident.counts.x)return;
+    uint lane=gl_LocalInvocationIndex;
+    vec3 position=incidentReceivers[index].position.xyz;
+    vec3 coefficients[19];
+    for(uint term=0u;term<19u;++term)coefficients[term]=vec3(0);
+    uint invalid=incidentFinite(position)?0u:1u;
+    uint queries=0u;
+    if(lane==0u) {
+        float total=0;
+        for(uint source=0u;source<incident.counts.y;++source) {
+            EmitterProposal proposal;vec3 radiance;
+            total+=incidentPrepareSource(incidentLights[source],position,proposal,radiance);
+        }
+        incidentSourceMass=total;incidentInterval=vec4(0);
+    }
+    barrier();
+    if(isnan(incidentSourceMass) || isinf(incidentSourceMass) || incidentSourceMass<0)invalid|=8u;
+    for(uint source=0u;source<incident.counts.y;++source) {
+        LightRecord light=incidentLights[source];
+        if(lane==0u) {
+            incidentSourceValid=0u;incidentRadiance=vec3(0);
+            float mass=incidentPrepareSource(light,position,incidentProposal,incidentRadiance);
+            float begin=incidentSourceMass>0?incidentInterval.w/incidentSourceMass:0;
+            float cumulative=incidentInterval.w+mass;
+            float end=incidentSourceMass>0?cumulative/incidentSourceMass:0;
+            float probability=end-begin;
+            incidentInterval=vec4(begin,end,probability,cumulative);
+            incidentSourceValid=uint(probability>0);
+        }
+        barrier();
+        if(incidentSourceMass>0 && any(greaterThan(incidentRadiance,vec3(0))) && incidentInterval.z<=0)invalid|=32u;
+        if(incidentSourceValid!=0u) {
+            if(incidentProposal.solidAngle && lane<incidentProposal.count) {
+                vec3 a=incidentProposal.wide?incidentProposal.centerVertex:incidentProposal.vertices[0];
+                vec3 b=incidentProposal.vertices[incidentProposal.wide?lane:lane+1u];
+                vec3 c=incidentProposal.vertices[incidentProposal.wide?(lane+1u)%incidentProposal.vertexCount:lane+2u];
+                incidentTriangles[lane]=prepareEmitterTriangle(a,b,c);
+            }
+            barrier(); // Prepare inverse-map triangles once per source.
+            uint seed=incidentHash(incident.counts.w^source);
+            vec2 shift=incident.counts.w==0u?vec2(0):
+                vec2(float(seed&65535u),float(seed>>16u))/65536;
+            // Invert one stratified mixture CDF, then remap its first coordinate
+            // into the source's inverse map. N total connections, not N/light.
+            uint first=uint(clamp(ceil(incidentInterval.x*float(incident.counts.z)-.5),0,float(incident.counts.z)));
+            uint end=uint(clamp(ceil(incidentInterval.y*float(incident.counts.z)-.5),0,float(incident.counts.z)));
+            for(uint ray=first+lane;ray<end;ray+=64u) {
+                float u=((float(ray)+.5)/float(incident.counts.z)-incidentInterval.x)/incidentInterval.z;
+                vec2 xi=fract(vec2(u,
+                    float(bitfieldReverse(ray))*2.3283064365386963e-10)+shift);
+                vec3 delta=incidentSamplePoint(xi),direction;
+                if(!incidentUnit(delta,direction)){invalid|=1u;continue;}
+                float distance2=dot(delta,delta);
+                float emitter=max(dot(-direction,light.directionOuter.xyz),0);
+                float planeCosine=abs(dot(direction,incidentProposal.plane));
+                float weight=incidentProposal.solidAngle?
+                    incidentProposal.area*emitter/max(planeCosine,1e-30):
+                    incidentProposal.area*emitter/max(distance2,1e-30);
+                float visibility=1;
+                // Both requested (-1) and assigned atlas views (>0) mean
+                // authored shadows. This scene query needs no raster-atlas slot.
+                if(incident.control.x!=0u && light.axisU.w!=0) {
+                    visibility=raySegmentVisibility(position-swOrigin(),delta,uintBitsToFloat(0x3f7fffffu));
+                    ++queries;
+                }
+                invalid|=incidentAccumulate(direction,weight/(float(incident.counts.z)*incidentInterval.z),
+                    incidentRadiance*visibility,coefficients);
+            }
+        }
+        barrier(); // Protect shared source state before the next light.
+    }
+    IncidentMoments record=incidentProject(coefficients,invalid,incident.counts.z);
+    if(incident.control.y!=0u) {
+        barrier(); // Every lane must finish reading projection's shared flags.
+        incidentInvalid[lane]=queries;barrier();
+        for(uint stride=32u;stride>0u;stride>>=1u) {
+            if(lane<stride)incidentInvalid[lane]+=incidentInvalid[lane+stride];
+            barrier();
+        }
+        record.state.z=incidentInvalid[0];
+    }
+    if(lane==0u)incidentRecords[index]=record;
+}

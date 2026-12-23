@@ -1,0 +1,52 @@
+context:
+  version: "2026.1.0"
+  build: "395300.811"
+
+package:
+  name: mdl-sdk
+  version: ${{ version }}
+
+source:
+  - if: linux and x86_64
+    then:
+      - url: https://github.com/NVIDIA/MDL-SDK/releases/download/${{ version }}/MDL-SDK-${{ version }}-${{ build }}-linux-x86-64.tgz
+        sha256: 6fea8ac8227f422ca685bd7335d495afa86331cb2e3eee8f4628ef0e95661209
+  - if: linux and aarch64
+    then:
+      - url: https://github.com/NVIDIA/MDL-SDK/releases/download/${{ version }}/MDL-SDK-${{ version }}-${{ build }}-linux-aarch64.tgz
+        sha256: 4fbdca1659e9be7c8f2c53e4996ef937622a1a34286eb69f0797e769170bb37e
+  - if: win
+    then:
+      - url: https://github.com/NVIDIA/MDL-SDK/releases/download/${{ version }}/MDL-SDK-${{ version }}-${{ build }}-nt-x86-64.zip
+        sha256: ea4c076e50055e7522dcfbe6f0fe58ffc9ba3017d9aedd78604c97c866a50a37
+
+# conda-forge has no MDL SDK. Package the official binary release's headers, the runtime libraries it loads and its
+# notices; its documentation and examples stay out.
+requirements:
+  build:
+    - python ==3.12.13
+
+build:
+  number: 0
+  dynamic_linking:
+    binary_relocation: false
+  script:
+    - if: win
+      then: python "%RECIPE_DIR%/install.py"
+      else: python "$RECIPE_DIR/install.py"
+
+tests:
+  - package_contents:
+      files:
+        - mdl-sdk/include/mi/mdl_sdk.h
+        - mdl-sdk/LICENSE.md
+
+about:
+  homepage: https://developer.nvidia.com/rendering-technologies/mdl-sdk
+  license: BSD-3-Clause
+  license_file:
+    - LICENSE.md
+    - LICENSE_IMAGES.md
+    - LICENSE_THIRDPARTY.md
+  repository: https://github.com/NVIDIA/MDL-SDK
+  summary: NVIDIA Material Definition Language SDK, binary release.

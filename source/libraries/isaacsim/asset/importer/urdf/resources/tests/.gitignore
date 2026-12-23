@@ -1,0 +1,2 @@
+# OBJ meshes are input fixtures, not compiler output.
+!**/*.obj

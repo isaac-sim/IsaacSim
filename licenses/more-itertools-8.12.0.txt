@@ -1,47 +1,17 @@
 Package: more-itertools
 Version: 8.12.0
 Ecosystem: pypi
-License: MIT
-Homepage: https://github.com/more-itertools/more-itertools
+License: NOASSERTION
+Homepage: Not provided
 
---- Exact-version artifact: more-itertools-8.12.0/docs/license.rst ---
+Copyright (c) 2021, NVIDIA CORPORATION. All rights reserved.
 
- =======
-License
- =======
+NVIDIA CORPORATION and its licensors retain all intellectual property
+and proprietary rights in and to this software, related documentation
+and any modifications thereto. Any use, reproduction, disclosure or
+distribution of this software and related documentation without an express
+license agreement from NVIDIA CORPORATION is strictly prohibited.
 
-more-itertools is under the MIT License. See the LICENSE file.
+License text is unavailable for this entry.
 
-Conditions for Contributors
- ===========================
-
-By contributing to this software project, you are agreeing to the following
-terms and conditions for your contributions: First, you agree your
-contributions are submitted under the MIT license. Second, you represent you
-are authorized to make the contributions and grant the license. If your
-employer has rights to intellectual property that includes your contributions,
-you represent that you have received permission to make contributions and grant
-the required license on behalf of that employer.
-
-
---- Exact-version artifact: more-itertools-8.12.0/LICENSE ---
-
-Copyright (c) 2012 Erik Rose
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of
-this software and associated documentation files (the "Software"), to deal in
-the Software without restriction, including without limitation the rights to
-use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
-of the Software, and to permit persons to whom the Software is furnished to do
-so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+License text is unavailable for this entry.

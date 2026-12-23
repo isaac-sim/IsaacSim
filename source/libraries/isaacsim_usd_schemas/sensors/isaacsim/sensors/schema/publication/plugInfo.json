@@ -1,0 +1,24 @@
+{
+    "Plugins": [
+        {
+            "Name": "IsaacSensorPublication",
+            "Type": "resource",
+            "LibraryPath": "",
+            "ResourcePath": ".",
+            "Info": {
+                "Types": {
+                    "IsaacSensorPublicationSchemaAPI": {
+                        "bases": [
+                            "UsdAPISchemaBase"
+                        ],
+                        "alias": {
+                            "UsdSchemaBase": "IsaacSensorPublicationAPI"
+                        },
+                        "schemaIdentifier": "IsaacSensorPublicationAPI",
+                        "schemaKind": "singleApplyAPI"
+                    }
+                }
+            }
+        }
+    ]
+}

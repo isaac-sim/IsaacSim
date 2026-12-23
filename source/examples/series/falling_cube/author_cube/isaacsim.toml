@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "falling_cube.author_cube"
+title = "Author a Cube"
+summary = "Create a stage and author a cube."
+owners = ["isaacsim.client.prims", "isaacsim.context.local"]
+topics = ["usd"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+system = ["python"]
+modules = [
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+]
+
+[[test]]
+name = "default"
+path = "test.py"
+stdout_contains = ["Cube authoring test passed."]
+
+[[test]]
+name = "unknown_option"
+arguments = ["--definitely-invalid-option"]
+expected_exit_code = 2
+stderr_contains = ["--definitely-invalid-option"]
+timeout_seconds = 60

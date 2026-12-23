@@ -1,0 +1,227 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+// Exact positive-float order statistics using byte-wise radix selection.
+// All work stays on GPU; integer atomics and 8 KiB workgroup storage only.
+layout(local_size_x=64) in;
+layout(constant_id=0) const uint phase=0;
+struct Job {uvec4 key;uvec4 meta;};
+struct Entry {uvec4 key;uvec4 meta;};
+struct Metadata {uvec4 key;uvec4 meta;vec4 means;uvec4 populations;};
+struct Capture {uvec4 key;uvec4 meta;};
+layout(set=0,binding=0,std430) buffer Statistics {uint stats[];};
+layout(set=0,binding=1,std430) buffer Counts {uvec4 counts[];};
+layout(set=0,binding=2,std430) readonly buffer Jobs {Job jobs[];};
+layout(set=0,binding=3,std430) readonly buffer Entries {Entry entries[];};
+layout(set=0,binding=4,std430) writeonly buffer Completions {uint completions[];};
+layout(set=0,binding=5,std430) writeonly buffer Payloads {Metadata payloads[];};
+layout(set=0,binding=6,std430) readonly buffer CaptureStatus {Capture captures[];};
+layout(set=1,binding=0) uniform sampler2DArray captureDepth;
+layout(set=1,binding=1,rgba16ui) uniform writeonly uimage2DArray coverage;
+#ifdef OVR_COVERAGE_SURFACE
+struct SurfaceMoment {vec4 albedo[4];vec4 normal[4];};
+layout(set=0,binding=7,std430) buffer SurfaceSums {SurfaceMoment surfaceSums[];};
+layout(set=1,binding=2) uniform sampler2DArray captureAlbedo;
+layout(set=1,binding=3) uniform sampler2DArray captureNormals;
+layout(set=1,binding=4,rgba16ui) uniform writeonly uimage2DArray albedoMoments;
+layout(set=1,binding=5,rgba16ui) uniform writeonly uimage2DArray normalMoments;
+#endif
+layout(push_constant) uniform Parameters {uint budget;uint slots;uint size;uint first;uint previous;uint residentSide;uint surfaceSide;} pc;
+const uint summary=256u,targets=272u,radix=304u,partial=1840u,statStride=3888u,texels=21845u;
+// Separate from depth errors: phase 4 reports surface errors while every lane
+// must still participate in its reductions. Read this word only after that
+// dispatch's barrier, never concurrently with its atomic writes.
+const uint surfaceError=296u;
+shared uint histogram[1536];
+shared vec4 sums[64];
+shared uvec4 populations[64];
+#ifdef OVR_COVERAGE_SURFACE
+SurfaceMoment emptyMoment() {
+    SurfaceMoment m;
+    for(uint k=0u;k<4u;++k){m.albedo[k]=vec4(0);m.normal[k]=vec4(0);}
+    return m;
+}
+uvec4 halfBits(vec4 value) {
+    uint lo=packHalf2x16(value.xy),hi=packHalf2x16(value.zw);
+    return uvec4(lo&65535u,lo>>16u,hi&65535u,hi>>16u);
+}
+void storeMoment(uint pixel,uint slot,SurfaceMoment moment,float denominator) {
+    if(pc.size>pc.surfaceSide)return;
+    for(uint k=0u;k<4u;++k) {
+        ivec3 at=ivec3(pixel%pc.size,pixel/pc.size,slot*4u+k);
+        imageStore(albedoMoments,at,halfBits(moment.albedo[k]/denominator));
+        imageStore(normalMoments,at,halfBits(moment.normal[k]/denominator));
+    }
+}
+bool finite4(vec4 v) {return !any(isnan(v)) && !any(isinf(v));}
+#endif
+
+float sourceDepth(uint x,uint y,uint view) {
+    return texelFetch(captureDepth,ivec3(x,y,view),0).r;
+}
+void storeCoverage(uint x,uint y,uint slot,vec4 value) {
+    if(pc.size>pc.residentSide)return;
+    // Preserve the qualified half bits, including midpoint rounding. A float
+    // storage conversion can round differently (and fold a pack/unpack pair).
+    // The same mutable image is sampled through an RGBA16F view.
+    uint lo=packHalf2x16(value.xy),hi=packHalf2x16(value.zw);
+    imageStore(coverage,ivec3(x,y,slot),uvec4(lo&65535u,lo>>16u,hi&65535u,hi>>16u));
+}
+uint keyOf(float z) {
+    uint key=floatBitsToUint(z);
+    // Canonicalize signed zero without floating-point comparisons, preserving
+    // subnormal depth keys even when arithmetic uses flush-to-zero mode.
+    return (key&0x7fffffffu)==0u?0u:key;
+}
+void prefix256(uint first) {
+    uint lane=gl_LocalInvocationIndex;
+    for(uint i=lane;i<256u;i+=64u)histogram[i]=stats[first+i];
+    barrier();
+    for(uint step=1u;step<256u;step<<=1u) {
+        uvec4 preceding;
+        for(uint k=0u;k<4u;++k){uint i=lane+k*64u;preceding[k]=i>=step?histogram[i-step]:0u;}
+        barrier();
+        for(uint k=0u;k<4u;++k)histogram[lane+k*64u]+=preceding[k];
+        barrier();
+    }
+}
+uint findRank(uint rank) {
+    uint lo=0u,hi=256u;
+    while(lo<hi){uint m=(lo+hi)/2u;if(histogram[m]<=rank)lo=m+1u;else hi=m;}
+    return lo;
+}
+void main() {
+    uint view=gl_WorkGroupID.y,lane=gl_LocalInvocationIndex;
+    if(view>=pc.budget)return;
+    uint s=view*statStride,base=view*texels,pixel=gl_WorkGroupID.x*64u+lane;
+    if(phase==8u) {
+        if(pixel<statStride)stats[s+pixel]=0u;
+        return;
+    }
+    Job job=jobs[view];uint slot=job.meta.x;
+    bool owned=job.meta.w!=0u && slot<pc.slots;
+    if(owned)owned=entries[slot].meta.x==1u && entries[slot].meta.z==job.meta.y && all(equal(entries[slot].key,job.key));
+    bool captured=owned && captures[view].meta.y==1u && captures[view].meta.x==job.meta.y &&
+        all(equal(captures[view].key,job.key));
+    uint failed=0u;
+    if(phase>=4u) {
+        failed=stats[s+summary+12u];
+#ifdef OVR_COVERAGE_SURFACE
+        if(phase!=4u)failed|=stats[s+surfaceError];
+#endif
+    }
+    if(phase==7u) {
+        if(lane!=0u)return;
+        completions[view]=2u;
+        if(!captured || failed!=0u)return;
+        payloads[slot].key=job.key;
+        payloads[slot].meta=uvec4(job.meta.y,stats[s+summary+3u],0u,0u);
+#ifdef OVR_COVERAGE_SURFACE
+        payloads[slot].meta.z=1u; // Complete diffuse albedo/normal payload.
+#endif
+        for(uint k=0u;k<4u;++k){payloads[slot].means[k]=uintBitsToFloat(stats[s+summary+4u+k]);payloads[slot].populations[k]=stats[s+summary+8u+k];}
+        completions[view]=1u;
+        return;
+    }
+    if(!captured || (phase>=4u && failed!=0u))return;
+    if(phase==0u || phase==2u) {
+        if(phase==2u && stats[s+summary+3u]==0u)return;
+        uint n=phase==0u?256u:1536u;
+        for(uint i=lane;i<n;i+=64u)histogram[i]=0u;
+        barrier();
+        uint prefixes[6];
+        if(phase==2u)for(uint t=0u;t<6u;++t)prefixes[t]=stats[s+targets+t*4u];
+        uint x=(pixel%128u)*4u,y=(pixel/128u)*4u;
+        for(uint dy=0u;dy<4u;++dy)for(uint dx=0u;dx<4u;++dx) {
+            float z=sourceDepth(x+dx,y+dy,view);uint key=keyOf(z);
+            if(key<0x3f800000u) {
+                if(phase==0u)atomicAdd(histogram[key>>24u],1u);
+                else for(uint t=0u;t<6u;++t)
+                    if((key>>(pc.size+8u))==(prefixes[t]>>(pc.size+8u)))
+                        atomicAdd(histogram[t*256u+((key>>pc.size)&255u)],1u);
+            } else if(key!=0x3f800000u)atomicOr(stats[s+summary+12u],1u);
+        }
+        barrier();
+        for(uint i=lane;i<n;i+=64u)if(histogram[i]!=0u)
+            atomicAdd(stats[s+(phase==0u?0u:radix)+i],histogram[i]);
+    } else if(phase==1u) {
+        prefix256(s);uint total=histogram[255];
+        if(lane==0u)stats[s+summary+3u]=total;
+        if(lane<6u) {
+            uint at=total>1u?clamp((lane/2u+1u)*total/4u,1u,total-1u):0u;
+            uint rank=total>1u?at-uint((lane&1u)==0u):0u;
+            uint bin=total>0u?findRank(rank):0u;
+            stats[s+targets+lane*4u]=bin<<24u;
+            stats[s+targets+lane*4u+1u]=rank-(bin>0u?histogram[bin-1u]:0u);
+        }
+    } else if(phase==3u) {
+        if(stats[s+summary+3u]==0u)return;
+        uint t=gl_WorkGroupID.x,first=s+radix+t*256u;
+        prefix256(first);
+        if(lane==0u) {
+            uint address=s+targets+t*4u,rank=stats[address+1u];
+            if(rank>=histogram[255])atomicOr(stats[s+summary+12u],2u);
+            else {uint bin=findRank(rank);stats[address]|=bin<<pc.size;
+                stats[address+1u]=rank-(bin>0u?histogram[bin-1u]:0u);}
+        }
+        barrier();
+        for(uint i=lane;i<256u;i+=64u)stats[first+i]=0u;
+    } else if(phase==4u) {
+        uvec3 left,right;
+        for(uint k=0u;k<3u;++k){left[k]=stats[s+targets+k*8u];right[k]=stats[s+targets+k*8u+4u];}
+        if(pixel==0u)for(uint k=0u;k<3u;++k){stats[s+summary+k]=right[k];stats[s+summary+13u+k]=uint(left[k]==right[k]);}
+        uvec4 mass=uvec4(0);vec4 total=vec4(0);
+#ifdef OVR_COVERAGE_SURFACE
+        SurfaceMoment moment=emptyMoment();
+#endif
+        uint x=(pixel%128u)*4u,y=(pixel/128u)*4u;
+        for(uint dy=0u;dy<4u;++dy)for(uint dx=0u;dx<4u;++dx) {
+            float z=sourceDepth(x+dx,y+dy,view);uint key=keyOf(z);
+            if(key<0x3f800000u) {
+                uint layer=0u;
+                // Equal order statistics remain in the front layer. For unequal
+                // neighbors no captured sample lies between them; no rounded
+                // float midpoint or float64 operation is needed.
+                for(uint k=0u;k<3u;++k)layer+=uint(left[k]==right[k]?key>left[k]:key>=right[k]);
+                ++mass[layer];total[layer]+=z;
+#ifdef OVR_COVERAGE_SURFACE
+                vec4 color=texelFetch(captureAlbedo,ivec3(x+dx,y+dy,view),0);
+                vec4 normal=texelFetch(captureNormals,ivec3(x+dx,y+dy,view),0);
+                if(!finite4(color) || !finite4(normal) || color.w!=1 || normal.w!=1)
+                    atomicOr(stats[s+surfaceError],1u);
+                moment.albedo[layer]+=color;moment.normal[layer]+=normal;
+#endif
+            }
+        }
+        counts[base+pixel]=mass;vec4 value=vec4(mass)/16.;
+        storeCoverage(pixel%128u,pixel/128u,slot,value);
+#ifdef OVR_COVERAGE_SURFACE
+        surfaceSums[base+pixel]=moment;storeMoment(pixel,slot,moment,16.);
+#endif
+        sums[lane]=total;populations[lane]=mass;barrier();
+        for(uint step=32u;step>0u;step>>=1u){if(lane<step){sums[lane]+=sums[lane+step];populations[lane]+=populations[lane+step];}barrier();}
+        if(lane==0u)for(uint k=0u;k<4u;++k){uint at=s+partial+gl_WorkGroupID.x*8u;stats[at+k]=populations[0][k];stats[at+4u+k]=floatBitsToUint(sums[0][k]);}
+    } else if(phase==5u) {
+        if(pixel>=pc.size*pc.size)return;
+        uint x=(pixel%pc.size)*2u,y=(pixel/pc.size)*2u;uvec4 value=uvec4(0);
+        for(uint dy=0u;dy<2u;++dy)for(uint dx=0u;dx<2u;++dx)value+=counts[base+pc.previous+(y+dy)*pc.size*2u+x+dx];
+        counts[base+pc.first+pixel]=value;uint axis=128u/pc.size;
+        vec4 mass=vec4(value)/float(16u*axis*axis);
+        storeCoverage(pixel%pc.size,pixel/pc.size,slot,mass);
+#ifdef OVR_COVERAGE_SURFACE
+        SurfaceMoment moment=emptyMoment();
+        for(uint dy=0u;dy<2u;++dy)for(uint dx=0u;dx<2u;++dx) {
+            SurfaceMoment child=surfaceSums[base+pc.previous+(y+dy)*pc.size*2u+x+dx];
+            for(uint k=0u;k<4u;++k){moment.albedo[k]+=child.albedo[k];moment.normal[k]+=child.normal[k];}
+        }
+        surfaceSums[base+pc.first+pixel]=moment;
+        storeMoment(pixel,slot,moment,float(16u*axis*axis));
+#endif
+    } else if(phase==6u) {
+        vec4 total=vec4(0);uvec4 mass=uvec4(0);
+        for(uint i=lane;i<256u;i+=64u)for(uint k=0u;k<4u;++k){uint at=s+partial+i*8u;mass[k]+=stats[at+k];total[k]+=uintBitsToFloat(stats[at+4u+k]);}
+        sums[lane]=total;populations[lane]=mass;barrier();
+        for(uint step=32u;step>0u;step>>=1u){if(lane<step){sums[lane]+=sums[lane+step];populations[lane]+=populations[lane+step];}barrier();}
+        if(lane==0u){float mean=0.;for(uint k=0u;k<4u;++k){stats[s+summary+8u+k]=populations[0][k];if(populations[0][k]>0u)mean=sums[0][k]/float(populations[0][k]);stats[s+summary+4u+k]=floatBitsToUint(mean);}}
+    }
+}

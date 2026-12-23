@@ -1,0 +1,6 @@
+{
+  "extends": "../../../../../tools/typescript/renderer.json",
+  "include": [
+    "renderer/**/*"
+  ]
+}

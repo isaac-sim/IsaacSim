@@ -54,6 +54,19 @@ function(_isaacsim_apply_nanobind_msvc_debug_workaround target)
     set_property(TARGET ${target} PROPERTY ISAACSIM_NANOBIND_MSVC_DEBUG_WORKAROUND TRUE)
 endfunction()
 
+# Apply the module build options to a nanobind_add_module() target and the MSVC Debug workaround to it and the nanobind
+# runtime libraries it links.
+function(isaacsim_configure_nanobind_target target)
+    _isaacsim_apply_nanobind_msvc_debug_workaround(${target})
+    get_target_property(link_libraries ${target} LINK_LIBRARIES)
+    foreach(link_library IN LISTS link_libraries)
+        if(TARGET ${link_library} AND link_library MATCHES "^nanobind-")
+            _isaacsim_apply_nanobind_msvc_debug_workaround(${link_library})
+        endif()
+    endforeach()
+    isaacsim_apply_build_options(${target})
+endfunction()
+
 function(_isaacsim_register_python_runtime_stage module_target python_library_dir)
     if(WIN32)
         return()
@@ -86,7 +99,7 @@ endfunction()
 function(_isaacsim_get_external_runtime_entries module_target output_targets output_destinations)
     get_target_property(external_runtime_targets
         ${module_target} ISAACSIM_EXTERNAL_RUNTIME_TARGETS)
-    if(NOT external_runtime_targets OR external_runtime_targets MATCHES "-NOTFOUND$")
+    if(NOT external_runtime_targets)
         set(${output_targets} "" PARENT_SCOPE)
         set(${output_destinations} "" PARENT_SCOPE)
         return()
@@ -94,8 +107,7 @@ function(_isaacsim_get_external_runtime_entries module_target output_targets out
 
     get_target_property(external_runtime_destinations
         ${module_target} ISAACSIM_EXTERNAL_RUNTIME_DESTINATIONS)
-    if(NOT external_runtime_destinations
-       OR external_runtime_destinations MATCHES "-NOTFOUND$")
+    if(NOT external_runtime_destinations)
         foreach(external_runtime_target IN LISTS external_runtime_targets)
             list(APPEND external_runtime_destinations ".")
         endforeach()
@@ -128,9 +140,7 @@ function(_isaacsim_should_copy_runtime_target runtime_target group_name output)
     endif()
 
     get_target_property(runtime_group ${runtime_target} ISAACSIM_GROUP_NAME)
-    if(runtime_group
-       AND NOT runtime_group MATCHES "-NOTFOUND$"
-       AND "${runtime_group}" STREQUAL "${group_name}")
+    if(runtime_group AND "${runtime_group}" STREQUAL "${group_name}")
         set(${output} TRUE PARENT_SCOPE)
     else()
         set(${output} FALSE PARENT_SCOPE)
@@ -152,7 +162,11 @@ function(_isaacsim_finalize_python_runtime_stage)
     # commands would race and leave only the last payload that happened to run.
     get_property(python_library_dir GLOBAL PROPERTY ISAACSIM_PYTHON_RUNTIME_STAGE_LIBRARY_DIR)
     get_property(runtime_stage_targets GLOBAL PROPERTY ISAACSIM_PYTHON_RUNTIME_STAGE_TARGETS)
+    # The runtime is staged per configuration under a multi-config generator, so each needs its own stamp.
     set(runtime_stage_stamp "${CMAKE_BINARY_DIR}/isaacsim-python-runtime-stage.stamp")
+    if(CMAKE_CONFIGURATION_TYPES)
+        set(runtime_stage_stamp "${CMAKE_BINARY_DIR}/isaacsim-python-runtime-stage-$<CONFIG>.stamp")
+    endif()
     set(runtime_stage_commands
         COMMAND ${CMAKE_COMMAND} -E make_directory "${python_library_dir}"
     )
@@ -184,7 +198,7 @@ function(_isaacsim_finalize_python_runtime_stage)
 
         get_target_property(runtime_directories
             ${module_target} ISAACSIM_RUNTIME_DIRECTORIES)
-        if(runtime_directories AND NOT runtime_directories MATCHES "-NOTFOUND$")
+        if(runtime_directories)
             while(runtime_directories)
                 list(POP_FRONT runtime_directories runtime_source runtime_destination)
                 if(NOT runtime_destination IN_LIST initialized_runtime_destinations)
@@ -205,7 +219,7 @@ function(_isaacsim_finalize_python_runtime_stage)
         endif()
         get_target_property(runtime_directory_files
             ${module_target} ISAACSIM_RUNTIME_DIRECTORY_FILES)
-        if(runtime_directory_files AND NOT runtime_directory_files MATCHES "-NOTFOUND$")
+        if(runtime_directory_files)
             list(APPEND runtime_stage_dependencies ${runtime_directory_files})
         endif()
     endforeach()
@@ -228,7 +242,7 @@ function(_isaacsim_resolve_nanobind_stub_preloads module_name output_modules out
     set(preload_modules)
     set(preload_dependencies)
     foreach(preload IN LISTS ARGN)
-        _isaacsim_get_module_names(
+        isaacsim_get_module_names(
             "${preload}" preload_target preload_alias preload_path preload_output_dir)
         if(NOT TARGET "${preload_target}-python")
             message(FATAL_ERROR
@@ -246,38 +260,18 @@ function(_isaacsim_resolve_nanobind_stub_preloads module_name output_modules out
 endfunction()
 
 function(isaacsim_add_nanobind)
-    set(options NO_STABLE_ABI)
-    set(one_value_args MODULE SOURCE STABLE_ABI_EXCEPTION WINDOWS_RUNTIME_SIBLING_DIRECTORY)
+    set(one_value_args MODULE)
     set(multi_value_args SOURCES DEPENDENCIES STUB_PRELOADS)
-    cmake_parse_arguments(ARG "${options}" "${one_value_args}" "${multi_value_args}" ${ARGN})
+    cmake_parse_arguments(ARG "" "${one_value_args}" "${multi_value_args}" ${ARGN})
     if(ARG_UNPARSED_ARGUMENTS)
         message(FATAL_ERROR "isaacsim_add_nanobind received unknown arguments: ${ARG_UNPARSED_ARGUMENTS}")
     endif()
-    if(NOT ARG_MODULE)
-        message(FATAL_ERROR "isaacsim_add_nanobind requires MODULE")
-    endif()
-    if(ARG_SOURCE AND ARG_SOURCES)
-        message(FATAL_ERROR "${ARG_MODULE} must use either SOURCE or SOURCES, not both")
-    endif()
-    set(binding_sources ${ARG_SOURCES})
-    if(ARG_SOURCE)
-        list(APPEND binding_sources "${ARG_SOURCE}")
-    endif()
-    if(NOT binding_sources)
-        message(FATAL_ERROR "isaacsim_add_nanobind requires SOURCE or SOURCES")
-    endif()
-    if(ARG_WINDOWS_RUNTIME_SIBLING_DIRECTORY
-       AND NOT IS_DIRECTORY "${ARG_WINDOWS_RUNTIME_SIBLING_DIRECTORY}")
-        message(FATAL_ERROR
-            "${ARG_MODULE} WINDOWS_RUNTIME_SIBLING_DIRECTORY does not exist: "
-            "${ARG_WINDOWS_RUNTIME_SIBLING_DIRECTORY}")
-    endif()
-    if(ARG_NO_STABLE_ABI AND NOT ARG_STABLE_ABI_EXCEPTION)
-        message(FATAL_ERROR "${ARG_MODULE} must document why STABLE_ABI is disabled")
+    if(NOT ARG_MODULE OR NOT ARG_SOURCES)
+        message(FATAL_ERROR "isaacsim_add_nanobind requires MODULE and SOURCES")
     endif()
 
     set(resolved_binding_sources)
-    foreach(binding_source IN LISTS binding_sources)
+    foreach(binding_source IN LISTS ARG_SOURCES)
         if(NOT IS_ABSOLUTE "${binding_source}")
             set(binding_source "${CMAKE_CURRENT_SOURCE_DIR}/${binding_source}")
         endif()
@@ -287,7 +281,7 @@ function(isaacsim_add_nanobind)
         list(APPEND resolved_binding_sources "${binding_source}")
     endforeach()
 
-    _isaacsim_get_module_names("${ARG_MODULE}" module_target module_alias module_path module_output_dir)
+    isaacsim_get_module_names("${ARG_MODULE}" module_target module_alias module_path module_output_dir)
     if(NOT TARGET "${module_target}")
         message(FATAL_ERROR "isaacsim_add_nanobind must follow native module registration for ${ARG_MODULE}")
     endif()
@@ -295,26 +289,23 @@ function(isaacsim_add_nanobind)
         return()
     endif()
     get_target_property(group_name ${module_target} ISAACSIM_GROUP_NAME)
-    get_target_property(package_version ${module_target} ISAACSIM_PACKAGE_VERSION)
     _isaacsim_validate_group_target_dependencies("${ARG_MODULE} Python binding" "${group_name}" ${ARG_DEPENDENCIES})
-    _isaacsim_get_group_component("${group_name}" python python_component)
+    # Every binding compiles in nanobind and the robin_map it uses.
+    foreach(notice IN LISTS ISAACSIM_BINDING_NOTICES)
+        isaacsim_add_notice(GROUP ${group_name} PYTHON FILE "${notice}")
+    endforeach()
+    isaacsim_get_group_component("${group_name}" python python_component)
     isaacsim_add_python_module(NAME "${ARG_MODULE}")
-    set(python_package_stage_target "stage-${module_target}-python-package")
+    isaacsim_get_python_stage_target("${ARG_MODULE}" python_package_stage_target python_package_stage_stamp)
 
     set(binding_target "${module_target}-python")
-    set(nanobind_options NB_STATIC)
-    if(NOT ARG_NO_STABLE_ABI)
-        list(APPEND nanobind_options STABLE_ABI)
+    set(nanobind_options NB_STATIC STABLE_ABI)
+    if(ISAACSIM_ENABLE_COVERAGE)
+        # Nanobind's default Release -Os would override coverage's -O0.
+        list(APPEND nanobind_options NOMINSIZE)
     endif()
     nanobind_add_module(${binding_target} ${nanobind_options} ${resolved_binding_sources})
-    _isaacsim_apply_nanobind_msvc_debug_workaround(${binding_target})
-    get_target_property(binding_link_libraries ${binding_target} LINK_LIBRARIES)
-    foreach(nanobind_runtime_target IN LISTS binding_link_libraries)
-        if(TARGET ${nanobind_runtime_target} AND nanobind_runtime_target MATCHES "^nanobind-")
-            _isaacsim_apply_nanobind_msvc_debug_workaround(${nanobind_runtime_target})
-        endif()
-    endforeach()
-    _isaacsim_apply_build_options(${binding_target})
+    isaacsim_configure_nanobind_target(${binding_target})
     target_link_libraries(${binding_target} PRIVATE ${module_target} ${ARG_DEPENDENCIES})
 
     string(REPLACE "/" ";" module_components "${module_path}")
@@ -325,8 +316,9 @@ function(isaacsim_add_nanobind)
     _isaacsim_make_relative_prefix(package_library_rpath ${module_depth} "lib")
 
     set(binding_build_dir "${module_output_dir}/bindings")
-    _isaacsim_get_python_stage_dir(python_stage_dir)
+    isaacsim_get_python_stage_dir(python_stage_dir)
     set(python_binding_dir "${python_stage_dir}/${module_path}/bindings")
+    set(binding_install_dir "${ISAACSIM_PYTHON_INSTALL_DIR}/${module_path}/bindings")
     set(binding_runtime_initializer "${_ISAACSIM_CMAKE_HELPER_DIR}/initialize_nanobind_runtime.py")
     set(python_library_dir "${python_stage_dir}/isaacsim/lib")
     set(python_runtime_stage_dir "${python_library_dir}")
@@ -337,16 +329,20 @@ function(isaacsim_add_nanobind)
         OUTPUT_NAME "_bindings"
         LIBRARY_OUTPUT_DIRECTORY "${binding_build_dir}"
         RUNTIME_OUTPUT_DIRECTORY "${binding_build_dir}"
-        # Include compiler runtime paths in the portion rewritten on install.
-        BUILD_RPATH "${package_library_rpath};${CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES}"
+        BUILD_RPATH "${package_library_rpath}"
         BUILD_RPATH_USE_ORIGIN YES
         INSTALL_RPATH "${package_library_rpath};${prefix_library_rpath}"
         INSTALL_REMOVE_ENVIRONMENT_RPATH YES
         ISAACSIM_GROUP_NAME "${group_name}"
-        ISAACSIM_PACKAGE_VERSION "${package_version}"
     )
 
     _isaacsim_collect_runtime_targets(${module_target} runtime_targets)
+    # Binding-only module dependencies need the same DLL staging and install closure as core dependencies.
+    foreach(dependency IN LISTS ARG_DEPENDENCIES)
+        _isaacsim_collect_runtime_targets(${dependency} dependency_runtime_targets)
+        list(APPEND runtime_targets ${dependency_runtime_targets})
+    endforeach()
+    list(REMOVE_DUPLICATES runtime_targets)
     set(external_runtime_targets)
     set(external_runtime_destinations)
     foreach(runtime_target IN LISTS runtime_targets)
@@ -396,22 +392,6 @@ function(isaacsim_add_nanobind)
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "${binding_build_dir}" "${python_binding_dir}"
         )
-        if(ARG_WINDOWS_RUNTIME_SIBLING_DIRECTORY)
-            # Some Windows SDKs use a bin/plugins split. Keep the SDK-level
-            # plugins beside bindings/ instead of merging them with a distinct
-            # bindings/plugins tree.
-            list(APPEND stage_commands
-                COMMAND ${CMAKE_COMMAND}
-                    "-DSOURCE=${ARG_WINDOWS_RUNTIME_SIBLING_DIRECTORY}"
-                    "-DDESTINATION=${python_stage_dir}/${module_path}/plugins"
-                    -P "${_ISAACSIM_CMAKE_HELPER_DIR}/CopyRuntimeDirectory.cmake"
-            )
-            install(DIRECTORY "${ARG_WINDOWS_RUNTIME_SIBLING_DIRECTORY}/"
-                DESTINATION "${ISAACSIM_PYTHON_INSTALL_DIR}/${module_path}/plugins"
-                COMPONENT "${python_component}"
-                ${ISAACSIM_PACKAGING_EXCLUDE_ARGS}
-            )
-        endif()
     endif()
     set(stage_dependencies ${binding_target} ${module_target} ${python_package_stage_target})
     if(WIN32)
@@ -420,9 +400,6 @@ function(isaacsim_add_nanobind)
             "${_ISAACSIM_CMAKE_HELPER_DIR}/IsaacSimPackagingFilters.cmake"
         )
     endif()
-    get_target_property(python_package_stage_stamp
-        ${python_package_stage_target} ISAACSIM_PYTHON_STAGE_STAMP
-    )
     list(APPEND stage_dependencies "${python_package_stage_stamp}")
     foreach(runtime_target IN LISTS runtime_targets)
         get_target_property(python_runtime_excluded
@@ -468,87 +445,67 @@ function(isaacsim_add_nanobind)
     if(WIN32)
         set(external_python_stage_dir "${python_binding_dir}")
     endif()
-    foreach(runtime_target IN LISTS external_runtime_targets)
-        if(WIN32)
-            list(APPEND stage_commands
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "$<TARGET_FILE:${runtime_target}>"
-                    "${external_python_stage_dir}/$<TARGET_FILE_NAME:${runtime_target}>"
-            )
-            list(APPEND stage_dependencies ${runtime_target})
+    # Windows stages each external runtime beside the binding, in the subdirectory its declaration names.
+    set(pending_external_runtime_targets ${external_runtime_targets})
+    set(pending_external_runtime_destinations ${external_runtime_destinations})
+    while(WIN32 AND pending_external_runtime_targets)
+        list(POP_FRONT pending_external_runtime_targets runtime_target)
+        list(POP_FRONT pending_external_runtime_destinations runtime_destination)
+        set(external_runtime_stage_dir "${external_python_stage_dir}")
+        if(NOT runtime_destination STREQUAL ".")
+            string(APPEND external_runtime_stage_dir "/${runtime_destination}")
         endif()
-    endforeach()
-    set(runtime_directories)
-    set(runtime_directory_files)
-    foreach(runtime_target IN LISTS runtime_targets)
-        _isaacsim_should_copy_runtime_target(
-            ${runtime_target} "${group_name}" copy_runtime_target)
-        if(NOT copy_runtime_target)
-            continue()
-        endif()
-        get_target_property(runtime_target_directories
-            ${runtime_target} ISAACSIM_RUNTIME_DIRECTORIES)
-        if(runtime_target_directories
-           AND NOT runtime_target_directories MATCHES "-NOTFOUND$")
-            get_target_property(windows_python_shared_runtime_destinations
-                ${runtime_target} ISAACSIM_WINDOWS_PYTHON_SHARED_RUNTIME_DESTINATIONS)
-            if(NOT windows_python_shared_runtime_destinations
-               OR windows_python_shared_runtime_destinations MATCHES "-NOTFOUND$")
-                set(windows_python_shared_runtime_destinations)
+        list(APPEND stage_commands
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${external_runtime_stage_dir}"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:${runtime_target}>"
+                "${external_runtime_stage_dir}/$<TARGET_FILE_NAME:${runtime_target}>"
+        )
+        list(APPEND stage_dependencies ${runtime_target})
+    endwhile()
+    # Windows keeps dependency resources beside each importing binding. Other
+    # platforms install them once per owning distribution during finalization.
+    if(WIN32)
+        set(runtime_directories)
+        set(runtime_directory_files)
+        foreach(runtime_target IN LISTS runtime_targets)
+            _isaacsim_should_copy_runtime_target(
+                ${runtime_target} "${group_name}" copy_runtime_target)
+            if(NOT copy_runtime_target)
+                continue()
             endif()
-            while(runtime_target_directories)
-                list(POP_FRONT runtime_target_directories runtime_source runtime_destination)
-                if(runtime_destination IN_LIST windows_python_shared_runtime_destinations)
-                    set(windows_python_shared TRUE)
-                else()
-                    set(windows_python_shared FALSE)
-                endif()
-                list(APPEND runtime_directories
-                    "${runtime_source}" "${runtime_destination}" "${windows_python_shared}")
-            endwhile()
-        endif()
-        get_target_property(runtime_target_directory_files
-            ${runtime_target} ISAACSIM_RUNTIME_DIRECTORY_FILES)
-        if(runtime_target_directory_files
-           AND NOT runtime_target_directory_files MATCHES "-NOTFOUND$")
-            list(APPEND runtime_directory_files ${runtime_target_directory_files})
-        endif()
-    endforeach()
-    list(REMOVE_DUPLICATES runtime_directory_files)
-    if(runtime_directories AND NOT runtime_directories MATCHES "-NOTFOUND$")
-        while(runtime_directories)
-            list(POP_FRONT runtime_directories
-                runtime_source runtime_destination windows_python_shared)
-            if(WIN32)
+            get_target_property(runtime_target_directories
+                ${runtime_target} ISAACSIM_RUNTIME_DIRECTORIES)
+            if(runtime_target_directories)
+                list(APPEND runtime_directories ${runtime_target_directories})
+            endif()
+            get_target_property(runtime_target_directory_files
+                ${runtime_target} ISAACSIM_RUNTIME_DIRECTORY_FILES)
+            if(runtime_target_directory_files)
+                list(APPEND runtime_directory_files ${runtime_target_directory_files})
+            endif()
+        endforeach()
+        list(REMOVE_DUPLICATES runtime_directory_files)
+        if(runtime_directories)
+            while(runtime_directories)
+                list(POP_FRONT runtime_directories runtime_source runtime_destination)
                 list(APPEND stage_dependencies "${runtime_source}")
-                if(windows_python_shared)
-                    set(runtime_python_stage_dir "${python_library_dir}")
-                    set(runtime_install_destination
-                        "${ISAACSIM_PYTHON_INSTALL_DIR}/isaacsim/lib/${runtime_destination}")
-                else()
-                    set(runtime_python_stage_dir "${python_binding_dir}")
-                    set(runtime_install_destination
-                        "${ISAACSIM_PYTHON_INSTALL_DIR}/${module_path}/bindings/${runtime_destination}")
-                endif()
                 list(APPEND stage_commands
                     COMMAND ${CMAKE_COMMAND}
                         "-DSOURCE=${runtime_source}"
-                        "-DDESTINATION=${runtime_python_stage_dir}/${runtime_destination}"
+                        "-DDESTINATION=${python_binding_dir}/${runtime_destination}"
                         -P "${_ISAACSIM_CMAKE_HELPER_DIR}/CopyRuntimeDirectory.cmake"
                 )
-            else()
-                set(runtime_install_destination
-                    "${ISAACSIM_PYTHON_INSTALL_DIR}/isaacsim/lib/${runtime_destination}")
-            endif()
-            install(DIRECTORY "${runtime_source}/"
-                DESTINATION "${runtime_install_destination}"
-                COMPONENT "${python_component}"
-                ${ISAACSIM_PACKAGING_EXCLUDE_ARGS}
-            )
-        endwhile()
-    endif()
-    if(runtime_directory_files)
-        list(APPEND stage_dependencies ${runtime_directory_files})
+                install(DIRECTORY "${runtime_source}/"
+                    DESTINATION "${binding_install_dir}/${runtime_destination}"
+                    COMPONENT "${python_component}"
+                    ${ISAACSIM_PACKAGING_EXCLUDE_ARGS}
+                )
+            endwhile()
+        endif()
+        if(runtime_directory_files)
+            list(APPEND stage_dependencies ${runtime_directory_files})
+        endif()
     endif()
     list(APPEND stage_commands COMMAND ${CMAKE_COMMAND} -E touch "${stage_stamp}")
 
@@ -626,17 +583,19 @@ function(isaacsim_add_nanobind)
     )
     add_custom_target(generate-${binding_target}-stub ALL DEPENDS "${binding_stub}")
     add_dependencies("${group_name}-python-build" generate-${binding_target}-stub)
-    add_custom_target(build-${binding_target}-stub ALL)
-    add_dependencies(build-${binding_target}-stub generate-${binding_target}-stub)
     if(NOT TARGET check-python-stubs)
         add_custom_target(check-python-stubs)
     endif()
     add_dependencies(check-python-stubs generate-${binding_target}-stub)
 
     install(TARGETS ${binding_target}
-        LIBRARY DESTINATION "${ISAACSIM_PYTHON_INSTALL_DIR}/${module_path}/bindings" COMPONENT "${python_component}"
-        RUNTIME DESTINATION "${ISAACSIM_PYTHON_INSTALL_DIR}/${module_path}/bindings" COMPONENT "${python_component}"
+        LIBRARY DESTINATION "${binding_install_dir}" COMPONENT "${python_component}"
+        RUNTIME DESTINATION "${binding_install_dir}" COMPONENT "${python_component}"
     )
+    set_property(GLOBAL APPEND PROPERTY ISAACSIM_INSTALLED_LOCAL_TARGETS "${binding_target}")
+    # The install contract test expects the binding at this path.
+    set_target_properties(${binding_target} PROPERTIES ISAACSIM_INSTALL_DIRECTORY "${binding_install_dir}")
+    set_target_properties(${module_target} PROPERTIES ISAACSIM_BINDING_TARGET "${binding_target}")
     if(WIN32)
         set(python_runtime_targets)
         foreach(runtime_target IN LISTS runtime_targets)
@@ -648,9 +607,10 @@ function(isaacsim_add_nanobind)
         endforeach()
         if(python_runtime_targets)
             install(TARGETS ${python_runtime_targets}
-                RUNTIME DESTINATION "${ISAACSIM_PYTHON_INSTALL_DIR}/${module_path}/bindings"
+                RUNTIME DESTINATION "${binding_install_dir}"
                 COMPONENT "${python_component}"
             )
+            set_property(GLOBAL APPEND PROPERTY ISAACSIM_INSTALLED_LOCAL_TARGETS ${python_runtime_targets})
         endif()
     else()
         # A binding can depend on native modules owned by another distribution.
@@ -675,20 +635,24 @@ function(isaacsim_add_nanobind)
             list(POP_FRONT pending_external_runtime_targets runtime_target)
             list(POP_FRONT pending_external_runtime_destinations runtime_destination)
             if(WIN32)
-                set(external_python_destination
-                    "${ISAACSIM_PYTHON_INSTALL_DIR}/${module_path}/bindings")
+                set(external_python_destination "${binding_install_dir}")
             else()
                 set(external_python_destination "${ISAACSIM_PYTHON_INSTALL_DIR}/isaacsim/lib")
-                if(NOT runtime_destination STREQUAL ".")
-                    string(APPEND external_python_destination "/${runtime_destination}")
-                endif()
+            endif()
+            if(NOT runtime_destination STREQUAL ".")
+                string(APPEND external_python_destination "/${runtime_destination}")
             endif()
             get_target_property(runtime_target_imported ${runtime_target} IMPORTED)
-            if(NOT runtime_target_imported)
-                # Preserve install-time RPATH rewriting for locally built runtime helpers.
+            if(NOT WIN32 AND NOT runtime_target_imported)
                 install(TARGETS ${runtime_target}
-                    LIBRARY DESTINATION "${external_python_destination}" COMPONENT "${python_component}" NAMELINK_SKIP
-                    RUNTIME DESTINATION "${external_python_destination}" COMPONENT "${python_component}"
+                    LIBRARY DESTINATION "${external_python_destination}"
+                    COMPONENT "${python_component}"
+                    NAMELINK_SKIP
+                )
+                set_property(GLOBAL APPEND PROPERTY ISAACSIM_INSTALLED_LOCAL_TARGETS "${runtime_target}")
+                # The install contract test expects the library at this path.
+                set_property(GLOBAL APPEND PROPERTY "ISAACSIM_GROUP_${group_name}_INSTALLED_PYTHON_BINARIES"
+                    "${external_python_destination}/$<TARGET_FILE_NAME:${runtime_target}>"
                 )
             elseif(WIN32)
                 install(FILES "$<TARGET_FILE:${runtime_target}>"
@@ -708,11 +672,11 @@ function(isaacsim_add_nanobind)
         endwhile()
     endif()
     install(FILES "${binding_stub}"
-        DESTINATION "${ISAACSIM_PYTHON_INSTALL_DIR}/${module_path}/bindings"
+        DESTINATION "${binding_install_dir}"
         COMPONENT "${python_component}"
     )
     install(FILES "${binding_runtime_initializer}"
-        DESTINATION "${ISAACSIM_PYTHON_INSTALL_DIR}/${module_path}/bindings"
+        DESTINATION "${binding_install_dir}"
         RENAME "__init__.py"
         COMPONENT "${python_component}"
     )

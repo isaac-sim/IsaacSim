@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "robot_import.export_urdf"
+title = "Export a Robot to URDF"
+summary = "Import a URDF robot to USD, then export the USD robot back to URDF."
+owners = ["isaacsim.asset.importer.urdf", "isaacsim.asset.exporter.urdf"]
+topics = ["articulation", "robotics", "usd"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+system = ["python"]
+modules = [
+    { name = "isaacsim_asset", surfaces = ["python"] },
+]
+
+[[test]]
+name = "default"
+path = "test.py"
+timeout_seconds = 120
+stdout_contains = ["URDF export test passed."]

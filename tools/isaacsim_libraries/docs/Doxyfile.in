@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Public Doxygen configuration. Paths are provided by build_docs.py.
+PROJECT_NAME = "Isaac Sim libraries"
+OUTPUT_DIRECTORY = "{build}/doxygen"
+INPUT = "{build}/doxygen-input"
+STRIP_FROM_PATH = "{build}/doxygen-input"
+INCLUDE_PATH = "{build}/stage/include"
+FILE_PATTERNS = *.h *.hpp *.tpp
+RECURSIVE = YES
+GENERATE_HTML = NO
+GENERATE_LATEX = NO
+GENERATE_XML = YES
+XML_PROGRAMLISTING = NO
+QUIET = YES
+EXTRACT_LOCAL_CLASSES = NO
+ENABLE_PREPROCESSING = YES
+MACRO_EXPANSION = YES
+EXPAND_ONLY_PREDEF = YES
+TYPEDEF_HIDES_STRUCT = YES
+WARN_IF_UNDOCUMENTED = YES
+WARN_IF_INCOMPLETE_DOC = YES
+WARN_IF_UNDOC_ENUM_VAL = YES
+WARN_AS_ERROR = NO
+WARN_LOGFILE = "{build}/doxygen_warnings.txt"
+EXCLUDE_SYMBOLS = isaacsim::*::details::* nanobind::*
+PREDEFINED = DOXYGEN_BUILD=1 DOXYGEN_SHOULD_SKIP_THIS=1
+# Defined in isaacsim/common/array/Half.hpp; expands to nothing outside CUDA builds.
+PREDEFINED += "ISAACSIM_COMMON_ARRAY_HOST_DEVICE="
+{export_macros}

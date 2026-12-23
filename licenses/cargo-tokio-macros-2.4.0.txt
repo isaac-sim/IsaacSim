@@ -2,7 +2,9 @@ Package: tokio-macros
 Version: 2.4.0
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/tokio-rs/tokio
+Homepage: https://crates.io/crates/tokio-macros/2.4.0
+
+[LICENSE]
 
 MIT License
 

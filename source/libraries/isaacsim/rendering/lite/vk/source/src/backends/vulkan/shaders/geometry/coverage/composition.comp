@@ -1,0 +1,52 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+#extension GL_GOOGLE_include_directive:require
+#include "footprint.glsl"
+#include "footprint_opacity.glsl"
+layout(local_size_x=64)in;
+layout(constant_id=0)const uint variant=0;
+const uint side=1u<<variant,sampleCount=side*side;
+layout(set=0,binding=0,std430)readonly buffer Footprints {CoverageFootprint footprints[];};
+layout(set=0,binding=1,std430)readonly buffer Control {uvec4 counts;};
+layout(set=0,binding=2,std430)readonly buffer Heads {uint heads[];};
+layout(set=0,binding=3,std430)readonly buffer Entries {uvec2 entries[];};
+layout(set=0,binding=4,std430)readonly buffer Radiance {vec4 radiance[];};
+layout(set=1,binding=0)uniform sampler2D sourceColor;
+layout(set=1,binding=1)uniform sampler2D sourceDepth;
+layout(set=1,binding=2,rgba16f)writeonly uniform image2D outputColor;
+layout(push_constant)uniform Parameters {uvec4 sizes,work;}pc;
+shared vec4 samples[64];
+vec4 compose(ivec2 pixel,uint sampleIndex,uint head) {
+    ivec2 location=pixel*int(side)+ivec2(sampleIndex%side,sampleIndex/side);
+    vec4 source=texelFetch(sourceColor,location,0);
+    if(head==0xffffffffu)return source;
+    float depth=texelFetch(sourceDepth,location,0).r;
+    vec2 position=(vec2(location)+.5)/float(side);
+    vec4 accumulation=vec4(0);float transmission=1;
+    for(uint entry=head;entry!=0xffffffffu;entry=entries[entry].y) {
+        uint id=entries[entry].x;
+        float opacity=coverageFootprintOpacity(footprints[id],position,depth,pc.sizes.z!=0u);
+        accumulation+=vec4(radiance[id].rgb*opacity,opacity);transmission*=1-opacity;
+    }
+    return vec4(source.rgb*transmission+(1-transmission)*accumulation.rgb/max(accumulation.a,1e-20),
+        1-transmission*(1-source.a));
+}
+void main() {
+    uint lane=gl_LocalInvocationIndex,sampleIndex=lane%sampleCount;
+    uint at=(gl_WorkGroupID.y*pc.sizes.w+gl_WorkGroupID.x)*(64u/sampleCount)+lane/sampleCount;
+    bool valid=at<pc.sizes.x*pc.sizes.y;ivec2 pixel=ivec2(at%pc.sizes.x,at/pc.sizes.x);
+    vec4 value=vec4(0);
+    if(valid) {
+        // Recovery has already restored source draws. No-footprint frames may
+        // leave old heads uninitialized, so never read them in that case.
+        uint head=counts.y==0u||counts.z!=0u?0xffffffffu:heads[at];
+        value=compose(pixel,sampleIndex,head);
+    }
+    if(sampleCount==1u){if(valid)imageStore(outputColor,pixel,value);return;}
+    samples[lane]=value;barrier();
+    for(uint stride=sampleCount/2u;stride>0u;stride/=2u) {
+        if(sampleIndex<stride)samples[lane]+=samples[lane+stride];barrier();
+    }
+    if(sampleIndex==0u&&valid)imageStore(outputColor,pixel,samples[lane]/float(sampleCount));
+}

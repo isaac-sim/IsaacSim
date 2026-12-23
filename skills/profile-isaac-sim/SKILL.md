@@ -1,250 +1,113 @@
 ---
 name: profile-isaac-sim
-description: "Profile standalone Isaac Sim libraries or Kit workloads. Use when measuring runtime performance with benchmarks or Tracy captures."
+description: "Use while writing or modifying substantial standalone Isaac Sim Python/C/C++ library operations to add ovperf instrumentation, and when measuring benchmark timings or tracing NVTX ranges."
 license: Apache-2.0
 metadata:
   author: Chris Dodd <info@nvidia.com>
 ---
 
-# Profile Isaac Sim Performance
+# Profile standalone Isaac Sim libraries
 
 ## Purpose
 
-Measure Isaac Sim performance with in-repo benchmarks, Tracy profiling, CSV export, and run-to-run frame-time comparison.
-
-## Limitations
-
-- Kit-specific guidance targets Isaac Sim 6 / Kit 110 unless stated otherwise.
-- Does not replace official NVIDIA documentation for unsupported edge cases.
-
-## Troubleshooting
-
-| Error / symptom | Cause | Solution |
-|---|---|---|
-| Nucleus auth prompt | `OMNI_USER` / `OMNI_PASS` unset | Set creds or pass S3 asset-root fallback flag |
-| No Tracy CSV | Capture wrapper flags omitted | Use `tracy_capture.py --csv` per skill steps |
-| Noisy frame times | Too few `--num-frames` | Use >= 100 frames for stable GPU measurements |
-
-For GPU-backed Kit benchmarks, record GPU frame time, capture Tracy, export to CSV, compare, and repeat.
-
-## Running scripts
-
-From agent runtimes that expose skill execution helpers, invoke helpers with `run_script()`:
-
-```python
-run_script("scripts/compare_tracy_csvs.py", args=["--help"])
-```
-
-Run helpers with normal Python; use `python.sh`/`python.bat` only for Kit-dependent benchmarks.
+Make substantial library operations observable and measure their cost without adding unnecessary work to hot paths.
 
 ## Prerequisites
 
-For a standalone library, use its configured or installed environment and
-`isaacsim.common.profiling` in a normal process. Do not require `SimulationApp`,
-a GPU, or `--gpu-frametime` for a CPU-only workload.
+Use a configured standalone library environment and the pinned `ovperf-collector` package. Native annotations
+also need its matching SDK. Capture NVTX traces with Nsight Systems; local timings and collected duration series
+do not require an attached profiler.
 
-The Kit benchmarks below use the release build:
+## Instrument library code
 
-All commands run from the release build directory:
+When generating or modifying substantial work in `source/libraries`, add profiling regions at useful operation
+boundaries: simulation steps, batched sensor updates, rendering submissions, asset conversion, and expensive I/O.
+Instrument production library implementations only. Do not add profiling annotations to tests, fixtures, test
+helpers, or test runners. Tests may exercise instrumented production code and verify its behavior. When a test
+target compiles production sources directly, link `${ISAACSIM_INSTRUMENTATION_TARGET}` so it uses the same
+instrumentation headers and enable/disable choice as the owning production target.
+Read [instrumentation.md](instrumentation.md) for the Python and C++ patterns, mode selection,
+dependency requirements, and lifecycle constraints before adding annotations.
+For permanent Python annotations, import `ovpc` from `isaacsim.common.profiling`. It supports
+`NVTX`, `RECORD`, and their combination without requiring the collector at runtime.
+Use the `isaacsim.common.profiling` native header `<isaacsim/common/profiling/Profiling.hpp>` and its
+CMake target for native annotations; the collector behind them is optional. Preserve this optional
+dependency contract throughout the libraries.
+`isaacsim-common[profiling]` is the single opt-in for the pinned collector; do not add profiling extras
+or required collector dependencies to other distributions. Benchmarking retains its required collector
+dependency. Applications and benchmark runners use the collector's public API directly to own its lifecycle.
 
-```bash
-cd _build/linux-x86_64/release
-```
+Prefer a few stable scopes around meaningful work. Skip trivial accessors, scalar math, per-element loops, and
+duplicate Python/native scopes around the same operation. Keep instrumentation proportional to the operation;
+do not expand an ordinary feature change into a repository-wide annotation sweep.
 
-### Asset root / Nucleus authentication
+Use explicit modes. `NVTX` is the default choice for trace-only annotations; add `RECORD` when collected duration
+series are needed. Request `NVTX | RECORD` at operations that support either capture policy; independent runtime
+filters select which output is active. Complete captured NVTX ranges also preserve individual durations, so
+RECORD is not required to recover a distribution from an Nsight trace. Do not use the upstream default `ALL` for
+permanent annotations: its `TIMING` bit reads the clock even without collector initialization. Runtime filtering
+is cheap but is not zero overhead, especially through Python's ctypes boundary. Verify overhead before making
+a stronger claim.
 
-Benchmarks use the configured asset root. Isaac Sim 6.2 defaults to production S3 assets. If a saved Nucleus override prompts for authentication, add this flag to the benchmark invocation (after `--`) to use production assets:
+The application or benchmark runner owns collector initialization, filters, collection, and shutdown. Instrumented
+library functions only open and close regions. Prefer `@ovpc.profile` for whole synchronous Python functions,
+with string categories and explicit modes. To enable profiling, the application must call `ovpc.configure`
+before the first decorated import. The first decoration freezes configuration, including when disabled; later
+`configure` calls fail.
+Disabled decorators return the original callable and cannot be enabled later in that process. Configure
+both modes at startup when runtime switching is required; filters cannot add a capability that decoration
+excluded. Explicit `Region` contexts require an installed collector, so reserve them for profiling tools and
+benchmark runners that already depend on it; libraries use the decorator from `isaacsim.common.profiling`.
+For compiled-out C/C++ annotations, use the shared macros with `OVPC_ENABLE_INSTRUMENTATION=0`; direct API calls
+are unaffected.
 
-```
---/persistent/isaac/asset_root/default=https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.2
-```
+## Review instrumentation coverage
 
-### ROS2 environment variables
+Before committing or handing off production library changes, inspect the changed operations even when the diff
+contains no profiling annotations. For each substantial operation, add an appropriate scope, identify an existing
+scope that already measures the intended work, or explain why instrumentation is unsuitable. A scope on a caller
+does not cover an independently callable operation unless all relevant entry paths pass through it.
 
-Benchmarks that use ROS2 (e.g. `robots_nova_carter_ros2`) require these environment variables so the internal humble distro is found:
+Confirm stable subsystem categories and operation names, explicit modes, balanced lifetimes, and application-owned
+collection. Follow the naming conventions in [instrumentation.md](instrumentation.md). Keep trivial operations,
+duplicate forwarding scopes, per-element loops, and all test code excluded. Briefly report coverage and any
+deliberate omissions in the change summary; no separate coverage manifest is required.
 
-```bash
-export ROS_DISTRO=humble
-export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
-export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:$(pwd)/exts/isaacsim.ros2.core/humble/lib
-```
+Formatting and clang-tidy do not check whether meaningful work is observable. This review is a required agent
+workflow step, not a claim that an automated coverage checker exists. Run focused behavior and mode checks when
+annotations change; routine code development does not require the full live-agent evaluation pipeline.
 
-These are printed in the startup log by `isaacsim.ros2.core` if missing. Set them before running `./python.sh`.
+## Measure performance
 
-## Step 1 — Validate User Request
+Use the configured or installed library environment and the `ovperf-collector` Python API
+in a normal process. `isaacsim.performance.benchmarking` owns benchmark lifecycle, named
+measurements, and reports; read its module docs and public examples before selecting calls. Before running an
+existing benchmark, inspect its manifest and entry-point arguments or safe `--help` output for the accepted inputs.
+Enable NVTX or automatic profiler detection when markers are needed. NVTX is the supported tracing backend.
 
-When the user asks to profile a benchmark, check:
+Record the workload, build profile, dependency versions, inputs, warmup, and measurement count.
+Compare the same workload and environment before and after a change. A CPU-only benchmark does
+not require a GPU or GPU frame-time measurement.
 
-1. **`--gpu-frametime`** — must be present for these GPU-backed Kit benchmarks. Add it if the user omitted it.
-2. **`--num-frames`** — should be >= 100 for stable measurements (default in most benchmarks is 600, which is fine). If the user explicitly passes a low value like `--num-frames 10`, warn them and suggest at least 100.
-3. **Benchmark short name** — resolve from the available set (see list below).
+For instrumentation changes, compare uninstrumented, disabled, and enabled execution in the same optimized build.
+Warm registration and native loading before timing steady-state calls; report startup separately when relevant.
+Check that scopes close on exceptions and early returns, filtered lazy labels are not evaluated, and enabling
+capture produces the expected labels. Keep resource sampling and GPU synchronization out of hot paths. A CPU
+region around GPU submission measures host submission time; use GPU events or Nsight for device execution time.
 
-### Available benchmarks (short names)
+Use `validation-diff-gifs` when a performance change also affects captured images.
 
-| Short name | Script |
+For sensor benchmark setup and commands, see `docs/isaacsim_libraries/benchmarks.rst`.
+
+## Limitations
+
+Runtime category filtering still executes annotation checks; it does not prove zero overhead. CPU regions do not
+measure asynchronous GPU execution. Compare timings only for equivalent workloads and capture settings.
+
+## Troubleshooting
+
+| Symptom | Check |
 |---|---|
-| `camera` | `benchmark_camera.py` |
-| `rtx_lidar` | `benchmark_rtx_lidar.py` |
-| `rtx_radar` | `benchmark_rtx_radar.py` |
-| `physx_lidar` | `benchmark_physx_lidar.py` |
-| `robots_nova_carter` | `benchmark_robots_nova_carter.py` |
-| `robots_nova_carter_ros2` | `benchmark_robots_nova_carter_ros2.py` |
-| `robots_humanoid` | `benchmark_robots_humanoid.py` |
-| `robots_ur10` | `benchmark_robots_ur10.py` |
-| `robots_o3dyn` | `benchmark_robots_o3dyn.py` |
-| `robots_evobot` | `benchmark_robots_evobot.py` |
-| `sdg` | `benchmark_sdg.py` |
-| `scene_loading` | `benchmark_scene_loading.py` |
-| `core_world` | `benchmark_core_world.py` |
-| `single_view_depth_sensor` | `benchmark_single_view_depth_sensor.py` |
-
-Benchmark scripts live in `source/standalone_examples/benchmarks/`.
-
-## Step 2 — Run Benchmark + Capture Tracy Profile + CSV
-
-Use the Tracy capture wrapper to run the benchmark, record the Tracy profile, and export a CSV — all in one shot. The wrapper also saves the full benchmark stdout/stderr to a `.log` file, which contains the summary report metrics.
-
-```bash
-./python.sh tools/profiling/tracy_capture.py \
-    --benchmark <short_name> \
-    --output-dir /tmp/tracy_profiles \
-    --csv \
-    -- --gpu-frametime --num-frames <N> <extra-args>
-```
-
-Key flags:
-- `--csv` — auto-export the tracy profile to CSV (tab-separated by default).
-- `--csv-sep <char>` — column separator (default: `\t`). Tab avoids conflicts with commas in C++ zone names. When reading exported CSVs, **always parse with `sep='\t'`**.
-- `--csv-self` — report self-times (useful for identifying hotspots).
-- `--capture-loading` — include the scene-loading phase (omit to capture only the benchmark phase).
-- `--enable-python-profiling` — adds Python function scopes (slower; use only when investigating Python-level bottlenecks).
-- Everything after `--` is forwarded to the benchmark script verbatim.
-
-The output directory will contain:
-- `benchmark_<name>_<timestamp>.tracy` (or `.compressed.tracy`)
-- `benchmark_<name>_<timestamp>.csv`
-- `benchmark_<name>_<timestamp>.log` (full stdout/stderr — includes the summary report)
-
-Extract key metrics from the summary report at the end of the `.log`:
-- Average frame time (ms)
-- Min / Max frame time
-- FPS (frames per second)
-- GPU frame time stats (when `--gpu-frametime` is enabled)
-
-## Step 3 — Compare CSVs and Analyze
-
-### Zone-level comparison
-
-Run the comparison script bundled with this skill (resolved via `${CLAUDE_SKILL_DIR}`; falls back to the canonical repo path):
-
-```bash
-python3 "${CLAUDE_SKILL_DIR:-skills/profile-isaac-sim}/scripts/compare_tracy_csvs.py" \
-    <reference.csv> <new.csv> --top 25
-```
-
-The script reads **tab-separated** Tracy CSV exports (the default from `tracy_capture.py`) and prints:
-1. Top-N zones by total time in the reference, with the new run's mean and delta.
-2. Zones that appear **only** in the new run (new hot paths).
-3. Zones that **disappeared** from the new run.
-
-Use `--sep ','` if comparing older comma-separated exports.
-
-### Summary report comparison
-
-Also extract key metrics from each run's `.log` file and present a side-by-side table:
-
-| Metric | Reference | Current | Delta |
-|---|---|---|---|
-| Mean App Update Frametime | 16.5 ms | 15.2 ms | -7.9% |
-| Mean GPU Frametime | 12.1 ms | 11.3 ms | -6.6% |
-| Mean FPS | 60.6 FPS | 65.8 FPS | +8.6% |
-| Runtime | 4,500 ms | 4,100 ms | -8.9% |
-| Real Time Factor | 2.22 | 2.43 | +9.5% |
-
-## Step 4 — Iterate
-
-After sharing the analysis:
-
-1. **Explain findings** — which zones dominate, what changed, hypotheses for why.
-2. **Propose a change** — a specific code modification to improve performance.
-3. **Ask for user feedback** — confirm the proposed change before implementing it.
-
-After the user approves:
-
-4. **Implement the change.**
-5. **Re-run the benchmark + capture** (Step 2) with the exact same arguments.
-6. **Compare to both the original reference AND the previous iteration** (Step 3) so progress is tracked across all iterations.
-7. **Present the updated comparison table** with a new column for each iteration.
-
-Repeat until the user is satisfied or no further gains are found.
-
-### Multi-iteration table format
-
-| Metric | Reference | v1 | v2 | v3 |
-|---|---|---|---|---|
-| Avg frame time (ms) | 16.5 | 15.2 | 14.8 | 14.1 |
-| GPU frame time (ms) | 12.1 | 11.3 | 10.9 | 10.5 |
-| FPS | 60.6 | 65.8 | 67.6 | 70.9 |
-
-## Profiling Extension Unit Tests
-
-When the user wants to profile a unit test (extension test) rather than a standalone benchmark, the test runner launches the actual `kit` process as a child, and Tracy must attach to that child process directly. Follow this workflow:
-
-### Step A — Discover the child process command
-
-Run the test normally to capture the child process command line:
-
-```bash
-cd _build/linux-x86_64/release
-./tests/tests-<extension>.sh -n <test_name> -f "<TestFilter>" 2>&1 | head -30
-```
-
-Look for the line starting with `>>> running process:` immediately after `[EXTENSION TEST START: ...]`. This is the full `kit` command with all `--/` carb settings configured by the extension's `extension.toml`. Copy the entire command.
-
-Example output:
-```
-||||||||||||||  [EXTENSION TEST START: isaacsim.sensors.rtx-enable_multitick_rendering]  ||||||||||||||
->>> running process: ./tests/../kit/kit .../omni.app.test_ext.kit --enable isaacsim.sensors.rtx-15.13.0 --/log/flushStandardStreamOutput=1 ... --/rtx/hydra/supportMultiTickRate=true
-```
-
-### Step B — Kill the test and rerun with Tracy settings
-
-Kill the running test process (Ctrl+C or kill the PID), then rerun the captured command directly with Tracy profiling arguments appended:
-
-```bash
-<captured kit command> \
-  --/app/profilerBackend=tracy \
-  --/app/profileFromStart=true \
-  --/plugins/carb.profiler-tracy.plugin/fibersAsThreads=false \
-  --/plugins/carb.profiler-tracy.plugin/instantEventsAsMessages=true \
-  --/rtx/addTileGpuAnnotations=true \
-  --/rtx/fullFrameNumberInTileGpuAnnotations_=true \
-  --/profiler/channels/carb.events/enabled=false \
-  --/profiler/channels/carb.tasking/enabled=false \
-  --/profiler/channels/omni.usd.multitick.render.profile/enabled=true
-```
-
-This runs the `kit` executable directly (not through the test runner wrapper), so Tracy can connect to the process. The profiling settings must be command-line arguments — setting them in Python `setUp()` is too late since Tracy must initialize at process startup.
-
-### Step C — Capture with Tracy
-
-Once the `kit` process is running with Tracy enabled, use `tracy-capture` to record the profile:
-
-```bash
-tracy-capture -o /tmp/unit_test_profile.tracy
-```
-
-Or connect the Tracy GUI profiler to the running process.
-
-### Key differences from standalone benchmarks
-
-- **Two-phase discovery**: You must first run the test to discover the child command, then rerun it directly.
-- **Settings come from extension.toml**: The `--/` arguments are generated by the test infrastructure from the extension's test configuration — don't try to reconstruct them manually.
-- **No `--gpu-frametime`**: Unit tests don't use the benchmark framework, so GPU frametime flags don't apply. Use Tracy's GPU zones instead.
-
-## Guidelines
-
-- **Keep arguments identical** across runs for fair comparison. If the user changes arguments mid-iteration, note it clearly and treat it as a new baseline.
-- **Use `--csv-self`** when you need to isolate a zone's own cost from its children.
-- **Read the `.log` file** for the full benchmark stdout (summary report, warnings, errors) — it is always produced alongside the `.tracy` and `.csv`.
-- **Prompt for feedback** after every iteration — don't silently chain multiple changes.
+| Native library cannot load | Verify the pinned wrapper, native library, and SDK match. |
+| No trace ranges or duration series | Check requested modes, category filters, and the application's NVTX/collection gates. |
+| Collector already initialized | Use the existing lifecycle owner; do not initialize a second collector inside a benchmark. |

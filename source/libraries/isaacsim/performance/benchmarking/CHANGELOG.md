@@ -2,28 +2,24 @@
 
 ## [Unreleased]
 
+## [7.0.0a2] - 2026-12-21
+
 ### Added
 
-- Use the released ovperf-collector 0.3.1 for fresh process and GPU observations on Linux x86_64, with explicit
-  `resource_backend` selection between ovperf and builtin providers.
-- Add optional `capture_collector` artifacts and native MEASURE and sample ranges, including for timing-only benchmarks.
-  Periodic collection is disabled unless capture is requested.
-- Check native GPU discovery before calibration or warmup.
+- Results report warmup timings and `lifecycle.warmup_ms` separately from measured samples and statistics.
+- Set `capture_collector=True` with `save=True` to save native observations during warmup and measurement.
 
 ### Changed
 
-- Make the native collector optional for public installs. Auto resource collection quietly uses builtin providers
-  when the package is absent; explicit ovperf selection and capture still require the released collector.
-- Use result.v3 to distinguish corrected CPU measurement boundaries and GPU attribution from historical results.
-  The result field layout and metric names are unchanged.
+- Benchmarks use `ovperf-collector` in place of `nvidia-ml-py` for process and GPU observations, and the package
+  depends on `isaacsim-common`. A run fails when the collector is unavailable or incompatible.
+- The result schema is now `result.v3`. Process CPU measurements exclude resource queries, so CPU results
+  are not directly comparable with `result.v2`.
 
 ### Fixed
 
-- Skip Python namespace staging when Python support is disabled.
-- Measure process CPU around the workload stopwatch for both providers, excluding synchronous resource queries.
-  Captures retain these CPU boundaries; historical CPU KPIs that included query costs are not directly comparable.
-- Distinguish process inactivity from unavailable PID observations in both providers. Omit unavailable process VRAM
-  and never substitute unrelated devices for an inactive process.
+- GPU metrics exclude unrelated devices when the process is inactive. Results omit process VRAM when
+  observations are unavailable and device VRAM on systems with unified memory.
 
 ## [7.0.0a1] - 2026-09-16
 

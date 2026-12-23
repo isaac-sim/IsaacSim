@@ -1,0 +1,68 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+layout(local_size_x=8, local_size_y=8) in;
+layout(set=0,binding=0,std430) buffer Counters { uint counters[]; };
+#if OVR_SAMPLES == 4
+layout(set=1,binding=0) uniform usampler2DMS identities;
+#else
+layout(set=1,binding=0) uniform usampler2D identities;
+#endif
+layout(push_constant) uniform Extent { uint width,height; } pc;
+shared uint masks[64];
+shared uint covered[64];
+uvec2 readId(ivec2 pixel, int sampleIndex) {
+#if OVR_SAMPLES == 4
+    return texelFetch(identities,pixel,sampleIndex).xy;
+#else
+    return texelFetch(identities,pixel,0).xy;
+#endif
+}
+void main() {
+    uint lane=gl_LocalInvocationIndex;
+    uvec2 pixel=gl_GlobalInvocationID.xy;
+    uint mask=0, samples=0;
+    if(pixel.x<pc.width && pixel.y<pc.height) {
+        uvec2 ids[OVR_SAMPLES];
+        for(int i=0;i<OVR_SAMPLES;++i) ids[i]=readId(ivec2(pixel),i);
+        for(int i=0;i<OVR_SAMPLES;++i) {
+            if(ids[i].x==0xffffffffu) continue;
+            ++samples;
+            bool first=true;
+            for(int j=0;j<i;++j) first=first && any(notEqual(ids[i],ids[j]));
+            if(first) mask|=1u<<i;
+        }
+    }
+    masks[lane]=mask;
+    covered[lane]=samples;
+    barrier();
+    uvec2 base=gl_WorkGroupID.xy*8u;
+    if(lane==0u) {
+        uint pixels=0, samplesTotal=0, groups=0;
+        uint bins[5]=uint[5](0,0,0,0,0);
+        for(uint i=0u;i<64u;++i) {
+            uvec2 p=base+uvec2(i%8u,i/8u);
+            if(p.x>=pc.width || p.y>=pc.height) continue;
+            uint count=bitCount(masks[i]);
+            ++pixels; samplesTotal+=covered[i]; groups+=count; ++bins[count];
+        }
+        atomicAdd(counters[0],pixels);
+        atomicAdd(counters[1],samplesTotal);
+        atomicAdd(counters[2],groups);
+        for(uint i=0u;i<5u;++i) atomicAdd(counters[3u+i],bins[i]);
+    }
+    if(lane<4u) {
+        uint occupied=0;
+        uint quads[5]=uint[5](0,0,0,0,0);
+        for(uint y=0u;y<8u;y+=2u) for(uint x=0u;x<8u;x+=2u) {
+            if(base.x+x>=pc.width || base.y+y>=pc.height) continue;
+            uint q=0u;
+            for(uint dy=0u;dy<2u;++dy) for(uint dx=0u;dx<2u;++dx)
+                q+=(masks[(y+dy)*8u+x+dx]>>lane)&1u;
+            occupied+=q; ++quads[q];
+        }
+        atomicAdd(counters[8u+lane],occupied);
+        for(uint q=0u;q<5u;++q) atomicAdd(counters[12u+lane*5u+q],quads[q]);
+        atomicAdd(counters[32u+lane*65u+occupied],1u);
+    }
+}

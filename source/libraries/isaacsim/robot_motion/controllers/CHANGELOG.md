@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [7.0.0a2] - 2026-12-21
+
+### Changed
+
+- Ackermann, differential-drive and holonomic controllers require a shared `RobotSpec`: pass `robot_spec=` in
+  place of `robot_joint_space=`. Pass states and timestamps to `forward()` by keyword.
+- The holonomic controller takes `wheel_orientations` and `command_site_quaternion` as `xyzw` quaternions in place
+  of `wxyz`, with identity `[0, 0, 0, 1]`. Reorder existing quaternions.
+
 ## [7.0.0a1] - 2026-09-16
 
 ### Added

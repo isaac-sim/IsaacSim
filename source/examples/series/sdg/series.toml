@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "sdg"
+title = "Synthetic Data Generation"
+summary = "Author labelled scenes, render them with camera sensors or ovrtx, and write their annotations with ovannotators."
+kind = "sequence"
+
+[[step]]
+example = "sdg.print_annotators"
+level = "beginner"
+
+[[step]]
+example = "sdg.save_annotators"
+level = "beginner"
+
+[[step]]
+example = "sdg.capture_without_simulation"
+level = "beginner"
+
+[[step]]
+example = "sdg.multiple_cameras"
+level = "beginner"
+
+[[step]]
+example = "sdg.dataset_writers"
+level = "intermediate"
+
+[[step]]
+example = "sdg.custom_writer"
+level = "intermediate"
+
+[[step]]
+example = "sdg.episode_writer"
+level = "intermediate"
+
+[[step]]
+example = "sdg.episode_replay"
+level = "intermediate"
+
+[[step]]
+example = "sdg.events_contact"
+level = "intermediate"
+
+[[step]]
+example = "sdg.capture_while_paused"
+level = "intermediate"
+
+[[step]]
+example = "sdg.events_proximity"
+level = "intermediate"
+
+[[step]]
+example = "sdg.events_imu"
+level = "intermediate"

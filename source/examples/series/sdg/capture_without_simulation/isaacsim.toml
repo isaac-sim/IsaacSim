@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "sdg.capture_without_simulation"
+title = "Capture Without Simulation"
+references = ["sdg.save_annotators", "sdg.events_contact"]
+summary = "Save the initial RGB frame and randomize a cube without running physics or playing animation."
+owners = [
+    "isaacsim.client.prims",
+    "isaacsim.client.stage",
+    "isaacsim.common.system",
+    "isaacsim.context.local",
+    "isaacsim.usd.ovstage",
+]
+topics = ["python", "rendering", "synthetic_data", "usd"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+python_packages = [
+    "numpy==2.5.3",
+    "ovannotators==0.3.0",
+    "ovrtx==0.7.0.1794596436",
+    "warp-lang==1.18.0",
+    "pillow==13.0.0",
+]
+system = ["gpu", "python"]
+modules = [
+    { name = "isaacsim_common", surfaces = ["python"] },
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_usd", surfaces = ["python"] },
+]
+
+[[test]]
+name = "default"
+path = "test.py"
+# A cold renderer shader cache can take several minutes to prepare.
+timeout_seconds = 600
+stdout_contains = ["Capture without simulation validation passed."]

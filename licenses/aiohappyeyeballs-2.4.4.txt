@@ -1,11 +1,11 @@
 Package: aiohappyeyeballs
 Version: 2.4.4
 Ecosystem: pypi
-License: PSF-2.0
-Homepage: https://github.com/aio-libs/aiohappyeyeballs
+License: NOASSERTION
+Homepage: Not provided
 
 A. HISTORY OF THE SOFTWARE
- ==========================
+==========================
 
 Python was created in the early 1990s by Guido van Rossum at Stichting
 Mathematisch Centrum (CWI, see https://www.cwi.nl) in the Netherlands
@@ -63,7 +63,7 @@ direction to make these releases possible.
 
 
 B. TERMS AND CONDITIONS FOR ACCESSING OR OTHERWISE USING PYTHON
- ===============================================================
+===============================================================
 
 Python software and documentation are licensed under the
 Python Software Foundation License Version 2.

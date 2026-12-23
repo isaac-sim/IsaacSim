@@ -1,0 +1,41 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#define OVR_SURFACE_COMPUTE 1
+#include "surface_reconstruct.glsl"
+#include "lighting.glsl"
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=18,rgba32f) uniform writeonly image2D receiverPosition;
+layout(set=0,binding=19,rgba32f) uniform writeonly image2D receiverNormal;
+layout(push_constant) uniform ReceiverCamera {
+    mat4 viewProjection;
+    uint firstIndex,vertexCount,splitVertices;
+} receiverCamera;
+vec3 safeNormalize(vec3 value,vec3 fallback) {
+    float magnitude=dot(value,value);
+    return magnitude>1e-20?value*inversesqrt(magnitude):fallback;
+}
+void main() {
+    ivec2 pixel=ivec2(gl_GlobalInvocationID.xy);
+    if(any(greaterThanEqual(pixel,textureSize(surfaceIds,0))))return;
+    uvec2 identity=texelFetch(surfaceIds,pixel,0).xy;
+    if(identity.x==0xffffffffu) {
+        imageStore(receiverPosition,pixel,vec4(0));
+        imageStore(receiverNormal,pixel,vec4(0));
+        return;
+    }
+    surfaceCamera.viewProjection=receiverCamera.viewProjection;
+    surfaceCamera.vertexCount=receiverCamera.vertexCount;
+    surfaceCamera.splitVertices=receiverCamera.splitVertices;
+    reconstructSurfaceAt(vec2(pixel)+.5);
+    vec3 dx=surfaceDx[surfaceLane>>1u],dy=surfaceDy[surfaceLane&1u];
+    vec3 geometric=cross(dx,dy);
+    vec3 N=safeNormalize(worldNormal,safeNormalize(geometric,vec3(0,0,1)));
+    vec3 V=safeNormalize(lighting.eye.xyz-worldPosition,N);
+    vec3 receiver=safeNormalize(geometric,N);
+    if(dot(receiver,V)<0)receiver=-receiver;
+    imageStore(receiverPosition,pixel,vec4(worldPosition,1));
+    imageStore(receiverNormal,pixel,vec4(receiver,0));
+}

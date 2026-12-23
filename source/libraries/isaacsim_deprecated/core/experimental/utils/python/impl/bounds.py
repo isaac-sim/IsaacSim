@@ -86,7 +86,9 @@ def compute_aabb(
     Args:
         prim: Prim path or prim instance.
         bbox_cache: Bounding box cache to use. If ``None``, a new one is created.
-        include_children: Whether to include children of the prim in the calculation.
+        include_children: In ``"world"`` space, whether to also merge the axis-aligned world bound of each
+            descendant into the result. The prim's bound always includes its descendants, whatever this flag;
+            other spaces ignore it.
         space: Coordinate frame in which the bound is computed. One of ``"world"`` (prim's full
             local-to-world transform applied), ``"local"`` (prim's own transform applied, ancestors
             excluded), or ``"untransformed"`` (prim's own transform excluded).

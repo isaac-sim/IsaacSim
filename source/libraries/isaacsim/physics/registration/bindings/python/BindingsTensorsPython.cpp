@@ -13,27 +13,37 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "TensorNbHelpers.hpp"
+#include "RegistrationNanobindHelpers.hpp"
 
+#include <isaacsim/common/array/Device.hpp>
+#include <isaacsim/common/array/Dtype.hpp>
 #include <isaacsim/common/array/nanobind/DeviceCaster.hpp>
 #include <isaacsim/common/array/nanobind/DtypeCaster.hpp>
-#include <isaacsim/physics/registration/tensors/ArrayTensorSpecification.hpp>
-#include <isaacsim/physics/registration/tensors/IEntityView.hpp>
-#include <isaacsim/physics/registration/tensors/Metadata.hpp>
-#include <isaacsim/physics/registration/tensors/PhysicsEnums.hpp>
-#include <isaacsim/physics/registration/tensors/TensorDescription.hpp>
-#include <isaacsim/physics/registration/tensors/TensorRegistry.hpp>
-#include <isaacsim/physics/registration/tensors/TensorSpecification.hpp>
-#include <isaacsim/physics/registration/tensors/TensorTypes.hpp>
+#include <isaacsim/physics/registration/IEntityView.hpp>
+#include <isaacsim/physics/registration/PhysicsEnums.hpp>
+#include <isaacsim/physics/registration/TensorRegistry.hpp>
+#include <isaacsim/physics/registration/TensorSpecification.hpp>
+#include <isaacsim/physics/registration/TensorTypes.hpp>
+#include <isaacsim/physics/registration/simulator/Simulation.hpp>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/function.h>
 #include <nanobind/stl/optional.h>
+#include <nanobind/stl/pair.h>
 #include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/unordered_map.h>
+#include <nanobind/stl/unordered_set.h>
 #include <nanobind/stl/variant.h>
 #include <nanobind/stl/vector.h>
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <unordered_set>
+#include <utility>
+#include <vector>
 
 namespace nb = nanobind;
 
@@ -46,22 +56,17 @@ namespace registration
 namespace details
 {
 
-using tensors::ArrayTensorSpecification;
-using tensors::DeviceKind;
-using tensors::DofDriveType;
-using tensors::DofMotion;
-using tensors::DofType;
-using tensors::DType;
-using tensors::EntityFactory;
-using tensors::EntityOptions;
-using tensors::IEntityView;
-using tensors::ImplementationKind;
-using tensors::JointType;
-using tensors::ObjectType;
-using tensors::TensorDescription;
-using tensors::TensorRegistry;
-using tensors::TensorSpecification;
 namespace array = isaacsim::common::array;
+
+using registration::DofType;
+using registration::EntityFactory;
+using registration::EntityOptions;
+using registration::EntityTypeResolver;
+using registration::IEntityView;
+using registration::ImplementationKind;
+using registration::JointType;
+using registration::TensorRegistry;
+using registration::TensorSpecification;
 
 namespace
 {
@@ -69,11 +74,13 @@ namespace
 // the caller supplied none, so a factory that ignores options can declare a plain default argument.
 EntityFactory wrapPythonEntityFactory(nb::callable factory)
 {
-    return [factory = std::move(factory)](const std::vector<std::string>& paths,
-                                          const std::optional<EntityOptions>& options) -> std::shared_ptr<IEntityView>
+    // The registry may copy or destroy the factory on threads without the GIL; share one GIL-safe holder.
+    auto callable = std::make_shared<GilSafeCallable>(std::move(factory));
+    return [callable](const std::vector<std::string>& paths,
+                      const std::optional<EntityOptions>& options) -> std::shared_ptr<IEntityView>
     {
         nb::gil_scoped_acquire globalInterpreterLockAcquire;
-        nb::object object = factory(paths, options);
+        nb::object object = callable->function(paths, options);
         if (object.is_none())
         {
             return nullptr;
@@ -81,46 +88,73 @@ EntityFactory wrapPythonEntityFactory(nb::callable factory)
         return nb::cast<std::shared_ptr<IEntityView>>(object);
     };
 }
+
+// Adapt a Python entity factory that takes the simulation identifier first.
+registration::SimulationEntityFactory wrapPythonSimulationEntityFactory(nb::callable factory)
+{
+    auto callable = std::make_shared<GilSafeCallable>(std::move(factory));
+    return [callable](registration::SimulationId simulation, const std::vector<std::string>& paths,
+                      const std::optional<EntityOptions>& options) -> std::shared_ptr<IEntityView>
+    {
+        nb::gil_scoped_acquire globalInterpreterLockAcquire;
+        nb::object object = callable->function(simulation.id, paths, options);
+        if (object.is_none())
+        {
+            return nullptr;
+        }
+        return nb::cast<std::shared_ptr<IEntityView>>(object);
+    };
+}
+
+// Adapt a Python entity-type resolver that takes the simulation identifier first.
+registration::SimulationEntityTypeResolver wrapPythonSimulationEntityTypeResolver(nb::callable resolver)
+{
+    auto callable = std::make_shared<GilSafeCallable>(std::move(resolver));
+    return [callable](registration::SimulationId simulation, const std::vector<std::string>& paths)
+    {
+        nb::gil_scoped_acquire globalInterpreterLockAcquire;
+        nb::object result = callable->function(simulation.id, paths);
+        try
+        {
+            return nb::cast<std::vector<std::string>>(result);
+        }
+        catch (const nb::cast_error&)
+        {
+            throw nb::type_error("entity-type resolver must return a list of str");
+        }
+    };
+}
+
+// Adapt a Python entity-type resolver to the C++ signature.
+EntityTypeResolver wrapPythonEntityTypeResolver(nb::callable resolver)
+{
+    // Shared GIL-safe holder for the same reason as wrapPythonEntityFactory().
+    auto callable = std::make_shared<GilSafeCallable>(std::move(resolver));
+    return [callable](const std::vector<std::string>& paths) -> std::vector<std::string>
+    {
+        nb::gil_scoped_acquire globalInterpreterLockAcquire;
+        nb::object result = callable->function(paths);
+        try
+        {
+            return nb::cast<std::vector<std::string>>(result);
+        }
+        catch (const nb::cast_error&)
+        {
+            // nanobind reports a failed cast as a RuntimeError; a malformed return value is a TypeError.
+            throw nb::type_error("entity-type resolver must return a list of str");
+        }
+    };
+}
 } // namespace
 
 void bindTensors(nb::module_& module)
 {
-    nb::enum_<DType>(module, "DType", "Element types supported by the tensor API.")
-        .value("UNKNOWN", DType::eUnknown, "Unknown or unspecified element type.")
-        .value("FLOAT32", DType::eFloat32, "32-bit floating-point elements.")
-        .value("FLOAT64", DType::eFloat64, "64-bit floating-point elements.")
-        .value("INT8", DType::eInt8, "8-bit signed integer elements.")
-        .value("INT16", DType::eInt16, "16-bit signed integer elements.")
-        .value("INT32", DType::eInt32, "32-bit signed integer elements.")
-        .value("INT64", DType::eInt64, "64-bit signed integer elements.")
-        .value("UINT8", DType::eUInt8, "8-bit unsigned integer elements.")
-        .value("UINT16", DType::eUInt16, "16-bit unsigned integer elements.")
-        .value("UINT32", DType::eUInt32, "32-bit unsigned integer elements.")
-        .value("UINT64", DType::eUInt64, "64-bit unsigned integer elements.")
-        .value("BOOL", DType::eBool, "Boolean elements.")
-        .export_values();
-
-    nb::enum_<DeviceKind>(module, "DeviceKind", "Device-placement requirements for a tensor implementation.")
-        .value("CPU", DeviceKind::eCpu, "Require host memory.")
-        .value("GPU", DeviceKind::eGpu, "Require device memory.")
-        .value("ENGINE_DEFAULT", DeviceKind::eEngineDefault, "Use the physics engine's preferred placement.")
-        .export_values();
-
-    nb::enum_<ImplementationKind>(module, "ImplKind", "Operation kinds implemented by an entity view.")
+    nb::enum_<ImplementationKind>(module, "ImplementationKind", "Operation kinds implemented by an entity view.")
         .value("Get", ImplementationKind::eGet, "Read operation.")
         .value("Set", ImplementationKind::eSet, "Write operation.")
         .export_values();
 
     // Physics-domain enums shared by tensor backends.
-
-    nb::enum_<ObjectType>(module, "ObjectType", "Object types in the physics scene.")
-        .value("Invalid", ObjectType::eInvalid, "Invalid or unknown object type.")
-        .value("RigidBody", ObjectType::eRigidBody, "Rigid body.")
-        .value("Articulation", ObjectType::eArticulation, "Articulation.")
-        .value("ArticulationLink", ObjectType::eArticulationLink, "Non-root articulation link.")
-        .value("ArticulationRootLink", ObjectType::eArticulationRootLink, "Root articulation link.")
-        .value("ArticulationJoint", ObjectType::eArticulationJoint, "Articulation joint.")
-        .export_values();
 
     nb::enum_<JointType>(module, "JointType", "Joint types.")
         .value("Invalid", JointType::eInvalid, "Invalid or unknown joint type.")
@@ -136,68 +170,21 @@ void bindTensors(nb::module_& module)
         .value("Translation", DofType::eTranslation, "Translational degree of freedom.")
         .export_values();
 
-    nb::enum_<DofMotion>(module, "DofMotion", "Degree-of-freedom motion constraints.")
-        .value("Invalid", DofMotion::eInvalid, "Invalid or unknown motion constraint.")
-        .value("Free", DofMotion::eFree, "Unconstrained motion.")
-        .value("Limited", DofMotion::eLimited, "Motion constrained by limits.")
-        .value("Locked", DofMotion::eLocked, "Locked motion.")
-        .export_values();
-
-    nb::enum_<DofDriveType>(module, "DofDriveType", "Degree-of-freedom drive types.")
-        .value("None_", DofDriveType::eNone, "No drive.")
-        .value("Force", DofDriveType::eForce, "Force drive.")
-        .value("Acceleration", DofDriveType::eAcceleration, "Acceleration drive.")
-        .export_values();
-
     // Float3 is registered once by the physics bindings (manager::Float3); the
     // tensor data plane's `Float3` aliases it, so it is not re-registered here.
 
     // ----- TensorSpecification ---------------------------------------------------
 
     nb::class_<TensorSpecification>(
-        module, "TensorSpec", "Describe a tensor operation's shape, type, placement, and capabilities.")
+        module, "TensorSpecification", "Describe a tensor operation's shape, type, placement, and capabilities.")
         .def(nb::init<>(), "Create a tensor specification with default capabilities.")
         .def(
             "__init__",
-            [](TensorSpecification* self, DType dtype, std::vector<int64_t> shapeHint, DeviceKind deviceKind,
-               bool supports, bool supportsIndexedRead, bool supportsIndexedWrite, bool supportsMaskedWrite)
+            [](TensorSpecification* self, array::Dtype dtype, std::vector<int64_t> shapeHint,
+               std::optional<array::Device> device, bool supports, bool supportsIndexedRead, bool supportsIndexedWrite,
+               bool supportsMaskedWrite, bool hasUniformRows)
             {
                 new (self) TensorSpecification{};
-                self->dtype = dtype;
-                self->shapeHint = std::move(shapeHint);
-                self->deviceKind = deviceKind;
-                self->supports = supports;
-                self->supportsIndexedRead = supportsIndexedRead;
-                self->supportsIndexedWrite = supportsIndexedWrite;
-                self->supportsMaskedWrite = supportsMaskedWrite;
-            },
-            nb::arg("dtype") = DType::eFloat32, nb::arg("shape_hint") = std::vector<int64_t>{},
-            nb::arg("device_kind") = DeviceKind::eEngineDefault, nb::arg("supports") = true,
-            nb::arg("supports_indexed_read") = false, nb::arg("supports_indexed_write") = false,
-            nb::arg("supports_masked_write") = false, "Create a tensor specification from capability fields.")
-        .def_rw("dtype", &TensorSpecification::dtype, "Required tensor element type.")
-        .def_rw("shape_hint", &TensorSpecification::shapeHint, "Expected tensor dimensions, excluding the view dimension.")
-        .def_rw("device_kind", &TensorSpecification::deviceKind, "Required tensor device placement.")
-        .def_rw("supports", &TensorSpecification::supports, "Whether the operation is supported.")
-        .def_rw("supports_indexed_read", &TensorSpecification::supportsIndexedRead,
-                "Whether the operation supports indexed reads.")
-        .def_rw("supports_indexed_write", &TensorSpecification::supportsIndexedWrite,
-                "Whether the operation supports indexed writes.")
-        .def_rw("supports_masked_write", &TensorSpecification::supportsMaskedWrite,
-                "Whether the operation supports masked writes.")
-        .def_rw("requires_host_data", &TensorSpecification::requiresHostData,
-                "Whether write data must be available in host memory.");
-
-    nb::class_<ArrayTensorSpecification>(
-        module, "ArrayTensorSpec", "Describe a tensor operation's shape, type, placement, and capabilities.")
-        .def(nb::init<>(), "Create a tensor specification with default capabilities.")
-        .def(
-            "__init__",
-            [](ArrayTensorSpecification* self, array::Dtype dtype, std::vector<int64_t> shapeHint,
-               std::optional<array::Device> device, bool supports, bool supportsIndexedRead, bool supportsIndexedWrite,
-               bool supportsMaskedWrite)
-            {
-                new (self) ArrayTensorSpecification{};
                 self->dtype = dtype;
                 self->shapeHint = std::move(shapeHint);
                 self->device = device;
@@ -205,91 +192,30 @@ void bindTensors(nb::module_& module)
                 self->supportsIndexedRead = supportsIndexedRead;
                 self->supportsIndexedWrite = supportsIndexedWrite;
                 self->supportsMaskedWrite = supportsMaskedWrite;
+                self->hasUniformRows = hasUniformRows;
             },
             nb::arg("dtype") = array::Dtype::Float32(), nb::arg("shape_hint") = std::vector<int64_t>{},
             nb::arg("device") = std::nullopt, nb::arg("supports") = true, nb::arg("supports_indexed_read") = false,
             nb::arg("supports_indexed_write") = false, nb::arg("supports_masked_write") = false,
-            "Create a tensor specification from capability fields.")
-        .def_rw("dtype", &ArrayTensorSpecification::dtype, "Required tensor element type.")
-        .def_rw("shape_hint", &ArrayTensorSpecification::shapeHint,
-                "Expected tensor dimensions, excluding the view dimension.")
-        .def_rw("device", &ArrayTensorSpecification::device,
-                "Required tensor device placement, or None to use the physics engine's preferred placement.")
-        .def_rw("supports", &ArrayTensorSpecification::supports, "Whether the operation is supported.")
-        .def_rw("supports_indexed_read", &ArrayTensorSpecification::supportsIndexedRead,
+            nb::arg("has_uniform_rows") = false, "Create a tensor specification from capability fields.")
+        .def_rw("dtype", &TensorSpecification::dtype, "Required tensor element type.")
+        .def_rw("shape_hint", &TensorSpecification::shapeHint,
+                "Expected full tensor shape, including the entity dimension; -1 marks a dimension resolved at "
+                "execution.")
+        .def_rw("device", &TensorSpecification::device,
+                "Preferred tensor device placement, or None to let the physics engine choose.")
+        .def_rw("supports", &TensorSpecification::supports, "Whether the operation is supported.")
+        .def_rw("supports_indexed_read", &TensorSpecification::supportsIndexedRead,
                 "Whether the operation supports indexed reads.")
-        .def_rw("supports_indexed_write", &ArrayTensorSpecification::supportsIndexedWrite,
+        .def_rw("supports_indexed_write", &TensorSpecification::supportsIndexedWrite,
                 "Whether the operation supports indexed writes.")
-        .def_rw("supports_masked_write", &ArrayTensorSpecification::supportsMaskedWrite,
+        .def_rw("supports_masked_write", &TensorSpecification::supportsMaskedWrite,
                 "Whether the operation supports masked writes.")
-        .def_rw("requires_host_data", &ArrayTensorSpecification::requiresHostData,
-                "Whether write data must be available in host memory.");
-
-    // ----- TensorDescription ---------------------------------------------------
-    //
-    // Constructible from a Python ndarray so engines that need to forward an
-    // ndarray as a Python `TensorDesc` (e.g. for indexed-read fixtures) can do so.
-
-    nb::class_<TensorDescription>(module, "TensorDesc", "Describe a tensor buffer and retain its backing storage.")
-        .def(nb::init<>(), "Create an empty tensor descriptor.")
-        .def(
-            "__init__",
-            [](TensorDescription* self, nb::ndarray<> array)
-            {
-                // Retain the wrapped array so a Python `TensorDesc` built from a temporary
-                // (e.g. `TensorDesc(np.array(...))` returned by a get implementation)
-                // keeps its storage alive, not just the raw pointer.
-                TensorDescription descriptor = convertArrayToTensorDescriptor(array);
-                if (!descriptor.isEmpty())
-                {
-                    descriptor.keepAlive = createArrayKeepAlive(std::move(array));
-                }
-                new (self) TensorDescription(std::move(descriptor));
-            },
-            nb::arg("array"), "Create a descriptor that keeps the source array alive.")
-        .def_prop_ro(
-            "dtype", [](const TensorDescription& descriptor) { return descriptor.dtype; }, "Tensor element type.")
-        .def_prop_ro(
-            "shape", [](const TensorDescription& descriptor) { return descriptor.shape; }, "Tensor dimensions.")
-        .def_prop_ro(
-            "strides", [](const TensorDescription& descriptor) { return descriptor.strides; },
-            "Tensor strides measured in elements.")
-        .def_prop_ro(
-            "device", [](const TensorDescription& descriptor) { return descriptor.device; },
-            "Device kind containing the tensor buffer.")
-        .def_prop_ro(
-            "device_ordinal", [](const TensorDescription& descriptor) { return descriptor.deviceOrdinal; },
-            "Ordinal of the device containing the tensor buffer.")
-        .def_prop_ro(
-            "num_elements", [](const TensorDescription& descriptor) { return descriptor.computeElementCount(); },
-            "Total number of tensor elements.")
-        .def_prop_ro(
-            "is_empty", [](const TensorDescription& descriptor) { return descriptor.isEmpty(); },
-            "Whether the descriptor has no tensor buffer.")
-        .def(
-            "to_array",
-            [](const TensorDescription& descriptor)
-            {
-                if (descriptor.isEmpty())
-                {
-                    return nb::object(nb::none());
-                }
-                // Retain the descriptor's backing so the returned array can't dangle:
-                // a Python `TensorDesc` built from a temporary (`TensorDesc(np.array(...))`)
-                // holds its source in `keepAlive`; pin it via a capsule so the array
-                // owns the storage instead of aliasing a buffer that dies with the
-                // temporary descriptor. Falls back to no owner when the descriptor carries
-                // no keepAlive (engine-owned storage), matching prior behavior.
-                nb::object owner = nb::none();
-                if (descriptor.keepAlive)
-                {
-                    auto* retainedOwner = new std::shared_ptr<void>(descriptor.keepAlive);
-                    owner = nb::capsule(retainedOwner, [](void* pointer) noexcept
-                                        { delete static_cast<std::shared_ptr<void>*>(pointer); });
-                }
-                return nb::cast(convertTensorDescriptorToNumpy(descriptor, owner));
-            },
-            "Return an array view of the tensor buffer, or None when empty.");
+        .def_rw("has_uniform_rows", &TensorSpecification::hasUniformRows,
+                "Whether each getter row preserves the shape and contents of the individual entity.")
+        .def_rw("requires_host_data", &TensorSpecification::requiresHostData,
+                "Whether the operation's tensor data, selector or query inputs, and output buffers must be in host "
+                "memory, for reads and writes.");
 
     // ----- EntityView ---------------------------------------------------
 
@@ -299,42 +225,193 @@ void bindTensors(nb::module_& module)
     nb::class_<IEntityView>(module, "IEntityView", "Base interface implemented by engine entity views.");
 
     nb::class_<TensorRegistry>(
-        module, "TensorRegistry", "Process-wide registry that maps (engine, entity-name) to view factories.")
+        module, "TensorRegistry", "Process-wide registry that maps (simulation name, entity name) to view factories.")
         .def_static("instance", &TensorRegistry::getInstance, nb::rv_policy::reference,
                     "Return the process-wide tensor registry.")
         .def(
             "register_entity",
-            [](TensorRegistry& self, const std::string& engine, const std::string& entityName, nb::callable factory)
-            { return self.registerEntity(engine, entityName, wrapPythonEntityFactory(std::move(factory))); },
-            nb::arg("engine"), nb::arg("entity_name"), nb::arg("factory"),
-            "Register an entity-view factory for an engine.")
+            [](TensorRegistry& self, const std::string& simulationName, const std::string& entityName,
+               nb::callable factory, std::optional<std::unordered_set<std::string>> attributes, bool takesSimulationId)
+            {
+                if (takesSimulationId)
+                {
+                    return self.registerSimulationEntity(simulationName, entityName,
+                                                         wrapPythonSimulationEntityFactory(std::move(factory)),
+                                                         std::move(attributes));
+                }
+                return self.registerEntity(
+                    simulationName, entityName, wrapPythonEntityFactory(std::move(factory)), std::move(attributes));
+            },
+            nb::arg("simulation_name"), nb::arg("entity_name"), nb::arg("factory"), nb::arg("attributes") = nb::none(),
+            nb::arg("takes_simulation_id") = false,
+            R"doc(Register or replace an entity-view factory.
+
+Args:
+    simulation_name: Simulation name that the factory is registered under: an engine's default name or the name of an
+        explicitly named simulation.
+    entity_name: Entity-view type name.
+    factory: Callable invoked as ``factory(paths, options)`` with a list of USD path strings and a dict of
+        engine-defined options or None. It must return an ``IEntityView`` or None. Exceptions it raises
+        propagate to the caller that creates the entity.
+    attributes: Optional set of all operation and metadata names this factory can expose across selections.
+        Supply it to route unrelated attributes directly to the stage.
+    takes_simulation_id: When True, the factory is invoked as ``factory(simulation_id, paths, options)`` with the
+        identifier of the simulation the view must read and write: the active simulation of the name, or the
+        simulation a physics participant bound for the engine writes of a run, also while another engine is selected.
+
+Returns:
+    True if the key was newly registered; False if an existing factory was replaced.)doc")
+        .def(
+            "register_entity_type_resolver",
+            [](TensorRegistry& self, const std::string& simulationName, nb::callable resolver,
+               const std::vector<std::pair<std::string, std::vector<std::string>>>& schemaRules, bool takesSimulationId)
+            {
+                std::vector<EntitySchemaRule> rules;
+                rules.reserve(schemaRules.size());
+                for (const auto& [entityType, schemas] : schemaRules)
+                {
+                    rules.push_back({ entityType, schemas });
+                }
+                if (takesSimulationId)
+                {
+                    return self.registerSimulationEntityTypeResolver(
+                        simulationName, wrapPythonSimulationEntityTypeResolver(std::move(resolver)), {},
+                        std::move(rules));
+                }
+                return self.registerEntityTypeResolver(
+                    simulationName, wrapPythonEntityTypeResolver(std::move(resolver)), {}, std::move(rules));
+            },
+            nb::arg("simulation_name"), nb::arg("resolver"),
+            nb::arg("schema_rules") = std::vector<std::pair<std::string, std::vector<std::string>>>{},
+            nb::arg("takes_simulation_id") = false,
+            R"doc(Register or replace the entity-type resolver of a simulation name.
+
+Args:
+    simulation_name: Simulation name that the resolver is registered under: an engine's default name or the name of an
+        explicitly named simulation.
+    resolver: Callable invoked as ``resolver(paths)`` with a list of USD path strings. It must return a list of the
+        entity-view type names, such as ``"articulation"`` or ``"rigid-body"``, whose view can wrap all the paths
+        together, or an empty list if none can. Exceptions it raises propagate to the caller that resolves the
+        entity types.
+    schema_rules: The engine's entity types, each with the API schemas that make a prim, by itself, one of them, as
+        ``(entity_type, schemas)`` pairs, in the order the registry reports a prim's entity types. Empty if the engine
+        does not select entities by schema. Contexts use them to tell which entity a prim is from its applied schemas.
+    takes_simulation_id: When True, the resolver is invoked as ``resolver(simulation_id, paths)``, as
+        ``register_entity`` invokes such a factory.
+
+Returns:
+    True if the simulation name had no resolver; False if an existing resolver was replaced.)doc")
+        .def("unregister_entity_type_resolver", &TensorRegistry::unregisterEntityTypeResolver, nb::arg("simulation_name"),
+             R"doc(Unregister the entity-type resolver of a simulation name.
+
+Args:
+    simulation_name: Simulation name that the resolver is registered under.
+
+Returns:
+    True if a resolver was removed; False if none was registered.)doc")
         .def("register_engine", &TensorRegistry::registerEngine, nb::arg("engine"),
-             "Declare that a physics engine is available. The declaration lasts for the life of the process; it "
-             "describes what can be simulated, not what is being simulated.")
+             R"doc(Declare that a physics engine is available.
+
+The declaration stays listed after the engine's simulations end and is removed only by ``clear_for_testing``.
+
+Args:
+    engine: Physics engine name.
+
+Returns:
+    True for a new declaration; False if the engine was already declared.)doc")
         .def("list_simulations", &TensorRegistry::listSimulations,
-             "Return the simulation names that have registered factories, which is what create_entity accepts.")
-        .def("unregister_entity", &TensorRegistry::unregisterEntity, nb::arg("engine"), nb::arg("entity_name"),
-             "Unregister an entity-view factory.")
-        .def("has_entity", &TensorRegistry::hasEntity, nb::arg("engine"), nb::arg("entity_name"),
-             "Return whether an engine has an entity-view factory.")
-        .def("list_engines", &TensorRegistry::listEngines, "Return the names of the declared physics engines.")
-        .def("list_entities", &TensorRegistry::listEntities, nb::arg("engine"),
-             "Return the entity-view types registered for an engine.")
-        .def("clear_for_testing", &TensorRegistry::clearForTesting, "Remove all registered tensor factories.");
+             R"doc(Return the simulation names that have registered factories.
+
+Returns:
+    Sorted simulation names. Each is a name that ``create_entity`` accepts as its simulation_name argument.)doc")
+        .def("unregister_entity", &TensorRegistry::unregisterEntity, nb::arg("simulation_name"), nb::arg("entity_name"),
+             R"doc(Unregister an entity-view factory.
+
+Args:
+    simulation_name: Simulation name that the factory is registered under.
+    entity_name: Entity-view type name.
+
+Returns:
+    True if a factory was removed; False if no matching factory was registered.)doc")
+        .def("may_expose_attribute",
+             nb::overload_cast<const std::string&, const std::string&, const std::string&>(
+                 &TensorRegistry::mayExposeAttribute, nb::const_),
+             nb::arg("simulation_name"), nb::arg("entity_name"), nb::arg("attribute"),
+             R"doc(Return whether one entity type of a simulation could expose a native attribute.
+
+The answer comes from the attribute set given to ``register_entity`` for that entity type, without creating a view.
+
+Args:
+    simulation_name: Simulation name that the factory is registered under.
+    entity_name: Entity-view type name.
+    attribute: Native operation or metadata name.
+
+Returns:
+    False when the simulation has no factory for the entity type or its attribute set rules the name out; True
+    otherwise, including when the factory was registered without an attribute set.)doc")
+        .def("has_entity", &TensorRegistry::hasEntity, nb::arg("simulation_name"), nb::arg("entity_name"),
+             R"doc(Return whether an entity-view factory is registered.
+
+Args:
+    simulation_name: Simulation name that the factory is registered under.
+    entity_name: Entity-view type name.
+
+Returns:
+    True if a matching factory is registered; otherwise False.)doc")
+        .def("list_engines", &TensorRegistry::listEngines,
+             R"doc(Return the declared physics engine names.
+
+Returns:
+    Sorted engine names.)doc")
+        .def("list_entities", &TensorRegistry::listEntities, nb::arg("simulation_name"),
+             R"doc(Return the entity-view types registered for a simulation name.
+
+Args:
+    simulation_name: Simulation name to list.
+
+Returns:
+    Entity-view type names in unspecified order, or an empty list if none are registered.)doc")
+        .def("clear_for_testing", &TensorRegistry::clearForTesting,
+             "Remove all registered tensor factories, entity-type resolvers, and engine declarations.");
 
     module.def(
         "get_registry", []() -> TensorRegistry& { return TensorRegistry::getInstance(); }, nb::rv_policy::reference,
         "Return the process-wide tensor registry.");
     module.def(
         "register_entity",
-        [](const std::string& engine, const std::string& entityName, nb::callable factory)
+        [](const std::string& simulationName, const std::string& entityName, nb::callable factory,
+           std::optional<std::unordered_set<std::string>> attributes, bool takesSimulationId)
         {
-            return TensorRegistry::getInstance().registerEntity(
-                engine, entityName, wrapPythonEntityFactory(std::move(factory)));
+            auto& registry = TensorRegistry::getInstance();
+            if (takesSimulationId)
+            {
+                return registry.registerSimulationEntity(simulationName, entityName,
+                                                         wrapPythonSimulationEntityFactory(std::move(factory)),
+                                                         std::move(attributes));
+            }
+            return registry.registerEntity(
+                simulationName, entityName, wrapPythonEntityFactory(std::move(factory)), std::move(attributes));
         },
-        nb::arg("engine"), nb::arg("entity_name"), nb::arg("factory"), "Register an entity-view factory for an engine.");
-    // create_entity (the use side) lives in the manager module's bindings
-    // (BindingsTensorCreate.cpp) per the register/use split.
+        nb::arg("simulation_name"), nb::arg("entity_name"), nb::arg("factory"), nb::arg("attributes") = nb::none(),
+        nb::arg("takes_simulation_id") = false,
+        R"doc(Register or replace an entity-view factory in the process-wide registry.
+
+Args:
+    simulation_name: Simulation name that the factory is registered under: an engine's default name or the name of an
+        explicitly named simulation.
+    entity_name: Entity-view type name.
+    factory: Callable invoked as ``factory(paths, options)`` with a list of USD path strings and a dict of
+        engine-defined options or None. It must return an ``IEntityView`` or None. Exceptions it raises
+        propagate to the caller that creates the entity.
+    attributes: Optional set of all operation and metadata names this factory can expose across selections.
+        Supply it to route unrelated attributes directly to the stage.
+    takes_simulation_id: When True, the factory is invoked as ``factory(simulation_id, paths, options)`` with the
+        identifier of the simulation the view must read and write: the active simulation of the name, or the
+        simulation a physics participant bound for the engine writes of a run, also while another engine is selected.
+
+Returns:
+    True if the key was newly registered; False if an existing factory was replaced.)doc");
+    // Creating views (the use side) is PhysicsManager.create_entity in the manager module, per the register/use split.
 }
 
 } // namespace details

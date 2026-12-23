@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "orchestration"
+title = "Orchestration"
+summary = "Schedule physics, monitoring, rendering, and remote control across one or more processes."
+kind = "collection"
+
+[[step]]
+example = "orchestration.falling_cube"
+level = "intermediate"
+
+[[step]]
+example = "orchestration.capture_event"
+level = "intermediate"
+
+[[step]]
+example = "viewer.remote_physics_viewer"
+level = "intermediate"
+
+[[step]]
+example = "orchestration.three_process_render"
+level = "intermediate"

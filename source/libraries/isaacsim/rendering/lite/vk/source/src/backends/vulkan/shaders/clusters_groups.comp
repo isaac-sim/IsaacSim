@@ -1,0 +1,24 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#include "../../../shaders/cluster.h"
+layout(local_size_x=1) in;
+layout(set=0,binding=9,std430) buffer Counts { uint counts[]; };
+layout(set=0,binding=11,std140) uniform Parameters { ClusterParams clusters; };
+void main() {
+    uint n=clusters.grid.x*clusters.grid.y*clusters.grid.z, cap=n*clusters.grid.w+1;
+    uint sum=0,total=0;
+    uint groups=(n+255)/256;
+    for(uint group=0;group<groups;++group) {
+        uint value=counts[2*n+group];
+        counts[2*n+group]=sum;
+        sum=min(sum+value,cap);
+        total+=value;
+    }
+    // Light-cell assignments the full list would need (each group's total is
+    // already bounded by its own scan). The renderer reads it after the frame
+    // to size the next list, so overflowing cells stay a transient fallback.
+    counts[2*n+groups]=total;
+}

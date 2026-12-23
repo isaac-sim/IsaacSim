@@ -45,6 +45,7 @@ public:
 
     /**
      * @brief Return the human-readable description of the failure.
+     * @return The message, valid for the lifetime of this exception.
      */
     const char* what() const noexcept override;
 
@@ -66,6 +67,7 @@ public:
 
     /**
      * @brief Return the offending prim path.
+     * @return The prim path given to the constructor.
      */
     const std::string& getPrimPath() const noexcept;
 
@@ -87,6 +89,7 @@ public:
 
     /**
      * @brief Return the offending prim path string.
+     * @return The prim path string given to the constructor.
      */
     const std::string& getPrimPath() const noexcept;
 
@@ -110,11 +113,13 @@ public:
 
     /**
      * @brief Return the offending attribute name.
+     * @return The attribute name given to the constructor.
      */
     const std::string& getAttributeName() const noexcept;
 
     /**
      * @brief Return the valid attribute names.
+     * @return The valid attribute names given to the constructor, or an empty vector when none were given.
      */
     const std::vector<std::string>& getValidAttributeNames() const noexcept;
 
@@ -139,16 +144,19 @@ public:
 
     /**
      * @brief Return the attribute the value was provided for.
+     * @return The attribute name given to the constructor.
      */
     const std::string& getAttributeName() const noexcept;
 
     /**
      * @brief Return a human-readable description of the expected type.
+     * @return The expected type given to the constructor.
      */
     const std::string& getExpectedType() const noexcept;
 
     /**
      * @brief Return a human-readable description of the type that was provided.
+     * @return The actual type given to the constructor.
      */
     const std::string& getActualType() const noexcept;
 
@@ -159,28 +167,32 @@ private:
 };
 
 /**
- * @brief Raised when a CUDA runtime call fails.
+ * @brief Raised when a CUDA runtime or driver call fails, or when CUDA support is unavailable.
  */
 class ISAACSIM_COMMON_EXCEPTIONS_API CudaRuntimeError : public IsaacSimException
 {
 public:
     /**
-     * @brief Construct the exception for a CUDA runtime call that returned an error.
-     * @param[in] callerName The name of the caller that made the CUDA runtime call.
-     * @param[in] errorDescription A human-readable description of the error, as reported by the CUDA runtime.
-     * @param[in] errorCode The CUDA error code returned by the call (optional).
+     * @brief Construct the exception for a failed CUDA call.
+     * @details The message is `<callerName>: <errorDescription>`, followed by ` (error code: <errorCode>)` when
+     *          @p errorCode has a value.
+     * @param[in] callerName The name of the operation that failed.
+     * @param[in] errorDescription A human-readable description of the error.
+     * @param[in] errorCode The CUDA runtime or driver result code, or no value when there is none.
      */
     CudaRuntimeError(const std::string& callerName,
                      const std::string& errorDescription,
                      std::optional<int> errorCode = std::nullopt);
 
     /**
-     * @brief Return the name of the caller that made the CUDA runtime call.
+     * @brief Return the name of the operation that failed.
+     * @return The caller name given to the constructor.
      */
     const std::string& getCallerName() const noexcept;
 
     /**
-     * @brief Return the CUDA error code returned by the call.
+     * @brief Return the CUDA result code of the failed call.
+     * @return The error code given to the constructor, or no value when none was given.
      */
     std::optional<int> getErrorCode() const noexcept;
 

@@ -1,0 +1,68 @@
+/* SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved. */
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/* Raster provider export surface (adapted from ovrtx-gl): the functions of the
+ * public OVRTX 0.7 header that the provider implements. Keep this list
+ * explicit: a prefix glob would silently publish an implementation helper that
+ * happened to start with ovrtx_. Everything else, including the statically folded OVGL
+ * implementation, stays local. Official OVStage remains a separate shared
+ * library dependency. */
+{
+  global:
+    ovrtx_add_usd_reference_from_file;
+    ovrtx_add_usd_reference_from_string;
+    ovrtx_attach_ovstage;
+    ovrtx_clone_usd;
+    ovrtx_create_attribute_binding;
+    ovrtx_create_renderer;
+    ovrtx_destroy_attribute_binding;
+    ovrtx_destroy_renderer;
+    ovrtx_destroy_results;
+    ovrtx_detach_ovstage;
+    ovrtx_enqueue_pick_query;
+    ovrtx_fetch_query_results;
+    ovrtx_fetch_read_result;
+    ovrtx_fetch_results;
+    ovrtx_flush_log;
+    ovrtx_get_build_info;
+    ovrtx_get_config;
+    ovrtx_get_last_error;
+    ovrtx_get_last_op_error;
+    ovrtx_get_path_dictionary;
+    ovrtx_get_usd_plugin_path_count;
+    ovrtx_get_usd_plugin_paths;
+    ovrtx_get_version;
+    ovrtx_initialize;
+    ovrtx_map_attribute;
+    ovrtx_map_render_var_output;
+    ovrtx_open_usd_from_file;
+    ovrtx_open_usd_from_string;
+    ovrtx_query_extension;
+    ovrtx_query_op_status;
+    ovrtx_query_prims;
+    ovrtx_read_attribute;
+    ovrtx_register_schema_paths;
+    ovrtx_release_op_status;
+    ovrtx_release_query_results;
+    ovrtx_release_read_result;
+    ovrtx_remove_usd;
+    ovrtx_reset;
+    ovrtx_reset_stage;
+    ovrtx_set_log_callback;
+    ovrtx_set_pickable;
+    ovrtx_set_pickable_strings;
+    ovrtx_set_selection_group_styles;
+    ovrtx_set_selection_outline_group;
+    ovrtx_set_selection_outline_group_strings;
+    ovrtx_shutdown;
+    ovrtx_step;
+    ovrtx_step_with_stage;
+    ovrtx_unmap_attribute;
+    ovrtx_unmap_render_var_output;
+    ovrtx_update_from_stage;
+    ovrtx_update_stage_from_usd_time;
+    ovrtx_wait_op;
+    ovrtx_write_attribute;
+  local:
+    *;
+};

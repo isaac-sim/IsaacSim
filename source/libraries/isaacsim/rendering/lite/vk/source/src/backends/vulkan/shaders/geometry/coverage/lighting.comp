@@ -1,0 +1,117 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x=32) in;
+layout(constant_id=0) const uint phase=0u;
+#include "source.glsl"
+#include "light_field.glsl"
+#include "../../../../../shaders/cluster.h"
+#define OVR_AREA_DIFFUSE_ONLY
+#include "../../../../../shaders/area_light.h"
+#include "../../../../../shaders/diffuse_light.h"
+#include "../../../../../shaders/diffuse_angular.h"
+struct Metadata {uvec4 key,meta;vec4 means;uvec4 populations;};
+struct Request {uvec4 key,meta;};
+layout(binding=0,std430) readonly buffer Work {uvec4 records[];};
+layout(binding=1,std430) readonly buffer Prototypes {Prototype prototypes[];};
+layout(binding=2,std430) readonly buffer Instances {float instances[];};
+layout(binding=3,std430) readonly buffer Directions {vec4 directions[];};
+layout(binding=4,std430) readonly buffer Requests {Request requests[];};
+layout(binding=5,std430) readonly buffer Payload {Metadata metadata[];};
+layout(binding=6,std430) buffer Control {uvec4 draw;};
+layout(binding=7,std430) buffer Accepted {uint accepted[];};
+layout(binding=8,std430) readonly buffer Lights {LightRecord lights[];};
+layout(binding=9,std430) buffer Field {CoverageLightState field;};
+layout(set=1,binding=0,rgba16f) uniform writeonly image3D coefficients;
+layout(push_constant) uniform Limits {uint candidates,lightCount,reserved0,reserved1;} pc;
+shared vec3 low[32],high[32],samples[26];
+uint ordered(float x) {uint v=floatBitsToUint(x);return (v&0x80000000u)!=0u?~v:v^0x80000000u;}
+float decoded(uint x) {return uintBitsToFloat((x&0x80000000u)!=0u?x^0x80000000u:~x);}
+bool finite(vec3 x) {return !any(isnan(x)) && !any(isinf(x));}
+void main() {
+    uint lane=gl_LocalInvocationIndex,id=gl_GlobalInvocationID.x;
+    if(phase==0u) {
+        if(id!=0u)return;
+        field.dispatch=uvec4((draw.y+31u)/32u,1,1,0);
+        field.minimum=uvec4(0xffffffffu);field.maximum=uvec4(0);
+        field.status=uvec4(0);field.originScale=vec4(0,0,0,1);field.extent=vec4(0);
+        float scale=0.;
+        for(uint i=0u;i<pc.lightCount;++i) {
+            LightRecord l=lights[i];
+            if(l.intensityType.w>2.5) {
+                field.rectangles[field.status.z++]=i;
+                scale+=max(max(l.intensityType.x,l.intensityType.y),l.intensityType.z)*max(l.params.z,0.);
+            } else field.exact[field.status.y++]=i;
+        }
+        // Bound normalized irradiance coefficients before conversion to half.
+        // Ill-conditioned lighting falls back to complete original geometry.
+        scale=max(1.,scale*12.566370614);
+        if(isinf(scale) || isnan(scale))field.status.x=1u;
+        else field.originScale.w=scale;
+        return;
+    }
+    if(phase==1u) {
+        vec3 a=vec3(3.402823466e38),b=-a;
+        if(id<draw.y) {
+            uvec4 r=records[id],key=requests[r.y/4u].key;
+            mat4 model;uint first=r.w*16u;
+            for(uint c=0u;c<4u;++c)for(uint j=0u;j<4u;++j)model[c][j]=instances[first+c*4u+j];
+            mat3 basis=coverageBasis(directions[key.w].xyz);
+            for(uint k=0u;k<4u;++k) {
+                vec3 point=(model*vec4(coveragePlanePosition(prototypes[key.x],basis,
+                    metadata[r.z].means[r.y%4u],vec2(k&1u,k>>1u)),1)).xyz;
+                if(!finite(point))atomicOr(field.status.x,1u);
+                else {a=min(a,point);b=max(b,point);}
+            }
+        }
+        low[lane]=a;high[lane]=b;barrier();
+        for(uint step=16u;step>0u;step/=2u) {
+            if(lane<step) {low[lane]=min(low[lane],low[lane+step]);high[lane]=max(high[lane],high[lane+step]);}
+            barrier();
+        }
+        if(lane==0u)for(uint k=0u;k<3u;++k) {
+            atomicMin(field.minimum[k],ordered(low[0][k]));atomicMax(field.maximum[k],ordered(high[0][k]));
+        }
+        return;
+    }
+    if(phase==2u) {
+        if(id!=0u)return;
+        if(draw.y==0u || field.status.x!=0u)return;
+        vec3 a=vec3(decoded(field.minimum.x),decoded(field.minimum.y),decoded(field.minimum.z));
+        vec3 b=vec3(decoded(field.maximum.x),decoded(field.maximum.y),decoded(field.maximum.z));
+        float pad=max(1e-4,max(max(b.x-a.x,b.y-a.y),b.z-a.z)*1e-5);
+        a-=vec3(pad);b+=vec3(pad);
+        if(!finite(a) || !finite(b-a) || any(lessThanEqual(b-a,vec3(0))))field.status.x=1u;
+        else {field.originScale.xyz=a;field.extent=vec4(b-a,0);field.status.w=1u;}
+        return;
+    }
+    if(phase==3u) {
+        // status.w is fixed before this dispatch. status.x may change in a
+        // different group; branching on it here could diverge around barrier.
+        if(field.status.w==0u)return;
+        uint index=gl_WorkGroupID.x;
+        uvec3 cell=uvec3(index%32u,(index/32u)%16u,index/(32u*16u));
+        vec3 point=field.originScale.xyz+vec3(cell)/vec3(coverageFieldSize-1u)*field.extent.xyz;
+        if(lane<26u) {
+            vec4 d=diffuseAngularDirection(lane);vec3 value=vec3(0);
+            for(uint i=0u;i<field.status.z;++i)
+                value+=fastDiffuseSceneLight(lights[field.rectangles[i]],point,d.xyz,vec3(1))/field.originScale.w;
+            samples[lane]=value*(12.566370614*d.w);
+        }
+        barrier();
+        if(lane<9u) {
+            vec3 value=vec3(0);
+            for(uint i=0u;i<26u;++i)value+=samples[i]*diffuseAngularBasis(lane,diffuseAngularDirection(i).xyz);
+            if(!finite(value) || any(greaterThan(abs(value),vec3(65504))))atomicOr(field.status.x,1u);
+            imageStore(coefficients,ivec3(cell)+ivec3(lane*32u,0,0),vec4(value,0));
+        }
+        return;
+    }
+    // The source mask has not run yet: a failed field cannot leave holes or
+    // require an expensive per-pixel rectangle fallback in the consumer.
+    if(field.status.x!=0u) {
+        if(id==0u)draw.y=0u;
+        if(id<pc.candidates)accepted[id]=0u;
+    }
+}

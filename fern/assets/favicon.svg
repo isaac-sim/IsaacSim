@@ -1,0 +1,7 @@
+<!-- SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="12" fill="#3d6000"/>
+  <path d="M18 12h20l9 9v31H18z" fill="white"/>
+  <path d="M38 12v10h9M24 31h17M24 38h17M24 45h11" fill="none" stroke="#3d6000" stroke-width="3"/>
+</svg>

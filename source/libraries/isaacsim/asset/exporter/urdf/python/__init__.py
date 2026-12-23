@@ -16,14 +16,9 @@
 """USD to URDF exporter API.
 
 Provides :class:`UsdToUrdfConverter` for converting USD articulated robots
-to URDF format. UI components are in ``isaacsim.asset.exporter.urdf.ui``.
+to URDF format.
 """
 
 from .converter import UsdToUrdfConverter
-
-try:
-    from .extension import *
-except ImportError:
-    pass
 
 __all__ = ["UsdToUrdfConverter"]

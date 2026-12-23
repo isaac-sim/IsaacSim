@@ -22,18 +22,6 @@ translate = Gf.Vec3d(
 
 **Without this correction, assets land tens or hundreds of meters from their intended position.**
 
-### Computing Bbox in Kit Runtime (Most Reliable)
-
-```python
-bc = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_])
-# Temporarily reference asset to get composed bbox
-test = stage.DefinePrim("/BBoxTest", "Xform")
-test.GetReferences().AddReference(asset_path)
-for _ in range(5): app.update()  # Let composition resolve
-r = bc.ComputeWorldBound(test).ComputeAlignedRange()
-mn, mx = r.GetMin(), r.GetMax()
-stage.RemovePrim("/BBoxTest")
-```
 
 ### Per-Block vs Tiled Placement
 
@@ -516,17 +504,6 @@ ZONES = [
 # Grid-walk at step = 1/sqrt(density), 85% fill rate, occupancy check
 ```
 
-### Rendering Lessons (Isaac Sim 6 Headless arm64)
-- `omni.kit.capture` module NOT available → use `omni.kit.viewport.utility.capture_viewport_to_file`
-- Settings: `carb.settings.get_settings()` NOT `ExtensionManager.get_settings()`
-- Module-level imports for omni.* modules, NOT inside async functions
-- Replicator annotator fails on heavy stages (8000+ prims) → capture_viewport_to_file works
-- `instanceable=True` causes GPU OOM with composition assets — too many unique meshes
-- Limit to 2 composition variants per zone to manage GPU memory
-- GSRC Dematic v1.1 and FINAL both have malformed geomSubsets — use block proxy or Racks_OG tiles
-- Default viewport lighting (no DomeLight) eliminates white background issue
-- DomeLight at high intensity = white sky background that looks bad
-
 
 ## Camera Framing for Full Bounding Box Capture (Learned 2026-03-22)
 
@@ -594,7 +571,6 @@ for face in faces:
 ```python
 # Cast ray downward from above, get exact hit point
 # Bypasses all vertex analysis — gets renderer's actual surface
-# from omni.physx import get_physx_scene_query_interface
 # Requires collision mesh on the rack
 ```
 

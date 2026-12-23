@@ -1,0 +1,3 @@
+# Isolated CI tooling; never installed into the library runtime or published wheels.
+coverage==7.13.4
+gcovr==8.6

@@ -2,7 +2,9 @@ Package: dashmap
 Version: 6.0.1
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/xacrimon/dashmap
+Homepage: https://crates.io/crates/dashmap/6.0.1
+
+[LICENSE]
 
 MIT License
 

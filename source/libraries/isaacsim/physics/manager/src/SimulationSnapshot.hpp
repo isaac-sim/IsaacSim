@@ -17,6 +17,7 @@
 
 #include <isaacsim/physics/registration/Physics.hpp>
 
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -30,38 +31,47 @@ namespace manager
 namespace details
 {
 
-/// Value snapshot of a registered simulation's state.
+/**
+ * @brief Snapshot of a registered simulation's state.
+ */
 struct SimulationSnapshotRecord
 {
-    registration::Simulation simulation;
+    /** @brief The registered function tables, shared with the registry, which never changes them. */
+    std::shared_ptr<const registration::SimulationBackend> tables;
+
+    /** @brief The registered simulation callbacks, kept alive by @ref tables. */
+    const registration::SimulationBackend& simulation;
+
+    /** @brief Name the simulation was registered under. */
     std::string simulationName;
+
+    /** @brief Whether the simulation was active when the snapshot was taken. */
     bool isActive;
 };
 
+/** @brief Snapshots of registered simulations by identifier. */
 using SimulationSnapshots =
     std::unordered_map<registration::SimulationId, SimulationSnapshotRecord, registration::SimulationIdHash>;
 
-/// Copy the currently registered simulations through the public registration API.
-///
-/// The registry can change between the ID and value queries. Entries removed during
-/// collection are skipped, and entries added during collection are observed on the
-/// next manager operation.
+/**
+ * @brief Takes the currently registered simulations.
+ * @details Callers iterate the snapshot so that backend callbacks they invoke can register, unregister or activate
+ * simulations without invalidating the iteration. The registry reports the simulations in one consistent view, and
+ * each record shares its function tables without copying them, so they stay alive also if another thread unregisters
+ * the simulation meanwhile.
+ *
+ * @return Snapshot of each registered simulation, keyed by its identifier.
+ */
 inline SimulationSnapshots getSimulationSnapshots()
 {
-    std::vector<registration::SimulationId> ids(registration::getSimulationCount());
-    ids.resize(registration::getSimulationIds(ids.data(), ids.size()));
+    const std::vector<registration::SimulationEntry> entries = registration::getSimulationEntries();
 
     SimulationSnapshots snapshots;
-    snapshots.reserve(ids.size());
-    for (const registration::SimulationId& id : ids)
+    snapshots.reserve(entries.size());
+    for (const registration::SimulationEntry& entry : entries)
     {
-        const registration::Simulation* simulation = registration::getSimulation(id);
-        if (simulation == nullptr)
-        {
-            continue;
-        }
-        snapshots.emplace(id, SimulationSnapshotRecord{ *simulation, registration::getSimulationName(id),
-                                                        registration::isSimulationActive(id) });
+        snapshots.emplace(entry.id, SimulationSnapshotRecord{ entry.simulation, *entry.simulation, entry.simulationName,
+                                                              entry.isActive });
     }
     return snapshots;
 }

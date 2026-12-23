@@ -1,0 +1,6 @@
+Isaac Sim CLI third-party notices
+================================
+
+This wheel contains no bundled third-party software. Dependencies such as
+packaging, Rich, and the optional Textual frontend are installed separately
+and carry their own licenses and notices.

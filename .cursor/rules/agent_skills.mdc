@@ -7,6 +7,11 @@ alwaysApply: true
 
 Skills for this repo live under `skills/` as `SKILL.md` files.
 
-Route to skills by the `description` field in each `SKILL.md` frontmatter, which states when that skill applies. Load individual `SKILL.md` files **on demand only** — read a skill's file when the user's request matches its domain (e.g., `skills/profile-isaac-sim/SKILL.md` for performance work). Do not bulk-load all skills upfront.
+Read [`AGENTS.md`](../../AGENTS.md) for required development and before-commit checks, including instrumentation
+coverage when writing production library code.
 
-Read [`skills/SKILLS.md`](../../skills/SKILLS.md). Route to skills **on demand only** — read a skill's file when the user's request matches its domain (e.g., `skills/profile-isaac-sim/SKILL.md` for performance work). Do not bulk-load all skills upfront.
+Route to skills by the `description` field in each `SKILL.md` frontmatter. Load skills on demand for the work being
+performed: `profile-isaac-sim` applies during substantial library implementation as well as performance analysis.
+Do not bulk-load all skills upfront.
+
+Read [`skills/SKILLS.md`](../../skills/SKILLS.md) when the task spans several skills or needs their composition order.

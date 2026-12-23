@@ -28,7 +28,8 @@ def apply_motion_planning_api(prim: Usd.Prim, enabled: bool | None = None) -> Us
 
     Args:
         prim: Prim to apply the API to.
-        enabled: Optional value to author on the collision-enabled attribute.
+        enabled: Collision-enabled value to author; None authors True. The value replaces any value authored in
+            the current edit target.
 
     Returns:
         The prim with the API applied.
@@ -41,9 +42,12 @@ def apply_motion_planning_api(prim: Usd.Prim, enabled: bool | None = None) -> Us
     .. code-block:: python
 
         >>> from isaacsim.robot_motion.schema import apply_motion_planning_api
-        >>> stage = omni.usd.get_context().get_stage()
-        >>> prim = stage.GetPrimAtPath("/World/Robot")
+        >>> from pxr import Usd
+
+        >>> stage = Usd.Stage.CreateInMemory()
+        >>> prim = stage.DefinePrim("/World/Robot")
         >>> apply_motion_planning_api(prim, enabled=True)
+        Usd.Prim(</World/Robot>)
     """
     if not prim or not prim.IsValid():
         raise ValueError("Prim is invalid.")

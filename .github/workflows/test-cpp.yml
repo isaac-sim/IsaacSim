@@ -1,0 +1,124 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: Test Libraries (C++)
+
+# Build the cpp-tests profile locally (independent of the library
+# build artifact) and run its CTest suites on a GPU runner.
+
+on:
+  workflow_call:
+    inputs:
+      platform:
+        required: true
+        type: string
+      config:
+        required: true
+        type: string
+
+jobs:
+  cpp-tests:
+    name: "C++ Tests (${{ inputs.platform }} / ${{ inputs.config }})"
+    runs-on: [self-hosted, gpu]
+    container:
+      image: ubuntu:24.04
+      options: --gpus all
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    env:
+      PM_PACKAGES_ROOT: ${{ github.workspace }}/_build/cache/packman
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: all
+      OMNI_KIT_ALLOW_ROOT: 1
+      DEBIAN_FRONTEND: noninteractive
+      ISAACSIM_SKIP_PACKAGE_NOTICES: "1"
+      BUILD_CONFIG: ${{ inputs.config }}
+      BUILD_PLATFORM: ${{ inputs.platform }}
+      BUILD_DIR: _build/isaacsim-libraries-cpp-tests
+
+    steps:
+      - name: Install container prerequisites
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git git-lfs tar xz-utils unzip sudo libegl1 libgl1 binutils pkg-config \
+            make build-essential
+          git lfs install --system
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          lfs: true
+
+      - name: Ensure LFS files are smudged
+        run: git lfs checkout
+
+      - name: Clean checkout
+        run: |
+          git clean -fdx
+          git reset --hard HEAD
+
+      - name: Make all files user-writable
+        run: chmod -R u+w .
+
+      - name: Create caches
+        run: mkdir -p "${PM_PACKAGES_ROOT}"
+
+      - name: Validate build inputs
+        run: |
+          set -euo pipefail
+          [ "$BUILD_PLATFORM" = linux-x86_64 ] || { echo "Unsupported platform: $BUILD_PLATFORM" >&2; exit 1; }
+          case "$BUILD_CONFIG" in
+            release) echo "BUILD_FLAG=-r" >> "${GITHUB_ENV}" ;;
+            debug) echo "BUILD_FLAG=-d" >> "${GITHUB_ENV}" ;;
+            *) echo "Unsupported library configuration: $BUILD_CONFIG" >&2; exit 1 ;;
+          esac
+
+      - name: GPU info
+        run: nvidia-smi || echo "nvidia-smi not available"
+
+      - name: Bootstrap Pixi environments
+        run: |
+          set -euo pipefail
+          find . -type f -iname "*.sh" -exec chmod +x {} +
+          ./build.sh libraries --pull-only
+
+      # Same graphics build dependency setup as build.yml.
+      - name: Configure graphics build dependencies
+        run: |
+          set -euo pipefail
+          egl_runtime="$(ldconfig -p | awk '$1 == "libEGL.so.1" && !found { print $NF; found = 1 } END { exit !found }')"
+          mkdir -p "${RUNNER_TEMP}/isaacsim-ci-libs"
+          ln -sf "${egl_runtime}" "${RUNNER_TEMP}/isaacsim-ci-libs/libEGL.so"
+          echo "CMAKE_LIBRARY_PATH=${RUNNER_TEMP}/isaacsim-ci-libs${CMAKE_LIBRARY_PATH:+:${CMAKE_LIBRARY_PATH}}" >> "${GITHUB_ENV}"
+
+          khronos_include="${GITHUB_WORKSPACE}/.pixi/envs/build-driver/include"
+          test -f "${khronos_include}/GLES3/gl32.h"
+          echo "CMAKE_INCLUDE_PATH=${khronos_include}${CMAKE_INCLUDE_PATH:+:${CMAKE_INCLUDE_PATH}}" >> "${GITHUB_ENV}"
+          echo "CFLAGS=${CFLAGS:+${CFLAGS} }-isystem ${khronos_include}" >> "${GITHUB_ENV}"
+          echo "CXXFLAGS=${CXXFLAGS:+${CXXFLAGS} }-isystem ${khronos_include}" >> "${GITHUB_ENV}"
+
+      - name: Build and run C++ tests
+        run: |
+          set -euo pipefail
+          echo "::group::C++ tests (${BUILD_CONFIG})"
+          ./build.sh libraries "$BUILD_FLAG" --rebuild --profile cpp-tests --test \
+            --test-jobs 8 \
+            --test-timeout 900 \
+            --junit-output "${BUILD_DIR}/source-libraries-cpp-tests.xml"
+          echo "::endgroup::"
+
+      - name: Upload test results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results-libraries-cpp-tests-${{ inputs.platform }}-${{ inputs.config }}
+          path: |
+            ${{ env.BUILD_DIR }}/source-libraries-*.xml
+            ${{ env.BUILD_DIR }}/Testing/Temporary/
+          retention-days: 7

@@ -2,7 +2,9 @@ Package: tracing
 Version: 0.1.40
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/tokio-rs/tracing
+Homepage: https://crates.io/crates/tracing/0.1.40
+
+[LICENSE]
 
 Copyright (c) 2019 Tokio Contributors
 

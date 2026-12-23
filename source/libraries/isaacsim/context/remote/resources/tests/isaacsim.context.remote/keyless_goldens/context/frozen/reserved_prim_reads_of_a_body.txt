@@ -1,0 +1,108 @@
+
+### 1 rigid-body:transforms
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "__sp:roleCount"
+    columns {
+      packed_string {
+        values: "/__sp"
+      }
+    }
+    columns {
+      packed_int64 {
+        values: [3]
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "rigid-body:transforms"
+    columns {
+      packed_string {
+        values: "/R/A"
+      }
+    }
+    columns {
+      packed_float_array {
+        values {
+          values: [1, 2, 3, 0, 0, 0, 1]
+        }
+      }
+    }
+  }
+  read_watermark_ns: 75000006
+  available_watermark_ns: 75000006
+
+### 2 physics:velocity
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: unpublished
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "__sp:roleCount"
+    columns {
+      packed_string {
+        values: "/__sp"
+      }
+    }
+    columns {
+      packed_int64 {
+        values: [3]
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    columns {
+      packed_string {
+        values: "/R/A"
+      }
+    }
+  }
+  read_watermark_ns: 75000006
+  available_watermark_ns: 75000006
+
+### 3 visibility
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "__sp:roleCount"
+    columns {
+      packed_string {
+        values: "/__sp"
+      }
+    }
+    columns {
+      packed_int64 {
+        values: [3]
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "visibility"
+    columns {
+      packed_string {
+        values: "/R/A"
+      }
+    }
+    columns {
+      packed_token {
+        values: "inherited"
+      }
+    }
+  }
+  read_watermark_ns: 75000006
+  available_watermark_ns: 75000006

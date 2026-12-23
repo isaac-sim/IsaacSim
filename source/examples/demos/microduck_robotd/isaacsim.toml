@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "demo.microduck.robotd"
+title = "MicroDuck Software-in-the-Loop"
+summary = "Simulate the MicroDuck body on Newton for Pollen's daemons, which run the robot's own policies."
+owners = ["isaacsim.storage.native", "isaacsim.client.prims", "isaacsim.client.stage", "isaacsim.client.utils",
+          "isaacsim.physics.manager", "isaacsim.physics_engines.newton", "isaacsim.context.local",
+          "isaacsim.viewer", "isaacsim.rendering.full.rtx", "isaacsim.usd.ovstage"]
+topics = ["robot_policy", "newton"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+system = ["python", "gpu"]
+python_packages = ["numpy==2.5.3", "ovnewton==0.3.0", "ovstage==0.4.0.1794520352", "warp-lang==1.18.0", "usd-exchange==3.1.0"]
+modules = [
+    { name = "isaacsim_application", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_rendering", surfaces = ["python"] },
+    { name = "isaacsim_rendering_full_rtx", surfaces = ["python"] },
+    { name = "isaacsim_storage", surfaces = ["python"] },
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_newton", surfaces = ["python"] },
+    { name = "isaacsim_usd", surfaces = ["python"] },
+    { name = "isaacsim_viewer", surfaces = ["python"] },
+    { name = "isaacsim_viewports", surfaces = ["python"] },
+]
+
+[[test]]
+name = "microduck"
+path = "test.py"
+timeout_seconds = 600
+stdout_contains = ["robotd body example passed."]

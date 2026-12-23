@@ -1,0 +1,19 @@
+#usda 1.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+(
+    kilogramsPerUnit = 1
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Cube "Cube"
+{
+    double size = 1
+    color3f[] primvars:displayColor = [(0.2, 0.5, 0.8)]
+}
+
+def DistantLight "Light"
+{
+    float inputs:intensity = 3000
+}

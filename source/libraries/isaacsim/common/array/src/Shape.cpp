@@ -16,10 +16,16 @@
 #include "isaacsim/common/array/Shape.hpp"
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <string>
+#include <type_traits>
+#include <variant>
+#include <vector>
 
 namespace isaacsim
 {
@@ -93,17 +99,16 @@ size_t Shape::ndim() const
 
 size_t Shape::size() const
 {
-    if (std::any_of(m_shape.begin(), m_shape.end(), [](int64_t dimension) { return dimension < 0; }))
-    {
-        throw std::invalid_argument("Shape::size(): negative dimensions are not allowed");
-    }
-    if (std::find(m_shape.begin(), m_shape.end(), 0) != m_shape.end())
-    {
-        return 0;
-    }
+    // Multiplied one dimension at a time rather than accumulated, so the product can be checked before
+    // it wraps: every buffer sized from a shape derives its byte count from this value, and a wrapped
+    // product would size an allocation far smaller than the elements later written into it.
     size_t elementCount = 1;
     for (const int64_t dimension : m_shape)
     {
+        if (dimension < 0)
+        {
+            throw std::invalid_argument("Shape::size(): negative dimensions are not allowed");
+        }
         const size_t unsignedDimension = static_cast<size_t>(dimension);
         if (unsignedDimension != 0 && elementCount > std::numeric_limits<size_t>::max() / unsignedDimension)
         {
@@ -114,17 +119,17 @@ size_t Shape::size() const
     return elementCount;
 }
 
-bool Shape::canBroadcastTo(const Shape& other) const
+bool Shape::canBroadcastTo(const Shape& shape) const
 {
-    if (m_shape.size() > other.m_shape.size())
+    if (m_shape.size() > shape.m_shape.size())
     {
         return false;
     }
     auto iterator = m_shape.rbegin();
-    auto otherIterator = other.m_shape.rbegin();
-    for (; iterator != m_shape.rend(); ++iterator, ++otherIterator)
+    auto shapeIterator = shape.m_shape.rbegin();
+    for (; iterator != m_shape.rend(); ++iterator, ++shapeIterator)
     {
-        if (*iterator != *otherIterator && *iterator != 1)
+        if (*iterator != *shapeIterator && *iterator != 1)
         {
             return false;
         }
@@ -132,7 +137,7 @@ bool Shape::canBroadcastTo(const Shape& other) const
     return true;
 }
 
-Shape Shape::resolve(const Shape& other) const
+Shape Shape::resolve(const Shape& shape) const
 {
     if (std::any_of(m_shape.begin(), m_shape.end(), [](int64_t dim) { return dim < 0; }))
     {
@@ -142,7 +147,7 @@ Shape Shape::resolve(const Shape& other) const
     size_t knownProduct = 1;
     const size_t totalElements = size();
     std::optional<size_t> inferredIndex;
-    std::vector<int64_t> dimensions = other.m_shape;
+    std::vector<int64_t> dimensions = shape.m_shape;
 
     for (size_t i = 0; i < dimensions.size(); ++i)
     {
@@ -192,7 +197,7 @@ Shape Shape::resolve(const Shape& other) const
         if (knownProduct != totalElements)
         {
             throw std::invalid_argument("Shape::resolve(): cannot reshape shape " + toString() + " into " +
-                                        other.toString());
+                                        shape.toString());
         }
     }
 

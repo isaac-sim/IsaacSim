@@ -17,8 +17,7 @@
 
 from __future__ import annotations
 
-import _physics_setup  # noqa: F401
-import isaacsim.physics_engines.ovnewton.impl as newton_backend
+import isaacsim.physics_engines.newton.impl as newton_backend
 from common.physics_tests import CommonPhysicsTests
 
 from .common_backend_tests import CommonBackendTests
@@ -27,11 +26,9 @@ from .common_backend_tests import CommonBackendTests
 class TestNewtonBackend(CommonBackendTests):
     """Run the shared backend contract against Newton."""
 
-    # Newton today populates only SimulationFns.
+    # Newton today populates only SimulationFunctions.
     SUPPORTS_SIMULATION_FNS = True
     SUPPORTS_SCENE_QUERY_FNS = False
-    SUPPORTS_INTERACTION_FNS = False
-    SUPPORTS_BENCHMARK_FNS = False
 
     def setup_method(self) -> None:
         """Register a fresh Newton backend before each test."""

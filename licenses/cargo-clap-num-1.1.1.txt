@@ -2,7 +2,9 @@ Package: clap-num
 Version: 1.1.1
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/newAM/clap-num/
+Homepage: https://crates.io/crates/clap-num/1.1.1
+
+[LICENSE]
 
 MIT License
 

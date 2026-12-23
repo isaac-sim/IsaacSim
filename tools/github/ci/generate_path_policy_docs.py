@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Generate contributor-facing path-policy documentation from its YAML source."""
 
 import argparse
@@ -67,8 +70,8 @@ allowed.
 Files outside `{allowed_root}` and files with any other suffix are not
 open to external modification. This includes:
 
-- Extension manifests and build files such as `.toml` and `.lua`.
-- OmniGraph, configuration, and schema files such as `.ogn`, `.json`, `.yaml`,
+- Package manifests and build files such as `.toml` and `CMakeLists.txt`.
+- Configuration and schema files such as `.json`, `.yaml`,
   `.yml`, `.xml`, and `.proto`.
 - Assets, datasets, archives, executables, and other binary files.
 - Python bytecode and generated source or documentation.

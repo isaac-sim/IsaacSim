@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "tools.cli"
+title = "Isaac Sim CLI"
+summary = "Download, build, run, and test standalone Isaac Sim targets."
+owners = ["isaacsim_cli"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "_run.py"
+
+[requirements]
+modules = []
+system = ["python"]

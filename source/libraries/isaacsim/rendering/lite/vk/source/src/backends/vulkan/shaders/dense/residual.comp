@@ -1,0 +1,30 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#include "../../../../shaders/cluster.h"
+layout(local_size_x=64) in;
+layout(set=0,binding=9,std430) readonly buffer Counts {uint counts[];};
+layout(set=0,binding=10,std430) readonly buffer Indices {uint indices[];};
+layout(set=0,binding=11,std140) uniform Parameters {ClusterParams clusters;};
+#include "../cluster_list.glsl"
+#include "layout.glsl"
+
+// Remove gathered IDs once per cluster, never from the source list used
+// by sampling or visibility. On overflow clusterList enumerates all local
+// IDs, so this also handles the cold frame before list capacity grows.
+void main() {
+    uint cell=gl_GlobalInvocationID.x;
+    if(cell>=clusters.grid.x*clusters.grid.y*clusters.grid.z)return;
+    ClusterList list=clusterList(cell);
+    uint remaining=list.count-panelHeader.y;
+    if(remaining==0u || remaining>residualLimit)return;
+    uint outIndex=densePlan.w+cell*residualLimit;
+    for(uint j=0u;j<list.count;++j) {
+        uint i=clusterLightIndex(list,j);
+        if(i>=panelHeader.x || denseExplicit(i))continue;
+        panelCoverage[outIndex++]=i;
+        if(--remaining==0u)break;
+    }
+}

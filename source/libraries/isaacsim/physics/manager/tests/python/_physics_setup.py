@@ -13,16 +13,27 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Provide shared physics test helpers."""
+"""Load and configure OvPhysX in tests that exercise it."""
 
 from __future__ import annotations
 
+from types import ModuleType
+
 import isaacsim.physics.registration as physics_registration
 
-# Import OvPhysX through its public registration contract.
-import isaacsim.physics_engines.ovphysx as _ovphysx
+PHYSX_SIM_NAME = "physx"
 
-OVPHYSX_SIM_NAME = "ovphysx"
+
+def load_physx_backend() -> ModuleType:
+    """Load OvPhysX through its public registration contract.
+
+    Returns:
+        The loaded backend module.
+
+    """
+    from isaacsim.physics_engines import physx
+
+    return physx
 
 
 def set_suppress_readback(enable: bool) -> None:
@@ -32,7 +43,17 @@ def set_suppress_readback(enable: bool) -> None:
         enable: Whether to suppress CPU readback.
 
     """
-    _ovphysx.set_suppress_readback(enable)
+    load_physx_backend().set_suppress_readback(enable)
+
+
+def get_suppress_readback() -> bool:
+    """Get whether OvPhysX keeps simulation data on the GPU.
+
+    Returns:
+        The value last selected.
+
+    """
+    return load_physx_backend().get_suppress_readback()
 
 
 def set_tensor_device_ordinal(ordinal: int) -> None:
@@ -45,7 +66,7 @@ def set_tensor_device_ordinal(ordinal: int) -> None:
         ordinal: CUDA device ordinal, or -1 for host memory.
 
     """
-    _ovphysx.set_tensor_device_ordinal(ordinal)
+    load_physx_backend().set_tensor_device_ordinal(ordinal)
 
 
 def get_tensor_device_ordinal() -> int:
@@ -55,18 +76,19 @@ def get_tensor_device_ordinal() -> int:
         The ordinal last declared, or -1 when none was.
 
     """
-    return _ovphysx.get_tensor_device_ordinal()
+    return load_physx_backend().get_tensor_device_ordinal()
 
 
-def find_ovphysx_sim_id() -> physics_registration.SimulationId | None:
-    """Find the registered OvPhysX simulation identifier.
+def find_physx_sim_id() -> physics_registration.SimulationId | None:
+    """Load OvPhysX and find its registered simulation identifier.
 
     Returns:
         The OvPhysX identifier, or None when the backend is not registered.
 
     """
+    load_physx_backend()
     physics = physics_registration
     for sim_id in physics.get_simulation_ids():
-        if physics.get_simulation_name(sim_id) == OVPHYSX_SIM_NAME:
+        if physics.get_simulation_name(sim_id) == PHYSX_SIM_NAME:
             return sim_id
     return None

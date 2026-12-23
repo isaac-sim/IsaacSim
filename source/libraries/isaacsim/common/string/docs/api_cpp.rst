@@ -22,9 +22,9 @@ C++ guide
 
 .. isaacsim-libraries-api-guide-start
 
-Include ``isaacsim/common/string/String.hpp`` and link ``isaacsim::common-string``.
+Include ``isaacsim/common/string/String.hpp``. Link ``isaacsim::common-string``.
 
-All examples on this page assume the following namespace alias:
+All examples on this page assume this namespace alias:
 
 .. code-block:: cpp
 
@@ -37,25 +37,53 @@ All examples on this page assume the following namespace alias:
 Case conversion
 ================
 
-``toLower()`` and ``toUpper()`` return a copy of the input string with every
-character converted to lowercase or uppercase, respectively:
+``toLower()`` and ``toUpper()`` return a copy of the input string with every character converted to
+lowercase or uppercase, respectively:
 
 .. code-block:: cpp
 
     string::toLower("Isaac Sim");  // "isaac sim"
     string::toUpper("Isaac Sim");  // "ISAAC SIM"
 
+Tokenizing and joining text
+===========================
+
+``split()`` preserves empty tokens, including those at either end of the input.
+``join()`` inserts a separator between tokens:
+
+.. code-block:: cpp
+
+    const auto tokens = string::split("arm::joint::", "::");
+    // tokens == { "arm", "joint", "" }
+    const auto path = string::join(tokens, "/");
+    // path == "arm/joint/"
+
+Sorting and indexing string lists
+=================================
+
+``sort()`` returns a sorted copy. ``VectorStringHasher`` lets an ordered string list
+serve as an unordered-map key:
+
+.. code-block:: cpp
+
+    #include <unordered_map>
+
+    const auto names = string::sort({ "joint_b", "joint_a" });
+    // names == { "joint_a", "joint_b" }
+    std::unordered_map<std::vector<std::string>, int, string::VectorStringHasher> indices;
+    indices[names] = 3;
+    // indices.at({ "joint_a", "joint_b" }) == 3
+
 .. _isaacsim-common-string-api-cpp-color:
 
 Color resolution
 =================
 
-``resolveColor()`` parses a matplotlib-style color specification and returns its
-RGB components as three normalized floats in the 0-1 range. It mirrors
-matplotlib's ``to_rgb`` and accepts:
+``resolveColor()`` parses a matplotlib-style color specification and returns its RGB components as
+three normalized floats in the 0-1 range. It follows matplotlib's ``to_rgb`` and accepts:
 
-- ``#rgb`` / ``#rrggbb`` short and full hex (case-insensitive; ``#rgba`` /
-  ``#rrggbbaa`` is accepted and the alpha channel is discarded).
+- ``#rgb`` / ``#rrggbb`` short and full hex (case-insensitive). The function also accepts
+  ``#rgba`` / ``#rrggbbaa`` and discards the alpha channel.
 - Grayscale strings such as ``"0.5"`` (a float in the 0-1 range).
 - Single-letter base colors such as ``"k"``.
 - X11/CSS4 named colors such as ``"AquaMarine"`` (case-insensitive).
@@ -71,5 +99,5 @@ matplotlib's ``to_rgb`` and accepts:
     string::resolveColor("C2");        // third color in the default cycle
     string::resolveColor("0.5");       // {0.5f, 0.5f, 0.5f}
 
-``resolveColor()`` throws ``std::invalid_argument`` when the input is not a
-recognized color specification.
+``resolveColor()`` throws ``std::invalid_argument`` when the input is not a recognized color
+specification.

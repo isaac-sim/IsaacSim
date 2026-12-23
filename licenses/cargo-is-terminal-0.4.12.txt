@@ -2,9 +2,9 @@ Package: is-terminal
 Version: 0.4.12
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/sunfishcode/is-terminal
+Homepage: https://crates.io/crates/is-terminal/0.4.12
 
---- Exact-version artifact: is-terminal-0.4.12/LICENSE-MIT ---
+[LICENSE-MIT]
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -30,8 +30,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-
---- Exact-version artifact: is-terminal-0.4.12/LICENSE-MIT-atty ---
+[LICENSE-MIT-atty]
 
 Portions of this project are derived from atty, which bears the following
 copyright notice and permission notice:

@@ -1,0 +1,213 @@
+diff --git a/src/provider/materials/material_system.cpp b/src/provider/materials/material_system.cpp
+index 5a58941..257902e 100644
+--- a/src/provider/materials/material_system.cpp
++++ b/src/provider/materials/material_system.cpp
+@@ -19,7 +19,13 @@
+ #include <fstream>
+ #include <mutex>
+ #include <regex>
+-#if defined(__linux__)
++#if defined(_WIN32)
++#if !defined(NOMINMAX)
++#define NOMINMAX
++#endif
++#include <windows.h>
++#include <winhttp.h>
++#elif defined(__linux__)
+ #include <dlfcn.h>
+ #endif
+ #include <limits>
+@@ -37,6 +43,7 @@
+ #include <ovr/mdl/raster_shader.h>
+ #include <sstream>
+ #include <stdexcept>
++#include <string_view>
+ #include <type_traits>
+ #include <unordered_map>
+ #include <unordered_set>
+@@ -770,11 +777,100 @@ std::string collapseSlashes(const std::string &url) {
+     if (!(url[i] == '/' && out.back() == '/')) out += url[i];
+   return out;
+ }
+-// Plain http(s) through libcurl, loaded on first use: OmniClient may be
+-// absent or a different version than the headers this build selected
+-// ("loaded OmniClient version differs"). Easy-interface option numbers are
+-// part of libcurl's stable ABI.
+-bool curlRead(const std::string &url, std::vector<uint8_t> &out, std::string &error) {
++bool hasFetchScheme(std::string_view url, std::string_view scheme) {
++  return url.find("://") == scheme.size() &&
++         std::equal(scheme.begin(), scheme.end(), url.begin(),
++                    [](char expected, unsigned char actual) {
++                      return expected == std::tolower(actual);
++                    });
++}
++constexpr size_t kMaxFetchBytes = size_t(256) << 20;
++#if defined(_WIN32)
++bool readHttps(const std::string &url, std::vector<uint8_t> &out,
++               std::string &error) {
++  struct CloseHandle {
++    void operator()(HINTERNET handle) const { WinHttpCloseHandle(handle); }
++  };
++  using InternetHandle = std::unique_ptr<void, CloseHandle>;
++  const auto fail = [&error](const char *message) {
++    error = message;
++    return false;
++  };
++  if (url.size() > static_cast<size_t>(std::numeric_limits<int>::max()))
++    return fail("MDL HTTPS URL is too long");
++  const int inputLength = static_cast<int>(url.size());
++  const int wideLength = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
++                                             url.data(), inputLength, nullptr, 0);
++  if (!wideLength) return fail("invalid MDL HTTPS URL encoding");
++  std::wstring wideUrl(static_cast<size_t>(wideLength), L'\0');
++  if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, url.data(), inputLength,
++                           wideUrl.data(), wideLength))
++    return fail("invalid MDL HTTPS URL encoding");
++  URL_COMPONENTS parts{};
++  parts.dwStructSize = sizeof(parts);
++  parts.dwHostNameLength = parts.dwUrlPathLength = parts.dwExtraInfoLength = DWORD(-1);
++  if (!WinHttpCrackUrl(wideUrl.c_str(), static_cast<DWORD>(wideLength), ICU_REJECT_USERPWD, &parts) ||
++      parts.nScheme != INTERNET_SCHEME_HTTPS || !parts.dwHostNameLength)
++    return fail("invalid MDL HTTPS URL");
++  const std::wstring host(parts.lpszHostName, parts.dwHostNameLength);
++  std::wstring path = parts.dwUrlPathLength
++      ? std::wstring(parts.lpszUrlPath, parts.dwUrlPathLength) : L"/";
++  if (parts.dwExtraInfoLength) path.append(parts.lpszExtraInfo, parts.dwExtraInfoLength);
++  if (const auto fragment = path.find(L'#'); fragment != std::wstring::npos) path.resize(fragment);
++
++  InternetHandle session(WinHttpOpen(L"ovr-mdl-fetch", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
++                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
++  if (!session || !WinHttpSetTimeouts(session.get(), 60000, 60000, 60000, 60000))
++    return fail("cannot initialize MDL HTTPS session");
++  InternetHandle connection(WinHttpConnect(session.get(), host.c_str(), parts.nPort, 0));
++  if (!connection) return fail("cannot connect to MDL HTTPS host");
++  InternetHandle request(WinHttpOpenRequest(connection.get(), L"GET", path.c_str(),
++                                             nullptr, WINHTTP_NO_REFERER,
++                                             WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE));
++  DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
++  DWORD disabledFeatures = WINHTTP_DISABLE_AUTHENTICATION;
++  if (!request || !WinHttpSetOption(request.get(), WINHTTP_OPTION_REDIRECT_POLICY,
++                                    &redirects, sizeof(redirects)) ||
++      !WinHttpSetOption(request.get(), WINHTTP_OPTION_DISABLE_FEATURE,
++                        &disabledFeatures, sizeof(disabledFeatures)))
++    return fail("cannot restrict MDL HTTPS request policy");
++  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
++  const auto setReadTimeout = [&] {
++    const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(
++        deadline - std::chrono::steady_clock::now()).count();
++    if (remaining <= 0) return false;
++    auto timeout = static_cast<DWORD>(remaining);
++    return WinHttpSetOption(request.get(), WINHTTP_OPTION_RECEIVE_TIMEOUT,
++                             &timeout, sizeof(timeout)) != FALSE;
++  };
++  if (!WinHttpSendRequest(request.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0,
++                         WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
++      !setReadTimeout() || !WinHttpReceiveResponse(request.get(), nullptr))
++    return fail("MDL HTTPS request failed or timed out");
++  DWORD status = 0, length = sizeof(status);
++  if (!WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
++                           WINHTTP_HEADER_NAME_BY_INDEX, &status, &length, WINHTTP_NO_HEADER_INDEX) ||
++      status < 200 || status >= 300)
++    return fail("MDL HTTPS request returned an unsuccessful status");
++  std::array<uint8_t, 16 * 1024> buffer{};
++  out.clear();
++  for (;;) {
++    DWORD read = 0;
++    if (!setReadTimeout() ||
++        !WinHttpReadData(request.get(), buffer.data(), static_cast<DWORD>(buffer.size()), &read) ||
++        std::chrono::steady_clock::now() >= deadline)
++      return fail("MDL HTTPS read failed or timed out");
++    if (!read) break;
++    if (read > kMaxFetchBytes - out.size()) return fail("MDL HTTPS response exceeds its size limit");
++    out.insert(out.end(), buffer.begin(), buffer.begin() + read);
++  }
++  return !out.empty() || fail("empty MDL HTTPS response");
++}
++#else
++// Load libcurl on Linux without a build-time dependency. The easy-interface
++// option numbers and protocol bits are part of its stable ABI.
++bool readHttps(const std::string &url, std::vector<uint8_t> &out,
++               std::string &error) {
+   using Easy = void *;
+   struct Api {
+     Easy (*init)();
+@@ -807,12 +903,22 @@ bool curlRead(const std::string &url, std::vector<uint8_t> &out, std::string &er
+   using Write = size_t (*)(char *, size_t, size_t, void *);
+   const Write write = [](char *data, size_t size, size_t count, void *user) -> size_t {
+     auto &bytes = *static_cast<std::vector<uint8_t> *>(user);
+-    if (bytes.size() + size * count > (size_t(256) << 20)) return 0;
+-    bytes.insert(bytes.end(), data, data + size * count);
+-    return size * count;
++    if (!size || count > (kMaxFetchBytes - bytes.size()) / size) return 0;
++    const size_t length = size * count;
++    try { bytes.insert(bytes.end(), data, data + length); }
++    catch (...) { return 0; } // Never unwind through libcurl's C callback.
++    return length;
+   };
+   constexpr int kUrl = 10002, kWriteFunction = 20011, kWriteData = 10001, kFollow = 52,
+-                kTimeout = 13, kFailOnError = 45, kUserAgent = 10018;
++                kTimeout = 13, kFailOnError = 45, kUserAgent = 10018,
++                kProtocols = 181, kRedirectProtocols = 182;
++  constexpr long kHttpsProtocol = 1L << 1;
++  if (api->setopt(easy, kProtocols, kHttpsProtocol) != 0 ||
++      api->setopt(easy, kRedirectProtocols, kHttpsProtocol) != 0) {
++    api->cleanup(easy);
++    error = "cannot restrict libcurl to HTTPS";
++    return false;
++  }
+   api->setopt(easy, kUrl, url.c_str());
+   api->setopt(easy, kWriteFunction, write);
+   api->setopt(easy, kWriteData, static_cast<void *>(&out));
+@@ -828,19 +934,27 @@ bool curlRead(const std::string &url, std::vector<uint8_t> &out, std::string &er
+   }
+   return !out.empty() || (error += "; empty response", false);
+ }
++#endif
+ bool fetchToCache(const std::string &url, const std::filesystem::path &target,
+                   std::string &error) {
+   std::error_code ec;
+   if (std::filesystem::is_regular_file(target, ec) &&
+       std::filesystem::file_size(target, ec) > 0)
+     return true;
++  if (url.find('\0') != std::string::npos) {
++    error = "invalid MDL asset URL";
++    return false;
++  }
+   std::vector<uint8_t> bytes;
+-  // OmniClient first (omniverse:// and authenticated servers), then libcurl
+-  // for plain http(s).
+-  if (!ovgl::detail::read_asset_bytes(url, bytes, error, 256u << 20, 60000) &&
+-      !((url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0) &&
+-        curlRead(url, bytes, error)))
++  // The HTTP transport enforces HTTPS for redirects as well as the request.
++  if (hasFetchScheme(url, "https")) {
++    if (!readHttps(url, bytes, error)) return false;
++  } else if (hasFetchScheme(url, "omniverse") || hasFetchScheme(url, "omni")) {
++    if (!ovgl::detail::read_asset_bytes(url, bytes, error, kMaxFetchBytes, 60000)) return false;
++  } else {
++    error = "MDL downloads require HTTPS or an Omniverse URL; use a local mirror for other URLs";
+     return false;
++  }
+   error.clear();
+   std::filesystem::create_directories(target.parent_path(), ec);
+   auto temporary = target;
+@@ -954,8 +1068,8 @@ void MaterialSystem::setModuleMirrorHints(
+     mirrorRoots_.push_back(cache.string());
+ }
+ std::string MaterialSystem::fetchedModule(const std::string &url) {
+-  // Network access at load is opt-in: OVR_MDL_URL_FETCH=1 reads URL-named
+-  // modules through OmniClient (as RTX does) into OVR_MDL_URL_CACHE, default
++  // Network access at load is opt-in: OVR_MDL_URL_FETCH=1 reads HTTPS and
++  // Omniverse modules into OVR_MDL_URL_CACHE, default
+   // ~/.cache/ovr/mdl-url, laid out as <host>/<url path> so later loads find
+   // them as a mirror without the network.
+   if (setting("OVR_MDL_URL_FETCH", "0") != "1") return {};
+@@ -1042,7 +1156,7 @@ mdl::MaterialSource MaterialSystem::resolve(mdl::MaterialSource source,
+           throw std::runtime_error(
+               "MDL module URL has no local copy (searched the scene's asset "
+               "directories, OVR_MDL_URL_ROOTS and the fetch cache; "
+-              "OVR_MDL_URL_FETCH=1 downloads it) [" + original + "]");
++              "OVR_MDL_URL_FETCH=1 can download HTTPS or Omniverse URLs) [" + original + "]");
+         if (std::getenv("OVR_PROFILE_LOAD"))
+           std::fprintf(stderr, "OVR MDL module mirror url=%s local=%s\n",
+                        original.c_str(), local.c_str());

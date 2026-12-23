@@ -19,7 +19,7 @@ dynamic = ["version"]
 description = "Isaac Sim USD robot motion schema helpers"
 requires-python = "==3.12.*"
 dependencies = [
-    "usd-exchange==2.3.0",
+    "usd-exchange==3.1.0",
 ]
 readme = {text = "Isaac Sim USD robot motion schema helpers.", content-type = "text/plain"}
 license = "Apache-2.0"
@@ -52,5 +52,5 @@ wheel.platlib = false
 wheel.reproducible = true
 
 [tool.isaacsim-library]
-default-wheel-variant = "usd2505"
-wheel-variants = ["usd2505", "usd2511"]
+default-wheel-variant = "usd2608"
+wheel-variants = ["usd2608"]

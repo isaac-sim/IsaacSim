@@ -2,10 +2,12 @@ Package: cbindgen
 Version: 0.26.0
 Ecosystem: cargo
 License: MPL-2.0
-Homepage: https://github.com/mozilla/cbindgen
+Homepage: https://crates.io/crates/cbindgen/0.26.0
+
+[LICENSE]
 
 Mozilla Public License Version 2.0
- ==================================
+==================================
 
 1. Definitions
 --------------

@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+id = "viewer.viewport_multiple"
+title = "Multiple Electron viewports"
+summary = "Show one scene through an OpenGL and an OVRTX viewport side by side in one viewer."
+owners = ["isaacsim.rendering.lite.gl", "isaacsim.rendering.manager", "isaacsim.rendering.full.rtx", "isaacsim.viewer", "isaacsim.context.local"]
+topics = ["rendering", "python", "usd"]
+[build]
+adapter = "none"
+[run]
+adapter = "python"
+path = "main.py"
+[requirements]
+system = ["gpu", "python"]
+[[requirements.modules]]
+name = "isaacsim_viewer"
+surfaces = ["python"]
+[[requirements.modules]]
+name = "isaacsim_viewports"
+surfaces = ["python"]
+[[requirements.modules]]
+name = "isaacsim_rendering_lite_gl"
+surfaces = ["python"]
+[[requirements.modules]]
+name = "isaacsim_rendering"
+surfaces = ["python"]
+[[requirements.modules]]
+name = "isaacsim_rendering_full_rtx"
+surfaces = ["python"]
+[[requirements.modules]]
+name = "isaacsim_simulation"
+surfaces = ["python"]
+[[requirements.modules]]
+name = "isaacsim_client"
+surfaces = ["python"]
+[[requirements.modules]]
+name = "isaacsim_context"
+surfaces = ["python"]
+[[test]]
+name = "lite_gl_full_rtx"
+path = "test.py"
+arguments = ["--headless", "--frames", "3"]
+timeout_seconds = 600
+stdout_contains = ["Rendered OpenGL and OVRTX viewports of one scene"]

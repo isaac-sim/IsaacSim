@@ -2,7 +2,9 @@ Package: rust-ini
 Version: 0.18.0
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/zonyitoo/rust-ini
+Homepage: https://crates.io/crates/rust-ini/0.18.0
+
+[LICENSE]
 
 The MIT License (MIT)
 

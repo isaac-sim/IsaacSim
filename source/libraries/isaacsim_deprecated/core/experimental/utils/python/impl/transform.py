@@ -42,6 +42,10 @@ def rotation_matrix_to_quaternion(
     Returns:
         Quaternion (w, x, y, z) or batch of quaternions with shape (..., 4).
 
+    Raises:
+        ValueError: A batched input (not 2-D) does not have shape (..., 3, 3).
+        RuntimeError: A single 2-D input does not have 9 elements and cannot be reshaped to (3, 3).
+
     Example:
 
     .. code-block:: python
@@ -115,6 +119,10 @@ def euler_angles_to_rotation_matrix(
 
     Returns:
         A 3x3 rotation matrix or batch of 3x3 rotation matrices with shape (..., 3, 3).
+
+    Raises:
+        ValueError: A batched input (not 1-D) does not have shape (..., 3).
+        RuntimeError: A single 1-D input does not have 3 elements.
 
     Example:
 
@@ -196,6 +204,10 @@ def euler_angles_to_quaternion(
     Returns:
         Quaternion (w, x, y, z) or batch of quaternions with shape (..., 4).
 
+    Raises:
+        ValueError: A batched input (not 1-D) does not have shape (..., 3).
+        RuntimeError: A single 1-D input does not have 3 elements.
+
     Example:
 
     .. code-block:: python
@@ -236,6 +248,10 @@ def quaternion_multiplication(
 
     Returns:
         Result of quaternion multiplication with shape (..., 4).
+
+    Raises:
+        ValueError: A batched input (not 1-D) does not have shape (..., 4), or the two inputs have different shapes.
+        RuntimeError: A single 1-D input does not have 4 elements.
 
     Example:
 
@@ -321,6 +337,10 @@ def quaternion_conjugate(
     Returns:
         Conjugate quaternion with shape (..., 4).
 
+    Raises:
+        ValueError: A batched input (not 1-D) does not have shape (..., 4).
+        RuntimeError: A single 1-D input does not have 4 elements.
+
     Example:
 
     .. code-block:: python
@@ -390,6 +410,9 @@ def quaternion_to_rotation_matrix(
     Returns:
         A 3x3 rotation matrix or batch of 3x3 rotation matrices with shape (..., 3, 3).
 
+    Raises:
+        ValueError: The input does not have shape (..., 4).
+
     Example:
 
     .. code-block:: python
@@ -446,8 +469,7 @@ def quaternion_to_euler_angles(
 ) -> wp.array:
     """Convert quaternion to Euler angles.
 
-    Converts quaternions in [w, x, y, z] format to Euler angles. The output order matches
-    :func:`isaacsim.core.utils.numpy.rotations.quat_to_euler_angles` for consistency.
+    Converts quaternions in [w, x, y, z] format to Euler angles.
 
     Args:
         quaternion: Quaternion or batch of quaternions with shape (..., 4) in [w, x, y, z] format.
@@ -462,6 +484,9 @@ def quaternion_to_euler_angles(
     Returns:
         Euler angles with shape (..., 3). For extrinsic convention, order is [X, Y, Z] (roll, pitch, yaw).
         For intrinsic convention, order is [X, Y, Z] (roll, pitch, yaw).
+
+    Raises:
+        ValueError: The input does not have shape (..., 4).
 
     Example:
 
@@ -549,6 +574,11 @@ def look_at_quaternion(
 
     Returns:
         Quaternion (w, x, y, z) or batch of quaternions with shape (..., 4).
+
+    Raises:
+        ValueError: Batched ``eye`` and ``target`` have different shapes, or they do not have shape (..., 3).
+        RuntimeError: ``eye`` is a single 1-D vector and ``eye`` or ``target`` does not have 3 elements, or ``up``
+            cannot be reshaped to one 3-element vector per batch entry.
 
     Example:
 

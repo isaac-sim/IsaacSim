@@ -1,28 +1,12 @@
 Package: rand
 Version: 0.8.5
 Ecosystem: cargo
-License: Apache-2.0
-Homepage: https://github.com/rust-random/rand
+License: MIT OR Apache-2.0
+Homepage: https://crates.io/crates/rand/0.8.5
 
---- Exact-version artifact: rand-0.8.5/COPYRIGHT ---
+[LICENSE-APACHE]
 
-Copyrights in the Rand project are retained by their contributors. No
-copyright assignment is required to contribute to the Rand project.
-
-For full authorship information, see the version control history.
-
-Except as otherwise noted (below and/or in individual files), Rand is
-licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
-<http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
-<LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
-
-The Rand project includes code from the Rust project
-published under these same licenses.
-
-
---- Exact-version artifact: rand-0.8.5/LICENSE-APACHE ---
-
-Apache License
+                              Apache License
                         Version 2.0, January 2004
                      https://www.apache.org/licenses/
 
@@ -199,8 +183,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
 END OF TERMS AND CONDITIONS
 
-
---- Exact-version artifact: rand-0.8.5/LICENSE-MIT ---
+[LICENSE-MIT]
 
 Copyright 2018 Developers of the Rand project
 Copyright (c) 2014 The Rust Project Developers

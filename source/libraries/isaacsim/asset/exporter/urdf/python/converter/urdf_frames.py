@@ -30,14 +30,13 @@ the flip.
 
 from __future__ import annotations
 
-import logging
-
+from isaacsim.common.logging import Logger
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
 
 from .robot_finder import RobotDescription
 from .transform_utils import matrix4_to_origin
 
-_logger = logging.getLogger(__name__)
+_logger = Logger(__name__)
 
 _AXIS_VECS = {"X": Gf.Vec3d(1, 0, 0), "Y": Gf.Vec3d(0, 1, 0), "Z": Gf.Vec3d(0, 0, 1)}
 
@@ -199,7 +198,9 @@ def build_urdf_frames(desc: RobotDescription) -> tuple[dict[str, Gf.Matrix4d], d
         urdf_frames[root_link_path] = root_link_world * robot_world.GetInverse()
 
     for joint_prim in desc.ordered_joints:
-        child_path = _get_joint_body_path(joint_prim, 1)
+        joint_path = str(joint_prim.GetPath())
+        body_paths = desc.joint_parent_child.get(joint_path)
+        child_path = str(body_paths[1]) if body_paths and body_paths[1] else _get_joint_body_path(joint_prim, 1)
         if not child_path or child_path in urdf_frames:
             continue
 
@@ -214,7 +215,6 @@ def build_urdf_frames(desc: RobotDescription) -> tuple[dict[str, Gf.Matrix4d], d
             continue
 
         flipped = _detect_axis_flip(joint_prim)
-        joint_path = str(joint_prim.GetPath())
         axis_flips[joint_path] = flipped
 
         if flipped:

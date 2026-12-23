@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+#if defined(OVR_REGIONAL_GPU_CLASSES) || defined(OVR_REGIONAL_HIZ)
+#extension GL_GOOGLE_include_directive : require
+#endif
+#ifdef OVR_REGIONAL_GPU_CLASSES
+#include "../scene/raster_transform_class.glsl"
+#endif
+#ifdef OVR_REGIONAL_HIZ
+#include "../camera_depth_test.glsl"
+layout(set=1,binding=0) uniform sampler2D cameraDepth;
+#endif
+layout(local_size_x=64) in;
+layout(constant_id=0) const uint phase=0u;
+struct Node { vec4 sphere; float error; uint firstChild, childCount, group; };
+struct Group { vec4 sphere; float error; uint firstCluster, clusterCount, depth; };
+struct Cluster { vec4 sphere; uvec4 geometry; uvec4 ancestry; };
+struct Request { uvec4 roots; uvec4 counts; };
+layout(binding=0,std430) readonly buffer Nodes { Node nodes[]; };
+layout(binding=1,std430) readonly buffer Groups { Group groups[]; };
+layout(binding=2,std430) readonly buffer Clusters { Cluster clusters[]; };
+layout(binding=3,std430) readonly buffer Requests { Request requests[]; };
+layout(binding=4,std430) readonly buffer Instances { float instances[]; };
+layout(binding=5,std430) buffer Frontiers { uvec2 frontiers[]; };
+layout(binding=6,std430) buffer Control { uint control[]; };
+#ifdef OVR_REGIONAL_SELECTION_MASKS
+layout(binding=7,std430) readonly buffer Specifications { uvec4 specs[]; };
+#else
+layout(binding=7,std430) buffer Work { uvec2 work[]; };
+#endif
+#ifdef OVR_REGIONAL_GPU_CLASSES
+layout(binding=8,std430) readonly buffer TransformClasses { uint transformClasses[]; };
+#endif
+layout(push_constant) uniform Parameters {
+    mat4 viewProjection;
+    vec4 pixels; // width, height, pixel error, GPU request count enabled
+    uvec4 limits; // requests, frontier capacity, cluster capacity, input queue
+#if defined(OVR_REGIONAL_GPU_CLASSES) || defined(OVR_REGIONAL_SELECTION_MASKS)
+    uvec4 classes; // first GPU instance, cull collapsed, mask specifications base, mask words
+#endif
+} p;
+const uint INVALID=8u;
+uint requestCount() { return p.pixels.w!=0. ? min(control[14],p.limits.x) : p.limits.x; }
+void fail(uint request, uint reason) { atomicOr(control[16u+request],reason); }
+bool rangeValid(uint first,uint count,uint length) { return first<=length && count<=length-first; }
+bool finite4(vec4 v) { return !any(isnan(v))&&!any(isinf(v)); }
+bool validSphere(vec4 s) { return finite4(s)&&s.w>=0.; }
+#ifdef OVR_REGIONAL_SELECTION_MASKS
+uint maskFirst() {
+#ifdef OVR_REGIONAL_GPU_CLASSES
+    return 16u+p.limits.x*2u;
+#else
+    return 16u+p.limits.x;
+#endif
+}
+bool validMask(uint request,Request r) {
+    if(p.classes.z>uint(specs.length()) || request>=uint(specs.length())-p.classes.z)
+        return false;
+    uvec4 m=specs[p.classes.z+request];
+    return m.x==r.roots.w && m.y==r.counts.w &&
+        rangeValid(m.z,m.y/32u+uint(m.y%32u!=0u),p.classes.w) &&
+        rangeValid(maskFirst(),p.classes.w,uint(control.length()));
+}
+#endif
+bool requestValid(Request r) {
+    return r.roots.y>0u && r.roots.y<=128u && r.roots.y<=r.counts.y &&
+        r.counts.x<uint(instances.length())/52u &&
+        rangeValid(r.roots.x,r.counts.y,uint(nodes.length())) &&
+        rangeValid(r.roots.z,r.counts.z,uint(groups.length())) &&
+        rangeValid(r.roots.w,r.counts.w,uint(clusters.length()));
+}
+mat4 matrixFor(Request r) {
+    uint base=r.counts.x*16u;
+    mat4 m;
+    for(uint c=0u;c<4u;++c)for(uint row=0u;row<4u;++row)m[c][row]=instances[base+c*4u+row];
+    return m;
+}
+bool finiteMatrix(mat4 m) { return finite4(m[0])&&finite4(m[1])&&finite4(m[2])&&finite4(m[3]); }
+bool validMatrix(mat4 m) { return finiteMatrix(m)&&m[0].w==0.&&m[1].w==0.&&m[2].w==0.&&m[3].w==1.; }
+bool outside(vec4 s,mat4 m) {
+    // Pull homogeneous clip planes into object space. This accommodates shear,
+    // mirrored/nonuniform scale, off-axis and orthographic projections.
+    mat4 t=transpose(m);
+    vec4 planes[6]=vec4[6](t[3]+t[0],t[3]-t[0],t[3]+t[1],t[3]-t[1],t[2],t[3]-t[2]);
+    for(uint i=0u;i<6u;++i) {
+        float center=dot(planes[i],vec4(s.xyz,1));
+        float extent=s.w*length(planes[i].xyz);
+        float margin=2e-5*max(1.,abs(center)+extent);
+        if(center+extent < -margin)return true;
+    }
+    return false;
+}
+bool refine(vec4 sphere,float error,mat4 m) {
+    if(p.pixels.z==0. || error>3e38)return true;
+    mat4 t=transpose(m);
+    vec4 c=m*vec4(sphere.xyz,1);
+    float wLength=length(t[3].xyz), minW=c.w-sphere.w*wLength;
+    if(minW<=1e-5)return true;
+    vec2 xyLength=vec2(length(t[0].xyz),length(t[1].xyz));
+    vec2 maxXY=abs(c.xy)+sphere.w*xyLength;
+    // Bound the projected derivative over the entire sphere, including an
+    // off-axis camera. Error remains the simplifier's approximation estimate.
+    vec2 scale=.5*p.pixels.xy*(xyLength/minW+maxXY*wLength/(minW*minW));
+    float projected=error*max(scale.x,scale.y);
+    return isnan(projected)||isinf(projected)||projected>p.pixels.z;
+}
+void enqueue(uint request,uint node,uint queue) {
+    uint at=atomicAdd(control[queue],1u);
+    if(at<p.limits.y)frontiers[queue*p.limits.y+at]=uvec2(request,node);
+    else fail(request,1u);
+}
+void emit(uint request,uint cluster) {
+#ifdef OVR_REGIONAL_SELECTION_MASKS
+    uvec4 m=specs[p.classes.z+request];
+    uint relative=cluster-m.x;
+    atomicOr(control[maskFirst()+m.z+relative/32u],1u<<(relative%32u));
+#else
+    uint at=atomicAdd(control[2],1u);
+    if(at<p.limits.z)work[at]=uvec2(request,cluster);
+    else fail(request,2u);
+#endif
+}
+void main() {
+    uint id=gl_GlobalInvocationID.x;
+    if(phase==0u) {
+        if(id>=requestCount())return;
+        Request r=requests[id];
+        if(!requestValid(r)){fail(id,INVALID);return;}
+#ifdef OVR_REGIONAL_SELECTION_MASKS
+        if(!validMask(id,r)){fail(id,INVALID);return;}
+#endif
+        mat4 model=matrixFor(r);
+#ifdef OVR_REGIONAL_GPU_CLASSES
+        uint classification;
+        if(r.counts.x>=p.classes.x) {
+            if(r.counts.x>=uint(transformClasses.length())) { fail(id,INVALID); return; }
+            classification=transformClasses[r.counts.x];
+        } else classification=rasterTransformClass(model);
+        control[16u+p.limits.x+id]=classification;
+        if((classification&1u)==0u || (classification&~15u)!=0u ||
+           (p.classes.y!=0u && (classification&2u)!=0u)) return;
+#endif
+        mat4 m=p.viewProjection*model;
+        if(!validMatrix(model)||!finiteMatrix(m)){fail(id,INVALID);return;}
+        for(uint root=0u;root<r.roots.y;++root) {
+            Node n=nodes[r.roots.x+root];
+            if(!validSphere(n.sphere)){fail(id,INVALID);return;}
+            if(!outside(n.sphere,m))enqueue(id,r.roots.x+root,0u);
+        }
+    } else if(phase==1u) {
+        if(id!=0u)return;
+        uint capacity=p.limits.w<2u?p.limits.y:p.limits.z;
+        control[4]=(min(control[p.limits.w],capacity)+63u)/64u;
+        control[5]=1u;control[6]=1u;
+        if(p.limits.w<2u)control[1u-p.limits.w]=0u;
+    } else if(phase==2u || phase==3u) {
+        uint queue=p.limits.w;
+        if(id>=min(control[queue],p.limits.y))return;
+        uvec2 item=frontiers[queue*p.limits.y+id];
+        uint request=item.x;
+        if(request>=requestCount())return;
+        if(atomicAdd(control[16u+request],0u)!=0u)return;
+        if(phase==3u){fail(request,4u);return;}
+        Request r=requests[request];
+        if(item.y<r.roots.x || item.y-r.roots.x>=r.counts.y){fail(request,INVALID);return;}
+        Node n=nodes[item.y];
+        if(!validSphere(n.sphere)||isnan(n.error)||isinf(n.error)||n.error<0.){fail(request,INVALID);return;}
+        mat4 model=matrixFor(r);
+        mat4 m=p.viewProjection*model;
+        if(outside(n.sphere,m)||!refine(n.sphere,n.error,m))return;
+#ifdef OVR_REGIONAL_HIZ
+        // Each LOD level has its own spatial forest. Reject only this node's
+        // actual stored-geometry bounds; selection/refinement at other levels
+        // remains unchanged, including derived geometry that protrudes in front.
+        bool inFront;
+        vec3 radius=vec3(n.sphere.w);
+        if(cameraDepthOcclusionReason(vec4(n.sphere.xyz-radius,0),
+                vec4(n.sphere.xyz+radius,0),model,p.viewProjection,
+                uvec2(p.pixels.xy),cameraDepth,16,inFront)==6u) {
+            atomicAdd(control[7],1u);
+            return;
+        }
+#endif
+        if(n.group==0xffffffffu) {
+            if(n.childCount==0u || n.childCount>8u || !rangeValid(n.firstChild,n.childCount,r.counts.y)){fail(request,INVALID);return;}
+            for(uint i=0u;i<n.childCount;++i)enqueue(request,r.roots.x+n.firstChild+i,1u-queue);
+        } else {
+            if(n.group>=r.counts.z){fail(request,INVALID);return;}
+            Group g=groups[r.roots.z+n.group];
+            if(!validSphere(g.sphere)||isnan(g.error)||isinf(g.error)||g.error<0. || g.clusterCount==0u || g.clusterCount>64u || !rangeValid(g.firstCluster,g.clusterCount,r.counts.w)){fail(request,INVALID);return;}
+            if(!refine(g.sphere,g.error,m))return;
+            for(uint i=0u;i<g.clusterCount;++i) {
+                uint cluster=r.roots.w+g.firstCluster+i;
+                Cluster c=clusters[cluster];
+                if(!validSphere(c.sphere)||c.ancestry.x!=n.group){fail(request,INVALID);return;}
+                if(outside(c.sphere,m))continue;
+                if(c.ancestry.y!=0xffffffffu) {
+                    if(c.ancestry.y>=r.counts.z){fail(request,INVALID);return;}
+                    Group finer=groups[r.roots.z+c.ancestry.y];
+                    if(!validSphere(finer.sphere)||isnan(finer.error)||isinf(finer.error)||finer.error<0.){fail(request,INVALID);return;}
+                    if(refine(finer.sphere,finer.error,m))continue;
+                }
+                emit(request,cluster);
+            }
+        }
+    }
+#ifndef OVR_REGIONAL_SELECTION_MASKS
+    else if(phase==4u) {
+        if(id>=min(control[2],p.limits.z))return;
+        uvec2 item=work[id];
+        if(control[16u+item.x]==0u) {
+            uint at=atomicAdd(control[3],1u);
+            work[p.limits.z+at]=item;
+        }
+    } else if(phase==5u && id==0u) {
+        control[8]=(control[3]+63u)/64u;control[9]=1u;control[10]=1u;
+    }
+#endif
+}

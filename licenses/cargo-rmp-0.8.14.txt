@@ -2,7 +2,9 @@ Package: rmp
 Version: 0.8.14
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/3Hren/msgpack-rust
+Homepage: https://crates.io/crates/rmp/0.8.14
+
+[LICENSE]
 
 MIT License
 

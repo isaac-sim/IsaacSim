@@ -231,6 +231,8 @@ class ForceTorqueSensorCommon(GridTestBase):
         """
         self.pendulums = sim.create_articulation_view("/envs/*/pendulum")
         self.check_articulation_view(self.pendulums, self.num_envs, 3, 1, True)
+        self.skip_if_unsupported(self.pendulums, "link-incoming-joint-force", "get")
+        self.skip_if_unsupported(self.pendulums, "dof-projected-joint-forces", "get")
         dof_pos_np = wp.zeros(
             (self.pendulums.count, self.pendulums.get_metadata("num-dofs")), dtype=wp.float32, device=self.wp_device
         ).numpy()
@@ -403,6 +405,7 @@ class LinkIncomingJointForceCommon(GridTestBase):
         """
         self.pendulums = sim.create_articulation_view("/envs/*/pendulum")
         self.check_articulation_view(self.pendulums, self.num_envs, 3, 1, True)
+        self.skip_if_unsupported(self.pendulums, "link-incoming-joint-force", "get")
 
         # Use rigid-body tensor views so the common scenario controls when the
         # one-step force input is consumed.
@@ -550,21 +553,20 @@ class JointFrictionCommon(GridTestBase):
         """
         self.pendulums = sim.create_articulation_view("/envs/*/pendulum")
         self.all_indices = wp_utils.arange(self.pendulums.count, device=self.wp_device)
-        self.cpu_all_indices = wp_utils.arange(self.pendulums.count, device="cpu")
         self.check_articulation_view(self.pendulums, self.num_envs, 3, 1, True)
 
         # Set high static friction.
         friction_properties = wp.zeros(
             (self.pendulums.count, self.pendulums.get_metadata("num-dofs"), 3),
             dtype=wp.float32,
-            device="cpu",
+            device=self.wp_device,
         ).numpy()
         friction_properties[:, :, 0] = 100.0
         friction_properties[:, :, 1] = 0.7
         friction_properties[:, :, 2] = 0.6
-        wp_fc = wp.from_numpy(friction_properties, dtype=wp.float32, device="cpu")
+        wp_fc = wp.from_numpy(friction_properties, dtype=wp.float32, device=self.wp_device)
         self.skip_if_unsupported(self.pendulums, "dof-friction-properties", "set")
-        self.pendulums.set_data("dof-friction-properties", wp_fc, self.cpu_all_indices)
+        self.pendulums.set_data("dof-friction-properties", wp_fc, self.all_indices)
 
     def on_physics_step(self, sim: SimulationEntities, stepno: int, dt: float) -> None:
         """Displace each joint and verify friction holds its position.

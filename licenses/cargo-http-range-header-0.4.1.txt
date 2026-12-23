@@ -2,7 +2,9 @@ Package: http-range-header
 Version: 0.4.1
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/MarcusGrass/parse-range-headers
+Homepage: https://crates.io/crates/http-range-header/0.4.1
+
+[LICENSE]
 
 MIT License
 

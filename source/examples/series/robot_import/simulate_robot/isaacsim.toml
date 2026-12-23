@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "robot_import.simulate_robot"
+title = "Simulate an Imported Robot"
+summary = "Import a URDF robot and drive its joints to position targets with OvPhysX."
+owners = [
+    "isaacsim.asset.importer.urdf",
+    "isaacsim.client.prims",
+    "isaacsim.client.stage",
+    "isaacsim.context.local",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+]
+topics = ["articulation", "physics", "robotics", "usd"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+python_packages = ["numpy==2.5.3", "usd-exchange==3.1.0"]
+system = ["python"]
+modules = [
+    { name = "isaacsim_asset", surfaces = ["python"] },
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+]
+
+[[test]]
+name = "default"
+path = "test.py"
+timeout_seconds = 180
+stdout_contains = ["Imported robot simulation test passed."]

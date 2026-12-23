@@ -1,12 +1,12 @@
 Package: whoami
 Version: 1.5.1
 Ecosystem: cargo
-License: Apache-2.0
-Homepage: https://github.com/ardaku/whoami
+License: Apache-2.0 OR BSL-1.0 OR MIT
+Homepage: https://crates.io/crates/whoami/1.5.1
 
---- Exact-version artifact: whoami-1.5.1/LICENSE_APACHE ---
+[LICENSE_APACHE]
 
-Apache License
+                              Apache License
                         Version 2.0, January 2004
                      http://www.apache.org/licenses/
 
@@ -183,8 +183,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
 END OF TERMS AND CONDITIONS
 
-
---- Exact-version artifact: whoami-1.5.1/LICENSE_BOOST ---
+[LICENSE_BOOST]
 
 Boost Software License - Version 1.0 - August 17th, 2003
 
@@ -210,8 +209,7 @@ FOR ANY DAMAGES OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWISE,
 ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-
---- Exact-version artifact: whoami-1.5.1/LICENSE_MIT ---
+[LICENSE_MIT]
 
 MIT License
 

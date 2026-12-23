@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "robot_import"
+title = "Robot Asset Workflow"
+summary = "Import a robot from URDF or MJCF, restructure an imported asset, simulate it, or export it to URDF."
+kind = "sequence"
+
+[[step]]
+example = "robot_import.import_urdf"
+level = "beginner"
+
+[[step]]
+example = "robot_import.import_mjcf"
+level = "beginner"
+
+[[step]]
+example = "robot_import.transform_asset"
+level = "intermediate"
+
+[[step]]
+example = "robot_import.export_urdf"
+level = "intermediate"
+
+[[step]]
+example = "robot_import.simulate_robot"
+level = "intermediate"

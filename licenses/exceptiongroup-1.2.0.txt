@@ -1,8 +1,8 @@
 Package: exceptiongroup
 Version: 1.2.0
 Ecosystem: pypi
-License: MIT
-Homepage: https://github.com/agronholm/exceptiongroup
+License: NOASSERTION
+Homepage: Not provided
 
 The MIT License (MIT)
 

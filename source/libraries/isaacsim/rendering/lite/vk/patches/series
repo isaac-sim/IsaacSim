@@ -1,0 +1,7 @@
+# base fdc822d61de0079dd2f0a9ae05573ad6023cdc5b
+0001-Isaac-Sim-keep-Lite-s-default-clipping-range-for-the.patch
+0002-Isaac-Sim-stage-input-watermarks.patch
+0003-Isaac-Sim-journal-step-hardening.patch
+0004-Isaac-Sim-journal-residual-transforms.patch
+0005-Isaac-Sim-pose-only-journal-steps-below-drivers.patch
+0006-Isaac-Sim-require-secure-MDL-downloads.patch

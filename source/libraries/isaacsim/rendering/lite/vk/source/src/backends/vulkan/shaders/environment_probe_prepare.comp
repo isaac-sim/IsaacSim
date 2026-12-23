@@ -1,0 +1,97 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_nonuniform_qualifier : require
+#include "lighting.glsl"
+layout(set=1,binding=3) uniform sampler2D textures[];
+#define OVR_FIELD_COMPUTE
+#include "environment_field.glsl"
+#include "environment_sampling.glsl"
+#include "environment_probe_basis.glsl"
+#include "environment_probe_visibility.glsl"
+#include "direct_light_signals.glsl"
+layout(set=2,binding=8,rgba16f) uniform writeonly image3D preparedProbes;
+#ifdef OVR_PROBE_INCREMENTAL
+#include "environment_probe_work.glsl"
+#endif
+layout(local_size_x=4,local_size_y=4,local_size_z=4) in;
+void main() {
+    uvec3 cell=gl_GlobalInvocationID;
+    if(any(greaterThanEqual(cell,field.probeCounts.xyz)))return;
+    vec3 point=mix(-field.spacing.xyz,field.spacing.xyz,vec3(cell)/vec3(field.probeCounts.xyz-1u));
+#ifdef OVR_PROBE_INCREMENTAL
+    uint index=(cell.z*field.probeCounts.y+cell.y)*field.probeCounts.x+cell.x;
+    uint queries,sourceChecks;
+    uvec4 mask=probeCurrentMask(point,probeParameters.full!=0u?uvec4(0):probeMasks[index],probeParameters.full!=0u,queries,sourceChecks);
+    if(profileProbes) {
+        atomicAdd(probeCounters.y,queries);
+        atomicAdd(probeCounters.z,sourceChecks);
+    }
+    bool fresh=probeParameters.full!=0u || any(notEqual(mask,probeMasks[index]));
+    probeMasks[index]=mask;
+    if(!fresh)return;
+    if(profileProbes)atomicAdd(probeCounters.w,1u);
+#endif
+    int band=int(field.probeCounts.w)+OVR_ENVIRONMENT_PROBE_GUARDS;
+    const float quadraturePdf=96/(4*samplingPi);
+    for(uint lobe=prepareDiffuse?0u:1u;lobe<OVR_ENVIRONMENT_PROBE_SOURCES;++lobe) {
+        vec3 visible[OVR_ENVIRONMENT_PROBE_COEFFICIENTS],incident[OVR_ENVIRONMENT_PROBE_COEFFICIENTS];
+        for(int k=0;k<OVR_ENVIRONMENT_PROBE_COEFFICIENTS;++k){visible[k]=vec3(0);incident[k]=vec3(0);}
+        int source=environmentSource(lobe);
+        bool importance=any(notEqual(textureSize(textures[nonuniformEXT(source)],0),ivec2(1)));
+        // Normalize each spectral channel before FP16 storage. The matched
+        // ratio cancels this scale, including for very bright HDR emitters.
+        vec3 normalization=max(importance?environmentSourceTotal(lobe):environmentSourceIncoming(source,vec2(.5)),vec3(1e-20));
+        for(int i=0;i<int(field.clips.y);++i) {
+            vec3 direction=field.directions[i].xyz;
+            vec2 uv=environmentSourceUv(direction);
+            vec3 incoming=environmentSourceIncoming(source,uv)/normalization;
+            float weight=field.directions[i].w;
+            if(importance)weight*=quadraturePdf/(quadraturePdf+float(OVR_ENVIRONMENT_IMPORTANCE_SAMPLES)*environmentSourcePdf(lobe,source,uv));
+#ifdef OVR_PROBE_INCREMENTAL
+            float visibility=probeMaskVisibility(mask,uint(i));
+#else
+            float visibility=probeVisibility(fieldDepth,i,field.matrices[i],point);
+#endif
+            float b[OVR_ENVIRONMENT_PROBE_COEFFICIENTS];environmentProbeBasis(direction,b);
+            for(int k=0;k<OVR_ENVIRONMENT_PROBE_COEFFICIENTS;++k) {
+                vec3 value=incoming*(weight*b[k]);incident[k]+=value;visible[k]+=value*visibility;
+            }
+        }
+        if(importance)for(uint i=0u;i<OVR_ENVIRONMENT_IMPORTANCE_SAMPLES;++i) {
+            vec4 selected=environmentDirectionSample(lobe,i);
+            if(selected.w<=0)continue;
+            float weight=1/(quadraturePdf+float(OVR_ENVIRONMENT_IMPORTANCE_SAMPLES)*selected.w);
+            uint sourceLobe=environmentSource(0u)==environmentSource(1u)?0u:lobe;
+            uint layer=sourceLobe*OVR_ENVIRONMENT_IMPORTANCE_SAMPLES+i;
+#ifdef OVR_PROBE_INCREMENTAL
+            float visibility=probeMaskVisibility(mask,96u+layer);
+#else
+            float visibility=probeVisibility(fieldSourceDepth,int(layer),environmentSourceMatrix(layer),point);
+#endif
+            float b[OVR_ENVIRONMENT_PROBE_COEFFICIENTS];environmentProbeBasis(selected.xyz,b);
+            vec3 incoming=environmentRadianceSample(lobe,i)/normalization;
+            for(int k=0;k<OVR_ENVIRONMENT_PROBE_COEFFICIENTS;++k) {
+                vec3 value=incoming*(weight*b[k]);incident[k]+=value;visible[k]+=value*visibility;
+            }
+        }
+        for(int k=0;k<OVR_ENVIRONMENT_PROBE_COEFFICIENTS;++k) {
+            int begin=(int(lobe)*OVR_ENVIRONMENT_PROBE_COEFFICIENTS+k)*band;
+            vec4 value=vec4(visible[k],0);
+            imageStore(preparedProbes,ivec3(cell.xy,begin+1+int(cell.z)),value);
+            if(cell.z==0u)imageStore(preparedProbes,ivec3(cell.xy,begin),value);
+            if(cell.z+1u==field.probeCounts.z)imageStore(preparedProbes,ivec3(cell.xy,begin+1+int(field.probeCounts.z)),value);
+            if(all(equal(cell,uvec3(0))))imageStore(preparedProbes,ivec3(0,0,begin+2+int(field.probeCounts.w)),vec4(incident[k],0));
+        }
+        // An unused texel in the incident guard plane retains the HDR scale.
+        // It is outside every spatial interpolation footprint. Radiance mode
+        // decodes it after sampling normalized coefficients, without FP16 HDR
+        // clipping or a second integration of the unoccluded environment.
+        if(all(equal(cell,uvec3(0)))) {
+            int begin=int(lobe)*OVR_ENVIRONMENT_PROBE_COEFFICIENTS*band;
+            imageStore(preparedProbes,ivec3(1,0,begin+2+int(field.probeCounts.w)),encodeDirectRadiance(normalization));
+        }
+    }
+}

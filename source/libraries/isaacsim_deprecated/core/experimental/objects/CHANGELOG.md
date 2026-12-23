@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [7.0.0a2] - 2026-12-21
+
+### Changed
+
+- The deprecated shape and mesh wrappers now use `isaacsim.client`. They keep the paths-only `are_of_type` and
+  `resolve_paths` calls and the experimental `Mesh` methods ending in `_specs`.
+
 ## [7.0.0a1] - 2026-09-16
 
 ### Added

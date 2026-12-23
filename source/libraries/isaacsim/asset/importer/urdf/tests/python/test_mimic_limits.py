@@ -64,7 +64,7 @@ class TestMimicLimits(unittest.TestCase):
         self.assertEqual(joint.GetLowerLimitAttr().Get(), -math.inf)
         self.assertEqual(joint.GetUpperLimitAttr().Get(), 2)
         self.assertEqual(prim.GetAttribute("newton:velocityLimit").Get(), math.inf)
-        self.assertEqual(prim.GetAttribute("physxJoint:maxJointVelocity").Get(), math.inf)
+        self.assertNotIn("PhysxJointAPI", prim.GetAppliedSchemas())
 
     def test_unmarked_limits_preserved(self) -> None:
         """Keep explicit follower limits when no inference metadata is present."""
@@ -123,4 +123,10 @@ class TestMimicLimits(unittest.TestCase):
         self.assertFalse(_validate_unauthored_effort(metadata, joint))
         joint.find("limit").set("effort", "1000000")
         ET.SubElement(joint, "mimic", joint="source")
+        self.assertFalse(_validate_unauthored_effort(metadata, joint))
+
+        metadata = {"joint_type": "continuous", "effort": None, "mimic": None}
+        joint = ET.fromstring('<joint type="continuous"/>')
+        self.assertTrue(_validate_unauthored_effort(metadata, joint))
+        ET.SubElement(joint, "limit", effort="10")
         self.assertFalse(_validate_unauthored_effort(metadata, joint))

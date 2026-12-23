@@ -1,0 +1,3924 @@
+
+### 1 b, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "b"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_bool {
+        values: [true, false]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 2 b, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "b"
+    columns {
+      packed_bool {
+        values: [false]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 3 b, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "b"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_bool {
+        values: [true, false]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 4 b, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "b"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_bool {
+        values: [true, false]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 5 b, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 6 b, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 7 b, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 8 b, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 9 i, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "i"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_int {
+        values: [-3, 4]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 10 i, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "i"
+    columns {
+      packed_int {
+        values: [4]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 11 i, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "i"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_int {
+        values: [-3, 4]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 12 i, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "i"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_int {
+        values: [-3, 4]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 13 i, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 14 i, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 15 i, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 16 i, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 17 l, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "l"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_int64 {
+        values: [9000000000, -5]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 18 l, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "l"
+    columns {
+      packed_int64 {
+        values: [-5]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 19 l, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "l"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_int64 {
+        values: [9000000000, -5]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 20 l, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "l"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_int64 {
+        values: [9000000000, -5]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 21 l, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 22 l, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 23 l, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 24 l, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 25 u, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "u"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_uint {
+        values: [7, 8]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 26 u, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "u"
+    columns {
+      packed_uint {
+        values: [8]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 27 u, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "u"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_uint {
+        values: [7, 8]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 28 u, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "u"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_uint {
+        values: [7, 8]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 29 u, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 30 u, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 31 u, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 32 u, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 33 c, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "c"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_uchar {
+        values: [200, 1]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 34 c, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "c"
+    columns {
+      packed_uchar {
+        values: [1]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 35 c, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "c"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_uchar {
+        values: [200, 1]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 36 c, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "c"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_uchar {
+        values: [200, 1]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 37 c, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 38 c, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 39 c, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 40 c, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 41 h, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "h"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_half {
+        values: [14336, 15872]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 42 h, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "h"
+    columns {
+      packed_half {
+        values: [15872]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 43 h, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "h"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_half {
+        values: [14336, 15872]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 44 h, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "h"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_half {
+        values: [14336, 15872]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 45 h, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 46 h, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 47 h, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 48 h, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 49 f, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "f"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_float {
+        values: [1.25, -1]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 50 f, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "f"
+    columns {
+      packed_float {
+        values: [-1]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 51 f, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "f"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_float {
+        values: [1.25, -1]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 52 f, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "f"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_float {
+        values: [1.25, -1]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 53 f, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 54 f, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 55 f, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 56 f, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 57 d, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "d"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_double {
+        values: [2.5, 0.25]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 58 d, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "d"
+    columns {
+      packed_double {
+        values: [0.25]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 59 d, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "d"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_double {
+        values: [2.5, 0.25]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 60 d, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "d"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_double {
+        values: [2.5, 0.25]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 61 d, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 62 d, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 63 d, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 64 d, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 65 i2, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "i2"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_int2 {
+        values {
+          x: 1
+          y: 2
+        }
+        values {
+          x: 3
+          y: 4
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 66 i2, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "i2"
+    columns {
+      packed_int2 {
+        values {
+          x: 3
+          y: 4
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 67 i2, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "i2"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_int2 {
+        values {
+          x: 1
+          y: 2
+        }
+        values {
+          x: 3
+          y: 4
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 68 i2, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "i2"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_int2 {
+        values {
+          x: 1
+          y: 2
+        }
+        values {
+          x: 3
+          y: 4
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 69 i2, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 70 i2, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 71 i2, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 72 i2, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 73 i3, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "i3"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_int3 {
+        values {
+          x: 1
+          y: 2
+          z: 3
+        }
+        values {
+          x: 4
+          y: 5
+          z: 6
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 74 i3, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "i3"
+    columns {
+      packed_int3 {
+        values {
+          x: 4
+          y: 5
+          z: 6
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 75 i3, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "i3"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_int3 {
+        values {
+          x: 1
+          y: 2
+          z: 3
+        }
+        values {
+          x: 4
+          y: 5
+          z: 6
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 76 i3, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "i3"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_int3 {
+        values {
+          x: 1
+          y: 2
+          z: 3
+        }
+        values {
+          x: 4
+          y: 5
+          z: 6
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 77 i3, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 78 i3, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 79 i3, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 80 i3, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 81 f3, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "f3"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_float3 {
+        values {
+          x: 0.5
+          z: -1
+        }
+        values {
+          x: 1
+          y: 1
+          z: 1
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 82 f3, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "f3"
+    columns {
+      packed_float3 {
+        values {
+          x: 1
+          y: 1
+          z: 1
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 83 f3, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "f3"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_float3 {
+        values {
+          x: 0.5
+          z: -1
+        }
+        values {
+          x: 1
+          y: 1
+          z: 1
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 84 f3, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "f3"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_float3 {
+        values {
+          x: 0.5
+          z: -1
+        }
+        values {
+          x: 1
+          y: 1
+          z: 1
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 85 f3, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 86 f3, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 87 f3, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 88 f3, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 89 d3, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "d3"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_double3 {
+        values {
+          x: 1
+          y: 2
+          z: 3
+        }
+        values {
+          x: 4
+          y: 5
+          z: 6
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 90 d3, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "d3"
+    columns {
+      packed_double3 {
+        values {
+          x: 4
+          y: 5
+          z: 6
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 91 d3, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "d3"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_double3 {
+        values {
+          x: 1
+          y: 2
+          z: 3
+        }
+        values {
+          x: 4
+          y: 5
+          z: 6
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 92 d3, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "d3"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_double3 {
+        values {
+          x: 1
+          y: 2
+          z: 3
+        }
+        values {
+          x: 4
+          y: 5
+          z: 6
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 93 d3, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 94 d3, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 95 d3, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 96 d3, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 97 q, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "q"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_quatf {
+        values {
+          r: 1
+        }
+        values {
+          i: 1
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 98 q, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "q"
+    columns {
+      packed_quatf {
+        values {
+          i: 1
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 99 q, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "q"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_quatf {
+        values {
+          r: 1
+        }
+        values {
+          i: 1
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 100 q, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "q"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_quatf {
+        values {
+          r: 1
+        }
+        values {
+          i: 1
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 101 q, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 102 q, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 103 q, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 104 q, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 105 m, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "m"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_matrix4d {
+        values {
+          values: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 2, 3, 1]
+        }
+        values {
+          values: [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 106 m, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "m"
+    columns {
+      packed_matrix4d {
+        values {
+          values: [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 107 m, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "m"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_matrix4d {
+        values {
+          values: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 2, 3, 1]
+        }
+        values {
+          values: [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 108 m, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "m"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_matrix4d {
+        values {
+          values: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 2, 3, 1]
+        }
+        values {
+          values: [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 109 m, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 110 m, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 111 m, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 112 m, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 113 t, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "t"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_token {
+        values: "idle"
+        values: "busy"
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 114 t, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "t"
+    columns {
+      packed_token {
+        values: "busy"
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 115 t, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "t"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_token {
+        values: "idle"
+        values: "busy"
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 116 t, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "t"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_token {
+        values: "idle"
+        values: "busy"
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 117 t, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 118 t, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 119 t, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 120 t, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 121 a, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "a"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_asset {
+        values: "./a.usd"
+        values: "./b.usd"
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 122 a, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "a"
+    columns {
+      packed_asset {
+        values: "./b.usd"
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 123 a, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "a"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_asset {
+        values: "./a.usd"
+        values: "./b.usd"
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 124 a, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "a"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_asset {
+        values: "./a.usd"
+        values: "./b.usd"
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 125 a, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 126 a, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 127 a, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 128 a, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 129 s, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "s"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_uint64_array {
+        values {
+          values: [<id>]
+        }
+        values {
+          values: [<id>]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 130 s, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "s"
+    columns {
+      packed_uint64_array {
+        values {
+          values: [<id>]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 131 s, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "s"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_uint64_array {
+        values {
+          values: [<id>]
+        }
+        values {
+          values: [<id>]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 132 s, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "s"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_uint64 {
+        values: [<id>, <id>]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 133 s, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 134 s, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 135 s, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 136 s, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 137 ss, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "ss"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_uint64_array {
+        values {
+          values: [<id>, <id>]
+        }
+        values {
+          values: [<id>]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 138 ss, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "ss"
+    columns {
+      packed_uint64_array {
+        values {
+          values: [<id>]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 139 ss, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "ss"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_uint64_array {
+        values {
+          values: [<id>, <id>]
+        }
+        values {
+          values: [<id>]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 140 ss, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "ss"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_uint64_array {
+        values {
+          values: [<id>, <id>]
+        }
+        values {
+          values: [<id>]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 141 ss, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 142 ss, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 143 ss, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 144 ss, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 145 sse, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "sse"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_uint64_array {
+        values {
+          values: [<id>, <id>]
+        }
+        values {
+          values: [<id>, <id>]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 146 sse, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "sse"
+    columns {
+      packed_uint64_array {
+        values {
+          values: [<id>, <id>]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 147 sse, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "sse"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_uint64_array {
+        values {
+          values: [<id>, <id>]
+        }
+        values {
+          values: [<id>, <id>]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 148 sse, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "sse"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_uint64_array {
+        values {
+          values: [<id>, <id>]
+        }
+        values {
+          values: [<id>, <id>]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 149 sse, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 150 sse, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 151 sse, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 152 sse, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 153 ts, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "ts"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_token_array {
+        values {
+          values: "p"
+          values: "q"
+        }
+        values {
+          values: "r"
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 154 ts, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "ts"
+    columns {
+      packed_token_array {
+        values {
+          values: "r"
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 155 ts, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "ts"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_token_array {
+        values {
+          values: "p"
+          values: "q"
+        }
+        values {
+          values: "r"
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 156 ts, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "ts"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_token_array {
+        values {
+          values: "p"
+          values: "q"
+        }
+        values {
+          values: "r"
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 157 ts, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 158 ts, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 159 ts, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 160 ts, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 161 ba, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "ba"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_bool_array {
+        values {
+          values: [true, false]
+        }
+        values {
+          values: [false]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 162 ba, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "ba"
+    columns {
+      packed_bool_array {
+        values {
+          values: [false]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 163 ba, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "ba"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_bool_array {
+        values {
+          values: [true, false]
+        }
+        values {
+          values: [false]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 164 ba, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "ba"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_bool_array {
+        values {
+          values: [true, false]
+        }
+        values {
+          values: [false]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 165 ba, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 166 ba, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 167 ba, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 168 ba, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 169 fa, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "fa"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_float_array {
+        values {
+          values: [1, 2, 3]
+        }
+        values {
+          values: [4, 5, 6]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 170 fa, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "fa"
+    columns {
+      packed_float_array {
+        values {
+          values: [4, 5, 6]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 171 fa, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "fa"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_float_array {
+        values {
+          values: [1, 2, 3]
+        }
+        values {
+          values: [4, 5, 6]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 172 fa, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "fa"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_float_array {
+        values {
+          values: [1, 2, 3]
+        }
+        values {
+          values: [4, 5, 6]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 173 fa, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 174 fa, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 175 fa, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 176 fa, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 177 one, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "one"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_float_array {
+        values {
+          values: [4]
+        }
+        values {
+          values: [5]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 178 one, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "one"
+    columns {
+      packed_float_array {
+        values {
+          values: [5]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 179 one, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "one"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_float_array {
+        values {
+          values: [4]
+        }
+        values {
+          values: [5]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 180 one, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "one"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_float_array {
+        values {
+          values: [4]
+        }
+        values {
+          values: [5]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 181 one, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 182 one, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 183 one, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 184 one, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 185 ia, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "ia"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_int_array {
+        values {
+          values: [1, 2, 3]
+        }
+        values {
+          values: [4, 5, 6]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 186 ia, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "ia"
+    columns {
+      packed_int_array {
+        values {
+          values: [4, 5, 6]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 187 ia, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "ia"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_int_array {
+        values {
+          values: [1, 2, 3]
+        }
+        values {
+          values: [4, 5, 6]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 188 ia, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "ia"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_int_array {
+        values {
+          values: [1, 2, 3]
+        }
+        values {
+          values: [4, 5, 6]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 189 ia, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 190 ia, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 191 ia, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 192 ia, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 193 col, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "col"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_float3_array {
+        values {
+          values {
+            x: 1
+          }
+          values {
+            y: 1
+          }
+        }
+        values {
+          values {
+            z: 1
+          }
+          values {
+            x: 1
+            y: 1
+            z: 1
+          }
+        }
+      }
+      type_name: "color3f_array"
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 194 col, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "col"
+    columns {
+      packed_float3_array {
+        values {
+          values {
+            z: 1
+          }
+          values {
+            x: 1
+            y: 1
+            z: 1
+          }
+        }
+      }
+      type_name: "color3f_array"
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 195 col, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "col"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_float3_array {
+        values {
+          values {
+            x: 1
+          }
+          values {
+            y: 1
+          }
+        }
+        values {
+          values {
+            z: 1
+          }
+          values {
+            x: 1
+            y: 1
+            z: 1
+          }
+        }
+      }
+      type_name: "color3f_array"
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 196 col, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "col"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_float3_array {
+        values {
+          values {
+            x: 1
+          }
+          values {
+            y: 1
+          }
+        }
+        values {
+          values {
+            z: 1
+          }
+          values {
+            x: 1
+            y: 1
+            z: 1
+          }
+        }
+      }
+      type_name: "color3f_array"
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 197 col, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 198 col, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 199 col, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 200 col, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 201 pts, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "pts"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_float3_array {
+        values {
+          values {
+          }
+          values {
+            x: 1
+            y: 1
+            z: 1
+          }
+          values {
+            x: 2
+            y: 2
+            z: 2
+          }
+        }
+        values {
+          values {
+            x: 3
+            y: 3
+            z: 3
+          }
+        }
+      }
+      type_name: "point3f_array"
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 202 pts, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "pts"
+    columns {
+      packed_float3_array {
+        values {
+          values {
+            x: 3
+            y: 3
+            z: 3
+          }
+        }
+      }
+      type_name: "point3f_array"
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 203 pts, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "pts"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_float3_array {
+        values {
+          values {
+          }
+          values {
+            x: 1
+            y: 1
+            z: 1
+          }
+          values {
+            x: 2
+            y: 2
+            z: 2
+          }
+        }
+        values {
+          values {
+            x: 3
+            y: 3
+            z: 3
+          }
+        }
+      }
+      type_name: "point3f_array"
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 204 pts, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "pts"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_float3_array {
+        values {
+          values {
+          }
+          values {
+            x: 1
+            y: 1
+            z: 1
+          }
+          values {
+            x: 2
+            y: 2
+            z: 2
+          }
+        }
+        values {
+          values {
+            x: 3
+            y: 3
+            z: 3
+          }
+        }
+      }
+      type_name: "point3f_array"
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 205 pts, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 206 pts, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 207 pts, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 208 pts, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 209 big, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "big"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_uint64_array {
+        values {
+          values: [18000000000000000000]
+        }
+        values {
+          values: [1]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 210 big, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "big"
+    columns {
+      packed_uint64_array {
+        values {
+          values: [1]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 211 big, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "big"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_uint64_array {
+        values {
+          values: [18000000000000000000]
+        }
+        values {
+          values: [1]
+        }
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 212 big, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "big"
+    columns {
+      packed_string {
+        values: "/D/A"
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_uint64 {
+        values: [18000000000000000000, 1]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 213 big, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 214 big, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 215 big, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 216 big, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 217 mix, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "mix"
+    columns {
+      packed_string {
+        values: "/D/A"
+      }
+    }
+    columns {
+      packed_double {
+        values: [1.5]
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "mix"
+    columns {
+      packed_string {
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_int {
+        values: [2]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 218 mix, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "mix"
+    columns {
+      packed_int {
+        values: [2]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 219 mix, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "mix"
+    columns {
+      packed_string {
+        values: "/D/A"
+      }
+    }
+    columns {
+      packed_double {
+        values: [1.5]
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "mix"
+    columns {
+      packed_string {
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_int {
+        values: [2]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 220 mix, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "mix"
+    columns {
+      packed_string {
+        values: "/D/A"
+      }
+    }
+    columns {
+      packed_double {
+        values: [1.5]
+      }
+    }
+  }
+  result_sets {
+    simulation_time_ns: -1
+    attributes: "usd-path"
+    attributes: "mix"
+    columns {
+      packed_string {
+        values: "/D/B"
+      }
+    }
+    columns {
+      packed_int {
+        values: [2]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 221 mix, end ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 222 mix, initial world
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 223 mix, start ordinal
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 224 mix, timestamped to an end
+status: 9
+message: The simulation has no time-to-ordinal mapping before its first start
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+
+### 225 size of /D/C
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "size"
+    columns {
+      packed_double {
+        values: [2]
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1
+
+### 226 visibility of /D/A
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "visibility"
+    columns {
+      packed_token {
+        values: "inherited"
+      }
+    }
+  }
+  read_watermark_ns: -1
+  available_watermark_ns: -1

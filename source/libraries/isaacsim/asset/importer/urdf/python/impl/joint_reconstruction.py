@@ -24,13 +24,13 @@ back into single multi-DOF USD joints so the round-trip is lossless.
 from __future__ import annotations
 
 import json
-import logging
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
+from isaacsim.common.logging import Logger
 from pxr import Gf, Sdf, Usd, UsdPhysics
 
-_logger = logging.getLogger(__name__)
+_logger = Logger(__name__)
 
 _BREADCRUMB_PREFIX = " isaac:source_joint "
 
@@ -306,5 +306,5 @@ def _reconstruct_one(stage: Usd.Stage, bc: SourceJointInfo) -> bool:
         if "max_force" in drive_params:
             drv.CreateMaxForceAttr().Set(float(drive_params["max_force"]))
 
-    _logger.debug(f"Reconstructed {usd_type} '{bc.original_name}' at {new_joint_path}")
+    _logger.verbose(f"Reconstructed {usd_type} '{bc.original_name}' at {new_joint_path}")
     return True

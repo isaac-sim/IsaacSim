@@ -29,30 +29,10 @@ takes an ``Array``; nothing here depends on a physics engine or a running simula
 
 from __future__ import annotations
 
-import sys
-from collections.abc import Iterator
-
-import _isaacsim_tensor_native_fixture as native
-import isaacsim.physics.manager.impl.tensors as t
+import isaacsim.physics.manager as t
 import numpy as np
 import pytest
 import warp as wp
-
-
-@pytest.fixture
-def unraisable(monkeypatch: pytest.MonkeyPatch) -> Iterator[list]:
-    """Capture exceptions reported through ``sys.unraisablehook``.
-
-    Replacing the hook also keeps the reports away from pytest's own unraisable plugin,
-    which would otherwise turn each one into a ``PytestUnraisableExceptionWarning``.
-    """
-    captured: list = []
-    monkeypatch.setattr(sys, "unraisablehook", captured.append)
-    try:
-        yield captured
-    finally:
-        # Tracebacks retain the test frame, including this capture list and native objects.
-        captured.clear()
 
 
 def _causes(captured: list) -> list[str]:
@@ -66,7 +46,7 @@ class TestArrayCasterDiagnostics:
         """Verify an array of an unrepresentable dtype names the dtype that was refused."""
         view = t.EntityView()
         with pytest.raises(TypeError):
-            view.set_array_data("any-op", wp.zeros((2, 3), dtype=wp.float16, device="cpu"))
+            view.set_data("any-op", np.zeros((2, 3), dtype=np.complex64))
         assert len(unraisable) == 1
         assert "unsupported dtype" in _causes(unraisable)[0]
 
@@ -78,7 +58,7 @@ class TestArrayCasterDiagnostics:
         """
         view = t.EntityView()
         with pytest.raises(TypeError):
-            view.set_array_data("any-op", [[1, [2]], [3, [4]]])
+            view.set_data("any-op", [[1, [2]], [3, [4]]])
         assert len(unraisable) == 1
         assert "inhomogeneous" in _causes(unraisable)[0]
 
@@ -90,7 +70,7 @@ class TestArrayCasterDiagnostics:
         """
         view = t.EntityView()
         with pytest.raises(TypeError):
-            view.set_array_data("any-op", 2**200)
+            view.set_data("any-op", 2**200)
         assert len(unraisable) == 1
         assert "isaacsim::common::array::Array" in _causes(unraisable)[0]
 
@@ -102,15 +82,8 @@ class TestArrayCasterDiagnostics:
         nanobind surfaces the ``std::out_of_range`` the view raises for an unknown operation.
         """
         view = t.EntityView()
-        source = np.arange(6, dtype=np.int32)
-        for array in (
-            wp.zeros((2, 3), dtype=wp.float32, device="cpu"),
-            source[:1][::-1],
-            np.lib.stride_tricks.as_strided(source, shape=(0, 3), strides=(-12, -4)),
-            source[::2],
-        ):
-            with pytest.raises(IndexError, match="not registered"):
-                view.set_array_data("any-op", array)
+        with pytest.raises(IndexError, match="not registered"):
+            view.set_data("any-op", wp.zeros((2, 3), dtype=wp.float32, device="cpu"))
         assert unraisable == []
 
     def test_unrelated_type_reports_nothing(self, unraisable: list) -> None:
@@ -121,23 +94,5 @@ class TestArrayCasterDiagnostics:
         """
         view = t.EntityView()
         with pytest.raises(TypeError):
-            view.set_array_data("any-op", object())
+            view.set_data("any-op", object())
         assert unraisable == []
-
-
-@pytest.mark.parametrize("cuda", [False, True])
-@pytest.mark.parametrize("mutate", [False, True])
-def test_export_retains_owner_without_blocking_mutation(cuda: bool, mutate: bool) -> None:
-    """A Python alias survives its local Array and observes a subsequent native set."""
-    if cuda and not wp.is_cuda_available():
-        pytest.skip("CUDA is unavailable")
-    exported = native.export_local_array(cuda, mutate)
-    np.testing.assert_array_equal(exported.numpy(), [4, 5, 6] if mutate else [1, 2, 3])
-
-
-def test_reversed_array_is_rejected(unraisable: list) -> None:
-    """A meaningful negative stride still fails the contiguous compatibility contract."""
-    with pytest.raises(TypeError):
-        t.EntityView().set_array_data("any-op", np.arange(3, dtype=np.int32)[::-1])
-    assert len(unraisable) == 1
-    assert "C-contiguous" in _causes(unraisable)[0]

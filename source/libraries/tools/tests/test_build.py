@@ -18,18 +18,25 @@
 from __future__ import annotations
 
 import importlib.util
+import io
+import json
+import lzma
 import os
+import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import tomllib
 import unittest
 import xml.etree.ElementTree as element_tree
 from pathlib import Path
+from types import ModuleType
 from unittest import mock
 
 from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
 
 BUILD_TOOL_PATH = Path(__file__).resolve().parents[1] / "build.py"
@@ -39,29 +46,14 @@ if BUILD_TOOL_SPEC is None or BUILD_TOOL_SPEC.loader is None:
 build_tool = importlib.util.module_from_spec(BUILD_TOOL_SPEC)
 sys.modules[BUILD_TOOL_SPEC.name] = build_tool
 BUILD_TOOL_SPEC.loader.exec_module(build_tool)
-
-
-class LegacyCarrierTests(unittest.TestCase):
-    """Keep M1 commands and manifest inputs on the current staging path."""
-
-    def test_legacy_cli_alias(self) -> None:
-        """Select the same extension list through both documented options."""
-        for option in ("--carrier", "--stage-wheel"):
-            with mock.patch.object(sys, "argv", ["build.py", option, "isaacsim.common"]):
-                self.assertEqual(build_tool._parse_arguments().stage_wheel, ["isaacsim.common"])
-
-    def test_legacy_manifest_metadata(self) -> None:
-        """Read the legacy distribution and payload selection together."""
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            root = Path(temporary_directory)
-            extension = root / "source/extensions/acme.runtime"
-            extension.mkdir(parents=True)
-            (extension / "module-carrier.toml").write_text(
-                '[carrier]\ndistribution="acme_runtime"\nwheel-variant="usd2511"\n', encoding="utf-8"
-            )
-            with mock.patch.object(build_tool, "REPOSITORY_ROOT", root):
-                self.assertEqual(build_tool._load_wheel_distribution("acme.runtime"), "acme_runtime")
-                self.assertEqual(build_tool._load_wheel_variant("acme.runtime"), "usd2511")
+sys.modules["cli_for_build_tests"] = ModuleType("cli_for_build_tests")
+sys.modules["cli_for_build_tests"].__path__ = [str(BUILD_TOOL_PATH.parents[3] / "source/cli")]
+previous_bytecode_setting, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+try:
+    from cli_for_build_tests.core import build as example_build
+    from cli_for_build_tests.core import models
+finally:
+    sys.dont_write_bytecode = previous_bytecode_setting
 
 
 class BuildMetricsTests(unittest.TestCase):
@@ -131,15 +123,18 @@ class WindowsCompilerEnvironmentTests(unittest.TestCase):
 
     def test_packaged_msvc_precedes_ambient_compiler(self) -> None:
         """Accept the pinned compiler when optional setup makes its activation return nonzero."""
-        installation = Path("repo") / "_build" / "host-deps" / "msvc"
+        installation = Path("repo").absolute() / "_build" / "host-deps" / "msvc"
         vsdevcmd = installation / "Common7" / "Tools" / "VsDevCmd.bat"
         ambient_compiler = Path(r"C:\Visual Studio\VC\Tools\MSVC\bin\HostX64\x64\cl.exe")
         compiler = installation / "VC" / "Tools" / "MSVC" / "bin" / "HostX64" / "x64" / "cl.exe"
+        cache_installation = Path("producer-cache").absolute() / "+c1"
+        cache_compiler = cache_installation / compiler.relative_to(installation)
+        compiler_path = "C:\\\u5de5\u5177\u2028\U0001f6e0\\bin"
         completed = subprocess.CompletedProcess(
             [],
             255,
-            stdout="Path=msvc-path\nInclude=msvc-include\nLib=msvc-lib\n",
-            stderr="",
+            stdout=f"Path={compiler_path}\r\nInclude=msvc-include\r\nLib=msvc-lib\r\n".encode("utf-16-le"),
+            stderr=b"optional setup warning\x9d",
         )
 
         with (
@@ -153,28 +148,46 @@ class WindowsCompilerEnvironmentTests(unittest.TestCase):
             mock.patch.object(build_tool.Path, "is_file", return_value=True),
             mock.patch.object(build_tool, "_has_packaged_windows_sdk", return_value=True),
             mock.patch.object(
+                build_tool.Path,
+                "resolve",
+                autospec=True,
+                side_effect=lambda path: {installation: cache_installation}.get(path, path),
+            ),
+            mock.patch.object(
                 build_tool.shutil,
                 "which",
-                side_effect=(str(ambient_compiler), str(compiler)),
+                side_effect=(str(ambient_compiler), str(cache_compiler)),
             ) as which,
             mock.patch.object(build_tool.subprocess, "run", return_value=completed) as run,
+            mock.patch.object(build_tool.locale, "getpreferredencoding", return_value="cp1252"),
             mock.patch.object(build_tool, "_activate_packaged_windows_sdk") as activate_sdk,
             mock.patch.object(build_tool, "activate_packaged_windows_debug_runtime") as activate_debug_runtime,
+            mock.patch.object(build_tool._WINDOWS_DIAGNOSTICS, "log_windows_diagnostics") as diagnostics,
         ):
             selected = build_tool.ensure_windows_msvc_environment(require_debug_runtime=True)
             activated_path = build_tool._windows_environment_value(build_tool.os.environ, "PATH")
 
-        self.assertEqual(selected, compiler.resolve())
+        self.assertEqual(selected, compiler)
+        self.assertEqual(
+            [call.args[1] for call in diagnostics.call_args_list],
+            ["msvc-discovery", "msvc-activation", "msvc-selected"],
+        )
+        self.assertEqual(diagnostics.call_args_list[1].kwargs["context"]["script"], str(vsdevcmd))
+        self.assertEqual(diagnostics.call_args_list[1].kwargs["context"]["returncode"], 255)
+        self.assertEqual(diagnostics.call_args_list[1].kwargs["context"]["stderr"], "optional setup warning\ufffd")
+        self.assertEqual(diagnostics.call_args.kwargs["context"]["compiler"], str(compiler))
         self.assertEqual(len(run.call_args_list), 1)
         environment_command = run.call_args.args[0]
         self.assertIn(str(vsdevcmd), environment_command)
+        self.assertTrue(environment_command.startswith("cmd.exe /d /u /c "))
         self.assertIn(" >nul & set", environment_command)
         self.assertFalse(any(name.casefold() == "vsinstalldir" for name in run.call_args.kwargs["env"]))
         self.assertFalse(run.call_args.kwargs["check"])
-        self.assertEqual(activated_path, "msvc-path")
+        self.assertFalse(run.call_args.kwargs.get("text", False))
+        self.assertEqual(activated_path, compiler_path)
         activate_sdk.assert_called_once_with(installation.parent / "winsdk")
         activate_debug_runtime.assert_called_once_with(installation, installation.parent / "winsdk")
-        self.assertEqual(which.call_args_list, [mock.call("cl.exe"), mock.call("cl.exe", path="msvc-path")])
+        self.assertEqual(which.call_args_list, [mock.call("cl.exe"), mock.call("cl.exe", path=compiler_path)])
 
     def test_packaged_msvc_failure_preserves_and_reuses_ambient_environment(self) -> None:
         """Fall back to Rattler's active compiler without leaking partial packaged activation state."""
@@ -183,8 +196,8 @@ class WindowsCompilerEnvironmentTests(unittest.TestCase):
         completed = subprocess.CompletedProcess(
             [],
             255,
-            stdout="Path=partial-packaged-path\nINCLUDE=partial-packaged-include\n",
-            stderr="",
+            stdout="Path=partial-packaged-path\r\nINCLUDE=partial-packaged-include\r\n".encode("utf-16-le"),
+            stderr=b"",
         )
 
         with (
@@ -216,7 +229,10 @@ class WindowsCompilerEnvironmentTests(unittest.TestCase):
     def test_packaged_msvc_failure_reports_exit_code_without_fallback(self) -> None:
         """Report the activation status when neither the pinned nor ambient compiler is usable."""
         installation = Path("repo") / "_build" / "host-deps" / "msvc"
-        completed = subprocess.CompletedProcess([], 255, stdout="Path=broken-path\n", stderr="activation failed")
+        mixed_diagnostics = "activation failed".encode("utf-16-le") + b"optional warning"
+        completed = subprocess.CompletedProcess(
+            [], 255, stdout="Path=broken-path\r\n".encode("utf-16-le"), stderr=mixed_diagnostics
+        )
 
         with (
             mock.patch.object(build_tool.sys, "platform", "win32"),
@@ -230,9 +246,16 @@ class WindowsCompilerEnvironmentTests(unittest.TestCase):
                 side_effect=(str(installation / "ambient" / "cl.exe"), None),
             ),
             mock.patch.object(build_tool.subprocess, "run", return_value=completed),
+            mock.patch.object(build_tool._WINDOWS_DIAGNOSTICS, "log_windows_diagnostics") as diagnostics,
         ):
             with self.assertRaisesRegex(RuntimeError, "initialization exit code: 255"):
                 build_tool.ensure_windows_msvc_environment()
+
+        self.assertEqual(diagnostics.call_args.args[1], "msvc-unusable")
+        self.assertEqual(
+            diagnostics.call_args.kwargs["context"]["stderr"],
+            f"<{len(mixed_diagnostics)} bytes of non-text diagnostics>",
+        )
 
     def test_packaged_windows_debug_runtimes_are_exposed_to_stub_generation(self) -> None:
         """Make the portable Debug CRT and UCRT discoverable during isolated imports."""
@@ -313,7 +336,9 @@ class WindowsCompilerEnvironmentTests(unittest.TestCase):
 
             completed = (
                 subprocess.CompletedProcess([], 0, stdout=f"{installation}\n", stderr=""),
-                subprocess.CompletedProcess([], 0, stdout="PATH=msvc-path\nINCLUDE=msvc-include\n", stderr=""),
+                subprocess.CompletedProcess(
+                    [], 0, stdout="PATH=msvc-path\r\nINCLUDE=msvc-include\r\n".encode("utf-16-le"), stderr=b""
+                ),
             )
             with (
                 mock.patch.object(build_tool.sys, "platform", "win32"),
@@ -359,6 +384,7 @@ class WindowsCompilerEnvironmentTests(unittest.TestCase):
             )
 
         command = run.call_args.args[0]
+        self.assertIn("-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", command)
         self.assertIn(f"-DCMAKE_C_COMPILER={compiler}", command)
         self.assertIn(f"-DCMAKE_CXX_COMPILER={compiler}", command)
         self.assertIn(r"-DISAACSIM_PUBLIC_DEPS_ROOT=C:\pixi-build", command)
@@ -455,13 +481,6 @@ class SubprocessEnvironmentTests(unittest.TestCase):
 class BuildDirectoryTests(unittest.TestCase):
     """Test stable build-tree naming used by packaging commands."""
 
-    def test_staged_wheel_artifacts_share_the_library_build_root(self) -> None:
-        """Keep wheel staging artifacts outside Repo's application clean root."""
-        self.assertEqual(
-            build_tool.EXTENSION_WHEEL_ARTIFACT_ROOT,
-            build_tool.LIBRARY_BUILD_ROOT / "extension-wheel-artifacts",
-        )
-
     def test_get_build_directory_preserves_release_profile_contract(self) -> None:
         """Use established directory names for standard and native release builds."""
         self.assertEqual(
@@ -480,17 +499,6 @@ class BuildDirectoryTests(unittest.TestCase):
             build_tool._get_build_directory("standard", "Release", "minimum").name,
             "isaacsim-libraries-release-minimum",
         )
-
-
-class WheelStagingMetadataTests(unittest.TestCase):
-    """Test wheel staging metadata loading used by root builds."""
-
-    def test_load_wheel_metadata_with_pinned_python(self) -> None:
-        """Read distribution and variant metadata from a wheel staging manifest."""
-        extension = "isaacsim.robot_motion.schema"
-
-        self.assertEqual(build_tool._load_wheel_distribution(extension), "isaacsim_robot_motion_schema")
-        self.assertEqual(build_tool._load_wheel_variant(extension), "usd2511")
 
 
 class ConfigureTests(unittest.TestCase):
@@ -615,7 +623,17 @@ class PixiManifestTests(unittest.TestCase):
         }
         self.assertLessEqual(set(build_tools["target"]), workspace_platforms)
         for platform, configuration in build_tools["target"].items():
+            self.assertNotIn("pypi-dependencies", configuration)
             dependency_groups[f"build-tools.target.{platform}"] = configuration["dependencies"]
+
+        # Conda pip pulls in wheel, whose packaging requirement conflicts with the OvPhysX overlay.
+        for group_name, dependencies in dependency_groups.items():
+            self.assertNotIn("pip", dependencies, group_name)
+            self.assertNotIn("wheel", dependencies, group_name)
+        standalone = build_tools["pypi-dependencies"]
+        self.assertEqual(set(standalone), {"pip"})
+        self.assertRegex(standalone["pip"], r"^==[0-9]+(?:\.[0-9]+)+$")
+        dependency_groups["build-tools.pypi"] = standalone
 
         pixi_owned_dependencies = set()
         for group_name, dependencies in dependency_groups.items():
@@ -627,9 +645,10 @@ class PixiManifestTests(unittest.TestCase):
                     else:
                         self.assertEqual(set(requirement), {"path"})
                         recipe_path = build_tool.REPOSITORY_ROOT / requirement["path"]
+                        if recipe_path.is_dir():
+                            recipe_path /= "recipe.yaml"
                         self.assertTrue(recipe_path.is_file(), f"local recipe does not exist: {recipe_path}")
 
-        self.assertNotIn("pypi-dependencies", build_tools)
         self.assertNotIn("solve-group", pixi["environments"]["build-driver"])
         packman = element_tree.parse(build_tool.DEPENDENCY_MANIFEST).getroot()
         for name in sorted(pixi_owned_dependencies):
@@ -638,8 +657,12 @@ class PixiManifestTests(unittest.TestCase):
     def test_source_recipes_are_checksum_pinned_and_limited_to_approved_packages(self) -> None:
         """Use source recipes only for reviewed portability or availability exceptions."""
         lock = (build_tool.REPOSITORY_ROOT / "pixi.lock").read_text(encoding="utf-8")
+        self.assertIn("conda_source: cumotion", lock)
         self.assertIn("conda_source: ovphysx-sdk", lock)
         self.assertIn("conda_source: stb", lock)
+        self.assertIn("conda_source: electron", lock)
+        self.assertIn("conda_source: libzlib", lock)
+        self.assertIn("conda_source: zlib", lock)
         self.assertNotIn("conda_source: sdl3", lock)
         for platform in ("linux-64", "linux-aarch64", "win-64"):
             self.assertIn(f"conda-forge/{platform}/sdl3-3.4.14-", lock)
@@ -650,24 +673,96 @@ class PixiManifestTests(unittest.TestCase):
                 path.relative_to(recipe_directory).as_posix() for path in recipe_directory.rglob("*") if path.is_file()
             ),
             [
+                "cumotion/install.py",
+                "cumotion/recipe.yaml",
                 "doctest/recipe.yaml",
+                "electron/install.py",
+                "electron/recipe.yaml",
+                "libdatachannel/build.py",
+                "libdatachannel/pixi.toml",
+                "libdatachannel/recipe.yaml",
+                "libvpx/build.py",
+                "libvpx/recipe.yaml",
+                "ltc-tables/install.py",
+                "ltc-tables/recipe.yaml",
+                "mdl-sdk/install.py",
+                "mdl-sdk/recipe.yaml",
+                "meshoptimizer-clusterlod/install.py",
+                "meshoptimizer-clusterlod/recipe.yaml",
+                "murmurhash3/install.py",
+                "murmurhash3/recipe.yaml",
+                "openssl/build.sh",
+                "openssl/build_windows.py",
+                "openssl/libcrypto.pc",
+                "openssl/libssl.pc",
+                "openssl/openssl.pc",
+                "openssl/recipe.yaml",
                 "ovphysx-sdk/install.py",
                 "ovphysx-sdk/recipe.yaml",
                 "stb/install.py",
                 "stb/recipe.yaml",
+                "tinyexr/install.py",
+                "tinyexr/recipe.yaml",
+                "zlib/build.py",
+                "zlib/build.sh",
+                "zlib/recipe.yaml",
+                "zlib/windows-conda-abi.patch",
             ],
         )
+        # the Vulkan renderer's headers, data and MDL SDK release, which conda-forge does not package.
+        for package in ("ltc-tables", "mdl-sdk", "meshoptimizer-clusterlod", "murmurhash3", "tinyexr"):
+            self.assertIn(f"conda_source: {package}", lock)
+        mdl_recipe = (recipe_directory / "mdl-sdk" / "recipe.yaml").read_text(encoding="utf-8")
+        self.assertEqual(len(re.findall(r"sha256: [0-9a-f]{64}", mdl_recipe)), 3)
+        for platform in ("linux-x86-64", "linux-aarch64", "nt-x86-64"):
+            self.assertIn(f"-{platform}.", mdl_recipe)
+        for package, digest in (
+            ("ltc-tables", "4c18b3a70ce42f23739ec5fb50e113725e8c0f9453923e70409e8315c0ac620c"),
+            ("meshoptimizer-clusterlod", "e753b45fbc410031bd69cb278180ae31fa0d5430d0c3e662e3a3b100467ce0b3"),
+            ("tinyexr", "01edf1e18e32e5503fdd2a35d62bb593109daa392324cec0157b150e5fd68077"),
+            ("murmurhash3", "9b0800207dcc5cf631a098de0c2c30385235075adb91a211fb6156f353c345fb"),
+            ("zlib", "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584"),
+        ):
+            self.assertIn(f"sha256: {digest}", (recipe_directory / package / "recipe.yaml").read_text(encoding="utf-8"))
+        self.assertIn("conda_source: openssl", lock)
+        openssl_recipe = (recipe_directory / "openssl" / "recipe.yaml").read_text(encoding="utf-8")
+        self.assertIn(
+            "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz", openssl_recipe
+        )
+        self.assertIn("sha256: 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03", openssl_recipe)
+        electron_recipe = (recipe_directory / "electron" / "recipe.yaml").read_text(encoding="utf-8")
+        self.assertEqual(electron_recipe.count("sha256:"), 3)
+        self.assertIn("https://github.com/electron/electron/releases/download/v${{ version }}/", electron_recipe)
+        for digest in (
+            "0b4cf0c40d985d7205a3734103ba708b57a6c6321e7f9e15ce3ce326c8c864e6",
+            "3a498b5741b995eb4a239582ee49bca743082cf1d13f6f9c26bca3ad8fa6d14a",
+            "602901288523b60f5a2677dcff2f540d73b0d2972fa6e8a23d6ce8a3de22b1f1",
+        ):
+            self.assertIn(f"sha256: {digest}", electron_recipe)
         doctest_recipe = (recipe_directory / "doctest" / "recipe.yaml").read_text(encoding="utf-8")
         self.assertIn("https://github.com/doctest/doctest/archive/refs/tags/v${{ version }}.zip", doctest_recipe)
         self.assertIn("5ddeafa34bece65b9f2e5207186fa70cd8ca44c00f41ae2c25e6e50b427c2b79", doctest_recipe)
         ovphysx_recipe = (recipe_directory / "ovphysx-sdk" / "recipe.yaml").read_text(encoding="utf-8")
-        self.assertIn("releases/download/ovphysx-${{ version }}", ovphysx_recipe)
-        self.assertIn("e112b3e7ce608f85d519d8b755632a494d0f89cf2f8afb14f31833c215e1fc37", ovphysx_recipe)
-        self.assertIn("54f1a322cf049d5c10a694429dbd80192ebcb6dba60d0e728ff240f0bd821233", ovphysx_recipe)
-        self.assertIn("baaaf6981e52b39f29d6498524fae39a2e3a17fa5225bd6db1fc0a5fe88dea92", ovphysx_recipe)
+        self.assertEqual(len(re.findall(r"sha256: [0-9a-f]{64}", ovphysx_recipe)), 3)
+        for platform in ("linux-x86_64", "linux-aarch64", "windows-x86_64"):
+            self.assertIn(f"/ovphysx-{platform}-${{{{ version }}}}", ovphysx_recipe)
+        pixi = tomllib.loads((build_tool.REPOSITORY_ROOT / "pixi.toml").read_text())
+        wheel_version = pixi["feature"]["runtime"]["pypi-dependencies"]["ovphysx"]["version"].removeprefix("==")
+        self.assertIn(f'version: "{wheel_version}"', ovphysx_recipe)
         stb_recipe = (recipe_directory / "stb" / "recipe.yaml").read_text(encoding="utf-8")
         self.assertIn("2c980bb59875b0d32144a71867fbdebb2f77cd20.tar.gz", stb_recipe)
         self.assertIn("9a955b1b49a4410088a2e0ee2a9c057c3c907d0c1d75454144cb980aca0ba515", stb_recipe)
+        datachannel_recipe = (recipe_directory / "libdatachannel" / "recipe.yaml").read_text(encoding="utf-8")
+        self.assertEqual(datachannel_recipe.count("sha256:"), 3)
+        self.assertIn("9e6a13abbb6846c003d817d0387b6706466e2b03.tar.gz", datachannel_recipe)
+        self.assertIn("3bf5a6bdc605277c2b1f185429e86660b895fa09da21ce6db923beca964c2222", datachannel_recipe)
+        for dependency in ("openssl ==3.5.10", "libsrtp2 ==2.8.1", "plog ==1.1.10", "nlohmann_json ==3.12.0"):
+            with self.subTest(dependency=dependency):
+                self.assertIn(dependency, datachannel_recipe)
+        datachannel_build = (recipe_directory / "libdatachannel" / "build.py").read_text(encoding="utf-8")
+        for dependency in ("SRTP", "PLOG", "JSON"):
+            with self.subTest(dependency=dependency):
+                self.assertIn(f"-DUSE_SYSTEM_{dependency}=ON", datachannel_build)
 
     def test_shared_schema_dependencies_are_not_duplicated(self) -> None:
         """Share overlapping Python package pins between native and Python runtimes."""
@@ -675,13 +770,9 @@ class PixiManifestTests(unittest.TestCase):
             pixi = tomllib.load(stream)
 
         shared = pixi["feature"]["schema-runtime"]["pypi-dependencies"]
-        self.assertEqual(
-            shared,
-            {
-                "ovstage": {"version": "==0.2.0.377349", "index": "https://pypi.org/simple"},
-                "physx-usd-schemas": "==25.11.1",
-            },
-        )
+        self.assertEqual(set(shared), {"ovstage", "physx-usd-schemas"})
+        self.assertTrue(shared["ovstage"]["version"].startswith("=="))
+        self.assertEqual(shared["physx-usd-schemas"], "==25.11.1")
         for feature_name in ("runtime", "native-runtime", "minimum-runtime"):
             dependencies = pixi["feature"][feature_name]["pypi-dependencies"]
             self.assertTrue(shared.keys().isdisjoint(dependencies))
@@ -710,15 +801,102 @@ class PixiManifestTests(unittest.TestCase):
             with self.subTest(pyproject=pyproject_path.relative_to(libraries)):
                 self.assertIn(locked_version, requirement.specifier)
 
+    def test_library_requirements_agree_with_runtime_pins(self) -> None:
+        """Keep library requirements, including extras, on the versions the runtime environment locks."""
+        lock = (build_tool.REPOSITORY_ROOT / "pixi.lock").read_text(encoding="utf-8").splitlines()
+        # Lock platform names map to conda subdirectories; requirement markers see the matching Python platform.
+        subdirs: dict[str, str] = {}
+        name = None
+        for line in lock[: lock.index("environments:")]:
+            if line.startswith("- name: "):
+                # A platform without a subdir line is named after its subdirectory.
+                name = line.removeprefix("- name: ")
+                subdirs[name] = name
+            elif line.startswith("  subdir: ") and name:
+                subdirs[name] = line.removeprefix("  subdir: ")
+        python_platforms = {
+            "linux-64": {"sys_platform": "linux", "platform_system": "Linux", "platform_machine": "x86_64"},
+            "linux-aarch64": {"sys_platform": "linux", "platform_system": "Linux", "platform_machine": "aarch64"},
+            "win-64": {"sys_platform": "win32", "platform_system": "Windows", "platform_machine": "AMD64"},
+        }
+
+        # Every Python package the runtime environment resolves, per platform, including transitive ones.
+        locked: dict[str, dict[str, Version]] = {}
+        start = lock.index("  runtime:")
+        platform = None
+        for line in lock[start + 1 :]:
+            if re.fullmatch(r"  \S.*:", line):
+                break
+            if match := re.fullmatch(r"      (\S+):", line):
+                platform = subdirs[match.group(1)]
+            elif platform and line.startswith("      - pypi: "):
+                wheel = line.rsplit("/", 1)[1]
+                package, version, _, _ = parse_wheel_filename(wheel)
+                locked.setdefault(platform, {})[canonicalize_name(package)] = version
+        self.assertEqual(set(locked), set(python_platforms))
+
+        libraries = build_tool.REPOSITORY_ROOT / "source" / "libraries"
+        exact_pins: dict[str, dict[str, Version]] = {}
+        checked = set()
+        for pyproject_path in sorted(libraries.glob("*/**/pyproject.toml")):
+            with pyproject_path.open("rb") as stream:
+                project = tomllib.load(stream).get("project", {})
+            requirements = list(project.get("dependencies", []))
+            for extra in project.get("optional-dependencies", {}).values():
+                requirements.extend(extra)
+            for dependency in requirements:
+                requirement = Requirement(dependency)
+                name = canonicalize_name(requirement.name)
+                source = f"{pyproject_path.relative_to(libraries)}: {dependency}"
+                for spec in requirement.specifier:
+                    if spec.operator in ("==", "===") and "*" not in spec.version:
+                        exact_pins.setdefault(name, {})[source] = Version(spec.version)
+                for platform, packages in sorted(locked.items()):
+                    environment = {**python_platforms[platform], "python_version": "3.12", "extra": ""}
+                    if name not in packages or (requirement.marker and not requirement.marker.evaluate(environment)):
+                        continue
+                    checked.add(name)
+                    with self.subTest(requirement=source, platform=platform):
+                        self.assertTrue(
+                            requirement.specifier.contains(packages[name], prereleases=True),
+                            f"Pixi runtime locks {name} {packages[name]} on {platform}",
+                        )
+
+        self.assertTrue({"usd-exchange", "usd-optimize", "tinyobjloader", "ovperf-collector", "pin-pink"} <= checked)
+        for name, pins in exact_pins.items():
+            with self.subTest(package=name):
+                self.assertEqual(len(set(pins.values())), 1, pins)
+
+        # SimReady's extra carries the asset wheel's USD pins, so a standalone retrieval install matches them.
+        def pins(pyproject: str, group: str | None = None) -> dict[str, str]:
+            with (libraries / "isaacsim" / pyproject / "pyproject.toml").open("rb") as stream:
+                project = tomllib.load(stream)["project"]
+            entries = project["optional-dependencies"][group] if group else project["dependencies"]
+            return {
+                canonicalize_name(requirement.name): str(requirement.specifier)
+                for requirement in map(Requirement, entries)
+                if canonicalize_name(requirement.name) in {"usd-exchange", "usd-optimize"}
+            }
+
+        asset_pins = pins("asset")
+        self.assertEqual(set(asset_pins), {"usd-exchange", "usd-optimize"})
+        self.assertTrue(all(re.fullmatch(r"==[^=,*]+", pin) for pin in asset_pins.values()), asset_pins)
+        self.assertEqual(pins("storage", "retrieve"), asset_pins)
+
     def test_usd_optimize_uses_public_minimum_version(self) -> None:
-        """Use the publicly available minimum supported `usd-optimize` release."""
+        """Pin the public `usd-optimize` release that SimReady's optimization tier also accepts."""
         with (build_tool.REPOSITORY_ROOT / "pixi.toml").open("rb") as stream:
             pixi = tomllib.load(stream)
 
-        expected = {"version": "==1.1.0", "index": "https://pypi.org/simple"}
+        expected = {"version": "==1.4.0", "index": "https://pypi.org/simple"}
         for feature_name in ("runtime", "minimum-runtime"):
             usd_optimize = pixi["feature"][feature_name]["pypi-dependencies"]["usd-optimize"]
             self.assertEqual(usd_optimize, expected)
+
+        asset_project = build_tool.REPOSITORY_ROOT / "source" / "libraries" / "isaacsim" / "asset" / "pyproject.toml"
+        with asset_project.open("rb") as stream:
+            asset_dependencies = tomllib.load(stream)["project"]["dependencies"]
+        self.assertIn("usd-optimize==1.4.0", asset_dependencies)
 
         lock = (build_tool.REPOSITORY_ROOT / "pixi.lock").read_text(encoding="utf-8")
         usd_optimize_wheels = {
@@ -729,7 +907,57 @@ class PixiManifestTests(unittest.TestCase):
         self.assertTrue(usd_optimize_wheels)
         for wheel in usd_optimize_wheels:
             self.assertTrue(wheel.startswith("- pypi: https://files.pythonhosted.org/"), wheel)
-            self.assertIn("/usd_optimize-1.1.0-", wheel)
+            self.assertIn("/usd_optimize-1.4.0-", wheel)
+
+
+class MurmurHash3RecipeTests(unittest.TestCase):
+    """Check the MurmurHash3 recipe's header installation."""
+
+    SCRIPT = build_tool.REPOSITORY_ROOT / "deps" / "recipes" / "murmurhash3" / "install.py"
+
+    def _install(self, header: str) -> tuple[subprocess.CompletedProcess[str], Path]:
+        """Run the recipe script on an upstream-shaped source tree.
+
+        Args:
+            header: Upstream header text.
+
+        Returns:
+            The script result and the installed header path.
+        """
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        source = root / "src"
+        (source / "common" / "include").mkdir(parents=True)
+        (source / "common" / "include" / "MurmurHash3.h").write_text(header, encoding="utf-8")
+        for notice in ("LICENSE", "NOTICE"):
+            (source / notice).write_text(notice, encoding="utf-8")
+        prefix = root / "prefix"
+        result = subprocess.run(
+            [sys.executable, str(self.SCRIPT)],
+            env={**os.environ, "SRC_DIR": str(source), "PREFIX": str(prefix)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        include = prefix / "Library" / "include" if os.name == "nt" else prefix / "include"
+        return result, include / "murmurhash3" / "MurmurHash3.h"
+
+    def test_header_declares_fixed_width_integers_for_msvc(self) -> None:
+        """Add <cstdint> once after <cstring> so the MSVC branch's uint16_t is declared."""
+        result, header = self._install("#pragma once\n#include <cstring>\n#include <cstring>\nuint16_t value;\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            header.read_bytes(),
+            b"#pragma once\n#include <cstring>\n"
+            b"#include <cstdint> // Added by the Isaac Sim recipe: the MSVC branch uses uint16_t.\n"
+            b"#include <cstring>\nuint16_t value;\n",
+        )
+
+    def test_changed_upstream_header_fails_instead_of_installing_unpatched(self) -> None:
+        """Refuse an upstream header without the include the patch anchors on."""
+        result, header = self._install("#pragma once\nuint16_t value;\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no longer includes <cstring>", result.stderr)
+        self.assertFalse(header.exists())
 
 
 class DeveloperEnvironmentBuildTests(unittest.TestCase):
@@ -801,6 +1029,122 @@ class DeveloperEnvironmentBuildTests(unittest.TestCase):
             for component in expected_components:
                 self.assertTrue((environment_path / component).is_file())
 
+    def test_restore_sdk_installs_only_python_and_preserves_native_layout(self) -> None:
+        """Restore a real archive while retaining the existing Python installation contract."""
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            build_directory = root / "build"
+            self._write_package(build_directory, "alpha")
+            manifest_path = build_directory / "packages/alpha/package.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["version"] = "1.0.0"
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            archives = root / "archives"
+            archives.mkdir()
+            with tarfile.open(archives / "alpha-1.0.0-test-sdk.tar.xz", "w:xz") as archive:
+                archive.add(manifest_path, arcname="share/isaacsim/packages/alpha/package.json")
+                for name in ("lib/cmake/alpha/alphaConfig.cmake", "include/alpha.h", "lib/alpha.so.1"):
+                    member = tarfile.TarInfo(name)
+                    member.size = 6
+                    archive.addfile(member, io.BytesIO(b"native"))
+                alias = tarfile.TarInfo("lib/alpha.so")
+                alias.type = tarfile.SYMTYPE
+                alias.linkname = "alpha.so.1"
+                archive.addfile(alias)
+                hard_link = tarfile.TarInfo("lib/alpha-hard.so")
+                hard_link.type = tarfile.LNKTYPE
+                hard_link.linkname = "lib/alpha.so.1"
+                archive.addfile(hard_link)
+
+            def install(command: list[object], **_: object) -> None:
+                self.assertEqual(command[command.index("--component") + 1], "alpha-python")
+                prefix = Path(command[command.index("--prefix") + 1])
+                (prefix / "python").mkdir()
+                (prefix / "python/alpha.py").write_text("python", encoding="utf-8")
+
+            with (
+                mock.patch.object(build_tool.sysconfig, "get_platform", return_value="test"),
+                mock.patch.object(build_tool, "_developer_environment_inputs") as fingerprint,
+                mock.patch.object(build_tool, "_run", side_effect=install) as run,
+            ):
+                build_tool._materialize_developer_environment(
+                    Path("/cmake"), build_directory, "Release", sdk_archives=archives
+                )
+            fingerprint.assert_not_called()
+            self.assertEqual(run.call_count, 1)
+            environment = build_directory / build_tool.DEVELOPER_ENVIRONMENT_DIRECTORY
+            self.assertEqual((environment / "include/alpha.h").read_bytes(), b"native")
+            self.assertEqual((environment / "lib/alpha.so").read_bytes(), b"native")
+            self.assertEqual((environment / "lib/alpha-hard.so").read_bytes(), b"native")
+            self.assertEqual((environment / "python/alpha.py").read_text(), "python")
+
+    def test_sdk_decompression_is_bounded_before_tar_parsing(self) -> None:
+        """Reject oversized decoded metadata before the tar parser can allocate it."""
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            archive = root / "oversized.tar.xz"
+            with lzma.open(archive, "wb") as compressed:
+                compressed.write(b"\0" * 4096)
+            with (
+                mock.patch.object(build_tool, "SDK_ARCHIVE_MAX_BYTES", 1024),
+                mock.patch.object(build_tool.tarfile, "TarFile") as parse,
+                self.assertRaisesRegex(RuntimeError, "decompression limit"),
+            ):
+                build_tool._extract_sdk_archive(archive, root / "destination")
+            parse.assert_not_called()
+
+    def test_invalid_sdk_preserves_previous_environment(self) -> None:
+        """Never publish a missing, mismatched, or unsafe SDK over a working environment."""
+        for failure in ("missing", "mismatch", "traversal", "link-escape", "size", "count"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary_directory:
+                root = Path(temporary_directory)
+                build_directory = root / "build"
+                self._write_package(build_directory, "alpha")
+                manifest_path = build_directory / "packages/alpha/package.json"
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                manifest["version"] = "1.0.0"
+                manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                environment = build_directory / build_tool.DEVELOPER_ENVIRONMENT_DIRECTORY
+                environment.mkdir()
+                (environment / "keep").write_text("previous", encoding="utf-8")
+                if failure != "missing":
+                    with tarfile.open(root / "alpha-1.0.0-test-sdk.tar.xz", "w:xz") as archive:
+                        payload = json.dumps({} if failure == "mismatch" else manifest).encode()
+                        member = tarfile.TarInfo("share/isaacsim/packages/alpha/package.json")
+                        member.size = len(payload)
+                        archive.addfile(member, io.BytesIO(payload))
+                        if failure == "traversal":
+                            archive.addfile(tarfile.TarInfo("../escape"))
+                        elif failure == "link-escape":
+                            link = tarfile.TarInfo("escape-link")
+                            link.type = tarfile.SYMTYPE
+                            link.linkname = "../escape"
+                            archive.addfile(link)
+                        elif failure == "count":
+                            archive.addfile(tarfile.TarInfo("extra"))
+                with (
+                    mock.patch.object(build_tool.sysconfig, "get_platform", return_value="test"),
+                    mock.patch.object(
+                        build_tool,
+                        "SDK_ARCHIVE_MAX_BYTES",
+                        1 if failure == "size" else build_tool.SDK_ARCHIVE_MAX_BYTES,
+                    ),
+                    mock.patch.object(
+                        build_tool,
+                        "SDK_ARCHIVE_MAX_MEMBERS",
+                        1 if failure == "count" else build_tool.SDK_ARCHIVE_MAX_MEMBERS,
+                    ),
+                    mock.patch.object(build_tool, "_run") as install,
+                    self.assertRaises((RuntimeError, tarfile.FilterError)),
+                ):
+                    build_tool._materialize_developer_environment(
+                        Path("/cmake"), build_directory, "Release", sdk_archives=root
+                    )
+                install.assert_not_called()
+                self.assertEqual((environment / "keep").read_text(), "previous")
+                self.assertFalse(list(build_directory.glob(".developer-environment-*")))
+                self.assertFalse((build_directory / "escape").exists())
+
     def test_materialize_developer_environment_preserves_previous_tree_after_failure(self) -> None:
         """Keep the last complete environment when component installation fails."""
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -824,6 +1168,112 @@ class DeveloperEnvironmentBuildTests(unittest.TestCase):
             self.assertTrue(sentinel.is_file())
             self.assertEqual(list(build_directory.glob(".developer-environment-*")), [])
 
+    def test_materialize_developer_environment_reuses_and_invalidates_installed_tree(self) -> None:
+        """Reuse equivalent inputs and repair changed sources, dependencies, or installed files."""
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            source = root / "source"
+            source.mkdir()
+            header = source / "api.h"
+            header.write_text("before", encoding="utf-8")
+            dependency = root / "dependency"
+            dependency.mkdir()
+            runtime = dependency / "runtime.so"
+            runtime.write_bytes(b"a" * 70000)
+            build = root / "build"
+            self._write_package(build, "alpha")
+            (build / "CMakeCache.txt").write_text(f"DEPENDENCY_ROOT:PATH={dependency}\n", encoding="utf-8")
+            environment = build / build_tool.DEVELOPER_ENVIRONMENT_DIRECTORY
+
+            def install(command: list[object], **_: object) -> None:
+                prefix = Path(command[command.index("--prefix") + 1])
+                (prefix / "lib" / "cmake").mkdir(parents=True, exist_ok=True)
+                (prefix / "python").mkdir(exist_ok=True)
+                (prefix / "lib" / "api.h").write_text(header.read_text(encoding="utf-8"), encoding="utf-8")
+
+            with (
+                mock.patch.object(build_tool, "LIBRARIES_DIRECTORY", source),
+                mock.patch.object(build_tool, "REPOSITORY_ROOT", root),
+                mock.patch.object(build_tool, "_run", side_effect=install) as run,
+            ):
+
+                def materialize() -> tuple[str, ...]:
+                    """Publish or reuse the fixture's developer installation.
+
+                    Returns:
+                        Installed package components.
+                    """
+                    return build_tool._materialize_developer_environment(Path("/cmake"), build, "Release")
+
+                materialize()
+                run.reset_mock()
+                materialize()
+                run.assert_not_called()
+
+                # Equivalent generated metadata and bytecode do not require another copy.
+                (build / "CMakeCache.txt").touch()
+                with (build / "CMakeCache.txt").open("a", encoding="utf-8") as cache:
+                    cache.write("\n//Generated diagnostic\n_Python_Interpreter_REASON_FAILURE:INTERNAL=\n")
+                (build / "build.ninja").write_text("Regenerated build graph", encoding="utf-8")
+                (build / "_build" / "test-reports").mkdir(parents=True)
+                (build / "source-libraries-python-alpha.xml").write_text("Test results", encoding="utf-8")
+                (environment / "python" / "__pycache__").mkdir()
+                (environment / "python" / "__pycache__" / "ignored.pyc").touch()
+                materialize()
+                run.assert_not_called()
+
+                with (build / "CMakeCache.txt").open("a", encoding="utf-8") as cache:
+                    cache.write("\nCMAKE_BUILD_TYPE:STRING=Release\n")
+                materialize()
+                self.assertEqual(run.call_count, 3)
+                run.reset_mock()
+
+                header.write_text("after", encoding="utf-8")
+                materialize()
+                self.assertEqual(run.call_count, 3)
+                self.assertEqual((environment / "lib" / "api.h").read_text(encoding="utf-8"), "after")
+                run.reset_mock()
+
+                runtime.write_bytes(b"b" * 70000)
+                materialize()
+                self.assertEqual(run.call_count, 3)
+                run.reset_mock()
+
+                (environment / "lib" / "api.h").write_text("wrong", encoding="utf-8")
+                materialize()
+                self.assertEqual(run.call_count, 3)
+                run.reset_mock()
+
+                (environment / "lib" / "api.h").unlink()
+                materialize()
+                self.assertEqual(run.call_count, 3)
+                run.reset_mock()
+
+                header.write_text("newer", encoding="utf-8")
+                run.side_effect = subprocess.CalledProcessError(1, ["cmake", "--install"])
+                with self.assertRaises(subprocess.CalledProcessError):
+                    materialize()
+                self.assertEqual((environment / "lib" / "api.h").read_text(encoding="utf-8"), "after")
+                self.assertEqual(list(build.glob(".developer-environment-*")), [])
+
+    @unittest.skipIf(os.name == "nt", "Symlink creation requires additional Windows privileges")
+    def test_installation_digest_tracks_directory_links_without_cycles(self) -> None:
+        """Track dependency contents through links and terminate on recursive links."""
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            dependency = root / "dependency"
+            dependency.mkdir()
+            payload = dependency / "payload"
+            payload.write_text("first", encoding="utf-8")
+            tree = root / "tree"
+            tree.mkdir()
+            (tree / "linked").symlink_to(dependency, target_is_directory=True)
+            os.mkfifo(tree / "pipe")
+            (dependency / "cycle").symlink_to(tree, target_is_directory=True)
+            before = build_tool._installation_tree_digest(tree)
+            payload.write_text("other", encoding="utf-8")
+            self.assertNotEqual(before, build_tool._installation_tree_digest(tree))
+
     def test_ensure_developer_environment_reuses_complete_directory(self) -> None:
         """Keep the build-owned environment during ordinary local test-only runs."""
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -838,15 +1288,41 @@ class DeveloperEnvironmentBuildTests(unittest.TestCase):
             materialize.assert_not_called()
 
     def test_ensure_developer_environment_restores_omitted_artifact_directory(self) -> None:
-        """Reinstall the large generated environment omitted from CI artifacts."""
+        """Select local installation or SDK restoration independently of the runner environment."""
         with tempfile.TemporaryDirectory() as temporary_directory:
             build_directory = Path(temporary_directory)
             cmake = Path("/cmake")
+            for archives in ("", "sdk-artifacts"):
+                with (
+                    self.subTest(archives=archives),
+                    mock.patch.dict(os.environ, {"ISAACSIM_TEST_SDK_ARCHIVES": archives}),
+                    mock.patch.object(build_tool, "_materialize_developer_environment") as materialize,
+                ):
+                    build_tool._ensure_developer_environment(cmake, build_directory, "Release")
+                    expected = {"sdk_archives": Path(archives)} if archives else {}
+                    materialize.assert_called_once_with(cmake, build_directory, "Release", **expected)
 
-            with mock.patch.object(build_tool, "_materialize_developer_environment") as materialize:
-                build_tool._ensure_developer_environment(cmake, build_directory, "Release")
+    def test_ctest_rejects_retired_or_unknown_shards(self) -> None:
+        """Do not silently run all tests for an unsupported shard name."""
+        for group in ("asset", "simulation", "rendering", "other", "typo"):
+            with self.subTest(group=group), mock.patch.dict(os.environ, {"ISAACSIM_LIBRARY_TEST_GROUP": group}):
+                with self.assertRaisesRegex(ValueError, "Unknown library test group"):
+                    build_tool._run_tests(Path("cmake"), Path("unused"), "Release", None, None, None, None, None)
 
-            materialize.assert_called_once_with(cmake, build_directory, "Release")
+    def test_full_run_rebuilds_partial_developer_environment(self) -> None:
+        """A preceding shard must not leave later full-suite runs with missing packages."""
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            prefix = root / build_tool.DEVELOPER_ENVIRONMENT_DIRECTORY
+            (prefix / "lib/cmake").mkdir(parents=True)
+            (prefix / "python").mkdir()
+            (prefix / ".test-package-groups.json").write_text('["isaacsim_asset"]')
+            with (
+                mock.patch.dict(os.environ, {"ISAACSIM_LIBRARY_TEST_GROUP": "", "ISAACSIM_TEST_SDK_ARCHIVES": ""}),
+                mock.patch.object(build_tool, "_materialize_developer_environment") as materialize,
+            ):
+                build_tool._ensure_developer_environment(Path("cmake"), root, "Release")
+            materialize.assert_called_once_with(Path("cmake"), root, "Release")
 
     def test_read_developer_environment_components_rejects_incomplete_package(self) -> None:
         """Refuse to publish an environment missing one declared package surface."""
@@ -973,6 +1449,51 @@ class ArtifactStateTests(unittest.TestCase):
             )
             self.assertEqual(producer_root, root.as_posix())
 
+    def test_deferred_developer_artifact_is_accepted_after_restoration(self) -> None:
+        """Preserve the example/benchmark contract when CI defers developer installation."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            libraries = self._create_repository(root)
+            build = root / "build"
+            manifest = build / "packages/alpha/package.json"
+            manifest.parent.mkdir(parents=True)
+            components = {surface: f"alpha-{surface}" for surface in build_tool.DEVELOPER_ENVIRONMENT_SURFACES}
+            manifest.write_text(json.dumps({"complete": True, "components": components}))
+            state = build_tool._artifact_state_inputs(
+                configuration="Release",
+                profile="standard",
+                dependency_profile="locked",
+                repository_root=root,
+                libraries_directory=libraries,
+            )
+            with mock.patch.object(build_tool, "_artifact_state_inputs", return_value=state):
+                build_tool._write_artifact_state(
+                    build,
+                    configuration="Release",
+                    profile="standard",
+                    dependency_profile="locked",
+                    target=None,
+                    developer_environment_components=build_tool._read_developer_environment_components(build),
+                )
+            with self.assertRaisesRegex(models.ExampleError, "missing or redirected"):
+                example_build._validate_developer_artifact_state(root, build, "Release")
+
+            def install(command: list[object], **kwargs: object) -> None:
+                prefix = Path(command[command.index("--prefix") + 1])
+                (prefix / "lib/cmake").mkdir(parents=True, exist_ok=True)
+                (prefix / "python").mkdir(exist_ok=True)
+
+            with (
+                mock.patch.dict(os.environ, {"ISAACSIM_TEST_SDK_ARCHIVES": ""}),
+                mock.patch.object(build_tool, "_developer_environment_inputs", return_value=None),
+                mock.patch.object(build_tool, "_run", side_effect=install),
+            ):
+                build_tool._ensure_developer_environment(Path("cmake"), build, "Release")
+            self.assertEqual(
+                example_build._validate_developer_artifact_state(root, build, "Release"),
+                build / "developer-environment",
+            )
+
     def test_validate_artifact_state_rejects_changed_input(self) -> None:
         """Reject test-only execution after launcher or manifest inputs change."""
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -1076,7 +1597,14 @@ class ArtifactStateTests(unittest.TestCase):
             child = nested / "CTestTestfile.cmake"
             install = nested / "cmake_install.cmake"
             install_index = build_directory / "CMakeFiles" / "InstallScripts.json"
+            dart = build_directory / "DartConfiguration.tcl"
             cache = build_directory / "CMakeCache.txt"
+            compile_commands = build_directory / "compile_commands.json"
+            compile_commands.write_text(
+                f'[{{"directory": "{old_root}/build", "command": "c++ -I{old_root}/source -c x.cpp", '
+                f'"file": "{old_root}/source/x.cpp"}}]\n',
+                encoding="utf-8",
+            )
             top_level.write_text(
                 f'add_test(test "{old_root}/.pixi/envs/build-driver/python.exe" '
                 f'"--python={old_escaped_root}\\\\.pixi\\\\envs\\\\build-driver\\\\python.exe" '
@@ -1088,6 +1616,7 @@ class ArtifactStateTests(unittest.TestCase):
                 f'set_tests_properties(test PROPERTIES WORKING_DIRECTORY "{old_root}/source")\n', encoding="utf-8"
             )
             install.write_text(f'include("{old_root}/build/module/cmake_install.cmake")\n', encoding="utf-8")
+            dart.write_text(f"BuildDirectory: {old_root}/build\n", encoding="utf-8")
             install_index.parent.mkdir()
             install_index.write_text(
                 f'{{"InstallScripts":["{old_root}/build/cmake_install.cmake"]}}\n',
@@ -1105,7 +1634,13 @@ class ArtifactStateTests(unittest.TestCase):
             self.assertNotIn(old_root, child.read_text(encoding="utf-8"))
             self.assertNotIn(old_root, install.read_text(encoding="utf-8"))
             self.assertNotIn(old_root, install_index.read_text(encoding="utf-8"))
+            self.assertEqual(dart.read_text(encoding="utf-8"), f"BuildDirectory: {new_root.as_posix()}/build\n")
             self.assertNotIn(old_native_root, cache.read_text(encoding="utf-8"))
+            self.assertNotIn(old_root, compile_commands.read_text(encoding="utf-8"))
+            self.assertEqual(
+                json.loads(compile_commands.read_text(encoding="utf-8"))[0]["file"],
+                f"{new_root.as_posix()}/source/x.cpp",
+            )
             self.assertIn(new_root.as_posix(), top_level.read_text(encoding="utf-8"))
             self.assertIn(new_escaped_root, top_level.read_text(encoding="utf-8"))
             self.assertIn(
@@ -1117,6 +1652,31 @@ class ArtifactStateTests(unittest.TestCase):
             self.assertIn(new_native_root, cache.read_text(encoding="utf-8"))
 
             build_tool._relocate_cmake_metadata(build_directory, old_root, new_root)
+
+    def test_relocate_cmake_metadata_preserves_embedded_old_rpath(self) -> None:
+        """Install a relocated binary using the RPATH still embedded at build time."""
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            build_directory = Path(temporary_directory)
+            old_root = "/builds/producer"
+            new_root = Path("/builds/consumer")
+            install = build_directory / "cmake_install.cmake"
+            install.write_text(
+                f'file(INSTALL DESTINATION "${{CMAKE_INSTALL_PREFIX}}/lib" '
+                f'TYPE SHARED_LIBRARY FILES "{old_root}/build/libexample.so")\n'
+                'file(RPATH_CHANGE FILE "${CMAKE_INSTALL_PREFIX}/lib/libexample.so"\n'
+                f'  OLD_RPATH "{old_root}/build/lib:{old_root}/.pixi/lib:"\n'
+                '  NEW_RPATH "$ORIGIN")\n',
+                encoding="utf-8",
+            )
+
+            build_tool._relocate_cmake_metadata(build_directory, old_root, new_root)
+            expected = install.read_text(encoding="utf-8")
+            self.assertIn(f'FILES "{new_root.as_posix()}/build/libexample.so"', expected)
+            self.assertIn(f'OLD_RPATH "{old_root}/build/lib:{old_root}/.pixi/lib:"', expected)
+            self.assertIn('NEW_RPATH "$ORIGIN"', expected)
+
+            build_tool._relocate_cmake_metadata(build_directory, old_root, new_root)
+            self.assertEqual(expected, install.read_text(encoding="utf-8"))
 
     def test_relocate_cmake_metadata_rejects_mismatched_artifact_state(self) -> None:
         """Fail clearly when metadata does not match its recorded producer checkout."""
@@ -1138,6 +1698,122 @@ class ArtifactStateTests(unittest.TestCase):
 class ArgumentTests(unittest.TestCase):
     """Test standalone build argument contracts."""
 
+    def test_clean_preserves_other_outputs_in_shared_build_root(self) -> None:
+        """Remove only the selected library build from the shared output directory."""
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory) / "_build"
+            selected = root / "isaacsim-libraries-release"
+            selected.mkdir(parents=True)
+            retained = [
+                root / name / "keep.txt"
+                for name in ("examples", "docs", "isaacsim-libraries-debug", "isaacsim-libraries-target-deps")
+            ]
+            for path in retained:
+                path.parent.mkdir()
+                path.write_text("Keep this output.\n")
+            with (
+                mock.patch.object(build_tool, "BUILD_ROOT", root),
+                mock.patch.object(build_tool.sys, "argv", ["build.py", "--clean", "-r"]),
+            ):
+                self.assertEqual(build_tool._main(), 0)
+            self.assertFalse(selected.exists())
+            for path in retained:
+                self.assertEqual(path.read_text(), "Keep this output.\n")
+
+    def test_invalid_test_group_fails_before_build_setup(self) -> None:
+        """Reject obsolete partitions before rebuilding or restoring any environment."""
+        for group in ("asset", "simulation", "rendering", "other", "typo"):
+            for action in ("--test", "--test-only"):
+                with (
+                    self.subTest(group=group, action=action),
+                    mock.patch.dict(os.environ, {"ISAACSIM_LIBRARY_TEST_GROUP": group}),
+                    mock.patch.object(build_tool.sys, "argv", ["build.py", action]),
+                    mock.patch.object(build_tool, "_get_build_directory") as setup,
+                    mock.patch.object(build_tool, "_materialize_developer_environment") as materialize,
+                    mock.patch.object(build_tool, "_run") as run,
+                    self.assertRaises(SystemExit) as failure,
+                ):
+                    build_tool._main()
+                self.assertEqual(failure.exception.code, 2)
+                setup.assert_not_called()
+                materialize.assert_not_called()
+                run.assert_not_called()
+
+    def test_current_test_groups_are_accepted_during_argument_parsing(self) -> None:
+        """Both current partitions and the complete suite remain valid."""
+        for group in ("", "native", "python"):
+            for action in ("--test", "--test-only"):
+                with (
+                    self.subTest(group=group, action=action),
+                    mock.patch.dict(os.environ, {"ISAACSIM_LIBRARY_TEST_GROUP": group}),
+                    mock.patch.object(build_tool.sys, "argv", ["build.py", action]),
+                ):
+                    arguments = build_tool._parse_arguments()
+                self.assertTrue(arguments.test or arguments.test_only)
+
+    def test_skip_developer_environment_requires_build_without_tests(self) -> None:
+        """Do not allow a producer-only optimization to omit files needed by local tests."""
+        cases = (
+            [],
+            *(
+                ["--rebuild", action]
+                for action in (
+                    "--test",
+                    "--test-only",
+                    "--clean",
+                    "--generate",
+                    "--pull-only",
+                    "--validate-wheelhouse=dist",
+                )
+            ),
+        )
+        for extra in cases:
+            with self.subTest(arguments=extra):
+                with mock.patch.object(build_tool.sys, "argv", ["build.py", "--skip-developer-environment", *extra]):
+                    with self.assertRaises(SystemExit):
+                        build_tool._parse_arguments()
+
+    def test_wheel_jobs_requires_wheels_and_positive_count(self) -> None:
+        """Reject unused or invalid wheel concurrency settings."""
+        for arguments in (["--wheel-jobs", "2"], ["--wheel", "--wheel-jobs", "0"]):
+            with self.subTest(arguments=arguments):
+                with mock.patch.object(build_tool.sys, "argv", ["build.py", *arguments]):
+                    with self.assertRaises(SystemExit):
+                        build_tool._parse_arguments()
+
+    def test_install_profile_options_require_wheelhouse_validation(self) -> None:
+        """Reject profile selectors that would otherwise be silently ignored during a build."""
+        for option, value in (
+            ("--install-requirement", "isaacsim-rendering[lite-gl]"),
+            ("--forbid-distribution", "ovrtx"),
+        ):
+            with self.subTest(option=option):
+                with mock.patch.object(build_tool.sys, "argv", ["build.py", option, value]):
+                    with self.assertRaises(SystemExit):
+                        build_tool._parse_arguments()
+                with mock.patch.object(
+                    build_tool.sys, "argv", ["build.py", "--validate-wheelhouse", "dist", option, value]
+                ):
+                    arguments = build_tool._parse_arguments()
+                self.assertEqual(arguments.validate_wheelhouse, Path("dist"))
+
+    def test_wheelhouse_validation_forwards_profile_options(self) -> None:
+        """Preserve selected extras and absence assertions in the validation subprocess."""
+        with mock.patch.object(build_tool, "_run") as run:
+            build_tool._validate_wheelhouse(
+                Path("python"),
+                Path("dist"),
+                Path("metrics.json"),
+                Path("runtime"),
+                Path("schemas"),
+                ["isaacsim-rendering[lite-gl]"],
+                ["ovrtx"],
+            )
+        self.assertEqual(
+            run.call_args.args[0][-4:],
+            ["--requirement", "isaacsim-rendering[lite-gl]", "--forbid-distribution", "ovrtx"],
+        )
+
     def test_test_jobs_require_a_test_action(self) -> None:
         """Reject CTest parallelism when no test run was requested."""
         with mock.patch.object(build_tool.sys, "argv", ["build.py", "--test-jobs", "8"]):
@@ -1156,6 +1832,21 @@ class ArgumentTests(unittest.TestCase):
             arguments = build_tool._parse_arguments()
 
         self.assertTrue(arguments.pull_only)
+
+    def test_restore_only_is_a_standalone_action(self) -> None:
+        """Allow retargeting a CI build tree without configuring, building, or testing it."""
+        with mock.patch.object(build_tool.sys, "argv", ["build.py", "-r", "--restore-only"]):
+            arguments = build_tool._parse_arguments()
+
+        self.assertTrue(arguments.restore_only)
+
+    def test_restore_only_rejects_build_and_test_options(self) -> None:
+        """Reject restore requests that also ask to build, configure, or test."""
+        for extra in (["--test-only"], ["--generate"], ["--rebuild"], ["--pull-only"], ["--wheel"]):
+            with self.subTest(extra=extra):
+                with mock.patch.object(build_tool.sys, "argv", ["build.py", "--restore-only", *extra]):
+                    with self.assertRaises(SystemExit):
+                        build_tool._parse_arguments()
 
     def test_pull_only_rejects_build_options(self) -> None:
         """Reject ambiguous dependency-only and build requests."""
@@ -1186,8 +1877,405 @@ class ExecutableTests(unittest.TestCase):
                 build_tool._require_executable(executable, "Pinned CTest")
 
 
+class JUnitReportingTests(unittest.TestCase):
+    """Keep detailed results without counting their enclosing runners twice."""
+
+    def test_combined_report_keeps_native_cases_and_replaces_python_wrapper(self) -> None:
+        """Report the real cases and outcomes while preserving the original XML."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            ctest = root / "ctest.xml"
+            original = (
+                '<testsuite><testcase name="native" time="2"/>'
+                '<testcase name="tests-python-alpha" time="12"/>'
+                '<testcase name="tests-python-import-registration" time="1"/></testsuite>'
+            )
+            ctest.write_text(original)
+            (root / "source-libraries-python-alpha.xml").write_text(
+                '<testsuites><testsuite><testcase classname="alpha" name="first" time="4"/>'
+                '<testcase classname="alpha" name="second" time="5"><skipped/></testcase>'
+                "</testsuite></testsuites>"
+            )
+            build_tool._write_combined_junit(root, ctest)
+            suite = element_tree.parse(root / "source-libraries-junit.xml").getroot()
+            self.assertEqual(
+                [case.get("name") for case in suite], ["native", "first", "second", "tests-python-import-registration"]
+            )
+            self.assertEqual(suite.get("tests"), "4")
+            self.assertEqual(suite.get("skipped"), "1")
+            self.assertEqual(float(suite.get("time")), 12)
+            self.assertEqual(ctest.read_text(), original)
+
+    def test_combined_report_replaces_snippet_wrapper(self) -> None:
+        """Report each documentation snippet program instead of its enclosing CTest case."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            ctest = root / "ctest.xml"
+            ctest.write_text('<testsuite><testcase name="tests-snippets-alpha" time="9"/></testsuite>')
+            (root / "source-libraries-snippets-alpha.xml").write_text(
+                '<testsuite><testcase classname="snippets" name="share.py" time="3"/>'
+                '<testcase classname="snippets" name="pick.py" time="4"><failure/></testcase></testsuite>'
+            )
+            build_tool._write_combined_junit(root, ctest)
+            suite = element_tree.parse(root / "source-libraries-junit.xml").getroot()
+            self.assertEqual([case.get("name") for case in suite], ["share.py", "pick.py"])
+            self.assertEqual(suite.get("failures"), "1")
+
+    def test_combined_report_replaces_context_contract_wrapper(self) -> None:
+        """Report each context contract check instead of its enclosing CTest case."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            ctest = root / "ctest.xml"
+            ctest.write_text('<testsuite><testcase name="tests-context-contracts" time="9"/></testsuite>')
+            (root / "source-libraries-context-contracts.xml").write_text(
+                '<testsuite><testcase classname="contracts" name="test_a[usd]" time="3"/>'
+                '<testcase classname="contracts" name="test_a[joined]" time="4"><failure/></testcase></testsuite>'
+            )
+            build_tool._write_combined_junit(root, ctest)
+            suite = element_tree.parse(root / "source-libraries-junit.xml").getroot()
+            self.assertEqual([case.get("name") for case in suite], ["test_a[usd]", "test_a[joined]"])
+            self.assertEqual(suite.get("failures"), "1")
+
+    def test_combined_examples_report_replaces_both_enclosing_levels(self) -> None:
+        """Keep integration checks alongside individual examples, counted once."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            ctest = root / "ctest.xml"
+            ctest.write_text('<testsuite><testcase name="tests-examples" time="30"/></testsuite>')
+            (root / "source-libraries-examples-phases.xml").write_text(
+                '<testsuite><testcase name="Install workspace" time="2"/>'
+                '<testcase name="Validate the untouched examples collection and test its examples" time="25"/>'
+                '<testcase name="Check installer" time="1"/></testsuite>'
+            )
+            (root / "source-libraries-examples-cases.xml").write_text(
+                '<testsuite><testcase classname="example" name="smoke" time="20"/></testsuite>'
+            )
+            build_tool._write_combined_junit(root, ctest)
+            suite = element_tree.parse(root / "source-libraries-junit.xml").getroot()
+            self.assertEqual([case.get("name") for case in suite], ["Install workspace", "smoke", "Check installer"])
+            self.assertEqual(float(suite.get("time")), 23)
+
+    def test_unavailable_details_preserve_wrapper_failure(self) -> None:
+        """Missing, empty, and interrupted XML must not hide a failed runner."""
+        for detailed in (None, "<testsuite/>", "<testsuite><testcase"):
+            with self.subTest(detailed=detailed), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                ctest = root / "ctest.xml"
+                ctest.write_text(
+                    '<testsuite><testcase name="tests-python-alpha" time="10">'
+                    '<failure message="Timeout"/></testcase></testsuite>'
+                )
+                if detailed is not None:
+                    (root / "source-libraries-python-alpha.xml").write_text(detailed)
+                build_tool._write_combined_junit(root, ctest)
+                suite = element_tree.parse(root / "source-libraries-junit.xml").getroot()
+                self.assertEqual(suite.get("tests"), "1")
+                self.assertEqual(suite.get("failures"), "1")
+                self.assertEqual(float(suite.get("time")), 10)
+
+    def test_detailed_failure_replaces_wrapper_failure(self) -> None:
+        """A pytest failure or collection error should appear only once."""
+        for tag in ("failure", "error"):
+            with self.subTest(tag=tag):
+                wrapper = element_tree.fromstring('<testcase time="10"><failure/></testcase>')
+                details = [element_tree.fromstring(f'<testcase time="8"><{tag}/></testcase>')]
+                self.assertEqual(build_tool._expand_junit_case(wrapper, details), details)
+
+    def test_failure_after_passing_details_is_retained_without_duplicate_time(self) -> None:
+        """Preserve a crash after pytest has already written passing results."""
+        wrapper = element_tree.fromstring('<testcase time="10"><failure message="Crash"/></testcase>')
+        details = [element_tree.fromstring('<testcase time="8"/>')]
+        cases = build_tool._expand_junit_case(wrapper, details)
+        self.assertEqual(len(cases), 2)
+        self.assertIsNotNone(cases[-1].find("failure"))
+        self.assertEqual(sum(float(case.get("time")) for case in cases), 10)
+
+    def test_timeout_after_failed_details_keeps_both_failures(self) -> None:
+        """Do not mistake a CTest timeout for an already reported assertion failure."""
+        wrapper = element_tree.fromstring('<testcase time="10" status="fail"><failure message="Timeout"/></testcase>')
+        details = [element_tree.fromstring('<testcase time="8"><failure message="Assertion"/></testcase>')]
+        cases = build_tool._expand_junit_case(wrapper, details)
+        self.assertEqual(len(cases), 2)
+        self.assertEqual(sum(float(case.get("time")) for case in cases), 10)
+        self.assertEqual(cases[-1].find("failure").get("message"), "Timeout")
+
+    def test_nested_abnormal_exit_survives_existing_example_failure(self) -> None:
+        """Keep a killed example process alongside an earlier assertion, without duplicate time."""
+        for status in (1, -9, 137, 3221225477):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                ctest = root / "ctest.xml"
+                ctest.write_text(
+                    '<testsuite><testcase name="tests-examples" time="30" status="fail">'
+                    '<failure message="Failed"/></testcase></testsuite>'
+                )
+                (root / "source-libraries-examples-phases.xml").write_text(
+                    '<testsuite><testcase name="Validate the untouched examples collection and test its examples" '
+                    f'time="25" process_exit_code="{status}"><failure message="Process failed"/></testcase></testsuite>'
+                )
+                (root / "source-libraries-examples-cases.xml").write_text(
+                    '<testsuite><testcase classname="example" name="smoke" time="15">'
+                    '<failure message="Assertion"/></testcase></testsuite>'
+                )
+                build_tool._write_combined_junit(root, ctest)
+                suite = element_tree.parse(root / "source-libraries-junit.xml").getroot()
+                self.assertEqual(len(suite), 1 if status == 1 else 2)
+                self.assertEqual(float(suite.get("time")), 15 if status == 1 else 25)
+                self.assertEqual(int(suite.get("failures")), 1 if status == 1 else 2)
+
+    def test_interrupted_preparation_is_collected_and_merged_builds_count_once(self) -> None:
+        """Collect incremental preparation artifacts even before phase or execution reports exist."""
+        for executed in (False, True):
+            with self.subTest(executed=executed), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                ctest = root / "ctest.xml"
+                ctest.write_text(
+                    '<testsuite><testcase name="tests-examples" time="20" status="fail">'
+                    '<failure message="Timeout"/></testcase></testsuite>'
+                )
+                built = '<testcase classname="example" name="Build" time="9"/>'
+                (root / "source-libraries-examples-cases-preparation.xml").write_text(f"<testsuite>{built}</testsuite>")
+                if executed:
+                    (root / "source-libraries-examples-cases.xml").write_text(
+                        f'<testsuite>{built}<testcase classname="example" name="Run" time="5">'
+                        '<failure message="Assertion"/></testcase></testsuite>'
+                    )
+                build_tool._write_combined_junit(root, ctest)
+                suite = element_tree.parse(root / "source-libraries-junit.xml").getroot()
+                names = [case.get("name") for case in suite]
+                self.assertEqual(names.count("Build"), 1)
+                self.assertEqual(names.count("Run"), int(executed))
+                self.assertIn("tests-examples", names)
+                self.assertEqual(float(suite.get("time")), 20)
+
+    def test_run_tests_clears_stale_reports_and_publishes_failures(self) -> None:
+        """Do not reuse old passing results when CTest fails before pytest starts."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "CTestTestfile.cmake").touch()
+            ctest = root / "ctest"
+            ctest.touch()
+            output = root / "ctest.xml"
+            stale = [
+                root / name
+                for name in (
+                    "source-libraries-python-alpha.xml",
+                    "source-libraries-snippets-alpha.xml",
+                    "source-libraries-context-contracts.xml",
+                    "source-libraries-examples-phases.xml",
+                    "source-libraries-examples-cases.xml",
+                    "source-libraries-examples-cases-preparation.xml",
+                    "source-libraries-junit.xml",
+                    "ctest.xml",
+                )
+            ]
+            for report in stale:
+                report.write_text('<testsuite><testcase name="old" time="123"/></testsuite>')
+
+            def fail_run(command: list[object], **kwargs: object) -> None:
+                """Emulate CTest reporting a failure after a clean start.
+
+                Args:
+                    command: CTest invocation.
+                    **kwargs: Keyword arguments passed to the runner.
+                """
+                self.assertFalse(any(report.exists() for report in stale))
+                output.write_text(
+                    '<testsuite><testcase name="tests-python-alpha" time="1"><failure/></testcase></testsuite>'
+                )
+                raise subprocess.CalledProcessError(8, command)
+
+            with (
+                mock.patch.object(build_tool, "_require_executable", return_value=ctest),
+                mock.patch.object(build_tool, "_run", side_effect=fail_run),
+            ):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    build_tool._run_tests(root / "cmake", root, "Release", output, None, None, None, None)
+            suite = element_tree.parse(root / "source-libraries-junit.xml").getroot()
+            self.assertEqual(suite.get("tests"), "1")
+            self.assertEqual(suite.get("failures"), "1")
+
+
 class TestRunnerTests(unittest.TestCase):
     """Test CTest command construction and test-only orchestration."""
+
+    def setUp(self) -> None:
+        """Keep command tests independent of the host's runner allocation."""
+        for patch in (
+            mock.patch.object(build_tool._BUILD_RESOURCES, "available_cpu_count", return_value=16),
+            mock.patch.dict(os.environ, {"CMAKE_BUILD_PARALLEL_LEVEL": "", "CTEST_PARALLEL_LEVEL": ""}),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_build_caps_cli_and_environment_jobs(self) -> None:
+        """Never let an explicit or inherited compiler request exceed a two-CPU runner."""
+        for requested, inherited, expected in ((None, "", 2), (64, "", 2), (1, "", 1), (None, "1", 1), (None, "64", 2)):
+            with (
+                self.subTest(requested=requested, inherited=inherited),
+                mock.patch.object(build_tool._BUILD_RESOURCES, "available_cpu_count", return_value=2),
+                mock.patch.dict(os.environ, {"CMAKE_BUILD_PARALLEL_LEVEL": inherited}),
+                mock.patch.object(build_tool, "_run") as run,
+            ):
+                build_tool._build(Path("cmake"), Path("build"), "Release", None, requested)
+                command = run.call_args.args[0]
+                self.assertEqual(command[command.index("--parallel") + 1], expected)
+
+    def test_invalid_worker_environment_names_the_setting(self) -> None:
+        """Identify the environment setting that must be corrected before launching workers."""
+        for name in ("CMAKE_BUILD_PARALLEL_LEVEL", "CTEST_PARALLEL_LEVEL"):
+            for value in ("-1", "invalid"):
+                with (
+                    self.subTest(name=name, value=value),
+                    mock.patch.dict(os.environ, {name: value}),
+                    self.assertRaisesRegex(RuntimeError, f"{name} must be a positive integer"),
+                ):
+                    build_tool._worker_jobs(None, name)
+
+    def test_ctest_and_child_compilers_share_the_cpu_budget(self) -> None:
+        """Bound suite concurrency and reserve only a fraction of the CPUs for each child build."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "CTestTestfile.cmake").touch()
+            (root / "ctest").touch()
+            for budget, requested, inherited, expected in (
+                (2, 8, "", 2),
+                (8, 2, "", 2),
+                (2, None, "", 2),
+                (8, None, "2", 2),
+                (2, None, "0", 2),
+            ):
+                with (
+                    self.subTest(budget=budget, requested=requested, inherited=inherited),
+                    mock.patch.object(build_tool._BUILD_RESOURCES, "available_cpu_count", return_value=budget),
+                    mock.patch.dict(os.environ, {"CTEST_PARALLEL_LEVEL": inherited}),
+                    mock.patch.object(build_tool, "_require_executable", return_value=root / "ctest"),
+                    mock.patch.object(build_tool, "_run") as run,
+                ):
+                    build_tool._run_tests(root / "cmake", root, "Release", None, None, requested, None, None)
+                    command = run.call_args.args[0]
+                    self.assertEqual(command[command.index("--parallel") + 1], expected)
+                    self.assertEqual(
+                        run.call_args.kwargs["environment"]["CMAKE_BUILD_PARALLEL_LEVEL"], str(budget // expected)
+                    )
+
+    def test_ctest_shards_partition_every_configured_test_except_examples(self) -> None:
+        """Separate locked suites while retaining native aliases and unfamiliar future tests."""
+        expected = {
+            "native": {
+                "tests-isaacsim-rendering-full-rtx",
+                "isaacsim-opengl-test-renderer",
+                "tests-library-build-tool",
+                "tests-install-contract-isaacsim_future",
+                "future-test-name",
+                "tests-python-isaacsim-physics_engines-newton",
+            },
+            "python": {
+                "tests-python-isaacsim-rendering-full-rtx",
+                "tests-python-isaacsim-physics_engines-physx",
+                "tests-python-new-library",
+                "tests-python-isaacsim-physics_engines-newton-extra",
+            },
+        }
+        names = sorted(expected["native"] | expected["python"] | {"tests-examples"})
+        inventory = json.dumps({"tests": [{"name": name} for name in names]})
+        result = subprocess.CompletedProcess([], 0, stdout=inventory, stderr="")
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            for group, assigned in expected.items():
+                with self.subTest(group=group), mock.patch.object(build_tool.subprocess, "run", return_value=result):
+                    selection = build_tool._write_test_group_selection(Path("ctest"), root, "Release", group)
+                self.assertEqual(set(selection.read_text().splitlines()), assigned)
+
+    def test_ctest_partition_rejects_failed_or_invalid_enumeration(self) -> None:
+        """Never turn an incomplete or malformed inventory into a passing empty shard."""
+        inventories = (
+            "not json",
+            "[]",
+            "{}",
+            '{"tests": null}',
+            '{"tests": []}',
+            '{"tests": [{}]}',
+            '{"tests": [{"name": null}]}',
+            '{"tests": [{"name": ""}]}',
+            '{"tests": [{"name": "a\\nb"}]}',
+            '{"tests": [{"name": "a"}, {"name": "a"}]}',
+            '{"tests": [{"name": "tests-examples"}]}',
+            '{"tests": [{"name": "tests-python-only"}]}',
+        )
+        results = [subprocess.CompletedProcess([], 1, stdout="", stderr="CTest failed")]
+        results.extend(subprocess.CompletedProcess([], 0, stdout=value, stderr="") for value in inventories)
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            for result in results:
+                with (
+                    self.subTest(output=result.stdout, status=result.returncode),
+                    mock.patch.object(build_tool.subprocess, "run", return_value=result),
+                    self.assertRaises(RuntimeError),
+                ):
+                    build_tool._write_test_group_selection(Path("ctest"), root, "Release", "native")
+            self.assertFalse((root / "ctest-selection-native.txt").exists())
+
+    def test_ctest_partition_preserves_configuration_and_user_filters(self) -> None:
+        """Intersect exact shard membership with explicit caller selections at execution."""
+        inventory = json.dumps({"tests": [{"name": "tests-python-future"}, {"name": "native-future"}]})
+        result = subprocess.CompletedProcess([], 0, stdout=inventory, stderr="")
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            (root / "CTestTestfile.cmake").touch()
+            ctest = root / "ctest"
+            ctest.touch()
+            with (
+                mock.patch.dict(
+                    os.environ, {"ISAACSIM_LIBRARY_TEST_GROUP": "python", "ISAACSIM_SHADER_CACHE_RUNTIME": ""}
+                ),
+                mock.patch.object(build_tool, "_require_executable", return_value=ctest),
+                mock.patch.object(build_tool.subprocess, "run", return_value=result) as enumerate_tests,
+                mock.patch.object(build_tool, "_run") as run,
+            ):
+                build_tool._run_tests(root / "cmake", root, "Debug", None, 60, 8, "future", "excluded")
+                self.assertEqual(os.environ["ISAACSIM_LIBRARY_TEST_GROUP"], "python")
+            self.assertEqual(
+                run.call_args.kwargs,
+                {"environment": {"CMAKE_BUILD_PARALLEL_LEVEL": "2", "ISAACSIM_LIBRARY_TEST_GROUP": None}},
+            )
+            enumeration_command = enumerate_tests.call_args.args[0]
+            self.assertEqual(
+                enumeration_command, [str(ctest), "--test-dir", str(root), "-C", "Debug", "--show-only=json-v1"]
+            )
+            command = run.call_args.args[0]
+            selection = command[command.index("--tests-from-file") + 1]
+            self.assertEqual(selection.read_text().splitlines(), ["tests-python-future"])
+            self.assertEqual(command[command.index("-C") + 1], "Debug")
+            self.assertEqual(command[command.index("-R") + 1], "future")
+            self.assertEqual(command[command.index("-E") + 1], "excluded")
+            self.assertEqual(command[command.index("--parallel") + 1], 8)
+            self.assertIn("--no-tests=error", command)
+
+    def test_ctest_partition_assigns_each_test_to_one_group(self) -> None:
+        """Route snippets to the snippets shard and context contracts to the Python shard, and keep examples out."""
+        names = [
+            "tests-snippets-isaacsim-viewports-manager",
+            "tests-python-isaacsim-viewports-manager",
+            "tests-python-isaacsim-physics_engines-newton",
+            "tests-isaacsim-viewports-manager",
+            "tests-context-contracts",
+            "tests-examples",
+        ]
+        expected = {
+            "snippets": ["tests-snippets-isaacsim-viewports-manager"],
+            "python": ["tests-python-isaacsim-viewports-manager", "tests-context-contracts"],
+            "native": ["tests-python-isaacsim-physics_engines-newton", "tests-isaacsim-viewports-manager"],
+        }
+        inventory = json.dumps({"tests": [{"name": name} for name in names]})
+        result = subprocess.CompletedProcess([], 0, stdout=inventory, stderr="")
+        self.assertEqual(set(expected), build_tool._TEST_GROUPS.LIBRARY_TEST_GROUPS)
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            for group, selected in expected.items():
+                with self.subTest(group=group), mock.patch.object(build_tool.subprocess, "run", return_value=result):
+                    selection = build_tool._write_test_group_selection(Path("ctest"), root, "Release", group)
+                    self.assertEqual(selection.read_text().splitlines(), selected)
 
     def test_main_default_configuration_records_test_dependencies(self) -> None:
         """Prepare CTest for a later CI job even when the build job does not run tests."""
@@ -1195,7 +2283,7 @@ class TestRunnerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary_directory:
             with (
                 mock.patch.object(build_tool.sys, "argv", [str(BUILD_TOOL_PATH), "--no-pull", "--generate"]),
-                mock.patch.object(build_tool, "LIBRARY_BUILD_ROOT", Path(temporary_directory)),
+                mock.patch.object(build_tool, "BUILD_ROOT", Path(temporary_directory)),
                 mock.patch.object(build_tool, "_detect_host_platform", return_value=host),
                 mock.patch.object(build_tool, "_find_build_tool", side_effect=(Path("/cmake"), Path("/ninja"))),
                 mock.patch.object(
@@ -1217,6 +2305,60 @@ class TestRunnerTests(unittest.TestCase):
         self.assertEqual(configure.call_args.args[7], Path(f"/{build_tool.PIXI_TEST_DEPS_VARIABLE.lower()}"))
         self.assertEqual(configure.call_args.args[11], Path("/selected/PIP-LICENSES.txt"))
 
+    def test_main_declares_developer_environment_only_where_it_is_staged(self) -> None:
+        """Register developer-environment consumer tests only for the selection that materializes it."""
+        host = build_tool._HostPlatform("linux-x86_64", "manylinux_2_35_x86_64", "")
+        cases = {
+            (): True,
+            ("--profile", "werror"): False,
+            ("--profile", "python-modules"): False,
+            ("--dependency-profile", "minimum"): False,
+            ("--target", "all"): False,
+        }
+        for options, expected in cases.items():
+            with (
+                self.subTest(options=options),
+                tempfile.TemporaryDirectory() as temporary_directory,
+                mock.patch.object(build_tool.sys, "argv", [str(BUILD_TOOL_PATH), "--no-pull", "--generate", *options]),
+                mock.patch.object(build_tool, "BUILD_ROOT", Path(temporary_directory)),
+                mock.patch.object(build_tool, "_detect_host_platform", return_value=host),
+                mock.patch.object(build_tool, "_find_build_tool", side_effect=(Path("/cmake"), Path("/ninja"))),
+                mock.patch.object(
+                    build_tool,
+                    "_read_pixi_dependency_path",
+                    side_effect=lambda variable: Path(f"/{variable.lower()}"),
+                ),
+                mock.patch.object(
+                    build_tool,
+                    "_read_pixi_license_file",
+                    return_value=Path("/selected/PIP-LICENSES.txt"),
+                ),
+                mock.patch.object(build_tool, "_configure") as configure,
+            ):
+                self.assertEqual(build_tool._main(), 0)
+                self.assertIs(configure.call_args.kwargs["developer_environment"], expected)
+
+    def test_configure_passes_developer_environment_selection(self) -> None:
+        """Tell CMake whether consumer tests of the developer environment can run."""
+        for enabled, value in ((True, "ON"), (False, "OFF")):
+            with self.subTest(enabled=enabled), mock.patch.object(build_tool, "_run") as run:
+                build_tool._configure(
+                    Path("/cmake"),
+                    Path("/ninja"),
+                    None,
+                    Path("/build"),
+                    "Release",
+                    build_tool._BUILD_PROFILES["cpp-library"],
+                    Path("/runtime"),
+                    None,
+                    None,
+                    None,
+                    Path("/pixi"),
+                    Path("/licenses"),
+                    developer_environment=enabled,
+                )
+                self.assertIn(f"-DISAACSIM_DEVELOPER_ENVIRONMENT={value}", run.call_args.args[0])
+
     def test_run_tests_writes_junit_and_applies_timeout(self) -> None:
         """Request CI reporting, a timeout, and a nonempty test selection."""
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -1227,7 +2369,7 @@ class TestRunnerTests(unittest.TestCase):
             cmake = root / "cmake"
             ctest = root / "ctest"
             ctest.write_text("", encoding="utf-8")
-            junit_output = Path("_cmake_build/test-reports/modules.xml")
+            junit_output = Path("_build/test-reports/modules.xml")
 
             with (
                 mock.patch.object(build_tool, "_require_executable", return_value=ctest),
@@ -1242,10 +2384,12 @@ class TestRunnerTests(unittest.TestCase):
                     8,
                     "^tests-examples$",
                     "^tests-known-failure$",
+                    test_verbose=True,
                 )
 
         command = run.call_args.args[0]
         self.assertIn("--no-tests=error", command)
+        self.assertIn("--verbose", command)
         self.assertEqual(command[command.index("--output-junit") + 1], junit_output.resolve())
         self.assertEqual(command[command.index("--timeout") + 1], 900)
         self.assertEqual(command[command.index("--parallel") + 1], 8)
@@ -1266,6 +2410,31 @@ class TestRunnerTests(unittest.TestCase):
                     None,
                     None,
                 )
+
+    def test_only_exact_examples_selection_skips_developer_environment(self) -> None:
+        """Broad selections must still restore the view needed by library tests."""
+        for selection in (None, "examples", "^tests-examples$", "^tests-examples$|physics"):
+            argv = [str(BUILD_TOOL_PATH), "--profile", "standard", "--no-pull", "--test-only"]
+            if selection is not None:
+                argv.extend(("--test-regex", selection))
+            with (
+                self.subTest(selection=selection),
+                mock.patch.object(build_tool.sys, "argv", argv),
+                mock.patch.object(
+                    build_tool,
+                    "_detect_host_platform",
+                    return_value=build_tool._HostPlatform("linux-x86_64", "linux-x86_64", ""),
+                ),
+                mock.patch.object(build_tool, "_find_build_tool", return_value=Path("/cmake")),
+                mock.patch.object(build_tool, "_read_pixi_dependency_path", return_value=Path("/dependencies")),
+                mock.patch.object(build_tool, "_validate_artifact_state", return_value="/producer"),
+                mock.patch.object(build_tool, "_relocate_cmake_metadata"),
+                mock.patch.object(build_tool, "_ensure_developer_environment") as ensure,
+                mock.patch.object(build_tool, "_run_tests") as run_tests,
+            ):
+                self.assertEqual(build_tool._main(), 0)
+                self.assertEqual(ensure.call_count, int(selection != "^tests-examples$"))
+                run_tests.assert_called_once()
 
     def test_main_test_only_skips_configure_and_build(self) -> None:
         """Restore dependencies and run CTest without rebuilding the artifact."""
@@ -1304,7 +2473,7 @@ class TestRunnerTests(unittest.TestCase):
         self.assertEqual(status, 0)
         ensure_msvc.assert_called_once_with(require_debug_runtime=False)
         validate_state.assert_called_once_with(
-            build_tool.LIBRARY_BUILD_ROOT / "isaacsim-libraries-werror",
+            build_tool.BUILD_ROOT / "isaacsim-libraries-werror",
             configuration="Release",
             profile="werror",
             dependency_profile="locked",
@@ -1312,132 +2481,70 @@ class TestRunnerTests(unittest.TestCase):
         configure.assert_not_called()
         build.assert_not_called()
         relocate_metadata.assert_called_once_with(
-            build_tool.LIBRARY_BUILD_ROOT / "isaacsim-libraries-werror",
+            build_tool.BUILD_ROOT / "isaacsim-libraries-werror",
             build_tool.REPOSITORY_ROOT.as_posix(),
             build_tool.REPOSITORY_ROOT,
         )
         run_tests.assert_called_once_with(
             cmake,
-            build_tool.LIBRARY_BUILD_ROOT / "isaacsim-libraries-werror",
+            build_tool.BUILD_ROOT / "isaacsim-libraries-werror",
             "Release",
             None,
             900,
             4,
             None,
             None,
+            test_verbose=False,
         )
+
+    def test_main_restore_only_relocates_without_configure_build_or_tests(self) -> None:
+        """Retarget a CI build tree for tools such as clang-tidy without running CTest."""
+        host = build_tool._HostPlatform("linux-x86_64", "linux-x86_64", "")
+        build_directory = build_tool.BUILD_ROOT / "isaacsim-libraries-release"
+        with (
+            mock.patch.object(build_tool.sys, "argv", [str(BUILD_TOOL_PATH), "-r", "--no-pull", "--restore-only"]),
+            mock.patch.object(build_tool, "_detect_host_platform", return_value=host),
+            mock.patch.object(build_tool, "_pull_dependencies") as pull_dependencies,
+            mock.patch.object(build_tool, "_find_build_tool", side_effect=(Path("/cmake"), Path("/ninja"))),
+            mock.patch.object(build_tool, "_read_pixi_dependency_path", return_value=Path("/dependencies")),
+            mock.patch.object(build_tool, "_validate_artifact_state", return_value="/producer") as validate_state,
+            mock.patch.object(build_tool, "_relocate_cmake_metadata") as relocate_metadata,
+            mock.patch.object(build_tool, "_ensure_developer_environment") as ensure_developer_environment,
+            mock.patch.object(build_tool, "_configure") as configure,
+            mock.patch.object(build_tool, "_build") as build,
+            mock.patch.object(build_tool, "_run_tests") as run_tests,
+        ):
+            status = build_tool._main()
+
+        self.assertEqual(status, 0)
+        pull_dependencies.assert_not_called()
+        validate_state.assert_called_once_with(
+            build_directory, configuration="Release", profile="standard", dependency_profile="locked"
+        )
+        relocate_metadata.assert_called_once_with(build_directory, "/producer", build_tool.REPOSITORY_ROOT)
+        ensure_developer_environment.assert_not_called()
+        configure.assert_not_called()
+        build.assert_not_called()
+        run_tests.assert_not_called()
 
 
 class WheelBuildTests(unittest.TestCase):
     """Test wheel command construction."""
 
-    def test_wheel_staging_build_removes_stale_default_artifacts(self) -> None:
-        """Replace the internal wheel staging directory instead of mixing packaging shapes across builds."""
-        host = build_tool._HostPlatform("linux-x86_64", "manylinux_2_35_x86_64", "")
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            temporary_root = Path(temporary_directory)
-            artifact_root = temporary_root / "extension-wheel-artifacts"
-            stale_artifact = artifact_root / "release" / "isaacsim_asset-7.0.0a1-cp312-abi3-linux_x86_64.whl"
-            stale_artifact.parent.mkdir(parents=True)
-            stale_artifact.touch()
-            current_artifact = artifact_root / "release" / "isaacsim_asset-7.0.0a1-py3-none-any.whl"
-
-            def write_wheel(*arguments: object) -> None:
-                current_artifact.parent.mkdir(parents=True, exist_ok=True)
-                current_artifact.touch()
-
-            arguments = [
-                str(BUILD_TOOL_PATH),
-                "--stage-wheel",
-                "isaacsim.asset.importer.utils",
-                "--no-pull",
-            ]
-            with (
-                mock.patch.object(build_tool.sys, "argv", arguments),
-                mock.patch.object(build_tool, "LIBRARY_BUILD_ROOT", temporary_root),
-                mock.patch.object(build_tool, "EXTENSION_WHEEL_ARTIFACT_ROOT", artifact_root),
-                mock.patch.object(build_tool, "_detect_host_platform", return_value=host),
-                mock.patch.object(build_tool, "_find_build_tool", side_effect=(Path("/cmake"), Path("/ninja"))),
-                mock.patch.object(
-                    build_tool,
-                    "_read_pixi_dependency_path",
-                    side_effect=lambda variable: Path(f"/{variable.lower()}"),
-                ),
-                mock.patch.object(
-                    build_tool,
-                    "_read_pixi_license_file",
-                    return_value=Path("/selected/PIP-LICENSES.txt"),
-                ),
-                mock.patch.object(build_tool, "_configure"),
-                mock.patch.object(build_tool, "_build"),
-                mock.patch.object(build_tool, "_materialize_developer_environment", return_value=()),
-                mock.patch.object(build_tool, "_write_artifact_state"),
-                mock.patch.object(build_tool, "_build_wheels", side_effect=write_wheel) as build_wheels,
-                mock.patch.object(build_tool, "_stage_extension_wheel"),
-            ):
-                status = build_tool._main()
-
-            self.assertEqual(status, 0)
-            self.assertFalse(stale_artifact.exists())
-            build_wheels.assert_called_once()
-            self.assertTrue(
-                (temporary_root / "module-carrier-artifacts/release" / current_artifact.name).samefile(current_artifact)
-            )
-
-    def test_wheel_staging_build_preserves_explicit_output_directory(self) -> None:
-        """Leave caller-owned wheel collections intact when `--output-dir` is explicit."""
-        host = build_tool._HostPlatform("linux-x86_64", "manylinux_2_35_x86_64", "")
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            temporary_root = Path(temporary_directory)
-            output_directory = temporary_root / "custom"
-            existing_artifact = output_directory / "other-platform.whl"
-            output_directory.mkdir()
-            existing_artifact.touch()
-            arguments = [
-                str(BUILD_TOOL_PATH),
-                "--stage-wheel",
-                "isaacsim.asset.importer.utils",
-                "--no-pull",
-                "--output-dir",
-                str(output_directory),
-            ]
-            with (
-                mock.patch.object(build_tool.sys, "argv", arguments),
-                mock.patch.object(build_tool, "LIBRARY_BUILD_ROOT", temporary_root),
-                mock.patch.object(build_tool, "_detect_host_platform", return_value=host),
-                mock.patch.object(build_tool, "_find_build_tool", side_effect=(Path("/cmake"), Path("/ninja"))),
-                mock.patch.object(
-                    build_tool,
-                    "_read_pixi_dependency_path",
-                    side_effect=lambda variable: Path(f"/{variable.lower()}"),
-                ),
-                mock.patch.object(
-                    build_tool,
-                    "_read_pixi_license_file",
-                    return_value=Path("/selected/PIP-LICENSES.txt"),
-                ),
-                mock.patch.object(build_tool, "_configure"),
-                mock.patch.object(build_tool, "_build"),
-                mock.patch.object(build_tool, "_materialize_developer_environment", return_value=()),
-                mock.patch.object(build_tool, "_write_artifact_state"),
-                mock.patch.object(build_tool, "_build_wheels"),
-                mock.patch.object(build_tool, "_stage_extension_wheel"),
-            ):
-                status = build_tool._main()
-
-            self.assertEqual(status, 0)
-            self.assertTrue(existing_artifact.is_file())
-            self.assertFalse((temporary_root / "module-carrier-artifacts/release").exists())
-
     def test_main_routes_wheel_artifact_directories(self) -> None:
         """Select configuration-specific defaults while preserving an explicit CLI override."""
         host = build_tool._HostPlatform("linux-x86_64", "manylinux_2_35_x86_64", "")
         with tempfile.TemporaryDirectory() as temporary_directory:
-            temporary_root = Path(temporary_directory)
+            temporary_root = Path(temporary_directory).resolve()
             artifact_root = temporary_root / "isaacsim-libraries-artifacts"
             cases = (
                 ([], "Release", artifact_root / "release"),
                 (["--debug"], "Debug", artifact_root / "debug"),
+                (
+                    ["--rebuild", "--skip-developer-environment", "--wheel-jobs", "2"],
+                    "Release",
+                    artifact_root / "release",
+                ),
                 (["--output-dir", str(temporary_root / "custom")], "Release", temporary_root / "custom"),
             )
             for extra_arguments, configuration, expected_output in cases:
@@ -1452,7 +2559,7 @@ class WheelBuildTests(unittest.TestCase):
                     ]
                     with (
                         mock.patch.object(build_tool.sys, "argv", arguments),
-                        mock.patch.object(build_tool, "LIBRARY_BUILD_ROOT", temporary_root),
+                        mock.patch.object(build_tool, "BUILD_ROOT", temporary_root),
                         mock.patch.object(build_tool, "LIBRARY_ARTIFACT_ROOT", artifact_root),
                         mock.patch.object(build_tool, "_detect_host_platform", return_value=host),
                         mock.patch.object(
@@ -1472,16 +2579,34 @@ class WheelBuildTests(unittest.TestCase):
                         ),
                         mock.patch.object(build_tool, "_configure"),
                         mock.patch.object(build_tool, "_build"),
-                        mock.patch.object(build_tool, "_materialize_developer_environment", return_value=()),
-                        mock.patch.object(build_tool, "_write_artifact_state"),
+                        mock.patch.object(
+                            build_tool, "_materialize_developer_environment", return_value=("local",)
+                        ) as stage,
+                        mock.patch.object(
+                            build_tool, "_read_developer_environment_components", return_value=("deferred",)
+                        ),
+                        mock.patch.object(build_tool, "_write_artifact_state") as write_state,
                         mock.patch.object(build_tool, "_build_wheels") as build_wheels,
                     ):
                         status = build_tool._main()
 
                 self.assertEqual(status, 0)
                 build_wheels.assert_called_once()
+                deferred = "--skip-developer-environment" in extra_arguments
+                metrics_path = (
+                    temporary_root / f"isaacsim-libraries-{configuration.lower()}" / "source-build-metrics.json"
+                )
+                self.assertEqual(json.loads(metrics_path.read_text())["developer_environment_skipped"], deferred)
+                self.assertEqual(stage.call_count, 0 if deferred else 1)
+                self.assertEqual(
+                    write_state.call_args.kwargs["developer_environment_components"],
+                    ("deferred",) if deferred else ("local",),
+                )
+                self.assertEqual(
+                    build_wheels.call_args.kwargs["jobs"], 2 if "--wheel-jobs" in extra_arguments else None
+                )
                 self.assertEqual(build_wheels.call_args.args[3], configuration)
-                self.assertEqual(build_wheels.call_args.args[5], expected_output)
+                self.assertEqual(build_wheels.call_args.args[5].resolve(), expected_output.resolve())
 
     def test_build_wheels_uses_default_output_directory(self) -> None:
         """Publish wheels outside the source tree by default."""
@@ -1496,6 +2621,7 @@ class WheelBuildTests(unittest.TestCase):
                     None,
                     Path("/python-build"),
                     {"isaacsim_robot_schema": "usd2511"},
+                    jobs=2,
                 )
 
         command = run.call_args.args[0]
@@ -1505,6 +2631,7 @@ class WheelBuildTests(unittest.TestCase):
         self.assertEqual(command[dependency_index + 1], Path("/python-build"))
         self.assertEqual(run.call_args.kwargs["environment"], {"PYTHONPATH": str(Path("/python-build"))})
         self.assertIn("isaacsim_robot_schema=usd2511", command)
+        self.assertEqual(command[command.index("--jobs") + 1], 2)
 
 
 if __name__ == "__main__":

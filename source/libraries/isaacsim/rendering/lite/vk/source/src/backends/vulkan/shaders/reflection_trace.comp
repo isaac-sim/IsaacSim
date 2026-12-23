@@ -1,0 +1,150 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#include "reflection_resources.glsl"
+#include "../../../shaders/sampling/ggx_visible.glsl"
+layout(local_size_x=64) in;
+layout(constant_id=0) const bool collectStatistics=false;
+vec3 worldAt(vec2 pixel,float depth) {
+    vec2 ndc=(pixel/vec2(parameters.extent.xy)-.5)*vec2(2,-2);
+    vec4 world=parameters.inverseCamera*vec4(ndc,depth,1);
+    return world.xyz/world.w;
+}
+bool finite3(vec3 p){return !any(isnan(p)) && !any(isinf(p));}
+bool clipSegment(vec4 a,vec4 b,out float lower,out float upper) {
+    lower=0;upper=1;
+    vec4 planes[6]=vec4[6](vec4(1,0,0,1),vec4(-1,0,0,1),vec4(0,1,0,1),
+                                vec4(0,-1,0,1),vec4(0,0,1,0),vec4(0,0,-1,1));
+    for(uint i=0;i<6;++i) {
+        float start=dot(a,planes[i]),change=dot(b-a,planes[i]);
+        if(abs(change)<1e-20){if(start<0)return false;continue;}
+        float t=-start/change;
+        if(change>0)lower=max(lower,t);else upper=min(upper,t);
+        if(lower>=upper)return false;
+    }
+    return true;
+}
+bool traceReflection(vec3 surface,vec3 n,vec3 direction,float viewDistance,float footprint,uvec2 sourceId,out vec3 incoming) {
+    vec3 start=surface+n*max(viewDistance*parameters.control.z,footprint*.1);
+    vec3 end=start+direction*max(viewDistance*parameters.control.x,footprint*64);
+    vec4 a=parameters.camera*vec4(start,1),b=parameters.camera*vec4(end,1);
+    float lower,upper;
+    if(!clipSegment(a,b,lower,upper)){if(collectStatistics)atomicAdd(counters.outside,1u);return false;}
+    vec3 wa=mix(start,end,lower),wb=mix(start,end,upper);
+    vec4 ca=mix(a,b,lower),cb=mix(a,b,upper);
+    if(ca.w<=1e-8 || cb.w<=1e-8){if(collectStatistics)atomicAdd(counters.outside,1u);return false;}
+    vec3 na=ca.xyz/ca.w,nb=cb.xyz/cb.w;
+    vec2 pa=(na.xy*vec2(.5,-.5)+.5)*vec2(parameters.extent.xy);
+    vec2 pb=(nb.xy*vec2(.5,-.5)+.5)*vec2(parameters.extent.xy);
+    float screenLength=max(abs(pb.x-pa.x),abs(pb.y-pa.y));
+    if(screenLength<1)return false;
+    uint steps=min(parameters.extent.z,max(1u,uint(ceil(screenLength/2))));
+    uint count=0;
+    float previous=0;
+    for(uint step=1;step<=steps;++step) {
+        float t=float(step)/float(steps);
+        ivec2 p=ivec2(floor(mix(pa,pb,t)));
+        if(any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,ivec2(parameters.extent.xy))))break;
+        uvec2 id=texelFetch(identities,p,0).xy;
+        float depth=texelFetch(depthSource,p,0).r;++count;
+        if(id.x!=0xffffffffu && depth>=min(mix(na.z,nb.z,previous),mix(na.z,nb.z,t)) && depth<=max(mix(na.z,nb.z,previous),mix(na.z,nb.z,t)) && any(notEqual(id,sourceId))) {
+            // Refine the front/behind crossing without unbounded iteration.
+            float lo=previous,hi=t;
+            for(uint j=0;j<5;++j) {
+                float mid=(lo+hi)*.5;
+                ivec2 q=clamp(ivec2(floor(mix(pa,pb,mid))),ivec2(0),ivec2(parameters.extent.xy)-1);
+                float d=texelFetch(depthSource,q,0).r;++count;
+                if((mix(na.z,nb.z,mid)>=d)==(nb.z>=na.z))hi=mid;else lo=mid;
+            }
+            p=clamp(ivec2(floor(mix(pa,pb,hi))),ivec2(0),ivec2(parameters.extent.xy)-1);
+            id=texelFetch(identities,p,0).xy;
+            vec3 ray=mix(wa/ca.w,wb/cb.w,hi)/mix(1/ca.w,1/cb.w,hi);
+            vec3 hit=worldAt(mix(pa,pb,hi),texelFetch(depthSource,p,0).r);++count;
+            float thickness=max(footprint*2,length(parameters.eye.xyz-hit)*parameters.control.y);
+            vec3 radiance=texelFetch(radianceSource,p,0).rgb;
+            if(id.x!=0xffffffffu && any(notEqual(id,sourceId)) && finite3(ray) && finite3(hit) &&
+               distance(ray,hit)<=thickness && finite3(radiance) && !any(greaterThanEqual(radiance,vec3(65504)))) {
+                incoming=radiance;
+                if(collectStatistics){atomicAdd(counters.hits,1u);atomicAdd(counters.queries,count);}
+                return true;
+            }
+            if(collectStatistics)atomicAdd(counters.rejected,1u);break;
+        }
+        previous=t;
+    }
+    if(collectStatistics)atomicAdd(counters.queries,count);
+    return false;
+}
+float reflectionPow5(float x){float x2=x*x;return x2*x2*x;}
+float reflectionCoatFresnel(float cosine){return .04+.96*reflectionPow5(1-clamp(cosine,0,1));}
+float reflectionOcclusion(float nv,float ao,float r){return clamp(pow(nv+ao,exp2(-16*r-1))-1+ao,0,1);}
+void main() {
+    uint index=(gl_WorkGroupID.y*gl_NumWorkGroups.x+gl_WorkGroupID.x)*64u+gl_LocalInvocationIndex;
+    if(index>=counters.queued)return;
+    uint at=work[index];
+    ivec2 pixel=ivec2(at%parameters.extent.x,at/parameters.extent.x);
+    ReflectionGuide guide=reflectionRead(at);
+    vec3 surface=worldAt(vec2(pixel)+.5,texelFetch(depthSource,pixel,0).r);
+    vec3 n=reflectionNormal(guide.normal),v=parameters.eye.xyz-surface;
+    if(collectStatistics)atomicAdd(counters.traced,1u);
+    if(!finite3(surface) || dot(v,v)<1e-20)return;
+    float viewDistance=length(v);v/=viewDistance;
+    float footprint=length(worldAt(vec2(pixel)+vec2(1.5,.5),texelFetch(depthSource,pixel,0).r)-surface);
+    uvec2 sourceId=texelFetch(identities,pixel,0).xy;
+    vec2 roughness=unpackHalf2x16(guide.roughness);
+    bool base=roughness.x>=0 && roughness.x<=parameters.control.w && guide.baseWeight!=0u;
+    bool coat=roughness.y>=0 && roughness.y<=parameters.control.w && guide.coatWeight!=0u;
+    uint flags=0u;vec3 response=vec3(0),incoming;
+    // The record stride is an immutable specialization choice. Keep sampled
+    // lobe integration out of the ordinary mirror pipeline's compiled code.
+    if(reflectionWordStride==8u) {
+        if(traceReflection(surface,n,reflect(-v,n),viewDistance,footprint,sourceId,incoming)) {
+            if(base){flags|=1u;response+=incoming*reflectionUnpack(guide.baseWeight);}
+            if(coat){flags|=2u;response+=incoming*reflectionCoatResponse(guide.coatWeight);}
+        }
+    } else {
+        uint p=at*reflectionWordStride+8u;
+        vec3 f0=reflectionUnpack(reflectionWords[p]),geometric=reflectionNormal(reflectionWords[p+1]);
+        vec2 albedoAo=unpackHalf2x16(reflectionWords[p+2]);
+        float coatAmount=unpackHalf2x16(reflectionWords[p+3]).x;
+        vec3 tangent=normalize(cross(abs(n.z)<.999?vec3(0,0,1):vec3(0,1,0),n));
+        mat3 basis=mat3(tangent,cross(n,tangent),n);
+        vec3 localView=transpose(basis)*v;
+        if(localView.z<=0)return;
+        uint samples=uint(parameters.sampling.x);
+        for(uint lobe=0u;lobe<2u;++lobe) {
+            if((lobe==0u && !base) || (lobe==1u && !coat))continue;
+            float r=lobe==0u?roughness.x:roughness.y,alpha=max(r*r,1e-6);
+            vec3 unitResponse=lobe==0u?reflectionUnpack(guide.baseWeight):reflectionCoatResponse(guide.coatWeight);
+            vec3 fallback=lobe==0u?reflectionUnpack(guide.baseFallback):reflectionUnpack(guide.coatFallback);
+            vec3 correction=vec3(0);bool hit=false;
+            for(uint i=0u;i<samples;++i) {
+                vec2 u=vec2((float(i)+.5)/float(samples),float(bitfieldReverse(i))*2.3283064365386963e-10);
+                vec3 h=basis*ggxVisibleNormal(localView,alpha,u),direction=reflect(-v,h);
+                float nl=dot(n,direction),vh=dot(v,h);
+                float smith=ggxVisibleWeight(localView.z,nl,alpha);
+                if(smith<=0 || dot(direction,geometric)<=0)continue;
+                vec3 weight;
+                if(lobe==0u) {
+                    vec3 fresnel=f0+(clamp(50*f0,0,1)-f0)*reflectionPow5(1-clamp(vh,0,1));
+                    vec3 energy=1+f0*(1/max(albedoAo.x,.001)-1);
+                    weight=fresnel*energy*smith*(1-coatAmount*reflectionCoatFresnel(nl))*(1-coatAmount*reflectionCoatFresnel(localView.z));
+                } else weight=vec3(coatAmount*reflectionCoatFresnel(vh)*smith);
+                weight*=reflectionOcclusion(localView.z,albedoAo.y,r)*parameters.sampling.y;
+                if(!traceReflection(surface,geometric,direction,viewDistance,footprint,sourceId,incoming))continue;
+                // Control variate: misses retain the prepared environment;
+                // hits replace its estimated incoming radiance per lobe.
+                vec3 prepared=vec3(0);
+                for(uint c=0u;c<3u;++c)if(unitResponse[c]>0)prepared[c]=fallback[c]/unitResponse[c];
+                correction+=(incoming-prepared)*weight;hit=true;
+            }
+            if(hit){flags|=1u<<lobe;response+=fallback+correction/float(samples);}
+        }
+    }
+    response=clamp(response,vec3(0),vec3(65504));
+    guide.resultRG=packHalf2x16(response.rg);
+    guide.resultBFlags=uint(packHalf2x16(vec2(response.b,0)))|(flags<<16u);
+    reflectionWriteResult(at,guide.resultRG,guide.resultBFlags);
+}

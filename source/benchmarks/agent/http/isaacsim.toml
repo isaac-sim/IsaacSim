@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "benchmarks.agent.http"
+title = "Agent HTTP Benchmark"
+summary = "Measure polling, usable world-state reads, and fresh decoded images from a local sim_viewer host."
+owners = ["isaacsim.application.host", "isaacsim.performance.benchmarking"]
+topics = ["benchmark", "python", "rendering"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+depends = ["applications.sim_viewer.host"]
+python_packages = ["numpy==2.5.3", "pillow==13.0.0", "psutil==7.2.2"]
+system = ["gpu", "python"]
+modules = [
+    { name = "isaacsim_performance", surfaces = ["python"] },
+]
+
+[[test]]
+name = "unit"
+path = "test.py"
+arguments = ["--unit"]
+timeout_seconds = 60
+stdout_contains = ["Agent HTTP unit tests passed."]
+
+[[test]]
+name = "lite_gl"
+path = "test.py"
+arguments = ["--renderer", "lite.gl"]
+timeout_seconds = 1900
+stdout_contains = ["Agent HTTP smoke tests passed."]
+
+[[test]]
+name = "full_rtx"
+path = "test.py"
+# With empty shader caches, OVRTX compiles its ray-tracing pipelines for 240-350 s on Windows runners.
+arguments = ["--renderer", "full.rtx", "--startup-timeout", "600"]
+timeout_seconds = 1900
+stdout_contains = ["Agent HTTP smoke tests passed."]

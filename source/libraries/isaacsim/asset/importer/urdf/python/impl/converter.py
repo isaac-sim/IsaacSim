@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import gc
 import importlib
-import logging
 import os
 import shutil
 import tempfile
@@ -27,6 +26,8 @@ from typing import Any
 
 from isaacsim.asset.importer.utils import asset_utils, importer_utils, merge_mesh_utils, stage_utils
 from isaacsim.asset.importer.utils.impl import urdf_to_mjc_physx_conversion_utils
+from isaacsim.common.logging import Logger
+from isaacsim.common.profiling import ovpc
 from pxr import Sdf
 
 from .config import URDFImporterConfig
@@ -40,10 +41,19 @@ from .joint_reconstruction import parse_source_joint_breadcrumbs, reconstruct_so
 from .material_reconstruction import read_source_udims, reconstruct_source_udims
 from .urdf_utils import _rewrite_relative_mesh_paths_to_absolute, merge_fixed_joints
 
-_logger = logging.getLogger(__name__)
+_logger = Logger(__name__)
 
 _DEFAULT_START_TIME_CODE = 0.0
 _DEFAULT_END_TIME_CODE = 1_000_000.0
+
+
+def _get_mesh_decimation_max_mean_error_mm(value: object) -> float | None:
+    """Return a valid decimation error tolerance, or None after logging invalid input."""
+    try:
+        return merge_mesh_utils.validate_mesh_decimation_max_mean_error_mm(value)
+    except ValueError as exc:
+        _logger.error(f"Invalid mesh_decimation_max_mean_error_mm; skipping mesh decimation: {exc}")
+        return None
 
 
 class URDFImporter:
@@ -92,6 +102,9 @@ class URDFImporter:
     def config(self, config: URDFImporterConfig) -> None:
         self._config = config
 
+    @ovpc.profile(
+        name="URDFImporter.import_urdf", category="isaacsim.asset.importer.urdf", modes=ovpc.InstrumentationMode.NVTX
+    )
     def import_urdf(self, config: URDFImporterConfig | None = None) -> str:
         """Import a URDF file and convert it to USD.
 
@@ -158,8 +171,11 @@ class URDFImporter:
             intermediate_path = os.path.normpath(os.path.join(temp_dir, f"{robot_name}.usd"))
             if self.converter is None:
                 urdf_usd_converter = importlib.import_module("urdf_usd_converter")
-                self.converter = urdf_usd_converter.Converter(layer_structure=False, scene=False)
+                self.converter = urdf_usd_converter.Converter(
+                    layer_structure=False, scene=False, openpbr=self.config.openpbr
+                )
             self.converter.params.ros_packages = list(self.config.ros_package_paths)
+            self.converter.params.openpbr = self.config.openpbr
             asset: Sdf.AssetPath = self.converter.convert(urdf_path, usdex_path)
             source_udims = read_source_udims(urdf_path, self.config.ros_package_paths)
 
@@ -220,10 +236,19 @@ class URDFImporter:
                     damping=self.config.override_joint_damping,
                 )
 
-            if self.config.merge_mesh:
+            if self.config.merge_mesh or self.config.decimate_meshes:
                 merge_mesh_utils.clean_mesh_operation(self.stage)
                 merge_mesh_utils.generate_mesh_uv_normals_operation(self.stage)
+
+            if self.config.merge_mesh:
                 merge_mesh_utils.merge_meshes_operation(self.stage)
+
+            if self.config.decimate_meshes:
+                max_mean_error_mm = _get_mesh_decimation_max_mean_error_mm(
+                    self.config.mesh_decimation_max_mean_error_mm
+                )
+                if max_mean_error_mm is not None:
+                    merge_mesh_utils.decimate_visual_meshes_operation(self.stage, max_mean_error_mm)
 
             if self.config.collision_from_visuals:
                 importer_utils.collision_from_visuals(self.stage, self.config.collision_type)
@@ -263,6 +288,13 @@ class URDFImporter:
             else:
                 os.makedirs(output_dir, exist_ok=True)
                 stage_utils.save_stage(self.stage, final_path)
+                # Preserve texture payloads before the converter scratch directory is removed.
+                from isaacsim.asset.transformer.manager import _collect_assets
+
+                output_layer = Sdf.Layer.FindOrOpen(final_path)
+                _collect_assets(output_layer, output_dir, source_layer_path=self.stage.GetRootLayer().realPath)
+                output_layer.Save()
+                output_layer = None
 
             if source_udims and not self.config.run_asset_transformer:
                 final_stage = stage_utils.open_stage(final_path)

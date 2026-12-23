@@ -24,14 +24,14 @@
  * @file Rotation.hpp
  * @brief Rotation operations over @ref isaacsim::common::array::Array batches.
  * @details
- * Quaternions are the only rotation representation today; functions are named for the
- * representation they operate on (`normalizeQuaternion()`, `multiplyQuaternions()`, ...) so this
- * file can grow other representations later without renaming what is already here.
+ * Rotations are represented as quaternions, and each function is named for the representation it
+ * operates on, for example `normalizeQuaternion()` and `multiplyQuaternions()`.
  *
- * A quaternion is four contiguous elements. Every function accepts them in either component order,
- * `xyzw` (scalar last, the order Warp, the physics engine tensor buffers, and the USD foundation
- * APIs use) or `wxyz` (scalar first), selected with the `rotationFormat` argument; the default,
- * `xyzw`, needs no reordering at any of those boundaries.
+ * A quaternion is four elements along the last axis; operands may be strided or broadcast views.
+ * Every function accepts the elements in either component order, `xyzw` (scalar last, the order
+ * Warp, the physics engine tensor buffers, and the USD foundation APIs use) or `wxyz` (scalar
+ * first), selected with the `rotationFormat` argument; the default, `xyzw`, needs no reordering at
+ * any of those boundaries.
  *
  * Every function takes and returns an @ref isaacsim::common::array::Array shaped `(4,)` for a
  * single quaternion or `(N, 4)` for a batch, and correspondingly `(3,)` or `(N, 3)` for the vectors
@@ -40,9 +40,12 @@
  * between two operands. Results carry the operands' device, and are `float64` regardless of the
  * operand's dtype.
  *
- * Element-wise arithmetic on quaternion batches -- adding two of them, negating one -- is already
- * `add()` and `negative()` in `isaacsim/common/array/Functions.hpp`, so it is not repeated here.
- * This header holds the operations whose meaning depends on the four elements being one rotation.
+ * A CUDA operand is computed on its device, with kernels from the `isaacsim-common-math-cuda-kernels`
+ * library that ships next to this module, and the result stays on that device. A CPU operand is computed on
+ * the host. If the kernel library cannot be loaded, a CUDA call throws `CudaRuntimeError`.
+ *
+ * For element-wise arithmetic on quaternion batches, such as adding two of them or negating one,
+ * use `add()` and `negative()` from `isaacsim/common/array/Functions.hpp`.
  */
 
 namespace isaacsim
@@ -55,15 +58,13 @@ namespace math
 /**
  * @brief Scales each quaternion to unit length.
  * @details
- * A quaternion of zero length has no direction to preserve, and normalizing it returns the identity
- * rather than a division by zero. Callers rely on that: averaging a window of quaternions that
- * cancel exactly is expected to yield the identity, not NaNs.
+ * A quaternion of zero length normalizes to the identity.
  *
  * @param[in] quaternions Quaternion or batch of quaternions, ordered per @p rotationFormat.
  * @param[in] rotationFormat Component order of @p quaternions and the result: @c "xyzw" or @c "wxyz".
  * @return A new Array of unit quaternions with the operand's shape, ordered per @p rotationFormat.
- * @throws std::invalid_argument if the last axis is not of size four, or if @p rotationFormat is
- *         neither @c "xyzw" nor @c "wxyz".
+ * @throws std::invalid_argument if @p quaternions is not shaped `(4,)` or `(N, 4)`, or if
+ *         @p rotationFormat is neither @c "xyzw" nor @c "wxyz".
  */
 ISAACSIM_COMMON_MATH_API isaacsim::common::array::Array normalizeQuaternion(
     const isaacsim::common::array::Array& quaternions, const std::string& rotationFormat = "xyzw");
@@ -77,8 +78,8 @@ ISAACSIM_COMMON_MATH_API isaacsim::common::array::Array normalizeQuaternion(
  * @param[in] quaternions Quaternion or batch of quaternions, ordered per @p rotationFormat.
  * @param[in] rotationFormat Component order of @p quaternions and the result: @c "xyzw" or @c "wxyz".
  * @return A new Array of conjugates with the operand's shape, ordered per @p rotationFormat.
- * @throws std::invalid_argument if the last axis is not of size four, or if @p rotationFormat is
- *         neither @c "xyzw" nor @c "wxyz".
+ * @throws std::invalid_argument if @p quaternions is not shaped `(4,)` or `(N, 4)`, or if
+ *         @p rotationFormat is neither @c "xyzw" nor @c "wxyz".
  */
 ISAACSIM_COMMON_MATH_API isaacsim::common::array::Array conjugateQuaternion(
     const isaacsim::common::array::Array& quaternions, const std::string& rotationFormat = "xyzw");
@@ -87,14 +88,13 @@ ISAACSIM_COMMON_MATH_API isaacsim::common::array::Array conjugateQuaternion(
  * @brief Inverts each quaternion.
  * @details
  * The inverse is the conjugate divided by the squared norm, so it undoes a rotation whether or not
- * the quaternion is normalized. A quaternion of zero length inverts to the identity, for the reason
- * @ref normalizeQuaternion() returns it.
+ * the quaternion is normalized. A quaternion of zero length inverts to the identity.
  *
  * @param[in] quaternions Quaternion or batch of quaternions, ordered per @p rotationFormat.
  * @param[in] rotationFormat Component order of @p quaternions and the result: @c "xyzw" or @c "wxyz".
  * @return A new Array of inverses with the operand's shape, ordered per @p rotationFormat.
- * @throws std::invalid_argument if the last axis is not of size four, or if @p rotationFormat is
- *         neither @c "xyzw" nor @c "wxyz".
+ * @throws std::invalid_argument if @p quaternions is not shaped `(4,)` or `(N, 4)`, or if
+ *         @p rotationFormat is neither @c "xyzw" nor @c "wxyz".
  */
 ISAACSIM_COMMON_MATH_API isaacsim::common::array::Array inverseQuaternion(const isaacsim::common::array::Array& quaternions,
                                                                           const std::string& rotationFormat = "xyzw");
@@ -111,7 +111,7 @@ ISAACSIM_COMMON_MATH_API isaacsim::common::array::Array inverseQuaternion(const 
  * @param[in] rotationFormat Component order of @p a, @p b, and the result: @c "xyzw" or @c "wxyz".
  * @return A new Array of products, batched to whichever operand is batched, ordered per
  *         @p rotationFormat.
- * @throws std::invalid_argument if a last axis is not of size four, if the batch sizes neither
+ * @throws std::invalid_argument if an operand is not shaped `(4,)` or `(N, 4)`, if the batch sizes neither
  *         match nor broadcast, if the operands are on different devices, or if @p rotationFormat is
  *         neither @c "xyzw" nor @c "wxyz".
  */
@@ -134,7 +134,7 @@ ISAACSIM_COMMON_MATH_API isaacsim::common::array::Array multiplyQuaternions(cons
  *            both operands agree with it.
  * @return A new Array of dot products, shaped `(N,)` for batched operands and 0-D for two single
  *         quaternions.
- * @throws std::invalid_argument if a last axis is not of size four, if the batch sizes neither
+ * @throws std::invalid_argument if an operand is not shaped `(4,)` or `(N, 4)`, if the batch sizes neither
  *         match nor broadcast, if the operands are on different devices, or if @p rotationFormat is
  *         neither @c "xyzw" nor @c "wxyz".
  */
@@ -152,9 +152,9 @@ ISAACSIM_COMMON_MATH_API isaacsim::common::array::Array dotQuaternions(const isa
  * @param[in] vectors Vector or batch of vectors, ordered `xyz`.
  * @param[in] rotationFormat Component order of @p quaternions: @c "xyzw" or @c "wxyz".
  * @return A new Array of rotated vectors, batched to whichever operand is batched.
- * @throws std::invalid_argument if the quaternion last axis is not four, the vector last axis is
- *         not three, the batch sizes neither match nor broadcast, the operands are on different
- *         devices, or @p rotationFormat is neither @c "xyzw" nor @c "wxyz".
+ * @throws std::invalid_argument if @p quaternions is not shaped `(4,)` or `(N, 4)`, @p vectors is
+ *         not shaped `(3,)` or `(N, 3)`, the batch sizes neither match nor broadcast, the operands
+ *         are on different devices, or @p rotationFormat is neither @c "xyzw" nor @c "wxyz".
  */
 ISAACSIM_COMMON_MATH_API isaacsim::common::array::Array rotateByQuaternion(const isaacsim::common::array::Array& quaternions,
                                                                            const isaacsim::common::array::Array& vectors,
@@ -170,9 +170,9 @@ ISAACSIM_COMMON_MATH_API isaacsim::common::array::Array rotateByQuaternion(const
  * @param[in] vectors Vector or batch of vectors, ordered `xyz`.
  * @param[in] rotationFormat Component order of @p quaternions: @c "xyzw" or @c "wxyz".
  * @return A new Array of rotated vectors, batched to whichever operand is batched.
- * @throws std::invalid_argument if the quaternion last axis is not four, the vector last axis is
- *         not three, the batch sizes neither match nor broadcast, the operands are on different
- *         devices, or @p rotationFormat is neither @c "xyzw" nor @c "wxyz".
+ * @throws std::invalid_argument if @p quaternions is not shaped `(4,)` or `(N, 4)`, @p vectors is
+ *         not shaped `(3,)` or `(N, 3)`, the batch sizes neither match nor broadcast, the operands
+ *         are on different devices, or @p rotationFormat is neither @c "xyzw" nor @c "wxyz".
  */
 ISAACSIM_COMMON_MATH_API isaacsim::common::array::Array rotateByQuaternionInverse(
     const isaacsim::common::array::Array& quaternions,
@@ -189,15 +189,15 @@ ISAACSIM_COMMON_MATH_API isaacsim::common::array::Array rotateByQuaternionInvers
  * Each element is scaled to unit length before it is summed, so a longer quaternion does not weigh
  * more heavily than a shorter one describing the same rotation.
  *
- * This is the linear mean, not the eigenvector of the outer-product matrix. Over the small,
- * closely-spaced windows a sensor filter averages, the two agree to well within sensor noise.
+ * The result is the normalized linear mean of the aligned quaternions, not the eigenvector of their
+ * outer-product matrix; the two are close only for closely spaced quaternions.
  *
  * @param[in] quaternions Batch of quaternions, ordered per @p rotationFormat.
  * @param[in] rotationFormat Component order of @p quaternions and the result: @c "xyzw" or @c "wxyz".
  * @return A new Array shaped `(4,)` holding the mean rotation, ordered per @p rotationFormat, or the
  *         identity for an empty batch.
- * @throws std::invalid_argument if the last axis is not of size four, or if @p rotationFormat is
- *         neither @c "xyzw" nor @c "wxyz".
+ * @throws std::invalid_argument if @p quaternions is not shaped `(4,)` or `(N, 4)`, or if
+ *         @p rotationFormat is neither @c "xyzw" nor @c "wxyz".
  */
 ISAACSIM_COMMON_MATH_API isaacsim::common::array::Array averageQuaternions(const isaacsim::common::array::Array& quaternions,
                                                                            const std::string& rotationFormat = "xyzw");

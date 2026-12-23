@@ -1,12 +1,12 @@
 Package: clap
 Version: 3.2.25
 Ecosystem: cargo
-License: Apache-2.0
-Homepage: https://github.com/clap-rs/clap
+License: MIT OR Apache-2.0
+Homepage: https://crates.io/crates/clap/3.2.25
 
---- Exact-version artifact: clap-3.2.25/LICENSE-APACHE ---
+[LICENSE-APACHE]
 
-Apache License
+                                 Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
 
@@ -208,8 +208,7 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
-
---- Exact-version artifact: clap-3.2.25/LICENSE-MIT ---
+[LICENSE-MIT]
 
 The MIT License (MIT)
 

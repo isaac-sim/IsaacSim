@@ -5,4 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Physics sensors
 
-Read IMU data from a mounted frame and joint state from a simulated articulation through the physics entities API.
+These examples measure a falling body with the ideal IMU model and read the joint state of a
+simulated articulation into a joint state sample. Both come from `isaacsim.sensors.models`;
+the physics state comes from `RigidBody` and `Articulation` in `isaacsim.client.prims.physics` over a
+finalized `LocalContext`.

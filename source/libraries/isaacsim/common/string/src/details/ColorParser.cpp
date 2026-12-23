@@ -16,7 +16,9 @@
 #include "ColorParser.hpp"
 
 #include <cctype>
+#include <cstddef>
 #include <stdexcept>
+#include <vector>
 
 namespace isaacsim
 {

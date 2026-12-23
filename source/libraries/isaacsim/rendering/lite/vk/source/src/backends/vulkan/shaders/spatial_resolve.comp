@@ -1,0 +1,45 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0) uniform sampler2D sourceColor;
+layout(set=0,binding=1) uniform sampler2D sourceDepth;
+layout(set=0,binding=2,std430) readonly buffer SourceMotion {vec4 sourceMotion[];};
+layout(set=0,binding=3,std430) writeonly buffer HostColor {uint hostColor[];};
+layout(set=0,binding=4,std430) writeonly buffer DeviceColor {uint deviceColor[];};
+layout(set=0,binding=5,std430) writeonly buffer HostDepth {float hostDepth[];};
+layout(set=0,binding=6,std430) writeonly buffer HostMotion {vec4 hostMotion[];};
+#ifdef OVR_SPATIAL_IMAGE_OUTPUT
+layout(set=0,binding=7,rgba8) uniform writeonly image2D outputColor;
+#endif
+layout(push_constant) uniform Resolve {uvec2 sourceExtent,outputExtent;uint flags;} resolve;
+void main() {
+    uvec2 p=gl_GlobalInvocationID.xy;
+    if(any(greaterThanEqual(p,resolve.outputExtent))) return;
+    uint pixel=p.y*resolve.outputExtent.x+p.x;
+    vec2 position=(vec2(p)+.5)*vec2(resolve.sourceExtent)/vec2(resolve.outputExtent);
+    ivec2 nearest=min(ivec2(position),ivec2(resolve.sourceExtent)-1);
+    if((resolve.flags&19u)!=0u) {
+        // Baseline bilinear resolve in the renderer's display-encoded RGBA8
+        // space. Explicit fetches avoid device-dependent sampler weight bits.
+        vec2 at=position-.5,weight=fract(at);
+        ivec2 low=ivec2(floor(at)),limit=ivec2(resolve.sourceExtent)-1;
+        vec4 a=texelFetch(sourceColor,clamp(low,ivec2(0),limit),0);
+        vec4 b=texelFetch(sourceColor,clamp(low+ivec2(1,0),ivec2(0),limit),0);
+        vec4 c=texelFetch(sourceColor,clamp(low+ivec2(0,1),ivec2(0),limit),0);
+        vec4 d=texelFetch(sourceColor,clamp(low+ivec2(1,1),ivec2(0),limit),0);
+        uint color=packUnorm4x8(mix(mix(a,b,weight.x),mix(c,d,weight.x),weight.y));
+        if((resolve.flags&1u)!=0u) hostColor[pixel]=color;
+        if((resolve.flags&2u)!=0u) deviceColor[pixel]=color;
+#ifdef OVR_SPATIAL_IMAGE_OUTPUT
+        imageStore(outputColor,ivec2(p),unpackUnorm4x8(color));
+#endif
+    }
+    if((resolve.flags&4u)!=0u) hostDepth[pixel]=texelFetch(sourceDepth,nearest,0).r;
+    if((resolve.flags&8u)!=0u) {
+        vec4 motion=sourceMotion[uint(nearest.y)*resolve.sourceExtent.x+uint(nearest.x)];
+        motion.xy*=vec2(resolve.outputExtent)/vec2(resolve.sourceExtent);
+        hostMotion[pixel]=motion;
+    }
+}

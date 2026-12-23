@@ -1,7 +1,7 @@
-# SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-name: Test (Windows)
+name: Test Libraries (Windows)
 
 on:
   workflow_call:
@@ -12,27 +12,73 @@ on:
       config:
         required: true
         type: string
-      suite:
-        required: true
-        type: string
-      bucket:
-        required: false
-        type: string
-        default: ""
 
 jobs:
   test:
-    name: "Test (${{ inputs.suite }}${{ inputs.bucket != '' && format(':{0}', inputs.bucket) || '' }})"
+    name: "Test Libraries (${{ inputs.platform }} / ${{ inputs.config }} / ${{ matrix.suite }})"
     runs-on: [self-hosted, gpu-windows]
-    timeout-minutes: 120
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: unit-native
+            library_group: native
+            test_timeout: 600
+            junit: source-libraries-unit-native.xml
+            # Keep tests without a solver fixture here. Run each solver in a fresh process.
+            newton_solver: exclude
+          - suite: newton-xpbd
+            newton_solver: xpbd
+            test_timeout: 3600
+            junit: source-libraries-newton-xpbd.xml
+          - suite: newton-mujoco-cpu
+            newton_solver: mujoco-cpu
+            test_timeout: 3600
+            junit: source-libraries-newton-mujoco-cpu.xml
+          - suite: newton-featherstone
+            newton_solver: featherstone
+            test_timeout: 3600
+            junit: source-libraries-newton-featherstone.xml
+          - suite: newton-mujoco-warp-cpu
+            newton_solver: mujoco-warp
+            newton_device: cpu
+            test_timeout: 3600
+            junit: source-libraries-newton-mujoco-warp-cpu.xml
+          - suite: newton-mujoco-warp-gpu
+            newton_solver: mujoco-warp
+            newton_device: gpu
+            test_timeout: 3600
+            junit: source-libraries-newton-mujoco-warp-gpu.xml
+          - suite: unit-python
+            library_group: python
+            test_timeout: 600
+            junit: source-libraries-unit-python.xml
+          - suite: snippets
+            library_group: snippets
+            snippets_require: cuda
+            snippets_skip: display
+            test_timeout: 600
+            junit: source-libraries-snippets.xml
     defaults:
       run:
         shell: powershell
     env:
-      NVIDIA_VISIBLE_DEVICES: all
-      NVIDIA_DRIVER_CAPABILITIES: all
+      BUILD_PLATFORM: ${{ inputs.platform }}
+      BUILD_CONFIG: ${{ inputs.config }}
+      ISAACSIM_SKIP_PACKAGE_NOTICES: "1"
+      BUILD_DIR: _build/isaacsim-libraries-${{ inputs.config }}
 
     steps:
+      - name: Validate build inputs
+        run: |
+          if ($env:BUILD_PLATFORM -ne 'windows-x86_64') { throw "Unsupported platform: $env:BUILD_PLATFORM" }
+          switch ($env:BUILD_CONFIG) {
+            'release' { "BUILD_FLAG=-r" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV }
+            'debug'   { "BUILD_FLAG=-d" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV }
+            default   { throw "Unsupported configuration: $env:BUILD_CONFIG" }
+          }
+
       - name: Enable Git long paths
         run: git config --global core.longpaths true
 
@@ -47,146 +93,136 @@ jobs:
           git clean -fdx
           git reset --hard HEAD
 
-      - name: Create short-path junction
+      - name: GPU info
         run: |
-          if (Test-Path 'C:\b') {
-            cmd /c "rmdir C:\b" 2>$null
-            if (Test-Path 'C:\b') { Remove-Item -Recurse -Force 'C:\b' }
-          }
-          cmd /c "mklink /J C:\b ${{ github.workspace }}"
-          Write-Host "Junction created: C:\b -> ${{ github.workspace }}"
-          if (!(Test-Path 'C:\b\repo.bat')) {
-            throw "Junction verification failed - repo.bat not found at C:\b\repo.bat"
-          }
+          nvidia-smi
+          if ($LASTEXITCODE -ne 0) { Write-Host "nvidia-smi failed" }
+          $global:LASTEXITCODE = 0
 
-      - name: Patch repoman.py to respect OMNI_REPO_ROOT
+      # The build tree was configured from C:\b (CMake records absolute paths), so extract and test from there.
+      # A real worktree (not a junction): build.py's Path.resolve() expands junctions to the long runner path.
+      - name: Create short-path worktree
         run: |
-          python 'C:\b\.github\ci\patch_repoman.py'
+          # Cleanup goes through cmd: under PowerShell 5.1 (ErrorActionPreference=Stop) native stderr is fatal.
+          if (Test-Path 'C:\b') { cmd /c "rmdir C:\b >nul 2>&1" }
+          if (Test-Path 'C:\b') { cmd /c "git worktree remove --force C:\b >nul 2>&1" }
+          if (Test-Path 'C:\b') { cmd /c "rmdir /s /q C:\b >nul 2>&1" }
+          cmd /c "git worktree prune >nul 2>&1"
+          git worktree add --detach C:\b HEAD
+          if ($LASTEXITCODE -ne 0) { throw "git worktree add failed" }
+          git -C C:\b lfs checkout
+          if (!(Test-Path 'C:\b\build.bat')) { throw "Worktree verification failed" }
 
-      - name: Install VC++ Redistributable
-        run: |
-          Write-Host "Installing Visual C++ Redistributable 2015-2022..."
-          $wingetAvailable = Get-Command winget -ErrorAction SilentlyContinue
-          if ($wingetAvailable) {
-            Write-Host "Using winget..."
-            winget install Microsoft.VCRedist.2015+.x64 --silent --accept-package-agreements --accept-source-agreements
-            if ($LASTEXITCODE -ne 0) {
-              Write-Host "winget returned $LASTEXITCODE, trying direct download..."
-            }
-          }
-          Write-Host "Downloading VC++ Redistributable directly..."
-          Invoke-WebRequest -Uri "https://aka.ms/vs/17/release/vc_redist.x64.exe" -OutFile "vc_redist.x64.exe"
-          Start-Process -FilePath ".\vc_redist.x64.exe" -ArgumentList "/install","/quiet","/norestart" -Wait
-          Write-Host "VC++ Redistributable installed."
-
-      - name: Download packaged artifacts
-        uses: actions/download-artifact@v4
+      - name: Download library build tree
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: isaac-sim-packages-${{ inputs.platform }}-${{ inputs.config }}
-          path: C:\b\_build\packages\
+          name: isaacsim-libraries-build-${{ inputs.platform }}-${{ inputs.config }}
+          path: C:/b/_build/
 
-      - name: Verify downloaded artifacts against build manifest
+      - name: Verify and extract library build tree
+        working-directory: C:\b
         run: |
-          $ErrorActionPreference = 'Stop'
-          Write-Host '=== Verifying artifact integrity ==='
-          $manifest = 'C:\b\_build\packages\artifact-manifest.txt'
-          if (-not (Test-Path $manifest)) {
-            Write-Host '::error::No artifact-manifest.txt found - build may not include manifest yet'
-            Write-Host 'Falling back to basic existence check'
-            $archives = Get-ChildItem -Path 'C:\b\_build\packages\' -Recurse -Include '*.7z','*.zip'
-            if ($archives.Count -eq 0) {
-              Write-Host '::error::No archives found in C:\b\_build\packages\'
-              throw 'No archives found after download'
-            }
-            foreach ($f in $archives) {
-              $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLower()
-              Write-Host ('  ' + $f.Name + '  size=' + $f.Length + '  sha256=' + $hash)
-            }
-            exit 0
+          $manifest = Get-Content -LiteralPath '_build\artifact-manifest.txt' -Raw -ErrorAction Stop
+          $archive = Get-Item -LiteralPath "$env:BUILD_DIR.tar" -ErrorAction Stop
+          $sha = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($manifest -cne "$sha  $($archive.Length)  $($archive.Name)") {
+            throw "Build archive SHA-256, size or filename mismatch for $($archive.Name)"
           }
-          Write-Host 'Manifest contents:'
-          Get-Content $manifest
-          Write-Host '---'
-          $errors = 0
-          foreach ($line in (Get-Content $manifest)) {
-            if ([string]::IsNullOrWhiteSpace($line)) { continue }
-            $parts = $line -split '\s+', 3
-            $expectedSha = $parts[0]
-            $expectedSize = [long]$parts[1]
-            $filename = $parts[2]
-            $actual = Get-ChildItem -Path 'C:\b\_build\packages\' -Recurse -Filter $filename | Select-Object -First 1
-            if (-not $actual) {
-              Write-Host "::error::Manifest lists $filename but file not found on disk"
-              $errors++
-              continue
-            }
-            $actualSize = $actual.Length
-            $actualSha = (Get-FileHash -Path $actual.FullName -Algorithm SHA256).Hash.ToLower()
-            if ($actualSize -ne $expectedSize -or $actualSha -ne $expectedSha) {
-              Write-Host "::error::MISMATCH: $filename"
-              Write-Host "  expected: size=$expectedSize  sha256=$expectedSha"
-              Write-Host "  actual:   size=$actualSize  sha256=$actualSha"
-              if ($actualSize -ne $expectedSize) {
-                $diff = $expectedSize - $actualSize
-                Write-Host "  size difference: $diff bytes"
-              }
-              $errors++
-            } else {
-              Write-Host "  OK: $filename  size=$actualSize  sha256=$actualSha"
-            }
-          }
-          if ($errors -gt 0) {
-            Write-Host '=== Disk usage ==='
-            Get-PSDrive -PSProvider FileSystem | Format-Table Name,@{N='Used(GB)';E={[math]::Round($_.Used/1GB,1)}},@{N='Free(GB)';E={[math]::Round($_.Free/1GB,1)}} -AutoSize
-            Write-Host '=== C:\b\_build\packages\ listing ==='
-            Get-ChildItem 'C:\b\_build\packages\' | Format-Table Name,Length -AutoSize
-            throw "$errors artifact(s) failed integrity check - download was corrupted"
-          }
-          Write-Host 'All artifacts verified against build manifest'
+          tar -xf $archive.FullName -C _build
+          if ($LASTEXITCODE -ne 0) { throw "tar extract failed" }
 
-      - name: Accept EULA
+      - name: Download pixi source-package artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          name: pixi-artifacts-${{ inputs.platform }}-${{ inputs.config }}
+          path: C:/b/_build/
+
+      - name: Restore pixi source-package artifacts
+        working-directory: C:\b
         run: |
-          New-Item -Path 'C:\b\.eula_accepted' -ItemType File -Force | Out-Null
+          if (Test-Path '_build\pixi-artifacts.tar') {
+            New-Item -ItemType Directory -Force .pixi | Out-Null
+            tar -xf _build\pixi-artifacts.tar -C .pixi
+            if ($LASTEXITCODE -ne 0) { throw "tar extract failed" }
+            Write-Host "Restored $((Get-ChildItem .pixi\artifacts-v0 -Recurse -Filter sidecar.json | Measure-Object).Count) pixi source packages"
+          } else {
+            Write-Host "No pixi artifact bundle; pixi will build its source packages"
+          }
 
-      - name: Run tests
+      - name: Bootstrap Pixi environments
+        working-directory: C:\b
+        run: |
+          $env:PSModulePath = "$env:WINDIR\System32\WindowsPowerShell\v1.0\Modules"
+          cmd /c "cd /d C:\b && build.bat libraries --pull-only"
+          if ($LASTEXITCODE -ne 0) { throw "Pixi bootstrap failed with exit code $LASTEXITCODE" }
+
+      - name: Run library tests
         working-directory: C:\b
         env:
-          OMNI_REPO_ROOT: "C:\\b"
+          ISAACSIM_LIBRARY_TEST_GROUP: ${{ matrix.library_group }}
+          ISAACSIM_DOC_SNIPPETS_REQUIRE: ${{ matrix.snippets_require }}
+          ISAACSIM_DOC_SNIPPETS_SKIP: ${{ matrix.snippets_skip }}
+          ISAACSIM_NEWTON_SOLVER: ${{ matrix.newton_solver }}
+          ISAACSIM_NEWTON_TEST_DEVICE: ${{ matrix.newton_device || 'all' }}
+          TEST_TIMEOUT: ${{ matrix.test_timeout }}
+          JUNIT_FILE: ${{ matrix.junit }}
         run: |
-          $ErrorActionPreference = 'Stop'
-
-          $BucketCmd = @()
-          if ("${{ inputs.bucket }}" -ne "") {
-            $BucketCmd = @("-b", "${{ inputs.bucket }}")
+          # pwsh 7 / Windows PowerShell module path workaround used by the build job (pixi.ps1 under 5.1).
+          $env:PSModulePath = "$env:WINDIR\System32\WindowsPowerShell\v1.0\Modules"
+          Write-Host "::group::Library tests ($env:BUILD_CONFIG / ${{ matrix.suite }})"
+          $selection = ''
+          if ($env:ISAACSIM_NEWTON_SOLVER) {
+            $env:PYTHONFAULTHANDLER = '1'
+            $testStart = Get-Date
+            if ($env:ISAACSIM_NEWTON_SOLVER -ne 'exclude') {
+              $selection = '--test-regex "^tests-python-isaacsim-physics_engines-newton$"'
+            }
           }
-
-          Write-Host "::group::Test ${{ inputs.suite }} ${{ inputs.bucket }}"
-          cmd /c "cd /d C:\b && set OMNI_REPO_ROOT=C:\b && C:\b\repo.bat ci test -- -s ${{ inputs.suite }} $($BucketCmd -join ' ') -e=--no-window"
-          if ($LASTEXITCODE -ne 0) { throw "Tests failed with exit code $LASTEXITCODE" }
+          cmd /c "cd /d C:\b && build.bat libraries $env:BUILD_FLAG --profile standard --test-only --test-timeout $env:TEST_TIMEOUT --junit-output $env:BUILD_DIR/$env:JUNIT_FILE $selection"
+          $result = $LASTEXITCODE
+          if ($result -ne 0) {
+            if ($env:ISAACSIM_NEWTON_SOLVER) {
+              # Python can crash after pytest finishes. Save only fault metadata for this build's interpreter.
+              try {
+                $filter = @{ LogName = 'Application'; Id = 1000; ProviderName = 'Application Error'; StartTime = $testStart }
+                Get-WinEvent -FilterHashtable $filter -ErrorAction SilentlyContinue | ForEach-Object {
+                  $fields = @{}
+                  foreach ($item in ([xml]$_.ToXml()).Event.EventData.Data) {
+                    $fields[$item.GetAttribute('Name')] = $item.InnerText
+                  }
+                  if ($fields.AppPath -like 'C:\b\.pixi\envs\*\python.exe') {
+                    [pscustomobject]@{
+                      Time = $_.TimeCreated
+                      Module = $fields.ModuleName
+                      ExceptionCode = $fields.ExceptionCode
+                      Offset = $fields.FaultingOffset
+                      ProcessId = $fields.ProcessId
+                    } | ConvertTo-Json -Compress | Add-Content "$env:BUILD_DIR/Testing/Temporary/python-faults.jsonl"
+                  }
+                }
+              } catch {
+                Write-Warning "Could not collect Python crash events"
+              }
+            }
+            throw "Library tests failed with exit code $result"
+          }
+          if ($env:ISAACSIM_NEWTON_SOLVER -and !(Test-Path "$env:BUILD_DIR/source-libraries-python-isaacsim-physics_engines-newton.xml")) {
+            throw "Missing Newton test report"
+          }
           Write-Host "::endgroup::"
 
       - name: Upload test results
         uses: actions/upload-artifact@v4
-        with:
-          name: test-results-windows-${{ inputs.suite }}-${{ inputs.bucket || 'all' }}
-          path: |
-            C:\b\_build\packages\**\_testoutput\**
-            C:\b\_build\packages\*\kit\logs\**
-          retention-days: 7
         if: always()
-
-      - name: Upload test logs (on failure)
-        uses: actions/upload-artifact@v4
         with:
-          name: test-logs-windows-${{ inputs.suite }}-${{ inputs.bucket || 'all' }}
+          name: test-results-libraries-${{ matrix.suite }}-${{ inputs.platform }}-${{ inputs.config }}
           path: |
-            C:\b\_build\**\*.log
-            C:\b\_repo\repo.log
-            C:\b\_repo\repolog*.txt
+            C:/b/${{ env.BUILD_DIR }}/${{ matrix.junit }}
+            C:/b/${{ env.BUILD_DIR }}/source-libraries-python-isaacsim-physics_engines-newton.xml
+            C:/b/${{ env.BUILD_DIR }}/Testing/Temporary/
           retention-days: 7
-        if: failure()
 
-      - name: Remove junction
+      - name: Remove worktree
         if: always()
-        run: |
-          if (Test-Path 'C:\b') { cmd /c "rmdir C:\b" }
+        run: if (Test-Path 'C:\b') { cmd /c "git worktree remove --force C:\b >nul 2>&1"; if (Test-Path 'C:\b') { cmd /c "rmdir /s /q C:\b >nul 2>&1" }; $global:LASTEXITCODE = 0 }

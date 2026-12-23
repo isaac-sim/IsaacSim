@@ -1,0 +1,8 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#include "surface_visibility_work.glsl"
+layout(local_size_x=1) in;
+void main() { uint groups=(workCount+63u)/64u; groupsX=min(groups,65535u); groupsY=max(1u,(groups+65534u)/65535u); groupsZ=1u; }

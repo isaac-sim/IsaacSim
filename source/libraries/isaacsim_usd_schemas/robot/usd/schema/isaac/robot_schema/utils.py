@@ -79,11 +79,27 @@ def _path_key(path: pxr.Sdf.Path | None) -> str | None:
     return str(path)
 
 
-def _find_articulation_root(prim: pxr.Usd.Prim) -> pxr.Usd.Prim | None:
+def _has_reference_point_api(prim: pxr.Usd.Prim) -> bool:
+    """Check whether the deprecated IsaacReferencePointAPI is applied to a prim.
+
+    The schema is not registered, so ``prim.HasAPI`` never reports it; the prim type info lists it.
+
+    Args:
+        prim: The prim to check.
+
+    Returns:
+        True if the prim's applied API schemas include IsaacReferencePointAPI.
+
+    """
+    return Classes.REFERENCE_POINT_API.value in prim.GetPrimTypeInfo().GetAppliedAPISchemas()
+
+
+def _find_articulation_root(prim: pxr.Usd.Prim, sub_robot_paths: set[str] | None = None) -> pxr.Usd.Prim | None:
     """Return prim itself if it carries ArticulationRootAPI, else search its subtree.
 
     Args:
         prim: Starting prim to search from.
+        sub_robot_paths: Paths of sub-robot prims whose subtrees are not searched.
 
     Returns:
         The prim carrying ArticulationRootAPI, or None if not found.
@@ -91,7 +107,11 @@ def _find_articulation_root(prim: pxr.Usd.Prim) -> pxr.Usd.Prim | None:
     """
     if prim.HasAPI(pxr.UsdPhysics.ArticulationRootAPI):
         return prim
-    for child in pxr.Usd.PrimRange(prim):
+    prim_range = iter(pxr.Usd.PrimRange(prim))
+    for child in prim_range:
+        if sub_robot_paths and str(child.GetPath()) in sub_robot_paths:
+            prim_range.PruneChildren()
+            continue
         if child.HasAPI(pxr.UsdPhysics.ArticulationRootAPI):
             return child
     return None
@@ -117,7 +137,8 @@ def _collect_deprecated_dof_values(joint_prim: pxr.Usd.Prim) -> dict[str, int]:
             continue
         try:
             deprecated_values[token_name] = int(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
+            # Skip values that are not integers, such as NaN and infinite floats.
             continue
     return deprecated_values
 
@@ -132,9 +153,8 @@ def _remove_deprecated_dof_attrs(joint_prim: pxr.Usd.Prim, deprecated_tokens: se
     """
     if not deprecated_tokens:
         return
-    stage = joint_prim.GetStage()
-    edit_layer = stage.GetEditTarget().GetLayer()
-    prim_spec = edit_layer.GetPrimAtPath(joint_prim.GetPath())
+    edit_target = joint_prim.GetStage().GetEditTarget()
+    prim_spec = edit_target.GetPrimSpecForScenePath(joint_prim.GetPath())
     if not prim_spec:
         return
     for attr_name, token_name, _ in _DEPRECATED_DOF_ATTRS:
@@ -181,10 +201,10 @@ def _collect_robot_prims(
     include_predicate = include_predicate or (lambda node: node.HasAPI(target_api))
     descend_predicate = descend_predicate or (lambda _node: False)
 
-    if include_predicate(prim):
-        return [prim]
+    # A robot prim is read through its relationships even when it also matches, for example a robot
+    # prim that is also its own root link.
     if not prim.HasAPI(Classes.ROBOT_API.value):
-        return []
+        return [prim] if include_predicate(prim) else []
 
     relationship = prim.GetRelationship(relation.name)
     if not relationship:
@@ -275,11 +295,11 @@ def UpdateDeprecatedJointDofOrder(joint_prim: pxr.Usd.Prim) -> bool:
     # Step 4: Build the final token list
     if existing_tokens:
         # Re-sort existing tokens using deprecated order values where they overlap
-        def sort_key(token: str) -> tuple[int, int]:
+        def sort_key(token: str) -> tuple[int, int, int]:
             if token in deprecated_values:
-                return (deprecated_values[token], _TOKEN_FALLBACK_ORDER.get(token, 0))
+                return (0, deprecated_values[token], _TOKEN_FALLBACK_ORDER.get(token, 0))
             # Tokens not in deprecated values keep their relative order at the end
-            return (len(deprecated_values) + existing_tokens.index(token), 0)
+            return (1, existing_tokens.index(token), 0)
 
         ordered_tokens = sorted(existing_tokens, key=sort_key)
     else:
@@ -328,7 +348,8 @@ def _discover_articulation_prims(
     def _under_sub_robot(path_str: str) -> bool:
         return any(path_str == sp or path_str.startswith(sp + "/") for sp in sub_robot_paths)
 
-    articulation_root = _find_articulation_root(robot_prim)
+    # A root inside a sub-robot belongs to that robot.
+    articulation_root = _find_articulation_root(robot_prim, sub_robot_paths)
     if articulation_root is None:
         return [], []
 
@@ -418,6 +439,8 @@ def GetAllRobotJoints(
     Retrieves joints from the robot schema relationships and supplements with
     any missing joints discovered through articulation traversal. Missing joints
     are appended to the end of the list and a warning is issued.
+    When neither finds any, a robot prim that is itself a joint is returned on
+    its own.
 
     Args:
         stage: The USD stage containing the robot.
@@ -434,6 +457,8 @@ def GetAllRobotJoints(
         joints = GetAllRobotJoints(stage, robot_root_prim)
 
     """
+    if not stage or not robot_link_prim:
+        return []
 
     def _descend(child: pxr.Usd.Prim) -> bool:
         """Decide whether to descend into a child prim.
@@ -470,6 +495,10 @@ def GetAllRobotJoints(
             )
         schema_joints.extend(missing_joints)
 
+    if not schema_joints and robot_link_prim.HasAPI(Classes.JOINT_API.value):
+        # A robot with no listed or discovered joints that is itself a joint is its own joint.
+        schema_joints.append(robot_link_prim)
+
     return schema_joints
 
 
@@ -481,6 +510,8 @@ def GetAllRobotLinks(
     Retrieves links from the robot schema relationships and supplements with
     any missing links discovered through articulation traversal. Missing links
     are appended to the end of the list and a warning is issued.
+    When neither finds any, a robot prim that is itself a link (such as a
+    single-body robot) is returned on its own.
 
     Args:
         stage: The USD stage containing the robot.
@@ -497,6 +528,8 @@ def GetAllRobotLinks(
         links = GetAllRobotLinks(stage, robot_root_prim)
 
     """
+    if not stage or not robot_link_prim:
+        return []
 
     def _include(prim: pxr.Usd.Prim) -> bool:
         """Decide whether a prim should be included as a link.
@@ -510,13 +543,12 @@ def GetAllRobotLinks(
         """
         if prim.HasAPI(Classes.LINK_API.value):
             return True
-        if include_reference_points and (
-            prim.HasAPI(Classes.REFERENCE_POINT_API.value) or prim.HasAPI(Classes.SITE_API.value)
-        ):
-            if prim.HasAPI(Classes.REFERENCE_POINT_API.value):
-                logger.warning(f"{prim.GetPath()} has ReferencePointAPI which is deprecated. Use SiteAPI instead.")
+        if not include_reference_points:
+            return False
+        if _has_reference_point_api(prim):
+            logger.warning(f"{prim.GetPath()} has ReferencePointAPI which is deprecated. Use SiteAPI instead.")
             return True
-        return False
+        return prim.HasAPI(Classes.SITE_API.value)
 
     schema_links = _collect_robot_prims(
         stage,
@@ -541,6 +573,10 @@ def GetAllRobotLinks(
                 f"Robot at {robot_link_prim.GetPath()} has links missing from schema relationship: {missing_paths}"
             )
         schema_links.extend(missing_links)
+
+    if not schema_links and _include(robot_link_prim):
+        # A single-body robot with no listed or discovered links that is itself a link is its own link.
+        schema_links.append(robot_link_prim)
 
     return schema_links
 
@@ -571,13 +607,10 @@ def GetAllRobotComponents(stage: pxr.Usd.Stage, robot_prim: pxr.Usd.Prim) -> lis
         Classes.LINK_API.value,
         Classes.JOINT_API.value,
         Classes.SITE_API.value,
-        Classes.REFERENCE_POINT_API.value,
     )
     for descendant in pxr.Usd.PrimRange(robot_prim):
-        for api in isaac_apis:
-            if descendant.HasAPI(api):
-                components.append(descendant)
-                break
+        if any(descendant.HasAPI(api) for api in isaac_apis) or _has_reference_point_api(descendant):
+            components.append(descendant)
     return components
 
 
@@ -819,20 +852,35 @@ def GetJointBodyRelationship(joint_prim: pxr.Usd.Prim, bodyIndex: int) -> pxr.Sd
 
     """
     joint = pxr.UsdPhysics.Joint(joint_prim)
-    if joint:
-        # Ignoring joints with ExcludeFromArticulation to avoid graph instances
-        exclude_from_articulation = joint.GetExcludeFromArticulationAttr()
-        if exclude_from_articulation and exclude_from_articulation.Get():
-            return None
-        rel = None
-        if bodyIndex == 0:
-            rel = joint.GetBody0Rel()
-        elif bodyIndex == 1:
-            rel = joint.GetBody1Rel()
-        if rel:
-            targets = rel.GetTargets()
-            if targets:
-                return targets[0]
+    if not joint:
+        return None
+    # Ignoring joints with ExcludeFromArticulation to avoid graph instances
+    exclude_from_articulation = joint.GetExcludeFromArticulationAttr()
+    if exclude_from_articulation and exclude_from_articulation.Get():
+        return None
+    return _get_joint_body_target(joint, bodyIndex)
+
+
+def _get_joint_body_target(joint: pxr.UsdPhysics.Joint, body_index: int) -> pxr.Sdf.Path | None:
+    """Return the first target of a joint's body relationship, ignoring ExcludeFromArticulation.
+
+    Args:
+        joint: The USD physics joint.
+        body_index: Index of the body (0 or 1).
+
+    Returns:
+        The first body target, or None if the index is invalid or the relationship has no targets.
+
+    """
+    rel = None
+    if body_index == 0:
+        rel = joint.GetBody0Rel()
+    elif body_index == 1:
+        rel = joint.GetBody1Rel()
+    if rel:
+        targets = rel.GetTargets()
+        if targets:
+            return targets[0]
     return None
 
 
@@ -855,7 +903,7 @@ def PrintRobotTree(root: RobotLinkNode, indent: int = 0) -> None:
         PrintRobotTree(child, indent + 2)
 
 
-def _get_joint_local_transform(joint: pxr.UsdPhysics.Joint, body_index: int) -> pxr.Gf.Matrix4f | None:
+def GetJointLocalTransform(joint: pxr.UsdPhysics.Joint, bodyIndex: int) -> pxr.Gf.Matrix4f | None:
     """Get the local transform of a joint body connection.
 
     Returns ``Gf.Matrix4f`` (single precision) because the USD joint
@@ -865,14 +913,25 @@ def _get_joint_local_transform(joint: pxr.UsdPhysics.Joint, body_index: int) -> 
 
     Args:
         joint: The USD physics joint.
-        body_index: Body index (0 or 1) to read the local transform from.
+        bodyIndex: Body index (0 or 1) to read the local transform from.
 
     Returns:
         The local transform matrix (single precision), or None if attributes are missing.
 
+    Raises:
+        ValueError: If ``bodyIndex`` is not 0 or 1.
+
+    Example:
+
+    .. code-block:: python
+
+        local_transform = GetJointLocalTransform(UsdPhysics.Joint(joint_prim), 0)
+
     """
-    translate_attr = joint.GetLocalPos0Attr() if body_index == 0 else joint.GetLocalPos1Attr()
-    rotate_attr = joint.GetLocalRot0Attr() if body_index == 0 else joint.GetLocalRot1Attr()
+    if bodyIndex not in (0, 1):
+        raise ValueError(f"bodyIndex must be 0 or 1, got {bodyIndex}")
+    translate_attr = joint.GetLocalPos0Attr() if bodyIndex == 0 else joint.GetLocalPos1Attr()
+    rotate_attr = joint.GetLocalRot0Attr() if bodyIndex == 0 else joint.GetLocalRot1Attr()
     if not translate_attr or not rotate_attr:
         return None
     translate = translate_attr.Get()
@@ -885,8 +944,12 @@ def _get_joint_local_transform(joint: pxr.UsdPhysics.Joint, body_index: int) -> 
     return local_transform
 
 
-def GetJointPose(robot_prim: pxr.Usd.Prim, joint_prim: pxr.Usd.Prim) -> pxr.Gf.Matrix4d:
+def GetJointPose(robot_prim: pxr.Usd.Prim, joint_prim: pxr.Usd.Prim) -> pxr.Gf.Matrix4d | None:
     """Get the pose of a joint in the robot's coordinate system.
+
+    The joint frame is the joint's local frame on body0 (``localPos0`` / ``localRot0``) composed with
+    body0's world transform. When body0 is not set, body1 and its local frame are used instead. Joints
+    excluded from the articulation are handled like any other joint.
 
     Args:
         robot_prim: The USD prim representing the robot.
@@ -909,22 +972,21 @@ def GetJointPose(robot_prim: pxr.Usd.Prim, joint_prim: pxr.Usd.Prim) -> pxr.Gf.M
 
     stage = joint_prim.GetStage()
     inverse_robot = robot_transform.GetInverse()
-    compose_order = {0: lambda local, body_pose: local * body_pose, 1: lambda local, body_pose: body_pose * local}
 
     for body_index in (0, 1):
-        body_path = GetJointBodyRelationship(joint_prim, body_index)
+        body_path = _get_joint_body_target(joint, body_index)
         if not body_path:
             continue
         body_prim = stage.GetPrimAtPath(body_path)
         if not body_prim:
             continue
-        local_transform = _get_joint_local_transform(joint, body_index)
+        local_transform = GetJointLocalTransform(joint, body_index)
         if not local_transform:
             continue
         local_d = pxr.Gf.Matrix4d(local_transform)
         body_pose = pxr.Gf.Matrix4d(_get_world_transform_matrix(body_prim))
-        joint_pose = compose_order[body_index](local_d, body_pose)
-        return joint_pose * inverse_robot
+        # USD matrices act on row vectors, so a frame local to the body is composed as local * body.
+        return local_d * body_pose * inverse_robot
 
     return None
 
@@ -932,12 +994,16 @@ def GetJointPose(robot_prim: pxr.Usd.Prim, joint_prim: pxr.Usd.Prim) -> pxr.Gf.M
 def GetLinksFromJoint(root: RobotLinkNode, joint_prim: pxr.Usd.Prim) -> tuple[list[pxr.Usd.Prim], list[pxr.Usd.Prim]]:
     """Return links before and after a joint in the kinematic chain.
 
+    The joint splits the tree in two. The links after the joint are the joint's child link followed by its
+    descendants in depth-first order. The links before the joint are every other link: the joint's parent
+    link, the parent link's other branches, then each ancestor link followed by its other branches.
+
     Args:
         root: The root node of the robot link tree.
         joint_prim: The joint prim to find in the tree.
 
     Returns:
-        Lists of links (before_joint, after_joint).
+        Lists of links (before_joint, after_joint). Both are empty when no node is attached by the joint.
 
     Example:
 
@@ -981,25 +1047,27 @@ def GetLinksFromJoint(root: RobotLinkNode, joint_prim: pxr.Usd.Prim) -> tuple[li
             links.extend(collect_forward_links(child))
         return links
 
-    def collect_backward_links(node: RobotLinkNode) -> list[pxr.Usd.Prim]:
-        """Collect links in the backward direction from a node.
+    def collect_backward_links(node: RobotLinkNode, excluded: list[pxr.Usd.Prim]) -> list[pxr.Usd.Prim]:
+        """Collect the links outside the subtree of a node.
 
         Args:
-            node: The node to collect links from.
+            node: The node whose subtree is skipped.
+            excluded: Links that are never collected, such as the node's subtree.
 
         Returns:
-            List of link prims in the backward direction.
+            List of link prims, walking up from the node's parent.
 
         """
-        links = [node.prim]
+        links: list[pxr.Usd.Prim] = []
+        previous = node
         current = node.parent
-        old_current = node
         while current:
             links.append(current.prim)
-            if current:
-                for child in current.children:
-                    if child != old_current and child.prim not in links:
-                        links += collect_forward_links(child)
+            for child in current.children:
+                if child is previous or child.prim in links or child.prim in excluded:
+                    continue
+                links += [link for link in collect_forward_links(child) if link not in links and link not in excluded]
+            previous = current
             current = current.parent
         return links
 
@@ -1012,7 +1080,7 @@ def GetLinksFromJoint(root: RobotLinkNode, joint_prim: pxr.Usd.Prim) -> tuple[li
     forward_links = collect_forward_links(node_after_joint)
 
     # Get links before the joint (including the link before the joint)
-    backward_links = collect_backward_links(node_after_joint.parent)
+    backward_links = collect_backward_links(node_after_joint, forward_links)
 
     return backward_links, forward_links
 
@@ -1105,7 +1173,7 @@ def _collect_sub_robot_kinematics(
     return sub_links, sub_joints
 
 
-def GenerateRobotLinkTree(stage: pxr.Usd.Stage, robot_link_prim: pxr.Usd.Prim = None) -> RobotLinkNode:
+def GenerateRobotLinkTree(stage: pxr.Usd.Stage, robot_link_prim: pxr.Usd.Prim = None) -> RobotLinkNode | None:
     """Generate a tree structure of robot links using an iterative approach.
 
     The tree spans every rigid body reachable through joint connectivity
@@ -1115,12 +1183,16 @@ def GenerateRobotLinkTree(stage: pxr.Usd.Stage, robot_link_prim: pxr.Usd.Prim = 
     relationships by design, but the kinematic tree must include them so
     forward-kinematics propagation moves the entire assembly together.
 
+    Each link appears once. The first robot link is the root; a joint whose other body is already in the
+    tree (a loop-closing joint) or is not a robot link adds no node.
+
     Args:
         stage: The USD stage containing the robot.
         robot_link_prim: The root prim of the robot.
 
     Returns:
-        The root node of the generated tree, or None if no links are found.
+        The root node of the generated tree, or None if ``stage`` or ``robot_link_prim`` is invalid or no
+        links are found.
 
     Example:
 
@@ -1129,6 +1201,8 @@ def GenerateRobotLinkTree(stage: pxr.Usd.Stage, robot_link_prim: pxr.Usd.Prim = 
         tree_root = GenerateRobotLinkTree(stage, robot_root_prim)
 
     """
+    if not stage or not robot_link_prim:
+        return None
     all_links = GetAllRobotLinks(stage, robot_link_prim)
     all_joints = GetAllRobotJoints(stage, robot_link_prim)
 
@@ -1159,26 +1233,24 @@ def GenerateRobotLinkTree(stage: pxr.Usd.Stage, robot_link_prim: pxr.Usd.Prim = 
                 joints_per_body[body_index][body].append(joint)
 
     stack = [root]
-    processed_joints = []
-    unprocessed_joints = list(all_joints)
+    processed_joints: set[pxr.Sdf.Path] = set()
+    tree_links: set[pxr.Sdf.Path] = {root.path}
     while stack:
         current = stack.pop()
-        current_path = current.prim.GetPath()
         for i in range(2):
-            joints = joints_per_body[i].get(current_path, [])
-            for joint in joints:
-                if joint not in processed_joints:
-                    processed_joints.append(joint)
-                    if joint in unprocessed_joints:
-                        unprocessed_joints.remove(joint)
-                    # The other body of the joint (index 1 - i) is the
-                    # child link in a parent-to-child traversal.
-                    body1 = GetJointBodyRelationship(joint, 1 - i)
-                    if body1 and (current.parent is None or current.parent.path != body1):
-                        child = RobotLinkNode(stage.GetPrimAtPath(body1), current, joint)
-                        current._joints.append(joint)
-                        current.add_child(child)
-                        stack.append(child)
+            for joint in joints_per_body[i].get(current.path, []):
+                if joint.GetPath() in processed_joints:
+                    continue
+                processed_joints.add(joint.GetPath())
+                # The other body of the joint (index 1 - i) is the child link in a parent-to-child traversal.
+                child_path = GetJointBodyRelationship(joint, 1 - i)
+                if not child_path or child_path in tree_links or child_path not in joints_per_body[0]:
+                    continue
+                tree_links.add(child_path)
+                child = RobotLinkNode(stage.GetPrimAtPath(child_path), current, joint)
+                current._joints.append(joint)
+                current.add_child(child)
+                stack.append(child)
 
     return root
 
@@ -1199,18 +1271,26 @@ def _detect_sites_for_link(link_prim: pxr.Usd.Prim) -> list[pxr.Usd.Prim]:
     sites: list[pxr.Usd.Prim] = []
     instance_proxy_predicate = pxr.Usd.TraverseInstanceProxies()
     for child in link_prim.GetFilteredChildren(instance_proxy_predicate):
+        # Instance proxies cannot be edited, so SiteAPI cannot be applied to them.
+        if child.IsInstanceProxy():
+            continue
         # Check if it's an Xform with no children (including instance proxies)
         if not child.IsA(pxr.UsdGeom.Xform):
+            continue
+        # Named poses are Xforms too, but are not sites.
+        if child.GetTypeName() == Classes.NAMED_POSE.value:
             continue
         if child.GetFilteredChildren(instance_proxy_predicate):
             continue
         # Skip if already has SiteAPI or ReferencePointAPI
         if child.HasAPI(Classes.SITE_API.value):
             continue
-        if child.HasAPI(Classes.REFERENCE_POINT_API.value):
+        if _has_reference_point_api(child):
             continue
-        # Skip if it has other meaningful APIs (rigid body, joint, etc.)
+        # Skip if it has other meaningful APIs (rigid body, joint, robot schema, etc.)
         if child.HasAPI(pxr.UsdPhysics.RigidBodyAPI):
+            continue
+        if any(child.HasAPI(api) for api in (Classes.LINK_API.value, Classes.JOINT_API.value, Classes.ROBOT_API.value)):
             continue
         if child.IsA(pxr.UsdPhysics.Joint):
             continue
@@ -1275,11 +1355,13 @@ def _discover_articulation_graph(
     if traversal_normalized not in ("dfs", "bfs"):
         raise ValueError(f"Invalid traversal strategy: {traversal!r}. Expected 'dfs' or 'bfs'.")
     robot_path_str = str(robot_prim.GetPath())
-    sub_robot_paths: set[str] = set()
-    for child in pxr.Usd.PrimRange(robot_prim):
-        child_path_str = str(child.GetPath())
-        if child_path_str != robot_path_str and child.HasAPI(Classes.ROBOT_API.value):
-            sub_robot_paths.add(child_path_str)
+    # Sub-robot paths in prim order, so that the unreachable sub-robots appended below keep a stable order.
+    ordered_sub_robot_paths = [
+        str(child.GetPath())
+        for child in pxr.Usd.PrimRange(robot_prim)
+        if str(child.GetPath()) != robot_path_str and child.HasAPI(Classes.ROBOT_API.value)
+    ]
+    sub_robot_paths: set[str] = set(ordered_sub_robot_paths)
 
     def _under_sub_robot(path_str: str) -> bool:
         return any(path_str == sp or path_str.startswith(sp + "/") for sp in sub_robot_paths)
@@ -1295,12 +1377,12 @@ def _discover_articulation_graph(
                     best = sp
         return best
 
-    articulation_root = _find_articulation_root(articulation_prim or robot_prim)
-    # The auto-search may walk into a sub-robot when the parent has no
-    # ArticulationRootAPI; reject that case so the parent's traversal does not
-    # start inside a child robot.
-    if articulation_root is not None and _under_sub_robot(str(articulation_root.GetPath())):
-        articulation_root = articulation_prim if (articulation_prim and articulation_prim.IsValid()) else robot_prim
+    # The search skips sub-robots, whose articulation roots belong to them. An articulation prim that is or is
+    # inside a sub-robot belongs to that robot too, so the robot's own root is searched for instead.
+    search_start = articulation_prim
+    if not search_start or not search_start.IsValid() or _under_sub_robot(str(search_start.GetPath())):
+        search_start = robot_prim
+    articulation_root = _find_articulation_root(search_start, sub_robot_paths)
     if articulation_root is None:
         # Fallback: assets without an explicit ArticulationRootAPI (rigid-body-only
         # vehicles/drones, instanceable/class composition, or authoring mistakes)
@@ -1522,7 +1604,7 @@ def _discover_articulation_graph(
 
     # Sub-robots that are not reachable through any boundary joint (e.g. stage
     # layout-only attachments) are still surfaced, but at the end of the list.
-    for sp in sub_robot_paths:
+    for sp in ordered_sub_robot_paths:
         if sp not in visited_links:
             sub_prim = stage.GetPrimAtPath(sp)
             if sub_prim:
@@ -2067,6 +2149,9 @@ def UpdateDeprecatedSchemas(robot_prim: pxr.Usd.Prim) -> None:
     Traverses all prims under ``robot_prim``, replaces ``IsaacReferencePointAPI``
     with ``IsaacSiteAPI`` in the apiSchemas metadata, and migrates deprecated
     per-axis DoFOffset attributes on joints that have ``IsaacJointAPI``.
+    Only the ``apiSchemas`` list op that the edit target holds for each prim is
+    rewritten; the replacement takes the deprecated item's place and the list op's
+    other fields, such as deleted items, are kept.
     Joint-only ``isaac:nameOverride`` opinions in the current edit target are
     migrated to ``isaac:NameOverride`` and removed. An authored canonical value
     takes precedence, including an empty value. Prims also carrying ``IsaacLinkAPI``
@@ -2079,62 +2164,36 @@ def UpdateDeprecatedSchemas(robot_prim: pxr.Usd.Prim) -> None:
     if not robot_prim or not robot_prim.IsValid():
         return
 
-    stage = robot_prim.GetStage()
-    edit_layer = stage.GetEditTarget().GetLayer()
+    edit_target = robot_prim.GetStage().GetEditTarget()
     deprecated_schema = Classes.REFERENCE_POINT_API.value
     replacement_schema = Classes.SITE_API.value
-    joint_schema = Classes.JOINT_API.value
+
+    def _replace_deprecated(items: list[str]) -> list[str] | None:
+        # Replace the deprecated token in place, dropping it instead when the replacement is already listed.
+        if deprecated_schema not in items:
+            return None
+        if replacement_schema in items:
+            return [item for item in items if item != deprecated_schema]
+        return [replacement_schema if item == deprecated_schema else item for item in items]
 
     for prim in pxr.Usd.PrimRange(robot_prim):
         _migrate_joint_name_override(prim)
-        prim_spec = edit_layer.GetPrimAtPath(prim.GetPath())
-        if not prim_spec:
-            continue
+        prim_spec = edit_target.GetPrimSpecForScenePath(prim.GetPath())
+        api_schemas = prim_spec.GetInfo("apiSchemas") if prim_spec else None
+        if api_schemas:
+            # Edit the list op returned by GetInfo so that its other fields, such as deleted items, are kept.
+            updated = False
+            for field in ("prependedItems", "appendedItems", "explicitItems", "addedItems", "orderedItems"):
+                if field == "explicitItems" and not api_schemas.isExplicit:
+                    continue
+                replaced = _replace_deprecated(list(getattr(api_schemas, field)))
+                if replaced is not None:
+                    setattr(api_schemas, field, replaced)
+                    updated = True
+            if updated:
+                prim_spec.SetInfo("apiSchemas", api_schemas)
 
-        api_schemas = prim_spec.GetInfo("apiSchemas")
-        if not api_schemas:
-            continue
-
-        prepend_items = list(api_schemas.prependedItems) if api_schemas.prependedItems else []
-        append_items = list(api_schemas.appendedItems) if api_schemas.appendedItems else []
-        explicit_items = list(api_schemas.explicitItems) if api_schemas.explicitItems else []
-
-        updated = False
-
-        # Check and replace deprecated schema in prepended items
-        if deprecated_schema in prepend_items:
-            prepend_items.remove(deprecated_schema)
-            if replacement_schema not in prepend_items:
-                prepend_items.append(replacement_schema)
-            updated = True
-
-        # Check and replace deprecated schema in appended items
-        if deprecated_schema in append_items:
-            append_items.remove(deprecated_schema)
-            if replacement_schema not in append_items:
-                append_items.append(replacement_schema)
-            updated = True
-
-        # Check and replace deprecated schema in explicit items
-        if deprecated_schema in explicit_items:
-            explicit_items.remove(deprecated_schema)
-            if replacement_schema not in explicit_items:
-                explicit_items.append(replacement_schema)
-            updated = True
-
-        if updated:
-            new_api_schemas = pxr.Sdf.TokenListOp()
-            if prepend_items:
-                new_api_schemas.prependedItems = prepend_items
-            if append_items:
-                new_api_schemas.appendedItems = append_items
-            if explicit_items:
-                new_api_schemas.explicitItems = explicit_items
-            prim_spec.SetInfo("apiSchemas", new_api_schemas)
-
-        # Check for joint API in spec lists and update dof order
-        has_joint_api = joint_schema in prepend_items or joint_schema in append_items or joint_schema in explicit_items
-        if has_joint_api:
+        if prim.HasAPI(Classes.JOINT_API.value):
             UpdateDeprecatedJointDofOrder(prim)
 
 
@@ -2146,19 +2205,22 @@ def DetectAndApplySites(
 ) -> tuple[list[pxr.Usd.Prim], dict[str, list[pxr.Usd.Prim]]]:
     """Detect child Xforms with no children under Link prims and apply SiteAPI.
 
-    For each prim with LinkAPI, scans for child Xforms that have no children
-    and applies the SiteAPI to them.
+    For each prim with LinkAPI, scans for child Xforms that have no children and applies the
+    SiteAPI to them. Children that already have SiteAPI or ReferencePointAPI, have RigidBodyAPI,
+    or are joints are skipped. The function does not change any relationship;
+    pass the returned lists to :func:`AddSitesToRobotLinks` to add the sites to the robot links
+    relationship.
 
     Args:
         stage: The USD stage containing the robot.
         robot_prim: The USD prim representing the robot.
-        sites_last: If False (default), sites should be added after their parent link.
-            If True, all sites should be added at the end of the links list.
+        sites_last: Ignored.
 
     Returns:
-        Tuple of (all_sites, sites_by_parent_path). ``all_sites`` is a list of all
-        site prims in order of appearance. ``sites_by_parent_path`` is a dict mapping
-        parent link path strings to lists of their site prims.
+        Tuple of (all_sites, sites_by_parent_path). ``all_sites`` is a list of the
+        site prims that this call detected and applied SiteAPI to, in order of appearance.
+        ``sites_by_parent_path`` is a dict mapping parent link path strings to lists of
+        those site prims. Both are empty if the stage or robot prim is invalid.
 
     """
     if not stage or not robot_prim or not robot_prim.IsValid():
@@ -2339,7 +2401,9 @@ def RecalculateRobotSchema(
     """Recalculate robot schema relationships while preserving existing order.
 
     By default this function preserves the order of existing valid items and
-    appends newly discovered items at the end.  Invalid items are removed.
+    appends newly discovered items at the end.  Invalid items are removed: an
+    existing link stays valid while it is discovered, is a site or reference
+    point, is a sub-robot, or carries LinkAPI outside a sub-robot.
     The first link in the existing ``robotLinks`` relationship is used as the
     traversal root, honoring the user's choice of base link.
 
@@ -2482,10 +2546,17 @@ def RecalculateRobotSchema(
     discovered_joint_paths = {str(p.GetPath()) for p in discovered_joints}
     discovered_site_paths = {str(p.GetPath()) for p in all_discovered_sites}
 
+    # Existing sites stay valid, and so do existing links that carry LinkAPI, so frames without a rigid body
+    # (for example converter-collapsed fixed joints) are kept. Links inside sub-robots belong to those robots.
     all_valid_link_paths = discovered_link_paths | discovered_site_paths | sub_robot_paths
     for prim in pxr.Usd.PrimRange(robot_prim):
-        if prim.HasAPI(Classes.SITE_API.value) or prim.HasAPI(Classes.REFERENCE_POINT_API.value):
-            all_valid_link_paths.add(str(prim.GetPath()))
+        prim_path_str = str(prim.GetPath())
+        if prim.HasAPI(Classes.SITE_API.value) or _has_reference_point_api(prim):
+            all_valid_link_paths.add(prim_path_str)
+        elif prim.HasAPI(Classes.LINK_API.value) and not any(
+            prim_path_str.startswith(sp + "/") for sp in sub_robot_paths
+        ):
+            all_valid_link_paths.add(prim_path_str)
 
     # Build final link list: existing valid items first, then new links, then new sites
     final_links: list[pxr.Sdf.Path] = []

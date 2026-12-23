@@ -77,20 +77,25 @@ class _ContactContractBase(_ContractMixin, GridTestBase):
     Args:
         test_case: Test instance associated with the scenario.
         device_params: Simulation and tensor device selection.
+        shared_scene: Compatible scene already attached to the simulation, or None to build it.
 
     """
 
-    def __init__(self, test_case: object, device_params: DeviceParams) -> None:
+    def __init__(
+        self, test_case: object, device_params: DeviceParams, *, shared_scene: GridTestBase | None = None
+    ) -> None:
         grid_params = GridParams(num_envs=8, env_spacing=1.0)
         sim_params = SimParams()
-        super().__init__(test_case, grid_params, sim_params, device_params)
+        super().__init__(test_case, grid_params, sim_params, device_params, shared_scene=shared_scene)
         actor_path = self.env_template_path.AppendChild("box")
-        self.create_rigid_box(actor_path, Transform((0.0, 0.0, 0.08)), Gf.Vec3f(0.2, 0.2, 0.2))
+        if shared_scene is None:
+            self.create_rigid_box(actor_path, Transform((0.0, 0.0, 0.08)), Gf.Vec3f(0.2, 0.2, 0.2))
         # The engine-side test mixin reads this and attaches contact-report
         # schemas per env, so the contact view resolves the boxes at creation.
         self._contact_body_paths = [actor_path]
         self.is_gpu = bool(device_params.use_gpu_pipeline)
-        self._apply_engine_specifics()
+        if shared_scene is None:
+            self._apply_engine_specifics()
 
     def _apply_engine_specifics(self) -> None:
         """Apply backend-specific contact-report schemas when required."""
@@ -120,7 +125,6 @@ class _MultiGetBase(_ContactContractBase):
     EXPECT_TRUNCATION_CLAMP = False
 
     def check_cell(self) -> None:
-        tc = self.test_case
         assert list(self.view.paths) == ["/envs/*/box"]
         idx = wp.array(_INDICES, dtype=wp.int32, device=self.wp_device) if self.INDEXED else None
         full = self.view.get_data_multi(_IMPL)
@@ -137,7 +141,7 @@ class _MultiGetBase(_ContactContractBase):
         for i, t in enumerate(out):
             _assert_device(self, t, f"raw-contact-data multi get[{i}]")
         if self.EXTERNAL and self.EXPECT_EXTERNAL_ALIAS:
-            for i, (actual, supplied) in enumerate(zip(out, bufs)):
+            for i, (actual, supplied) in enumerate(zip(out, bufs, strict=True)):
                 assert actual.ptr == supplied.ptr, f"raw-contact-data output {i} did not alias caller buffer"
         if self.EXTERNAL and self.EXPECT_EXTERNAL_VALIDATION:
             with pytest.raises(ValueError, match="Expected 7 output buffers"):
@@ -278,7 +282,7 @@ class _MultiGetBase(_ContactContractBase):
             forces = out[0].numpy().reshape(-1)
             normals = out[2].numpy().reshape(-1, 3)
             separations = out[3].numpy().reshape(-1)
-            for count, start in zip(counts, starts):
+            for count, start in zip(counts, starts, strict=True):
                 contact_slice = slice(int(start), int(start + count))
                 assert np.all(np.isfinite(forces[contact_slice]))
                 assert np.all(np.isfinite(normals[contact_slice]))
@@ -287,7 +291,7 @@ class _MultiGetBase(_ContactContractBase):
                 # magnitude to well under the 0.1 box half-height catches a gross sign/scale
                 # regression (e.g. separations coming back as large negatives) without
                 # depending on the residual. The A=-B sign convention is covered by
-                # RawContactSignConvention.
+                # RawContactConvention.
                 assert np.all(
                     np.isfinite(separations[contact_slice])
                 ), f"raw-contact-data separations must be finite: {separations[contact_slice]}"

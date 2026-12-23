@@ -2,7 +2,9 @@ Package: file-rotate
 Version: 0.7.6
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/kstrafe/file-rotate
+Homepage: https://crates.io/crates/file-rotate/0.7.6
+
+[LICENSE]
 
 MIT License
 

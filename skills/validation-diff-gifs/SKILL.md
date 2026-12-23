@@ -1,6 +1,6 @@
 ---
 name: validation-diff-gifs
-description: "Pixel-diff GIFs comparing validation captures to golden images. Use to triage benchmark or regression image failures."
+description: "Generate per-camera diff GIFs for benchmark capture mismatches and QA-filtered SDG failures. Compare supplied captures with golden images, identify the regressed camera or failed frames, and explain pixel differences."
 license: Apache-2.0
 metadata:
   author: Chris Dodd <info@nvidia.com>
@@ -41,13 +41,18 @@ Generate per-camera GIF animations showing the pixel-wise difference between cap
 
 ## Running scripts
 
-From agent runtimes that expose skill execution helpers, invoke helpers with `run_script()`:
+Run the bundled shell helpers directly with `bash`; image comparison needs no
+Isaac Sim process, Kit build, or `python.sh`. Resolve `scripts/` relative to this
+skill's `SKILL.md` (or `${CLAUDE_SKILL_DIR}` when available). Use the nested-layout
+helper for benchmark cameras and the flat-layout helper for SDG QA. The helpers
+produce `diff_animation.gif`; inspect their arguments before replacing their logic.
 
-```python
-run_script("scripts/generate_diff_gifs.sh", args=[])
-```
-
-From a built Isaac Sim tree, run the same file with `./python.sh` (Linux) or `python.bat` (Windows) from `_build/*/release`, or execute shell helpers directly when they do not require the simulator.
+The helpers write beside the captured PNGs. If inputs must remain untouched,
+create a fresh output directory with `mktemp -d ./output/diff-XXXXXX` after
+`mkdir -p ./output`, then copy the selected capture into it and run on that copy.
+Keep the golden data read-only. On retry, use a new output directory; do not clear
+an existing directory with recursive removal. Report the final GIF paths, frame
+counts, and the observed camera/frame differences.
 
 ## Prerequisites
 
@@ -56,21 +61,26 @@ From a built Isaac Sim tree, run the same file with `./python.sh` (Linux) or `py
 
 ## Paths
 
-Captures and golden data live under the Isaac Sim build release directory:
+Use the capture and golden paths supplied by the user or validation job. The
+portable evaluation fixture uses this layout; no simulator benchmark is required:
 
 ```
-standalone_examples/benchmarks/validation/captures/<run_name>/
-standalone_examples/benchmarks/validation/golden_data/<benchmark_name>/
+input/benchmarks/validation/camera_regression/capture_20261001/
+input/benchmarks/validation/camera_regression/golden/
 ```
 
-Both share a parallel directory tree (e.g. `Robots/Robot_0/.../front_hawk/left/camera_left/rgb/`).
+Both share a parallel camera directory tree (e.g. `Robots/Robot_0/front/rgb/`).
+These are supplied PNG directories, not a dependency on a robot or ROS runtime.
 
 ## Usage
 
-### Find the latest capture
+### Select a capture
+
+Select the supplied run for the requested comparison. Do not assume a removed
+repository benchmark or search for a new simulator installation.
 
 ```bash
-ls -td standalone_examples/benchmarks/validation/captures/benchmark_robots_nova_carter_ros2_*/ | head -1
+CAPTURE="input/benchmarks/validation/camera_regression/capture_20261001"
 ```
 
 ### Run the script
@@ -94,10 +104,10 @@ bash "${CLAUDE_SKILL_DIR:-skills/validation-diff-gifs}/scripts/generate_diff_gif
 ### Example
 
 ```bash
-LATEST=$(ls -td standalone_examples/benchmarks/validation/captures/benchmark_robots_nova_carter_ros2_*/ | head -1)
-GOLDEN="standalone_examples/benchmarks/validation/golden_data/benchmark_robots_nova_carter_ros2"
+CAPTURE="input/benchmarks/validation/camera_regression/capture_20261001"
+GOLDEN="input/benchmarks/validation/camera_regression/golden"
 
-bash "${CLAUDE_SKILL_DIR:-skills/validation-diff-gifs}/scripts/generate_diff_gifs.sh" "$LATEST" "$GOLDEN"
+bash "${CLAUDE_SKILL_DIR:-skills/validation-diff-gifs}/scripts/generate_diff_gifs.sh" "$CAPTURE" "$GOLDEN"
 ```
 
 ## Output
@@ -113,7 +123,7 @@ For each `rgb/` directory under the capture, a `diff_animation.gif` is written a
 
 ## SDG Golden-Set Tolerance Diffs
 
-When `production_capture_qa.py` (from the `data-collection-sim` skill) produces a failing `qa_report.json`, use the SDG script to generate diffs only for the frames that tripped tolerance thresholds:
+When capture validation produces a failing `qa_report.json`, use the SDG script to generate diffs only for the frames that tripped tolerance thresholds:
 
 ```bash
 bash "${CLAUDE_SKILL_DIR:-skills/validation-diff-gifs}/scripts/sdg_tolerance_diff_gifs.sh" \
@@ -168,6 +178,8 @@ bash "${CLAUDE_SKILL_DIR:-skills/validation-diff-gifs}/scripts/sdg_tolerance_dif
 - Python 3 with `numpy` (for depth `.npy` diffing); `Pillow` optional but recommended
 
 ## Interpreting results
+
+Black pixels match the reference; brighter regions show larger amplified differences.
 
 - Uniform low-level noise across the frame → rendering non-determinism (likely acceptable)
 - Bright regions concentrated on object edges → sub-pixel movement differences

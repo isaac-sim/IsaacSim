@@ -2,9 +2,11 @@ Package: ciborium-ll
 Version: 0.2.2
 Ecosystem: cargo
 License: Apache-2.0
-Homepage: https://github.com/enarx/ciborium
+Homepage: https://crates.io/crates/ciborium-ll/0.2.2
 
-Apache License
+[LICENSE]
+
+                                 Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
 

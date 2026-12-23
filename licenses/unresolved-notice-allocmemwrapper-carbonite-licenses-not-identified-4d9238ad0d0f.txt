@@ -1,0 +1,53 @@
+Package: allocmemwrapper-carbonite-LICENSES.txt
+Version: Not identified
+Ecosystem: unresolved-notice
+License: NOASSERTION
+Homepage: Not provided
+
+freetype-LICENSE.TXT
+tracy_client_source-LICENSE.txt
+drivepdk-LICENSE.txt
+libvorbis-LICENSE.txt
+openssl-LICENSE.txt.1
+tinytoml-LICENSE.txt
+libbacktrace-LICENSE.txt
+minimp3-LICENSE.txt
+valgrind-header-LICENSE.txt
+fmt-LICENSE.txt
+libcurl-LICENSE.txt
+robin-hood-hashing-LICENSE.txt
+freetype-LICENSE.TXT.1
+carb_sdk-LICENSE.txt
+Tracy-LICENSE.txt
+libogg-LICENSE.txt
+doctest-LICENSE.txt
+ryu-LICENSE.txt
+SDLGameControllerDB-LICENSE.md
+python-LICENSES.txt
+valgrind-header-LICENSE.BSD
+carb_sdk_plugins-LICENSE.txt
+concurrentqueue-LICENSE.md
+forgeaudio-LICENSE.md
+zlib-LICENSE.txt
+breakpad-LICENSE.md
+mimalloc-LICENSE.txt
+cxxopts-LICENSE.txt
+cpptoml-LICENSE.txt
+tracy-LICENSE.txt
+abseil-LICENSE.txt
+opus-LICENSE.txt
+carbonite-LICENSE.txt
+boost-LICENSE.md
+libflac-LICENSE.txt
+valijson-LICENSE.txt
+vulkansdk-LICENSE.md
+vulkansdk-root-LICENSE.md
+pybind11-LICENSE.txt
+libunwind-LICENSE.txt
+nvtx-LICENSE.txt
+imgui-LICENSE.md
+rapidjson-LICENSE.txt
+carb_gfx_plugins-LICENSE.txt
+openssl-LICENSE.txt
+glfw-LICENSE.md
+zstd-LICENSE.txt

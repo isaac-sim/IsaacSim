@@ -20,6 +20,23 @@
 #include <stdexcept>
 #include <string>
 
+/**
+ * @brief USDA header of a stage that follows the simulation stage convention, Z-up in meters and kilograms, with other
+ * stage metadata.
+ * @details A string literal, so that it joins the literal of the stage that follows it, also a raw one:
+ * `ISAACSIM_TEST_STAGE_HEADER_WITH("    defaultPrim = \"World\"\n") R"usda(def Xform "World" {})usda"`.
+ * @param metadata Other stage metadata, a string literal of lines such as "    defaultPrim = \"World\"\n".
+ */
+#define ISAACSIM_TEST_STAGE_HEADER_WITH(metadata)                                                                      \
+    "#usda 1.0\n(\n    upAxis = \"Z\"\n    metersPerUnit = 1\n    kilogramsPerUnit = 1\n" metadata ")\n"
+
+/**
+ * @brief USDA header of a stage that follows the simulation stage convention: Z-up, in meters and kilograms.
+ * @details A string literal, so that it joins the literal of the stage that follows it, also a raw one:
+ * `ISAACSIM_TEST_STAGE_HEADER R"usda(def Xform "World" {})usda"`.
+ */
+#define ISAACSIM_TEST_STAGE_HEADER ISAACSIM_TEST_STAGE_HEADER_WITH("")
+
 namespace isaacsim
 {
 namespace common

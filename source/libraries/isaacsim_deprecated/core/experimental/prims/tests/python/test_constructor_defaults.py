@@ -19,13 +19,27 @@ import inspect
 
 import numpy as np
 import pytest
+from isaacsim.client.stage import Stage
+from isaacsim.context.usd import Backend, make_usd_context
 from isaacsim.core.experimental.prims import GeomPrim, XformPrim
-from isaacsim.foundation.objects import Stage
+from isaacsim.core.experimental.utils import stage as stage_utils
 from pxr import Usd, UsdGeom, UsdPhysics, UsdUtils
 
 
+def _create_stage() -> Stage:
+    """Create a blank OpenUSD stage and make it the current stage of the deprecated wrappers.
+
+    Returns:
+        A view of the stage.
+    """
+    context = make_usd_context(Backend.OPENUSD)
+    context.create()
+    stage_utils.set_default_stage_id(context.stage_id)
+    return Stage(context)
+
+
 def _get_openusd_stage(stage: Stage) -> Usd.Stage:
-    """Resolve the OpenUSD stage owned by a Foundation stage wrapper.
+    """Resolve the OpenUSD stage owned by a Client stage wrapper.
 
     Args:
         stage: Stage used by the test.
@@ -33,7 +47,7 @@ def _get_openusd_stage(stage: Stage) -> Usd.Stage:
     Returns:
         The resulting value.
     """
-    stage_id = Usd.StageCache.Id.FromLongInt(stage.get_stage_id())
+    stage_id = Usd.StageCache.Id.FromLongInt(stage.get_context().stage_id)
     return UsdUtils.StageCache.Get().Find(stage_id)
 
 
@@ -66,7 +80,7 @@ def test_geom_prim_preserves_construction_defaults() -> None:
 
 def test_xform_prim_construction_preserves_existing_operations() -> None:
     """Keep existing transform operations when wrapping a prim."""
-    stage = Stage("openusd").create_stage()
+    stage = _create_stage()
     try:
         prim = _get_openusd_stage(stage).DefinePrim("/World/Xform", "Xform")
         UsdGeom.Xformable(prim).AddTranslateOp(opSuffix="custom")
@@ -81,7 +95,7 @@ def test_xform_prim_construction_preserves_existing_operations() -> None:
 
 def test_geom_prim_construction_preserves_existing_operations_and_schemas() -> None:
     """Keep existing transform operations and avoid authoring collision schemas when wrapping a geometry prim."""
-    stage = Stage("openusd").create_stage()
+    stage = _create_stage()
     try:
         prim = _get_openusd_stage(stage).DefinePrim("/World/Cube", "Cube")
         UsdGeom.Xformable(prim).AddTranslateOp(opSuffix="custom")
@@ -97,7 +111,7 @@ def test_geom_prim_construction_preserves_existing_operations_and_schemas() -> N
 
 def test_xform_prim_construction_applies_local_transform() -> None:
     """Apply the local-frame constructor arguments that the base wrapper no longer accepts."""
-    stage = Stage("openusd").create_stage()
+    stage = _create_stage()
     try:
         prims = XformPrim(
             "/World/Xform",
@@ -116,7 +130,7 @@ def test_xform_prim_construction_applies_local_transform() -> None:
 
 def test_xform_prim_construction_applies_world_positions() -> None:
     """Apply the world-frame constructor arguments that the base wrapper no longer accepts."""
-    stage = Stage("openusd").create_stage()
+    stage = _create_stage()
     try:
         prims = XformPrim("/World/Xform", positions=[[4.0, 5.0, 6.0]], reset_xform_op_properties=True)
 
@@ -129,9 +143,23 @@ def test_xform_prim_construction_applies_world_positions() -> None:
 
 def test_xform_prim_construction_rejects_positions_and_translations() -> None:
     """Reject the mutually exclusive world- and local-frame constructor arguments."""
-    stage = Stage("openusd").create_stage()
+    stage = _create_stage()
     try:
         with pytest.raises(ValueError, match="Specify only one of them"):
             XformPrim("/World/Xform", positions=[[0.0, 0.0, 0.0]], translations=[[0.0, 0.0, 0.0]])
+    finally:
+        stage.close_stage()
+
+
+def test_geom_prim_construction_applies_collision_arguments() -> None:
+    """Apply the collision APIs and approximations when requested on construction."""
+    stage = _create_stage()
+    try:
+        prim = _get_openusd_stage(stage).DefinePrim("/World/Cube", "Cube")
+
+        prims = GeomPrim("/World/Cube", apply_collision_apis=True, approximations="convexHull")
+
+        assert prim.HasAPI(UsdPhysics.CollisionAPI)
+        assert prims.get_collision_approximations() == ["convexHull"]
     finally:
         stage.close_stage()

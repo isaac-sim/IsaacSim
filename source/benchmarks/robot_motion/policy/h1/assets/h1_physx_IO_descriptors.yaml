@@ -1,0 +1,464 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+actions:
+- action_type: JointAction
+  clip: null
+  dtype: torch.float32
+  extras:
+    description: Joint action term that applies the processed actions to the articulation's
+      joints as position commands.
+  full_path: isaaclab.envs.mdp.actions.joint_actions.JointPositionAction
+  joint_names:
+  - left_hip_yaw
+  - right_hip_yaw
+  - torso
+  - left_hip_roll
+  - right_hip_roll
+  - left_shoulder_pitch
+  - right_shoulder_pitch
+  - left_hip_pitch
+  - right_hip_pitch
+  - left_shoulder_roll
+  - right_shoulder_roll
+  - left_knee
+  - right_knee
+  - left_shoulder_yaw
+  - right_shoulder_yaw
+  - left_ankle
+  - right_ankle
+  - left_elbow
+  - right_elbow
+  mdp_type: Action
+  name: joint_position_action
+  offset:
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.2800000011920929
+  - 0.2800000011920929
+  - -0.2800000011920929
+  - -0.2800000011920929
+  - 0.0
+  - 0.0
+  - 0.7900000214576721
+  - 0.7900000214576721
+  - 0.0
+  - 0.0
+  - -0.5199999809265137
+  - -0.5199999809265137
+  - 0.5199999809265137
+  - 0.5199999809265137
+  scale: 0.5
+  shape:
+  - 19
+articulations:
+  robot:
+    default_joint_armature:
+    - 0.10000000149011612
+    - 0.10000000149011612
+    - 0.10000000149011612
+    - 0.10000000149011612
+    - 0.10000000149011612
+    - 0.10000000149011612
+    - 0.10000000149011612
+    - 0.10000000149011612
+    - 0.10000000149011612
+    - 0.10000000149011612
+    - 0.10000000149011612
+    - 0.10000000149011612
+    - 0.10000000149011612
+    - 0.10000000149011612
+    - 0.10000000149011612
+    - 0.10000000149011612
+    - 0.10000000149011612
+    - 0.10000000149011612
+    - 0.10000000149011612
+    default_joint_damping:
+    - 5.0
+    - 5.0
+    - 5.0
+    - 5.0
+    - 5.0
+    - 10.0
+    - 10.0
+    - 5.0
+    - 5.0
+    - 10.0
+    - 10.0
+    - 5.0
+    - 5.0
+    - 10.0
+    - 10.0
+    - 4.0
+    - 4.0
+    - 10.0
+    - 10.0
+    default_joint_friction:
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    default_joint_pos:
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.2800000011920929
+    - 0.2800000011920929
+    - -0.2800000011920929
+    - -0.2800000011920929
+    - 0.0
+    - 0.0
+    - 0.7900000214576721
+    - 0.7900000214576721
+    - 0.0
+    - 0.0
+    - -0.5199999809265137
+    - -0.5199999809265137
+    - 0.5199999809265137
+    - 0.5199999809265137
+    default_joint_pos_limits:
+    - - -0.429999977350235
+      - 0.429999977350235
+    - - -0.429999977350235
+      - 0.429999977350235
+    - - -2.3499996662139893
+      - 2.3499996662139893
+    - - -0.429999977350235
+      - 0.429999977350235
+    - - -0.429999977350235
+      - 0.429999977350235
+    - - -2.869999647140503
+      - 2.869999647140503
+    - - -2.869999647140503
+      - 2.869999647140503
+    - - -1.5700000524520874
+      - 1.5700000524520874
+    - - -1.5700000524520874
+      - 1.5700000524520874
+    - - -0.3399999737739563
+      - 3.109999895095825
+    - - -3.109999895095825
+      - 0.3399999737739563
+    - - -0.25999999046325684
+      - 2.049999952316284
+    - - -0.25999999046325684
+      - 2.049999952316284
+    - - -1.2999998331069946
+      - 4.4499993324279785
+    - - -4.4499993324279785
+      - 1.2999998331069946
+    - - -0.8700000047683716
+      - 0.5199999809265137
+    - - -0.8700000047683716
+      - 0.5199999809265137
+    - - -1.2499998807907104
+      - 2.609999895095825
+    - - -1.2499998807907104
+      - 2.609999895095825
+    default_joint_stiffness:
+    - 150.0
+    - 150.0
+    - 200.0
+    - 150.0
+    - 150.0
+    - 40.0
+    - 40.0
+    - 200.0
+    - 200.0
+    - 40.0
+    - 40.0
+    - 200.0
+    - 200.0
+    - 40.0
+    - 40.0
+    - 20.0
+    - 20.0
+    - 40.0
+    - 40.0
+    default_joint_vel:
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    joint_names:
+    - left_hip_yaw
+    - right_hip_yaw
+    - torso
+    - left_hip_roll
+    - right_hip_roll
+    - left_shoulder_pitch
+    - right_shoulder_pitch
+    - left_hip_pitch
+    - right_hip_pitch
+    - left_shoulder_roll
+    - right_shoulder_roll
+    - left_knee
+    - right_knee
+    - left_shoulder_yaw
+    - right_shoulder_yaw
+    - left_ankle
+    - right_ankle
+    - left_elbow
+    - right_elbow
+observations:
+  policy:
+  - dtype: torch.float32
+    extras:
+      axes:
+      - X
+      - Y
+      - Z
+      description: Root linear velocity in the asset's root frame.
+      modifiers: null
+      units: m/s
+    full_path: isaaclab.envs.mdp.observations.base_lin_vel
+    mdp_type: Observation
+    name: base_lin_vel
+    observation_type: RootState
+    overloads:
+      clip: null
+      flatten_history_dim: true
+      history_length: 0
+      scale: null
+    shape:
+    - 3
+  - dtype: torch.float32
+    extras:
+      axes:
+      - X
+      - Y
+      - Z
+      description: Root angular velocity in the asset's root frame.
+      modifiers: null
+      units: rad/s
+    full_path: isaaclab.envs.mdp.observations.base_ang_vel
+    mdp_type: Observation
+    name: base_ang_vel
+    observation_type: RootState
+    overloads:
+      clip: null
+      flatten_history_dim: true
+      history_length: 0
+      scale: null
+    shape:
+    - 3
+  - dtype: torch.float32
+    extras:
+      axes:
+      - X
+      - Y
+      - Z
+      description: Gravity projection on the asset's root frame.
+      modifiers: null
+      units: m/s^2
+    full_path: isaaclab.envs.mdp.observations.projected_gravity
+    mdp_type: Observation
+    name: projected_gravity
+    observation_type: RootState
+    overloads:
+      clip: null
+      flatten_history_dim: true
+      history_length: 0
+      scale: null
+    shape:
+    - 3
+  - dtype: torch.float32
+    extras:
+      description: The generated command from command term in the command manager
+        with the given name.
+      modifiers: null
+    full_path: isaaclab.envs.mdp.observations.generated_commands
+    mdp_type: Observation
+    name: generated_commands
+    observation_type: Command
+    overloads:
+      clip: null
+      flatten_history_dim: true
+      history_length: 0
+      scale: null
+    shape:
+    - 3
+  - dtype: torch.float32
+    extras:
+      description: 'The joint positions of the asset w.r.t. the default joint positions.
+        Note: Only the joints configured in :attr:`asset_cfg.joint_ids` will have
+        their positions returned.'
+      modifiers: null
+      units: rad
+    full_path: isaaclab.envs.mdp.observations.joint_pos_rel
+    joint_names:
+    - left_hip_yaw
+    - right_hip_yaw
+    - torso
+    - left_hip_roll
+    - right_hip_roll
+    - left_shoulder_pitch
+    - right_shoulder_pitch
+    - left_hip_pitch
+    - right_hip_pitch
+    - left_shoulder_roll
+    - right_shoulder_roll
+    - left_knee
+    - right_knee
+    - left_shoulder_yaw
+    - right_shoulder_yaw
+    - left_ankle
+    - right_ankle
+    - left_elbow
+    - right_elbow
+    joint_pos_offsets:
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.2800000011920929
+    - 0.2800000011920929
+    - -0.2800000011920929
+    - -0.2800000011920929
+    - 0.0
+    - 0.0
+    - 0.7900000214576721
+    - 0.7900000214576721
+    - 0.0
+    - 0.0
+    - -0.5199999809265137
+    - -0.5199999809265137
+    - 0.5199999809265137
+    - 0.5199999809265137
+    mdp_type: Observation
+    name: joint_pos_rel
+    observation_type: JointState
+    overloads:
+      clip: null
+      flatten_history_dim: true
+      history_length: 0
+      scale: null
+    shape:
+    - 19
+  - dtype: torch.float32
+    extras:
+      description: 'The joint velocities of the asset w.r.t. the default joint velocities.
+        Note: Only the joints configured in :attr:`asset_cfg.joint_ids` will have
+        their velocities returned.'
+      modifiers: null
+      units: rad/s
+    full_path: isaaclab.envs.mdp.observations.joint_vel_rel
+    joint_names:
+    - left_hip_yaw
+    - right_hip_yaw
+    - torso
+    - left_hip_roll
+    - right_hip_roll
+    - left_shoulder_pitch
+    - right_shoulder_pitch
+    - left_hip_pitch
+    - right_hip_pitch
+    - left_shoulder_roll
+    - right_shoulder_roll
+    - left_knee
+    - right_knee
+    - left_shoulder_yaw
+    - right_shoulder_yaw
+    - left_ankle
+    - right_ankle
+    - left_elbow
+    - right_elbow
+    joint_vel_offsets:
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    mdp_type: Observation
+    name: joint_vel_rel
+    observation_type: JointState
+    overloads:
+      clip: null
+      flatten_history_dim: true
+      history_length: 0
+      scale: null
+    shape:
+    - 19
+  - dtype: torch.float32
+    extras:
+      description: The last input action to the environment. The name of the action
+        term for which the action is required. If None, the entire action tensor is
+        returned.
+      modifiers: null
+    full_path: isaaclab.envs.mdp.observations.last_action
+    mdp_type: Observation
+    name: last_action
+    observation_type: Action
+    overloads:
+      clip: null
+      flatten_history_dim: true
+      history_length: 0
+      scale: null
+    shape:
+    - 19
+scene:
+  decimation: 4
+  dt: 0.02
+  physics_dt: 0.005

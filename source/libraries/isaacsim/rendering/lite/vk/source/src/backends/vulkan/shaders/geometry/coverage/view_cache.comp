@@ -1,0 +1,183 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+layout(local_size_x=64) in;
+layout(constant_id=0) const uint phase=0u;
+struct Request { uvec4 key; uvec4 meta; };
+struct Entry { uvec4 key; uvec4 meta; };
+struct Job { uvec4 key; uvec4 meta; };
+layout(set=0,binding=0,std430) readonly buffer Requests { Request requests[]; };
+layout(set=0,binding=1,std430) coherent buffer Entries { Entry entries[]; };
+layout(set=0,binding=2,std430) coherent buffer Scratch { uint scratch[]; };
+layout(set=0,binding=3,std430) buffer Jobs { Job jobs[]; };
+layout(set=0,binding=4,std430) readonly buffer Completions { uint completions[]; };
+layout(set=0,binding=5,std430) buffer Results { uvec2 results[]; };
+layout(push_constant) uniform Limits { uint requestsCount; uint slots; uint buckets; uint budget; uint epoch; } pc;
+const uint empty=0u,preparing=1u,ready=2u,missing=0xffffffffu,header=28u,residentBuckets=512u;
+// An owner index publishes an immutable request key, requiring no key-write
+// lock or spin wait. Selected owners become tagged job indices after grouping.
+const uint selected=0x80000000u,maxProbes=32u;
+shared uvec4 bestRequests[64];
+shared uvec4 bestSlots[64];
+uint ownersBase() {return header+pc.slots;}
+uint linksBase() {return ownersBase()+pc.buckets;}
+uint headsBase() {return linksBase()+pc.slots;}
+uint missListBase() {return headsBase()+residentBuckets;}
+uint weightsBase() {return missListBase()+pc.buckets;}
+uint hashKey(uvec4 key) {
+    uint h=2166136261u;
+    for(uint i=0u;i<4u;++i){h=(h^key[i])*16777619u;h^=h>>16u;}
+    return h;
+}
+// An odd stride visits every bucket of a power-of-two table. Different high
+// hash bits separate keys sharing a starting bucket, avoiding long contiguous
+// clusters that exhaust the bounded probe budget despite free table capacity.
+uint probeStride(uint hash) {return (hash>>16u)|1u;}
+uint lookup(uvec4 key) {
+    uint s=scratch[headsBase()+(hashKey(key)&(residentBuckets-1u))];
+    while(s!=missing) {
+        if(all(equal(entries[s].key,key)))return s;
+        s=scratch[linksBase()+s];
+    }
+    return missing;
+}
+uint missBucket(uvec4 key) {
+    uint hash=hashKey(key),first=hash&(pc.buckets-1u),stride=probeStride(hash);
+    for(uint probe=0u;probe<min(maxProbes,pc.buckets);++probe) {
+        uint b=(first+probe*stride)&(pc.buckets-1u),owner=scratch[ownersBase()+b];
+        if(owner==missing)return missing;
+        uvec4 other=(owner&selected)!=0u?jobs[owner&~selected].key:requests[owner].key;
+        if(all(equal(key,other)))return b;
+    }
+    return missing;
+}
+// Exact sums fit 52 bits: at most 2^20 requests, each with a 32-bit benefit.
+// Store low/high words using portable atomics; read only after a dispatch barrier.
+void addWeight(uint index,uint value) {
+    uint at=weightsBase()+index*2u;
+    uint old=atomicAdd(scratch[at],value);
+    if(old>missing-value)atomicAdd(scratch[at+1u],1u);
+}
+uvec2 weight(uint index) {
+    uint at=weightsBase()+index*2u;return uvec2(scratch[at+1u],scratch[at]);
+}
+bool lessWeight(uvec2 a,uvec2 b) {return a.x<b.x || (a.x==b.x && a.y<b.y);}
+bool betterRequest(uvec4 a,uvec4 b) {
+    if(lessWeight(b.xy,a.xy))return true;
+    if(any(notEqual(a.xy,b.xy)) || a.z==missing)return false;
+    if(b.z==missing)return true;
+    // Optional stable preparation group. Zero preserves the legacy owner tie
+    // order; aggregate cuts group their missing views by material-specific root.
+    uint ag=requests[a.z].meta.z,bg=requests[b.z].meta.z;
+    return ag<bg || (ag==bg && a.z<b.z);
+}
+bool betterVictim(uvec4 a,uvec4 b) {
+    return lessWeight(a.xy,b.xy) || (all(equal(a.xy,b.xy)) &&
+        (a.z<b.z || (a.z==b.z && a.w<b.w)));
+}
+uvec2 replacementThreshold(uvec2 old) {
+    // Keep equal-benefit residents and require an approximately 12.5% gain.
+    uvec2 margin=uvec2(old.x>>3u,(old.y>>3u)|(old.x<<29u));
+    if(all(equal(margin,uvec2(0))))margin.y=1u;
+    uint low=old.y+margin.y;
+    return uvec2(old.x+margin.x+uint(low<old.y),low);
+}
+void main() {
+    uint id=gl_GlobalInvocationID.x,lane=gl_LocalInvocationIndex;
+    if(phase==0u) {
+        if(id>=pc.slots || entries[id].meta.x!=ready)return;
+        uint bucket=hashKey(entries[id].key)&(residentBuckets-1u);
+        scratch[linksBase()+id]=atomicExchange(scratch[headsBase()+bucket],id);
+    } else if(phase==1u) {
+        if(id>=pc.requestsCount)return;
+        results[id]=uvec2(missing,0u);
+        if(requests[id].meta.y==0u)return;
+        uint slot=lookup(requests[id].key);
+        if(slot!=missing){results[id]=uvec2(slot,entries[slot].meta.z);
+            if(atomicOr(scratch[header+slot],1u)==0u)entries[slot].meta.y=pc.epoch;}
+        else {
+            uint hash=hashKey(requests[id].key),first=hash&(pc.buckets-1u),stride=probeStride(hash);
+            bool grouped=false;
+            for(uint probe=0u;probe<min(maxProbes,pc.buckets);++probe) {
+                uint b=(first+probe*stride)&(pc.buckets-1u);
+                uint owner=atomicCompSwap(scratch[ownersBase()+b],missing,id);
+                if(owner==missing) {
+                    uint pos=atomicAdd(scratch[1],1u);scratch[missListBase()+pos]=b;grouped=true;break;
+                }
+                if(all(equal(requests[owner].key,requests[id].key))) {
+                    atomicMin(scratch[ownersBase()+b],id);grouped=true;break;
+                }
+            }
+            if(!grouped)atomicAdd(scratch[2],1u);
+        }
+    } else if(phase==5u) {
+        if(id>=pc.requestsCount || requests[id].meta.y==0u)return;
+        uint index=results[id].x;
+        if(index==missing) {
+            uint b=missBucket(requests[id].key);if(b==missing)return;
+            index=pc.slots+b;
+        }
+        addWeight(index,max(1u,missing-requests[id].meta.x));
+    } else if(phase==2u) {
+        uint count=0u;
+        for(;count<pc.budget;++count) {
+            uvec4 request=uvec4(0u,0u,missing,missing),slot=uvec4(missing);
+            for(uint b=lane;b<scratch[1];b+=64u) {
+                uint bucket=scratch[missListBase()+b],owner=scratch[ownersBase()+bucket];
+                if(owner<pc.requestsCount) {
+                    uvec4 candidate=uvec4(weight(pc.slots+bucket),owner,bucket);
+                    if(betterRequest(candidate,request))request=candidate;
+                }
+            }
+            for(uint s=lane;s<pc.slots;s+=64u)if(scratch[header+s]!=2u) {
+                uvec4 candidate=uvec4(weight(s),entries[s].meta.x==ready?entries[s].meta.y:0u,s);
+                if(betterVictim(candidate,slot))slot=candidate;
+            }
+            bestRequests[lane]=request;bestSlots[lane]=slot;barrier();
+            for(uint step=32u;step>0u;step>>=1u) {
+                if(lane<step){if(betterRequest(bestRequests[lane+step],bestRequests[lane]))bestRequests[lane]=bestRequests[lane+step];
+                    if(betterVictim(bestSlots[lane+step],bestSlots[lane]))bestSlots[lane]=bestSlots[lane+step];}
+                barrier();
+            }
+            if(bestRequests[0].z==missing || bestSlots[0].w==missing ||
+               lessWeight(bestRequests[0].xy,replacementThreshold(bestSlots[0].xy)))break;
+            if(lane==0u) {
+                uint r=bestRequests[0].z,s=bestSlots[0].w;
+                uint generation=entries[s].meta.z+1u;if(generation==0u)generation=1u;
+                entries[s].key=requests[r].key;entries[s].meta=uvec4(preparing,pc.epoch,generation,0u);
+                jobs[count].key=requests[r].key;jobs[count].meta=uvec4(s,generation,r,1u);
+                scratch[header+s]=2u;scratch[ownersBase()+bestRequests[0].w]=selected|count;
+            }
+            memoryBarrierBuffer();barrier();
+        }
+        if(lane==0u){scratch[0]=count;
+            scratch[4]=256u;scratch[5]=count;scratch[6]=1u;
+            scratch[8]=1u;scratch[9]=count;scratch[10]=1u;
+            scratch[12]=6u;scratch[13]=count;scratch[14]=1u;
+            scratch[16]=64u;scratch[17]=count;scratch[18]=1u;
+            scratch[20]=16u;scratch[21]=count;scratch[22]=1u;
+            scratch[24]=4u;scratch[25]=count;scratch[26]=1u;}
+    } else if(phase==3u) {
+        if(id>=scratch[0])return;
+        Job job=jobs[id];uint slot=job.meta.x;
+        if(job.meta.w==0u || slot>=pc.slots)return;
+        if(entries[slot].meta.x!=preparing || entries[slot].meta.z!=job.meta.y ||
+           any(notEqual(entries[slot].key,job.key)))return;
+        entries[slot].meta.x=completions[id]==1u?ready:empty;
+    } else if(phase==4u) {
+        if(id>=pc.requestsCount || requests[id].meta.y==0u)return;
+        uvec2 result=results[id];
+        // A formerly requested hit can have yielded its slot. Never retain a
+        // stale result into an overwritten payload, including failed captures.
+        if(result.x!=missing) {
+            Entry entry=entries[result.x];
+            if(entry.meta.x==ready && entry.meta.z==result.y && all(equal(entry.key,requests[id].key)))return;
+            results[id]=uvec2(missing,0u);
+        }
+        uint b=missBucket(requests[id].key);if(b==missing)return;
+        uint owner=scratch[ownersBase()+b];if((owner&selected)==0u)return;
+        Job job=jobs[owner&~selected];uint slot=job.meta.x;
+        if(entries[slot].meta.x==ready && entries[slot].meta.z==job.meta.y &&
+           all(equal(entries[slot].key,job.key)))results[id]=uvec2(slot,job.meta.y);
+    }
+}

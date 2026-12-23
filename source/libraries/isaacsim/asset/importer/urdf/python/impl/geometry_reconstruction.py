@@ -24,14 +24,14 @@ primitive types so the round-trip is lossless.
 from __future__ import annotations
 
 import json
-import logging
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from dataclasses import dataclass, field
 
+from isaacsim.common.logging import Logger
 from pxr import Sdf, Usd, UsdGeom, UsdPhysics
 
-_logger = logging.getLogger(__name__)
+_logger = Logger(__name__)
 
 _BREADCRUMB_PREFIX = " isaac:source_geometry "
 _GEOMETRY_TYPES = {"Mesh", "Cube", "Sphere", "Capsule", "Cylinder", "Cone"}
@@ -223,40 +223,6 @@ def _find_geometry_child(prim: Usd.Prim) -> Usd.Prim | None:
     return None
 
 
-def _copy_xform(src: Usd.Prim, dst: Usd.Prim) -> None:
-    """Copy all XformOps from *src* to *dst*.
-
-    Args:
-        src: Prim providing the ordered xform ops and values.
-        dst: Prim that receives a cleared op order and duplicated ops.
-    """
-    src_xf = UsdGeom.Xformable(src)
-    dst_xf = UsdGeom.Xformable(dst)
-    if not src_xf or not dst_xf:
-        return
-    dst_xf.ClearXformOpOrder()
-    for op in src_xf.GetOrderedXformOps():
-        new_op = dst_xf.AddXformOp(op.GetOpType(), op.GetPrecision(), op.GetOpName().replace("xformOp:", ""))
-        val = op.Get()
-        if val is not None:
-            new_op.Set(val)
-
-
-def _copy_purpose(src: Usd.Prim, dst: Usd.Prim) -> None:
-    """Copy the imageable purpose attribute from *src* to *dst*.
-
-    Args:
-        src: Imageable prim whose purpose is read (if set).
-        dst: Imageable prim whose purpose is written.
-    """
-    src_img = UsdGeom.Imageable(src)
-    dst_img = UsdGeom.Imageable(dst)
-    if src_img and dst_img:
-        purpose = src_img.GetPurposeAttr().Get()
-        if purpose:
-            dst_img.GetPurposeAttr().Set(purpose)
-
-
 def _reconstruct_capsule(stage: Usd.Stage, link_name: str, source_name: str, entries: list[SourceGeometryInfo]) -> bool:
     """Replace cylinder + 2 sphere prims with a single UsdGeom.Capsule.
 
@@ -343,7 +309,7 @@ def _reconstruct_capsule(stage: Usd.Stage, link_name: str, source_name: str, ent
     if has_collision:
         UsdPhysics.CollisionAPI.Apply(capsule_prim)
 
-    _logger.debug(f"Reconstructed Capsule '{source_name}' at {capsule_path}")
+    _logger.verbose(f"Reconstructed Capsule '{source_name}' at {capsule_path}")
     return True
 
 
@@ -410,5 +376,5 @@ def _reconstruct_cone(stage: Usd.Stage, link_name: str, source_name: str, entry:
     if has_collision:
         UsdPhysics.CollisionAPI.Apply(cone_prim)
 
-    _logger.debug(f"Reconstructed Cone '{source_name}' at {cone_path}")
+    _logger.verbose(f"Reconstructed Cone '{source_name}' at {cone_path}")
     return True

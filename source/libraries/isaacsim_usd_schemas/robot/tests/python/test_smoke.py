@@ -17,11 +17,8 @@
 
 from __future__ import annotations
 
-import subprocess
 import sys
 import unittest
-
-from pxr import Plug, Usd
 
 
 class TestSmoke(unittest.TestCase):
@@ -40,47 +37,6 @@ class TestSmoke(unittest.TestCase):
 
         after = {m for m in sys.modules if m.startswith("omni.")}
         self.assertEqual(after, before, f"Unexpected omni modules: {sorted(after - before)}")
-
-    def test_legacy_sensor_schema_imports(self) -> None:
-        """Legacy schema imports register resources and author typed prims."""
-        from omni.isaac import IsaacSensorSchema, RangeSensorSchema
-
-        self.assertTrue(hasattr(IsaacSensorSchema, "IsaacBaseSensor"))
-        self.assertTrue(hasattr(IsaacSensorSchema, "IsaacContactSensor"))
-        self.assertTrue(hasattr(RangeSensorSchema, "RangeSensor"))
-        self.assertTrue(hasattr(RangeSensorSchema, "Lidar"))
-        self.assertTrue(Plug.Registry().GetPluginWithName("isaacSensorSchema"))
-        self.assertTrue(Plug.Registry().GetPluginWithName("rangeSensorSchema"))
-
-        stage = Usd.Stage.CreateInMemory()
-        contact = IsaacSensorSchema.IsaacContactSensor.Define(stage, "/Contact")
-        lidar = RangeSensorSchema.Lidar.Define(stage, "/Lidar")
-        self.assertEqual(contact.GetPrim().GetTypeName(), "IsaacContactSensor")
-        self.assertEqual(lidar.GetPrim().GetTypeName(), "Lidar")
-        self.assertTrue(contact.GetEnabledAttr().Get())
-        self.assertEqual(lidar.GetHorizontalFovAttr().Get(), 360.0)
-
-    def test_legacy_sensor_schema_imports_in_fresh_process(self) -> None:
-        """Legacy imports must register schema resources without a prior modern import."""
-        script = """
-from omni.isaac import IsaacSensorSchema, RangeSensorSchema
-from pxr import Plug, Usd
-
-assert Plug.Registry().GetPluginWithName("isaacSensorSchema")
-assert Plug.Registry().GetPluginWithName("rangeSensorSchema")
-stage = Usd.Stage.CreateInMemory()
-contact = IsaacSensorSchema.IsaacContactSensor.Define(stage, "/Contact")
-lidar = RangeSensorSchema.Lidar.Define(stage, "/Lidar")
-assert contact.GetEnabledAttr().Get() is True
-assert lidar.GetHorizontalFovAttr().Get() == 360.0
-"""
-        result = subprocess.run(
-            [sys.executable, "-c", script],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 class TestFunctional(unittest.TestCase):

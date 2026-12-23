@@ -15,7 +15,7 @@
 """Reconstruct joint drive / actuator parameters from URDF round-trip breadcrumbs.
 
 When the URDF exporter writes ``isaac:source_drive`` XML comments containing
-the original DriveAPI gains, MjcActuator parameters, or PhysxJointAPI armature,
+the original DriveAPI gains, MjcActuator parameters, or joint armature,
 this module parses those comments and applies them to the imported USD stage so
 actuation data survives the round-trip.
 """
@@ -23,14 +23,13 @@ actuation data survives the round-trip.
 from __future__ import annotations
 
 import json
-import logging
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
-from isaacsim.asset.importer.utils.impl.physx_types import PhysxAttr, PhysxSchema
+from isaacsim.common.logging import Logger
 from pxr import Sdf, Usd, UsdPhysics
 
-_logger = logging.getLogger(__name__)
+_logger = Logger(__name__)
 
 _BREADCRUMB_PREFIX = " isaac:source_drive "
 
@@ -46,8 +45,8 @@ class SourceDriveInfo:
     actuator: dict = field(default_factory=dict)
     armature: float | None = None
     inferred_mimic_limits: list[str] = field(default_factory=list)
-    unauthored_effort: bool = False
     #: Whether verified export metadata requests removal of synthesized effort limits.
+    unauthored_effort: bool = False
 
 
 def parse_source_drive_breadcrumbs(urdf_path: str) -> list[SourceDriveInfo]:
@@ -165,23 +164,24 @@ def _parse_comment(
 
 
 def _validate_unauthored_effort(metadata: dict | None, joint: ET.Element | None) -> bool:
-    """Validate synthesized effort provenance against the current URDF.
+    """Validate unauthored effort provenance against the current URDF.
 
     Args:
         metadata: Exporter's unauthored effort record.
         joint: Current joint XML.
 
     Returns:
-        Whether the generated effort and joint relationship are unchanged.
+        Whether the omitted or generated effort and joint relationship are unchanged.
     """
-    if not isinstance(metadata, dict) or joint is None:
+    if not isinstance(metadata, dict) or joint is None or "effort" not in metadata:
         return False
     limit = joint.find("limit")
     mimic = joint.find("mimic")
+    metadata_effort = metadata["effort"]
+    current_effort = limit.get("effort") if limit is not None else None
     return (
-        limit is not None
-        and isinstance(metadata.get("effort"), str)
-        and metadata["effort"] == limit.get("effort")
+        (metadata_effort is None or isinstance(metadata_effort, str))
+        and metadata_effort == current_effort
         and metadata.get("joint_type") == joint.get("type")
         and metadata.get("mimic") == (dict(mimic.attrib) if mimic is not None else None)
     )
@@ -242,8 +242,17 @@ def _validate_inferred_mimic_limits(metadata: dict | None, joint_elem: ET.Elemen
 def reconstruct_source_drives(stage: Usd.Stage, breadcrumbs: list[SourceDriveInfo]) -> int:
     """Apply saved drive / actuator parameters back onto the USD stage.
 
-    Must be called **after** ``convert_joints_attributes`` so that the
-    breadcrumb values overwrite the default synthesis from URDF custom attrs.
+    For each breadcrumb, authors the ``DriveAPI`` values (PhysX source) or the
+    ``MjcActuator`` under ``<defaultPrim>/Physics``, or ``/Physics`` when the
+    stage has no default prim (MuJoCo source), the PhysX joint armature, and
+    unbounded limits for inferred mimic-follower limits. A later call that
+    authors the same attributes overwrites these values; for example,
+    ``convert_joints_attributes`` re-authors max force, damping and target
+    position from nonzero ``urdf:*`` attributes, overwrites the joint's
+    ``MjcActuator`` ``mjc:forceRange:min``/``max`` from a nonzero drive max
+    force, and resets its gain and bias parameters and types from the drive
+    when stiffness is positive and damping is nonnegative, or when stiffness
+    is zero and damping is positive.
 
     Args:
         stage: The USD stage produced by the URDF converter.
@@ -352,9 +361,9 @@ def _reconstruct_one(stage: Usd.Stage, bc: SourceDriveInfo) -> bool:
         updated = True
 
     if bc.armature is not None:
-        if not joint_prim.HasAPI(PhysxSchema.JOINT_API):
-            joint_prim.ApplyAPI(PhysxSchema.JOINT_API)
-        joint_prim.CreateAttribute(PhysxAttr.JOINT_ARMATURE.name, PhysxAttr.JOINT_ARMATURE.type).Set(float(bc.armature))
+        if not joint_prim.HasAPI("NewtonJointAPI"):
+            joint_prim.ApplyAPI("NewtonJointAPI")
+        joint_prim.CreateAttribute("newton:armature", Sdf.ValueTypeNames.Float).Set(float(bc.armature))
         updated = True
 
     # Derived URDF bounds describe ideal coupling, not independent USD stops.
@@ -364,10 +373,9 @@ def _reconstruct_one(stage: Usd.Stage, bc: SourceDriveInfo) -> bool:
     )
     if is_mimic and bc.inferred_mimic_limits:
         if "velocity" in bc.inferred_mimic_limits:
+            if not joint_prim.HasAPI("NewtonJointAPI"):
+                joint_prim.ApplyAPI("NewtonJointAPI")
             joint_prim.CreateAttribute("newton:velocityLimit", Sdf.ValueTypeNames.Float).Set(float("inf"))
-            joint_prim.CreateAttribute(PhysxAttr.JOINT_MAX_VELOCITY.name, PhysxAttr.JOINT_MAX_VELOCITY.type).Set(
-                float("inf")
-            )
             updated = True
         if joint_prim.IsA(UsdPhysics.RevoluteJoint) or joint_prim.IsA(UsdPhysics.PrismaticJoint):
             for name, value in (("lower", -float("inf")), ("upper", float("inf"))):
@@ -376,6 +384,6 @@ def _reconstruct_one(stage: Usd.Stage, bc: SourceDriveInfo) -> bool:
                     updated = True
 
     if updated:
-        _logger.debug(f"Reconstructed drive for joint '{bc.joint_name}' (source={bc.source})")
+        _logger.verbose(f"Reconstructed drive for joint '{bc.joint_name}' (source={bc.source})")
 
     return updated

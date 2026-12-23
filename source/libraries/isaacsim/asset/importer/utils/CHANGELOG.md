@@ -2,14 +2,28 @@
 
 ## [Unreleased]
 
+## [7.0.0a2] - 2026-12-21
+
+### Added
+
+- Mesh decimation can simplify all meshes or only visual meshes within a specified error tolerance in
+  millimeters.
+
+### Changed
+
+- PhysX schemas register from `physx-usd-schemas` when it is installed, with the bundled definitions as a
+  fallback. Newton and MuJoCo schemas come from their provider packages. Joint conversion stores shared
+  properties as Newton attributes and maps rotational D6 tuning to individual PhysX axes.
+- Mesh operations use USD Optimize 1.4.0 with OpenUSD 26.08. Cleanup, normal and UV generation, and merging
+  report an error if the optimizer is unavailable or fails.
+
 ### Fixed
 
-- PhysX-to-MJC asset conversion no longer copies drive `targetPosition` to `mjc:ref`. `mjc:ref` is the joint zero point, not a
-  target, and the copied degrees were read as radians, which left Newton unstable or outside joint limits (for example the Franka Panda).
-- Mesh cleanup, normal and UV generation, and merging raise an error with the optimizer's diagnostic when an
-  operation fails or USD Optimize is unavailable, rather than returning an unchanged asset as a successful result.
-- The asset wheel pins USD Optimize to the version tested with its OpenUSD dependency, preventing independent
-  optimizer upgrades from loading an incompatible OpenUSD runtime.
+- MuJoCo and PhysX drive conversion preserves angular gains, zero-damping position drives and force limits
+  across round trips. It accounts for transmission gears and combines compatible position and velocity servos
+  regardless of actuator order.
+- MJCF-to-D6 conversion preserves signed joint limits and drive targets and locks unused axes.
+- PhysX drive targets no longer overwrite the MuJoCo joint zero point (`mjc:ref`).
 
 ## [7.0.0a1] - 2026-09-16
 

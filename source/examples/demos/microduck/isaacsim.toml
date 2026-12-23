@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "demo.microduck.navigation"
+title = "MicroDuck Navigation"
+references = ["robot_policy.locomotion", "application.custom_panel"]
+summary = "Walk the MicroDuck to goals around props with a velocity policy on Newton and a custom viewer panel."
+owners = ["isaacsim.robot_motion.policy", "isaacsim.client.prims", "isaacsim.physics.manager",
+          "isaacsim.physics_engines.newton", "isaacsim.context.local", "isaacsim.viewer", "isaacsim.application.host",
+          "isaacsim.rendering.full.rtx"]
+topics = ["robot_policy", "newton"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+system = ["python", "gpu"]
+python_packages = ["numpy==2.5.3", "warp-lang==1.18.0", "warp-nn==0.4.1", "onnx==1.23.2", "usd-exchange==3.1.0"]
+modules = [
+    { name = "isaacsim_application", surfaces = ["python"] },
+    { name = "isaacsim_viewer", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_rendering", surfaces = ["python"] },
+    { name = "isaacsim_rendering_full_rtx", surfaces = ["python"] },
+    { name = "isaacsim_robot_motion", surfaces = ["python"] },
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_newton", surfaces = ["python"] },
+    { name = "isaacsim_storage", surfaces = ["python"] },
+    { name = "isaacsim_usd", surfaces = ["python"] },
+    { name = "isaacsim_viewports", surfaces = ["python"] },
+]
+
+[[test]]
+name = "microduck"
+path = "test.py"
+arguments = []
+timeout_seconds = 600
+stdout_contains = ["navigation policy example passed."]

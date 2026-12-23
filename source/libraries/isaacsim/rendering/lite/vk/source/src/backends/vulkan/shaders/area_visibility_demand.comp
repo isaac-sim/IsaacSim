@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_GOOGLE_include_directive : require
+#define OVR_SURFACE_COMPUTE
+#define OVR_AREA_SHADOW_CACHE
+#define OVR_AREA_VISIBILITY_CONSUMER
+#define OVR_AREA_VISIBILITY_DEMAND
+#include "surface_reconstruct.glsl"
+#include "area_visibility_cache.glsl"
+#include "lighting.glsl"
+#include "../../../shaders/cluster.h"
+layout(set=0,binding=8,std430) readonly buffer Lights { LightRecord lights[]; };
+layout(set=0,binding=9,std430) readonly buffer Counts { uint counts[]; };
+layout(set=0,binding=10,std430) readonly buffer Indices { uint indices[]; };
+layout(set=0,binding=11,std140) uniform Clusters { ClusterParams clusters; };
+#include "cluster_list.glsl"
+layout(push_constant) uniform DemandCamera {
+    mat4 viewProjection;
+    uint firstIndex,vertexCount,splitVertices,lightingStride;
+} camera;
+layout(local_size_x=8,local_size_y=8) in;
+bool needsRetry=false;
+
+void requestLight(uint lightIndex,uvec2 pixel) {
+    LightRecord light=lights[lightIndex];
+    if(light.intensityType.w<=2.5 || light.axisU.w<=0 ||
+       length(light.positionRange.xyz-worldPosition)>=light.positionRange.w)return;
+    for(uint i=0u;i<areaChartCount;++i) {
+        if(areaChartWeights[i]<=0)continue;
+        uvec4 key=uvec4(surfaceAreaIdentity,areaChartNodes[i],areaChartIdentity|(lightIndex<<17u));
+        float unusedValue,unusedUncertainty;
+        uint status=areaNode(lightIndex,key,unusedValue,unusedUncertainty);
+        if(areaNodeIndex==0xffffffffu) {
+            if(areaProfile)atomicAdd(areaWords[35u],1u);
+            needsRetry=true;
+            continue;
+        }
+        uint p=areaEntry(areaNodeIndex);
+        if(status==0u || areaWithinTolerance(p)) {
+            // Same rotating sparse age feedback as final shading. Incomplete
+            // requests below use a per-frame atomic stamp to compact once.
+            if(all(equal(pixel&3u,uvec2(areaParams.frame.x&3u,(areaParams.frame.x>>2u)&3u))))
+                atomicMax(areaWords[p+17u],areaParams.frame.x);
+            continue;
+        }
+        uint previous=atomicMax(areaWords[p+17u],areaParams.frame.x);
+        if(previous==areaParams.frame.x)continue;
+        uint missing=areaParams.config.w-areaWords[p+18u];
+        if(missing==0u)continue;
+        uint ticket=atomicAdd(areaWords[16u],min(missing,areaParams.config.z));
+        if(ticket>=areaParams.config.y)continue;
+        uint at=atomicAdd(areaWords[23u],1u);
+        if(at<areaParams.config.x) {
+            uint q=areaFreshQueue()+at*2u;
+            areaWords[q]=areaNodeIndex;areaWords[q+1u]=ticket;
+            if(areaProfile)atomicAdd(areaWords[34u],1u);
+        }
+    }
+}
+void main() {
+    uvec2 pixel=gl_GlobalInvocationID.xy;
+    if(camera.lightingStride!=0u) {
+        uint item=(gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x)*64u+gl_LocalInvocationIndex;
+        if(item>=min(areaWords[0],areaParams.config.x))return;
+        uint linear=areaWords[areaParams.offsets.w+item],width=uint(textureSize(surfaceIds,0).x);
+        pixel=uvec2(linear%width,linear/width);
+    }
+    if(any(greaterThanEqual(pixel,uvec2(textureSize(surfaceIds,0)))))return;
+    if(texelFetch(surfaceIds,ivec2(pixel),0).x==0xffffffffu)return;
+    surfaceCamera=SurfaceCamera(camera.viewProjection,camera.firstIndex,camera.vertexCount,camera.splitVertices,1u);
+    reconstructSurfaceAt(vec2(pixel)+.5);
+    if(surface.z<.5)return;
+    vec3 geometric=cross(surfaceAreaTriangle[1]-surfaceAreaTriangle[0],surfaceAreaTriangle[2]-surfaceAreaTriangle[0]);
+    if(dot(geometric,lighting.eye.xyz-worldPosition)<0)geometric=-geometric;
+    prepareAreaShadowChart(geometric);
+    if(!areaChartValid || clusters.counts.x<=clusters.counts.y)return;
+    ClusterList list=clusterList(clusterIndex(worldPosition,vec2(pixel)+.5,clusters));
+    for(uint i=0u;i<list.count;++i)requestLight(clusterLightIndex(list,i),pixel);
+    if(needsRetry && camera.lightingStride==0u) {
+        // Reuse the completed validation queue. Retry only pixels that saw
+        // an unpublished insertion, with a bounded, GPU-only indirect pass.
+        uint at=atomicAdd(areaWords[0],1u);
+        if(at<areaParams.config.x)
+            areaWords[areaParams.offsets.w+at]=pixel.y*uint(textureSize(surfaceIds,0).x)+pixel.x;
+    }
+}

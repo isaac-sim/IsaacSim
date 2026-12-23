@@ -14,21 +14,33 @@
 // limitations under the License.
 
 #include <doctest/doctest.h>
-#include <isaacsim/physics/manager/tensors/EntityView.hpp>
-#include <isaacsim/physics/registration/tensors/ArrayTensorSpecification.hpp>
+#include <isaacsim/common/array/Array.hpp>
+#include <isaacsim/common/array/Device.hpp>
+#include <isaacsim/common/array/Dtype.hpp>
+#include <isaacsim/common/array/Shape.hpp>
+#include <isaacsim/physics/manager/EntityView.hpp>
+#include <isaacsim/physics/manager/PhysicsManager.hpp>
+#include <isaacsim/physics/registration/Metadata.hpp>
+#include <isaacsim/physics/registration/TensorSpecification.hpp>
+#include <isaacsim/physics/registration/TensorTypes.hpp>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string>
+#include <utility>
 #include <vector>
 
-using namespace isaacsim::physics::tensors;
+using namespace isaacsim::physics::manager;
+using namespace isaacsim::physics::registration;
 
 namespace
 {
 
-// Concrete subclass for testing — exposes the protected `registerArrayImplementation` /
+// Concrete subclass for testing — exposes the protected `registerImplementation` /
 // `registerMetadata` calls and lets tests stage callbacks.
 class TestableEntityView : public EntityView
 {
@@ -37,7 +49,7 @@ public:
     {
     }
 
-    using EntityView::registerArrayImplementation;
+    using EntityView::registerImplementation;
     using EntityView::registerMetadata;
 };
 
@@ -66,19 +78,17 @@ public:
 // Stubs for registrations whose callback is never invoked: these cases only exercise discoverability
 // and the specification gates. A read must produce an array, so the read stubs throw rather than
 // fabricate one.
-const auto unusedGet = [](const std::optional<array::Array>&, const std::optional<array::Array>&) -> array::Array
+const auto g_kUnusedGet = [](const std::optional<array::Array>&, const std::optional<array::Array>&) -> array::Array
 { throw std::logic_error("unused get callback invoked"); };
-const auto unusedSet = [](const array::Array&, const std::optional<array::Array>&) {};
-const auto unusedMultiGet = [](const std::optional<array::Array>&,
-                               const std::optional<std::vector<array::Array>>&) -> std::vector<array::Array>
+const auto g_kUnusedSet = [](const array::Array&, const std::optional<array::Array>&) {};
+const auto g_kUnusedMultiGet = [](const std::optional<array::Array>&,
+                                  const std::optional<std::vector<array::Array>>&) -> std::vector<array::Array>
 { throw std::logic_error("unused multi-get callback invoked"); };
-const auto unusedMultiSet = [](const std::vector<array::Array>&, const std::optional<array::Array>&) {};
+const auto g_kUnusedMultiSet = [](const std::vector<array::Array>&, const std::optional<array::Array>&) {};
 
-ArrayTensorSpecification makeFloat32Specification(bool indexedRead = false,
-                                                  bool indexedWrite = false,
-                                                  bool maskedWrite = false)
+TensorSpecification makeFloat32Specification(bool indexedRead = false, bool indexedWrite = false, bool maskedWrite = false)
 {
-    ArrayTensorSpecification specification;
+    TensorSpecification specification;
     specification.dtype = array::Dtype::Float32();
     specification.device = array::Device::Cpu();
     specification.supports = true;
@@ -111,6 +121,26 @@ TEST_CASE("EntityView: construction stores the path list and count")
         REQUIRE(view.getPrimPathPatterns()[2] == "/World/robot_2");
     }
 
+    SUBCASE("Without resolved paths, the construction paths name the rows")
+    {
+        EntityView view(std::vector<std::string>{ "/World/robot_.*" });
+        REQUIRE(view.getResolvedPrimPaths() == std::vector<std::string>{ "/World/robot_.*" });
+    }
+
+    SUBCASE("A provider view keeps its patterns apart from the resolved paths in row order")
+    {
+        EntityView view(std::vector<std::string>{ "/World/robot_.*" },
+                        std::vector<std::string>{ "/World/robot_1", "/World/robot_0" });
+        REQUIRE(view.getPrimPathPatterns() == std::vector<std::string>{ "/World/robot_.*" });
+        REQUIRE(view.getResolvedPrimPaths() == std::vector<std::string>{ "/World/robot_1", "/World/robot_0" });
+    }
+
+    SUBCASE("An empty resolved list means the view resolved no prims")
+    {
+        EntityView view(std::vector<std::string>{ "/World/missing" }, std::vector<std::string>{});
+        REQUIRE(view.getResolvedPrimPaths().empty());
+    }
+
     SUBCASE("setEntityCount updates the resolved-entity count")
     {
         TestableEntityView view({});
@@ -121,7 +151,7 @@ TEST_CASE("EntityView: construction stores the path list and count")
 }
 
 //=============================================================================
-// TEST: registerArrayImplementation + listImplementations + hasImplementation + getArrayImplementationSpecification
+// TEST: registerImplementation + listImplementations + hasImplementation + getImplementationSpecification
 //=============================================================================
 TEST_CASE("EntityView: implementation registration discoverability")
 {
@@ -134,18 +164,16 @@ TEST_CASE("EntityView: implementation registration discoverability")
         REQUIRE_FALSE(view.hasImplementation("dof-position", ImplementationKind::eGet));
     }
 
-    SUBCASE("registerArrayImplementation publishes the implementation name + specification")
+    SUBCASE("registerImplementation publishes the implementation name + specification")
     {
-        ArrayTensorSpecification specification = makeFloat32Specification(/*indexedRead=*/true);
+        TensorSpecification specification = makeFloat32Specification(/*indexedRead=*/true);
         specification.shapeHint = { -1, 7 };
-        bool first = view.registerArrayImplementation(
-            "dof-position", ImplementationKind::eGet, GetArrayImplementationFunction(unusedGet), specification);
+        bool first = view.registerImplementation("dof-position", GetImplementationFunction(g_kUnusedGet), specification);
         REQUIRE(first == true);
         REQUIRE(view.hasImplementation("dof-position", ImplementationKind::eGet));
         REQUIRE_FALSE(view.hasImplementation("dof-position", ImplementationKind::eSet));
 
-        ArrayTensorSpecification retrieved =
-            view.getArrayImplementationSpecification("dof-position", ImplementationKind::eGet);
+        TensorSpecification retrieved = view.getImplementationSpecification("dof-position", ImplementationKind::eGet);
         REQUIRE(retrieved.dtype == array::Dtype::Float32());
         REQUIRE(retrieved.supportsIndexedRead == true);
         REQUIRE(retrieved.shapeHint.size() == 2);
@@ -159,11 +187,9 @@ TEST_CASE("EntityView: implementation registration discoverability")
 
     SUBCASE("Get and Set kinds are tracked independently")
     {
-        view.registerArrayImplementation("dof-position", ImplementationKind::eGet,
-                                         GetArrayImplementationFunction(unusedGet), makeFloat32Specification());
-        view.registerArrayImplementation("dof-position", ImplementationKind::eSet,
-                                         SetArrayImplementationFunction(unusedSet),
-                                         makeFloat32Specification(/*indexedRead=*/false, /*indexedWrite=*/true));
+        view.registerImplementation("dof-position", GetImplementationFunction(g_kUnusedGet), makeFloat32Specification());
+        view.registerImplementation("dof-position", SetImplementationFunction(g_kUnusedSet),
+                                    makeFloat32Specification(/*indexedRead=*/false, /*indexedWrite=*/true));
 
         REQUIRE(view.hasImplementation("dof-position", ImplementationKind::eGet));
         REQUIRE(view.hasImplementation("dof-position", ImplementationKind::eSet));
@@ -172,91 +198,167 @@ TEST_CASE("EntityView: implementation registration discoverability")
         REQUIRE(view.listImplementations(ImplementationKind::eSet).size() == 1);
 
         // Get and Set specifications are stored separately.
-        auto getSpecification = view.getArrayImplementationSpecification("dof-position", ImplementationKind::eGet);
-        auto setSpecification = view.getArrayImplementationSpecification("dof-position", ImplementationKind::eSet);
+        auto getSpecification = view.getImplementationSpecification("dof-position", ImplementationKind::eGet);
+        auto setSpecification = view.getImplementationSpecification("dof-position", ImplementationKind::eSet);
         REQUIRE(getSpecification.supportsIndexedWrite == false);
         REQUIRE(setSpecification.supportsIndexedWrite == true);
     }
 
     SUBCASE("hasImplementation returns false for missing names regardless of kind")
     {
-        view.registerArrayImplementation("dof-position", ImplementationKind::eGet,
-                                         GetArrayImplementationFunction(unusedGet), makeFloat32Specification());
+        view.registerImplementation("dof-position", GetImplementationFunction(g_kUnusedGet), makeFloat32Specification());
         REQUIRE_FALSE(view.hasImplementation("dof-velocity", ImplementationKind::eGet));
         REQUIRE_FALSE(view.hasImplementation("dof-velocity", ImplementationKind::eSet));
     }
 
-    SUBCASE("getArrayImplementationSpecification for an unknown implementation throws std::out_of_range")
+    SUBCASE("getImplementationSpecification for an unknown implementation throws std::out_of_range")
     {
-        // Callers must `hasImplementation(...)` first — `getArrayImplementationSpecification` doesn't
+        // Callers must `hasImplementation(...)` first — `getImplementationSpecification` doesn't
         // silently return a default; an unknown implementation is a bug worth
         // surfacing as an exception.
         REQUIRE_THROWS_AS(
-            view.getArrayImplementationSpecification("nonexistent", ImplementationKind::eGet), std::out_of_range);
+            view.getImplementationSpecification("nonexistent", ImplementationKind::eGet), std::out_of_range);
     }
 
     SUBCASE("single and multi GET callbacks cannot share one registration identity")
     {
-        view.registerArrayImplementation("shared-name", ImplementationKind::eGet,
-                                         GetArrayImplementationFunction(unusedGet), makeFloat32Specification());
-        REQUIRE_THROWS_AS(view.registerArrayImplementation("shared-name", ImplementationKind::eGet,
-                                                           GetArrayMultiImplementationFunction(unusedMultiGet),
-                                                           makeFloat32Specification()),
+        view.registerImplementation("shared-name", GetImplementationFunction(g_kUnusedGet), makeFloat32Specification());
+        REQUIRE_THROWS_AS(view.registerImplementation("shared-name", GetMultiImplementationFunction(g_kUnusedMultiGet),
+                                                      makeFloat32Specification()),
                           std::invalid_argument);
 
         TestableEntityView reverseView({});
-        reverseView.registerArrayImplementation("shared-name", ImplementationKind::eGet,
-                                                GetArrayMultiImplementationFunction(unusedMultiGet),
-                                                makeFloat32Specification());
-        REQUIRE_THROWS_AS(reverseView.registerArrayImplementation("shared-name", ImplementationKind::eGet,
-                                                                  GetArrayImplementationFunction(unusedGet),
-                                                                  makeFloat32Specification()),
+        reverseView.registerImplementation(
+            "shared-name", GetMultiImplementationFunction(g_kUnusedMultiGet), makeFloat32Specification());
+        REQUIRE_THROWS_AS(reverseView.registerImplementation(
+                              "shared-name", GetImplementationFunction(g_kUnusedGet), makeFloat32Specification()),
                           std::invalid_argument);
     }
 
     SUBCASE("single and multi SET callbacks cannot share one registration identity")
     {
-        view.registerArrayImplementation("shared-name", ImplementationKind::eSet,
-                                         SetArrayMultiImplementationFunction(unusedMultiSet), makeFloat32Specification());
-        REQUIRE_THROWS_AS(
-            view.registerArrayImplementation("shared-name", ImplementationKind::eSet,
-                                             SetArrayImplementationFunction(unusedSet), makeFloat32Specification()),
-            std::invalid_argument);
+        view.registerImplementation(
+            "shared-name", SetMultiImplementationFunction(g_kUnusedMultiSet), makeFloat32Specification());
+        REQUIRE_THROWS_AS(view.registerImplementation(
+                              "shared-name", SetImplementationFunction(g_kUnusedSet), makeFloat32Specification()),
+                          std::invalid_argument);
 
         TestableEntityView reverseView({});
-        reverseView.registerArrayImplementation("shared-name", ImplementationKind::eSet,
-                                                SetArrayImplementationFunction(unusedSet), makeFloat32Specification());
-        REQUIRE_THROWS_AS(reverseView.registerArrayImplementation("shared-name", ImplementationKind::eSet,
-                                                                  SetArrayMultiImplementationFunction(unusedMultiSet),
-                                                                  makeFloat32Specification()),
-                          std::invalid_argument);
+        reverseView.registerImplementation(
+            "shared-name", SetImplementationFunction(g_kUnusedSet), makeFloat32Specification());
+        REQUIRE_THROWS_AS(
+            reverseView.registerImplementation(
+                "shared-name", SetMultiImplementationFunction(g_kUnusedMultiSet), makeFloat32Specification()),
+            std::invalid_argument);
+    }
+
+    SUBCASE("registering a name again replaces it and returns false for every overload")
+    {
+        const auto withShape = [](std::vector<int64_t> shapeHint)
+        {
+            TensorSpecification specification = makeFloat32Specification();
+            specification.shapeHint = std::move(shapeHint);
+            return specification;
+        };
+        // Each callback records which registration served the call.
+        int served = 0;
+        const auto getServedBy = [&served](int registration)
+        {
+            return GetImplementationFunction(
+                [&served, registration](const std::optional<array::Array>&, const std::optional<array::Array>&)
+                {
+                    served = registration;
+                    return array::Array(1.f);
+                });
+        };
+        const auto setServedBy = [&served](int registration)
+        {
+            return SetImplementationFunction(
+                [&served, registration](const array::Array&, const std::optional<array::Array>&)
+                { served = registration; });
+        };
+        const auto getMultiServedBy = [&served](int registration)
+        {
+            return GetMultiImplementationFunction(
+                [&served, registration](
+                    const std::optional<array::Array>&, const std::optional<std::vector<array::Array>>&)
+                {
+                    served = registration;
+                    return std::vector<array::Array>{};
+                });
+        };
+        const auto setMultiServedBy = [&served](int registration)
+        {
+            return SetMultiImplementationFunction(
+                [&served, registration](const std::vector<array::Array>&, const std::optional<array::Array>&)
+                { served = registration; });
+        };
+
+        REQUIRE(view.registerImplementation("get", getServedBy(1), withShape({ 1 })));
+        REQUIRE_FALSE(view.registerImplementation("get", getServedBy(2), withShape({ 2 })));
+        REQUIRE(view.getImplementationSpecification("get", ImplementationKind::eGet).shapeHint ==
+                std::vector<int64_t>{ 2 });
+        served = 0;
+        view.getData("get", std::nullopt, std::nullopt);
+        REQUIRE(served == 2);
+
+        REQUIRE(view.registerImplementation("set", setServedBy(1), withShape({ 1 })));
+        REQUIRE_FALSE(view.registerImplementation("set", setServedBy(2), withShape({ 2 })));
+        REQUIRE(view.getImplementationSpecification("set", ImplementationKind::eSet).shapeHint ==
+                std::vector<int64_t>{ 2 });
+        served = 0;
+        view.setData("set", array::Array(1.f), std::nullopt);
+        REQUIRE(served == 2);
+
+        REQUIRE(view.registerImplementation("multi-get", getMultiServedBy(1), withShape({ 1 })));
+        REQUIRE_FALSE(view.registerImplementation(
+            "multi-get", getMultiServedBy(2), std::vector<TensorSpecification>{ withShape({ 2 }), withShape({ 3 }) }));
+        REQUIRE(view.getImplementationSpecification("multi-get", ImplementationKind::eGet).shapeHint ==
+                std::vector<int64_t>{ 2 });
+        REQUIRE(view.getMultiImplementationSpecifications("multi-get", ImplementationKind::eGet).size() == 2);
+        served = 0;
+        view.getDataMulti("multi-get", std::nullopt, std::nullopt);
+        REQUIRE(served == 2);
+
+        REQUIRE(view.registerImplementation("multi-set", setMultiServedBy(1), withShape({ 1 })));
+        REQUIRE_FALSE(view.registerImplementation("multi-set", setMultiServedBy(2), withShape({ 2 })));
+        REQUIRE(view.getImplementationSpecification("multi-set", ImplementationKind::eSet).shapeHint ==
+                std::vector<int64_t>{ 2 });
+        served = 0;
+        view.setDataMulti("multi-set", std::vector<array::Array>{}, std::nullopt);
+        REQUIRE(served == 2);
+
+        REQUIRE(view.registerMetadata("count", MetadataImplementationFunction([] { return Metadata(int64_t{ 1 }); })));
+        REQUIRE_FALSE(
+            view.registerMetadata("count", MetadataImplementationFunction([] { return Metadata(int64_t{ 2 }); })));
+        REQUIRE(std::get<int64_t>(view.getMetadata("count")) == 2);
     }
 }
 
 //=============================================================================
-// TEST: getArrayData / setArrayData round-trip — the GetArrayImplementationFunction / SetArrayImplementationFunction
-// callbacks fire and receive the right array arguments.
+// TEST: getData / setData round-trip — the GetImplementationFunction / SetImplementationFunction callbacks
+// fire and receive the right array arguments.
 //=============================================================================
-TEST_CASE("EntityView: getArrayData / setArrayData dispatch to registered callback")
+TEST_CASE("EntityView: getData / setData dispatch to registered callback")
 {
     TestableEntityView view({});
 
-    SUBCASE("getArrayData invokes the registered callback and returns its array")
+    SUBCASE("getData invokes the registered callback and returns its array")
     {
         OwnedFloatTensor result({ 1.0f, 2.0f, 3.0f }, { 3 });
 
         bool called = false;
-        view.registerArrayImplementation("dof-position", ImplementationKind::eGet,
-                                         GetArrayImplementationFunction(
-                                             [&](const std::optional<array::Array>& /*indices*/,
-                                                 const std::optional<array::Array>& /*output*/) -> array::Array
-                                             {
-                                                 called = true;
-                                                 return result.array();
-                                             }),
-                                         makeFloat32Specification());
+        view.registerImplementation("dof-position",
+                                    GetImplementationFunction(
+                                        [&](const std::optional<array::Array>& /*indices*/,
+                                            const std::optional<array::Array>& /*output*/) -> array::Array
+                                        {
+                                            called = true;
+                                            return result.array();
+                                        }),
+                                    makeFloat32Specification());
 
-        const array::Array returned = view.getArrayData("dof-position");
+        const array::Array returned = view.getData("dof-position");
         REQUIRE(called == true);
         REQUIRE(returned.dtype() == array::Dtype::Float32());
         REQUIRE(returned.ndim() == 1);
@@ -264,23 +366,23 @@ TEST_CASE("EntityView: getArrayData / setArrayData dispatch to registered callba
         REQUIRE(returned.data() == result.storage.data());
     }
 
-    SUBCASE("setArrayData forwards data + indices to the callback verbatim")
+    SUBCASE("setData forwards data + indices to the callback verbatim")
     {
         std::optional<array::Array> capturedData;
         std::optional<array::Array> capturedIndices;
-        view.registerArrayImplementation("dof-position", ImplementationKind::eSet,
-                                         SetArrayImplementationFunction(
-                                             [&](const array::Array& data, const std::optional<array::Array>& indices)
-                                             {
-                                                 capturedData = data;
-                                                 capturedIndices = indices;
-                                             }),
-                                         makeFloat32Specification(/*indexedRead=*/false, /*indexedWrite=*/true));
+        view.registerImplementation("dof-position",
+                                    SetImplementationFunction(
+                                        [&](const array::Array& data, const std::optional<array::Array>& indices)
+                                        {
+                                            capturedData = data;
+                                            capturedIndices = indices;
+                                        }),
+                                    makeFloat32Specification(/*indexedRead=*/false, /*indexedWrite=*/true));
 
         const array::Array data(std::vector<float>{ 4.0f, 5.0f, 6.0f });
         const array::Array indices(std::vector<int32_t>{ 7, 11 });
 
-        view.setArrayData("dof-position", data, indices);
+        view.setData("dof-position", data, indices);
         REQUIRE(capturedData.has_value());
         REQUIRE(capturedData->data() == data.data());
         REQUIRE(capturedData->ndim() == 1);
@@ -294,28 +396,28 @@ TEST_CASE("EntityView: getArrayData / setArrayData dispatch to registered callba
     {
         OwnedFloatTensor result({ 1.0f }, { 1 });
         bool sawSelection = true;
-        view.registerArrayImplementation("dof-position", ImplementationKind::eGet,
-                                         GetArrayImplementationFunction(
-                                             [&](const std::optional<array::Array>& indices,
-                                                 const std::optional<array::Array>& /*output*/) -> array::Array
-                                             {
-                                                 sawSelection = indices.has_value();
-                                                 return result.array();
-                                             }),
-                                         makeFloat32Specification());
+        view.registerImplementation("dof-position",
+                                    GetImplementationFunction(
+                                        [&](const std::optional<array::Array>& indices,
+                                            const std::optional<array::Array>& /*output*/) -> array::Array
+                                        {
+                                            sawSelection = indices.has_value();
+                                            return result.array();
+                                        }),
+                                    makeFloat32Specification());
 
-        view.getArrayData("dof-position");
+        view.getData("dof-position");
         REQUIRE(sawSelection == false);
     }
 
-    SUBCASE("getArrayData on an unknown implementation throws std::out_of_range")
+    SUBCASE("getData on an unknown implementation throws std::out_of_range")
     {
-        REQUIRE_THROWS_AS(view.getArrayData("nonexistent"), std::out_of_range);
+        REQUIRE_THROWS_AS(view.getData("nonexistent"), std::out_of_range);
     }
 
-    SUBCASE("setArrayData on an unknown implementation throws std::out_of_range")
+    SUBCASE("setData on an unknown implementation throws std::out_of_range")
     {
-        REQUIRE_THROWS_AS(view.setArrayData("nonexistent", array::Array(std::vector<float>{ 1.0f })), std::out_of_range);
+        REQUIRE_THROWS_AS(view.setData("nonexistent", array::Array(std::vector<float>{ 1.0f })), std::out_of_range);
     }
 }
 
@@ -332,6 +434,17 @@ TEST_CASE("EntityView: metadata registration")
         // Default Metadata is a "value-not-set" sentinel; no guarantee on
         // what the variant holds, just that the call doesn't throw.
         static_cast<void>(metadata);
+    }
+
+    SUBCASE("listMetadata names the metadata providers only")
+    {
+        REQUIRE(view.listMetadata().empty());
+        view.registerMetadata("num-dofs", MetadataImplementationFunction([] { return Metadata(int64_t{ 3 }); }));
+        view.registerMetadata("dof-names", MetadataImplementationFunction([] { return Metadata(std::string("a")); }));
+        auto names = view.listMetadata();
+        std::sort(names.begin(), names.end());
+        REQUIRE(names == std::vector<std::string>{ "dof-names", "num-dofs" });
+        REQUIRE(view.listImplementations(ImplementationKind::eGet).empty());
     }
 
     SUBCASE("registered metadata callback fires on getMetadata")
@@ -364,21 +477,20 @@ TEST_CASE("EntityView: metadata registration")
 // to "not registered" for callers. `hasImplementation` returns false for them, so the
 // API surface stays uniform across engines without false omissions.
 //=============================================================================
-TEST_CASE("EntityView: ArrayTensorSpecification supports flag hides the implementation from hasImplementation")
+TEST_CASE("EntityView: TensorSpecification supports flag hides the implementation from hasImplementation")
 {
     TestableEntityView view({});
 
-    ArrayTensorSpecification unsupported = makeFloat32Specification();
+    TensorSpecification unsupported = makeFloat32Specification();
     unsupported.supports = false;
-    view.registerArrayImplementation(
-        "spatial-tendon-stiffness", ImplementationKind::eGet, GetArrayImplementationFunction(unusedGet), unsupported);
+    view.registerImplementation("spatial-tendon-stiffness", GetImplementationFunction(g_kUnusedGet), unsupported);
 
     // Callers see this implementation as unavailable — the contract is "registered
     // with supports=false" == "not registered" from the consumer side.
     REQUIRE_FALSE(view.hasImplementation("spatial-tendon-stiffness", ImplementationKind::eGet));
     // Calling get/set on a supports=false implementation raises so callers don't
     // silently get bad data.
-    REQUIRE_THROWS_AS(view.getArrayData("spatial-tendon-stiffness"), std::runtime_error);
+    REQUIRE_THROWS_AS(view.getData("spatial-tendon-stiffness"), std::runtime_error);
 }
 
 //=============================================================================
@@ -423,305 +535,53 @@ TEST_CASE("EntityView: device defaults to host and round-trips")
     }
 }
 
-TEST_CASE("EntityView: descriptor callbacks preserve signed strides and output ownership")
+//=============================================================================
+// TEST: every engine write through a view raises the engine generation before and after it
+//=============================================================================
+TEST_CASE("EntityView: setData and setDataMulti raise the engine generation on entry and on exit")
 {
-    EntityView view;
-    auto owner = std::make_shared<std::vector<float>>(std::initializer_list<float>{ 1.f, 2.f, 3.f });
-    TensorDescription output;
-    output.data = owner->data() + 2;
-    output.dtype = DType::eFloat32;
-    output.shape = { 3 };
-    output.strides = { -1 };
-    output.keepAlive = owner;
-    TensorSpecification specification;
-    specification.dtype = DType::eUnknown;
-    specification.deviceKind = DeviceKind::eEngineDefault;
-    GetImplementationFunction callback = [](const TensorDescription& indices, const TensorDescription& destination)
-    {
-        CHECK(indices.isEmpty());
-        auto* values = static_cast<float*>(destination.data);
-        values[destination.strides[0]] = 7.f;
-        return destination;
-    };
-    CHECK(view.registerImplementation("legacy", ImplementationKind::eGet, callback, specification));
-    CHECK_FALSE(view.registerImplementation("legacy", ImplementationKind::eGet, callback, specification));
-    const auto result = view.getData("legacy", {}, output);
-    CHECK(result.data == output.data);
-    CHECK(result.strides == std::vector<int64_t>{ -1 });
-    CHECK((result.keepAlive == output.keepAlive));
-    CHECK((*owner)[1] == 7.f);
-    CHECK(view.getImplementationSpecification("legacy", ImplementationKind::eGet).dtype == DType::eUnknown);
-    CHECK(view.getImplementationSpecification("legacy", ImplementationKind::eGet).deviceKind ==
-          DeviceKind::eEngineDefault);
-}
-
-TEST_CASE("EntityView: legacy device overrides remain observable through Array device access")
-{
-    class LateDeviceView : public EntityView
-    {
-    public:
-        int getDeviceOrdinal() const noexcept override
-        {
-            return selected;
-        }
-        int selected{ -1 };
-    };
-    LateDeviceView view;
-    const EntityView& base = view;
-    CHECK(base.getDevice().isCpu());
-    view.selected = 2;
-    CHECK(base.getDeviceOrdinal() == 2);
-    CHECK(base.getDevice().ordinal() == 2);
-}
-
-TEST_CASE("EntityView: modern provider replacement removes the legacy raw route")
-{
-    EntityView view;
-    GetImplementationFunction legacy = [](const TensorDescription&, const TensorDescription& output) { return output; };
-    view.registerImplementation("read", ImplementationKind::eGet, legacy, TensorSpecification{});
-    GetArrayImplementationFunction current = [](const std::optional<array::Array>&, const std::optional<array::Array>&)
-    { return array::Array(std::vector<float>{ 4.f }); };
-    CHECK_FALSE(view.registerArrayImplementation("read", ImplementationKind::eGet, current, ArrayTensorSpecification{}));
-    const auto result = view.getData("read", {}, {});
-    REQUIRE(static_cast<bool>(result.keepAlive));
-    CHECK(result.shape == std::vector<int64_t>{ 1 });
-    CHECK(static_cast<float*>(result.data)[0] == 4.f);
-}
-
-TEST_CASE("EntityView: unknown descriptor metadata cannot masquerade as Array Float32")
-{
-    EntityView view;
-    TensorSpecification unknown;
-    unknown.dtype = DType::eUnknown;
-    GetImplementationFunction single = [](const TensorDescription&, const TensorDescription& output) { return output; };
-    view.registerImplementation("unknown", ImplementationKind::eGet, single, unknown);
-    CHECK(view.getImplementationSpecification("unknown", ImplementationKind::eGet).dtype == DType::eUnknown);
-    CHECK_THROWS_AS(view.getArrayImplementationSpecification("unknown", ImplementationKind::eGet), std::invalid_argument);
-    CHECK(view.getData("unknown", {}, {}).isEmpty());
-
-    GetMultiImplementationFunction multi = [](const TensorDescription&, const std::vector<TensorDescription>& output)
-    { return output; };
-    view.registerImplementation(
-        "multi", ImplementationKind::eGet, multi, std::vector<TensorSpecification>{ TensorSpecification{}, unknown });
-    CHECK(view.getMultiImplementationSpecifications("multi", ImplementationKind::eGet)[1].dtype == DType::eUnknown);
-    CHECK_THROWS_AS(
-        view.getArrayMultiImplementationSpecifications("multi", ImplementationKind::eGet), std::invalid_argument);
-    CHECK(view.getDataMulti("multi", {}, {}).empty());
-}
-
-TEST_CASE("EntityView: sparse legacy destinations retain ownership with modern providers")
-{
-    EntityView view;
-    view.registerArrayImplementation(
-        "multi", ImplementationKind::eGet,
-        GetArrayMultiImplementationFunction{
-            [](const std::optional<array::Array>&, const std::optional<std::vector<array::Array>>& output)
-            {
-                CHECK_FALSE(output.has_value());
-                return std::vector<array::Array>{ array::Array(std::vector<float>{ 1.f, 2.f }),
-                                                  array::Array(std::vector<float>{ 3.f }) };
-            } },
-        ArrayTensorSpecification{});
-    auto owner = std::make_shared<std::vector<float>>(2, 0.f);
-    TensorDescription output;
-    output.data = owner->data();
-    output.dtype = DType::eFloat32;
-    output.shape = { 2 };
-    output.keepAlive = owner;
-    const auto result = view.getDataMulti("multi", {}, { output, {} });
-    REQUIRE(result.size() == 2);
-    CHECK(result[0].data == output.data);
-    CHECK(result[0].keepAlive.get() == output.keepAlive.get());
-    CHECK((*owner)[1] == 2.f);
-    CHECK(static_cast<float*>(result[1].data)[0] == 3.f);
-    CHECK(static_cast<bool>(result[1].keepAlive));
-    CHECK_THROWS_AS(view.getDataMulti("multi", {}, { output, {}, {} }), std::invalid_argument);
-    const auto omittedTail = view.getDataMulti("multi", {}, { {} });
-    REQUIRE(omittedTail.size() == 2);
-    CHECK(static_cast<float*>(omittedTail[1].data)[0] == 3.f);
-}
-
-TEST_CASE("EntityView: descriptor bridges retain explicitly empty arrays")
-{
+    const auto generation = [] { return isaacsim::physics::manager::details::engineGeneration(); };
     TestableEntityView view({});
-    TensorDescription emptySelection;
-    emptySelection.dtype = DType::eInt32;
-    emptySelection.shape = { 0 };
-    emptySelection.device = DeviceKind::eCpu;
-    TensorDescription zeroDofData;
-    zeroDofData.dtype = DType::eFloat32;
-    zeroDofData.shape = { 2, 0 };
-    zeroDofData.device = DeviceKind::eCpu;
-    CHECK_FALSE(toArray(TensorDescription{}).has_value());
-    TensorDescription invalid = zeroDofData;
-    invalid.shape = { 2, 1 };
-    CHECK_THROWS_AS(toArray(invalid), std::invalid_argument);
-    REQUIRE(toArray(emptySelection).has_value());
-    CHECK(toArray(emptySelection)->shape()[0] == 0);
-    REQUIRE(toArray(zeroDofData).has_value());
-    CHECK(toArray(zeroDofData)->shape().shape() == std::vector<int64_t>{ 2, 0 });
+    std::optional<uint64_t> during;
+    bool throws = false;
+    view.registerImplementation("velocities",
+                                SetImplementationFunction(
+                                    [&](const array::Array&, const std::optional<array::Array>&)
+                                    {
+                                        during = generation();
+                                        if (throws)
+                                        {
+                                            throw std::runtime_error("engine failure");
+                                        }
+                                    }),
+                                makeFloat32Specification());
+    view.registerImplementation(
+        "dof-limits",
+        SetMultiImplementationFunction([&](const std::vector<array::Array>&, const std::optional<array::Array>&)
+                                       { during = generation(); }),
+        makeFloat32Specification());
 
-    bool read = false;
-    view.registerArrayImplementation("empty", ImplementationKind::eGet,
-                                     GetArrayImplementationFunction(
-                                         [&](const auto& indices, const auto& output)
-                                         {
-                                             REQUIRE(indices.has_value());
-                                             CHECK(indices->shape()[0] == 0);
-                                             CHECK_FALSE(output.has_value());
-                                             read = true;
-                                             return toArray(zeroDofData).value();
-                                         }),
-                                     makeFloat32Specification(true, false));
-    CHECK(view.getData("empty", emptySelection, {}).shape == std::vector<int64_t>{ 2, 0 });
-    CHECK(read);
+    const auto before = generation();
+    view.setData("velocities", array::Array(std::vector<float>{ 1.0f }), std::nullopt);
+    REQUIRE(during.has_value());
+    CHECK_GT(*during, before);
+    CHECK_GT(generation(), *during);
 
-    bool written = false;
-    view.registerArrayImplementation("empty", ImplementationKind::eSet,
-                                     SetArrayImplementationFunction(
-                                         [&](const auto& data, const auto& indices)
-                                         {
-                                             CHECK(data.shape().shape() == std::vector<int64_t>{ 2, 0 });
-                                             REQUIRE(indices.has_value());
-                                             CHECK(indices->shape()[0] == 0);
-                                             written = true;
-                                         }),
-                                     makeFloat32Specification(false, true));
-    view.setData("empty", zeroDofData, emptySelection);
-    CHECK(written);
-}
+    const auto beforeMulti = generation();
+    view.setDataMulti("dof-limits", { array::Array(std::vector<float>{ 1.0f }) }, std::nullopt);
+    CHECK_GT(*during, beforeMulti);
+    CHECK_GT(generation(), *during);
 
-TEST_CASE("EntityView: descriptor dispatch checks the operation before converting buffers")
-{
-    EntityView view;
-    TensorDescription reversed;
-    float values[2] = { 1.f, 2.f };
-    reversed.data = values + 1;
-    reversed.dtype = DType::eFloat32;
-    reversed.device = DeviceKind::eCpu;
-    reversed.shape = { 2 };
-    reversed.strides = { -1 };
-    CHECK_THROWS_AS(view.getData("missing", {}, reversed), std::out_of_range);
-    CHECK_THROWS_AS(view.getDataMulti("missing", {}, { reversed }), std::out_of_range);
-    CHECK_THROWS_AS(view.setData("missing", {}, {}), std::out_of_range);
-    CHECK_THROWS_AS(view.setDataMulti("missing", { {} }, {}), std::out_of_range);
+    // A write that throws may have changed the engine before it failed.
+    throws = true;
+    const auto beforeFailure = generation();
+    CHECK_THROWS_AS(
+        view.setData("velocities", array::Array(std::vector<float>{ 1.0f }), std::nullopt), std::runtime_error);
+    CHECK_GT(*during, beforeFailure);
+    CHECK_GT(generation(), *during);
 
-    ArrayTensorSpecification unsupported = makeFloat32Specification();
-    unsupported.supports = false;
-    view.registerArrayImplementation(
-        "unsupported", ImplementationKind::eGet, GetArrayImplementationFunction(unusedGet), unsupported);
-    CHECK_THROWS_AS(view.getData("unsupported", {}, reversed), std::runtime_error);
-    CHECK_THROWS_AS(toArray(reversed), std::invalid_argument);
-}
-
-TEST_CASE("EntityView: descriptor bridge accepts irrelevant negative strides")
-{
-    EntityView view;
-    auto owner = std::make_shared<std::vector<float>>(2, 0.f);
-    TensorDescription output;
-    output.data = owner->data();
-    output.dtype = DType::eFloat32;
-    output.device = DeviceKind::eCpu;
-    output.shape = { 2, 1 };
-    output.strides = { 1, -1 };
-    output.keepAlive = owner;
-    int32_t selected = 7;
-    TensorDescription indices;
-    indices.data = &selected;
-    indices.dtype = DType::eInt32;
-    indices.device = DeviceKind::eCpu;
-    indices.shape = { 1 };
-    indices.strides = { -1 };
-    view.registerArrayImplementation("read", ImplementationKind::eGet,
-                                     GetArrayImplementationFunction(
-                                         [](const auto& selection, const auto& destination)
-                                         {
-                                             REQUIRE(selection.has_value());
-                                             CHECK(static_cast<const int32_t*>(selection->data())[0] == 7);
-                                             REQUIRE(destination.has_value());
-                                             CHECK(destination->strides()[1] >= 0);
-                                             auto* data =
-                                                 const_cast<float*>(static_cast<const float*>(destination->data()));
-                                             data[0] = 3.f;
-                                             data[1] = 4.f;
-                                             return *destination;
-                                         }),
-                                     makeFloat32Specification(true));
-    const auto result = view.getData("read", indices, output);
-    CHECK((*owner)[0] == 3.f);
-    CHECK((*owner)[1] == 4.f);
-    CHECK(static_cast<bool>(result.keepAlive));
-
-    TensorDescription empty = output;
-    empty.data = nullptr;
-    empty.shape = { 0, 3 };
-    empty.strides = { -3, -1 };
-    bool sawEmpty = false;
-    view.registerArrayImplementation("empty-read", ImplementationKind::eGet,
-                                     GetArrayImplementationFunction(
-                                         [&](const auto&, const auto& destination)
-                                         {
-                                             REQUIRE(destination.has_value());
-                                             CHECK(destination->size() == 0);
-                                             sawEmpty = true;
-                                             return array::Array(std::vector<float>{ 1.f });
-                                         }),
-                                     makeFloat32Specification());
-    view.getData("empty-read", {}, empty);
-    CHECK(sawEmpty);
-}
-
-TEST_CASE("EntityView: omitted descriptor setter data keeps command slots")
-{
-    EntityView view;
-    int32_t selected = 5;
-    TensorDescription indices;
-    indices.data = &selected;
-    indices.dtype = DType::eInt32;
-    indices.device = DeviceKind::eCpu;
-    indices.shape = { 1 };
-    bool called = false;
-    view.registerArrayImplementation("sleep", ImplementationKind::eSet,
-                                     SetArrayImplementationFunction(
-                                         [&](const auto& data, const auto& selection)
-                                         {
-                                             CHECK(data.size() == 0);
-                                             REQUIRE(selection.has_value());
-                                             CHECK(static_cast<const int32_t*>(selection->data())[0] == 5);
-                                             called = true;
-                                         }),
-                                     makeFloat32Specification(false, true));
-    view.setData("sleep", {}, indices);
-    CHECK(called);
-
-    view.registerArrayImplementation("multi", ImplementationKind::eSet,
-                                     SetArrayMultiImplementationFunction(
-                                         [](const auto& data, const auto& selection)
-                                         {
-                                             CHECK_FALSE(selection.has_value());
-                                             REQUIRE(data.size() == 2);
-                                             CHECK(data[0].size() == 0);
-                                             CHECK(data[1].size() == 1);
-                                         }),
-                                     makeFloat32Specification());
-    float value = 9.f;
-    TensorDescription supplied;
-    supplied.data = &value;
-    supplied.dtype = DType::eFloat32;
-    supplied.device = DeviceKind::eCpu;
-    supplied.shape = { 1 };
-    view.setDataMulti("multi", { {}, supplied }, {});
-
-    bool mutated = false;
-    view.registerArrayImplementation("required", ImplementationKind::eSet,
-                                     SetArrayImplementationFunction(
-                                         [&](const auto& data, const auto&)
-                                         {
-                                             if (data.size() != 1)
-                                                 throw std::invalid_argument("required value missing");
-                                             mutated = true;
-                                         }),
-                                     makeFloat32Specification());
-    CHECK_THROWS_AS(view.setData("required", {}, {}), std::invalid_argument);
-    CHECK_FALSE(mutated);
+    // A write refused before the engine is called changes nothing.
+    const auto beforeRefusal = generation();
+    CHECK_THROWS_AS(view.setData("unknown", array::Array(std::vector<float>{ 1.0f }), std::nullopt), std::out_of_range);
+    CHECK_EQ(generation(), beforeRefusal);
 }

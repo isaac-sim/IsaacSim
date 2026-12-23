@@ -14,52 +14,16 @@ Structure, compose, and improve agent skills using composition patterns and the 
 
 **Side effects (disclosed):** following this skill may (1) propose updates to skill files on disk — apply when the user has authorized the scoped edits; (2) optionally upload review images to `$IMAGE_SERVER_URL`, which must be localhost-bound (default `http://localhost:8092`), never an external host, and only after user confirmation.
 
-## Prerequisites
+## Scope
 
-- Access to the skill library to inspect existing boundaries and templates. Structuring a skill does not require launching Isaac Sim or checking a GPU.
-- For runtime validation of a simulation skill, use its own environment prerequisites and the `$ISAAC_SIM_DIR`, `$ISAAC_LAB_DIR`, `$WORKSPACE_DIR` contract.
-- User authorization for skill-library writes or `$IMAGE_SERVER_URL` uploads; an explicit request to create or update the skill already authorizes the scoped file edits.
-
-## Structuring a new skill
-
-When asked how to structure a new skill, return a proposal using the [SKILL.md template](#skillmd-template). Write files when the user asks to create or update them; a structure question alone does not request file creation.
-
-Include these authoring decisions in the proposal or implementation handoff:
-
-1. **Scope and placement:** compare existing siblings and choose a new directory only for a distinct capability. For example, a tendon-driven-gripper specialist can reuse `manipulation-ik` for task-space control, `physics-simulation` for dynamics, and `usd-articulation` for asset structure without duplicating those skills.
-2. **Draft template:** include `metadata.status: draft` in the YAML frontmatter until validated. Keep custom lifecycle fields under `metadata` for portable SKILL.md parsing; the draft marker is not a claim of successful validation.
-3. **MSF development plan:** name **Discovery, Practice, Capture, Validation, Iteration** and explain what each will establish for this skill. These are its authoring phases, distinct from an orchestrator's runtime phase plan; they need not become five headings in every resulting skill.
-4. **Size and paths:** state the limits of **500 body lines** and **1024 description characters**. Keep detailed material in linked references and use environment variables rather than user-specific paths.
-5. **Discovery and integration:** identify the `skills/SKILLS.md` registration and sibling cross-links. For a proposal, show the intended entries; for an authorized creation, update them and report what was actually validated.
-
-Apply this checklist to new-skill authoring, not to unrelated simulation requests or every edit of an existing skill.
-
-## Limitations
-
-- Targets Isaac Sim 6 / Kit 110 unless a section states otherwise.
-- Does not replace official NVIDIA documentation for unsupported edge cases.
-- DISTILL proposes persistent skill updates; it does not silently rewrite the library.
-
-## Troubleshooting
-
-| Error / symptom | Cause | Solution |
-|---|---|---|
-| Extension or import not found | Wrong `$ISAAC_SIM_DIR` or stale build | Point env vars at `_build/linux-x86_64/release` or rebuild |
-| Black or empty frames | Missing lights or non-RTX render mode | Add dome/key light; confirm RTX / PathTracing settings |
-| Hang on stage load or first render | MDL compile or oversized stage | Follow isolation steps in `isaac-sim-troubleshooting` |
-
-Two parts:
-
-1. Composition patterns: structuring and orchestrating skills.
-2. Meta-Skilling Framework (MSF): building new skills from zero.
-
+Author skills for the standalone 7.x library environment and its actual public contracts.
 
 ## Capturing authoring lessons
 
 For skill-authoring work, use ORIENT → PLAN → EXECUTE → VALIDATE → DISTILL → DELIVER as a development loop. Capture reusable lessons in the skill the user asked to create or update, using the authorization already given. A planning-only request ends with a proposal; it does not require a file write. If an unrelated task reveals a useful skill change outside its authorized scope, propose that change separately and obtain authorization before applying it. This section does not require distillation for every user request.
 
 See:
-- [`AGENTS.md`](../../AGENTS.md) — the universal request handling loop and skill index
+- [`AGENTS.md`](/AGENTS.md) — the universal request handling loop and skill index
 - [`skills/skill-distillation/SKILL.md`](../skill-distillation/SKILL.md) — the full distillation procedure, generalization rule, classification table, and draft-skill promotion gates
 - [`references/quality-criteria.md`](references/quality-criteria.md) — standing rubric (keep links one level deep from this file)
 
@@ -80,7 +44,7 @@ User request → Orchestrator reads context → Routes to specific skill
 
 **Key insight:** The orchestrator doesn't do the work — it identifies which specialist skill should handle it and provides cross-cutting concerns (units, naming, validation).
 
-**Example in this library:** `isaac-sim-orchestrator` — turns natural-language requests into runnable sims and routes to `usd-pipeline`, `isaac-sim-rendering`, `isaac-sim-validator`, `physics-simulation`.
+**Example in this library:** `isaac-sim-orchestrator` — turns natural-language requests into runnable sims and routes to `usd-pipeline`, `isaac-sim-validator`, `physics-simulation`.
 
 ## 2. Chunked Processing
 
@@ -129,7 +93,6 @@ Dependencies:
   - urdf-mjcf-to-usd-conversion       # robot asset import
   - usd-articulation             # multi-link validation
   - physics-simulation           # scene + per-prim physics
-  - isaac-sim-rendering          # headless render + tone mapping
 ```
 
 Each dependency is a complete skill that can be used independently. The composite skill orchestrates when to invoke each one.
@@ -222,7 +185,7 @@ Two skills overlap. What now?
 │
 ├── They share substrate but specialize differently?
 │      → EXTRACT shared substrate to a third skill; both depend on it.
-│         (e.g. `navigation-primitives` shared by runtime nav + SDG)
+│         (e.g. `spatial-reasoning` shared by scene authoring and placement)
 │
 ├── They cover the same domain at different abstraction levels?
 │      → MERGE into one with a "When to use this skill (vs siblings)" section.
@@ -316,6 +279,8 @@ A systematic, repeatable process for developing new skills from zero to competen
 **Critical Rule:** If it's not in the file, it doesn't exist next session.
 
 ### Phase 4: Validation — prove the skill actually works
+
+When authoring or changing evals, follow [Design efficient skill evaluations](references/evaluation-design.md): build a coverage map, specify fixtures and observable outcomes, and replay acceptance checks before paid trials.
 1. Test it — perform a real task using only what's documented
 2. Check against goals — can you do what Discovery said you should?
 3. Identify gaps — tag as "Validation Gaps" for iteration

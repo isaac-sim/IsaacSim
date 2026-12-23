@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "context.borrowed_stage.cpp"
+title = "Borrow an open stage (C++)"
+summary = "Build local contexts over an OpenUSD stage and an OVStage stage that another owner opened and keeps open."
+owners = ["isaacsim.context.local", "isaacsim.context.usd"]
+topics = ["stage", "usd", "ovstage"]
+
+[build]
+adapter = "cmake"
+targets = ["context_borrowed_stage"]
+
+[run]
+adapter = "executable"
+target = "context_borrowed_stage"
+
+[requirements]
+system = ["cmake", "cpp"]
+modules = [
+    { name = "isaacsim_common", surfaces = ["native_sdk"] },
+    { name = "isaacsim_context", surfaces = ["native_sdk"] },
+    { name = "isaacsim_usd", surfaces = ["native_sdk"] },
+]
+
+[[test]]
+name = "default"
+path = "test.py"
+timeout_seconds = 15
+stdout_contains = [
+    "Native borrowed stage test passed.",
+]

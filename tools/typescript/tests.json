@@ -1,0 +1,15 @@
+{
+  "extends": "./electron.json",
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "paths": {}
+  },
+  "include": [
+    "${configDir}/tests/**/*.ts"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+    "Plugins": [
+        {
+            "Info": {
+                "IsaacPhysicsSensorSchemaVersion": 1,
+                "Types": {}
+            },
+            "Name": "isaacSensorSchema",
+            "ResourcePath": ".",
+            "Root": ".",
+            "Type": "resource"
+        }
+    ]
+}

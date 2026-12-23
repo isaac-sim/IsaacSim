@@ -1,0 +1,50 @@
+{# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+     SPDX-License-Identifier: Apache-2.0 #}
+
+{# Extend gcovr's report with file search; keep its summaries and source links. #}
+{% extends "base.html" %}
+{% block html_title %}{% if relative_path %}{{ relative_path }} - {% endif %}{{ info.head }}{% endblock %}
+{% block summary %}{% include "directory_page.summary.html" %}{% endblock %}
+{% block navigation %}{% include "directory_page.navigation.html" %}{% endblock %}
+{% block content %}
+<style>
+  .filelist > [hidden] { display: none !important; }
+  .filelist > .Box-header > :first-child,
+  .filelist > .Box-row > [role="gridcell"]:first-child {
+    width: 35%;
+    padding-right: 12px;
+  }
+  .filelist .css-truncate.css-truncate-target {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
+</style>
+{% if not info.static_report %}
+<div class="m-3">
+  <label for="file-filter">Find a file</label>
+  <input id="file-filter" type="search" placeholder="Filter by filename or path" style="margin: 8px; padding: 8px; width: min(70%, 420px);">
+  <span id="file-filter-count" role="status"></span>
+</div>
+{% endif %}
+{% include "directory_page.content.html" %}
+{% if not info.static_report %}
+<script>
+  const fileFilter = document.getElementById('file-filter');
+  const fileRows = [...document.querySelectorAll('.filelist > .Box-row')];
+  function filterFiles() {
+    const query = fileFilter.value.trim().toLowerCase();
+    let visible = 0;
+    fileRows.forEach(row => {
+      const filename = row.querySelector('[role="gridcell"]').textContent.toLowerCase();
+      row.hidden = !filename.includes(query);
+      if (!row.hidden) visible++;
+    });
+    document.getElementById('file-filter-count').textContent = `${visible} of ${fileRows.length} files`;
+  }
+  fileFilter.addEventListener('input', filterFiles);
+  filterFiles();
+</script>
+{% endif %}
+{% endblock %}

@@ -2,7 +2,9 @@ Package: generic-array
 Version: 0.14.7
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/fizyk20/generic-array.git
+Homepage: https://crates.io/crates/generic-array/0.14.7
+
+[LICENSE]
 
 The MIT License (MIT)
 

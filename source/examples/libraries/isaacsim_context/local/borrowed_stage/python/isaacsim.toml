@@ -1,0 +1,38 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "context.borrowed_stage.python"
+title = "Borrow an open stage (Python)"
+summary = "Build local contexts over an OpenUSD stage and an OVStage stage that another owner opened and keeps open."
+owners = ["isaacsim.context.local", "isaacsim.context.usd"]
+topics = ["stage", "usd", "ovstage"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+system = ["python"]
+modules = [
+    { name = "isaacsim_context", surfaces = ["python"] },
+]
+
+[[test]]
+name = "default"
+path = "test.py"
+timeout_seconds = 15
+stdout_contains = [
+    "context simulating=True, own stage=True, reads ['Cube', 'Sphere']",
+    "shared stage simulating=True, same stage=True",
+    "Borrowed stage test passed.",
+]
+
+[[test]]
+name = "unknown_option"
+arguments = ["--definitely-invalid-option"]
+expected_exit_code = 2
+stderr_contains = ["--definitely-invalid-option"]
+timeout_seconds = 60

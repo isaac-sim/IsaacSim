@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_GOOGLE_include_directive : require
+#define OVR_AREA_SHADOW_SOFTWARE
+#include "../../../shaders/cluster.h"
+#include "../../../shaders/visibility_work.h"
+#include "../../../../include/ovr/detail/lighting_table_layout.h"
+layout(local_size_x=64) in;
+layout(constant_id=7) const bool boundedVisibility=false;
+layout(constant_id=20) const uint receiverColumns=8u;
+layout(constant_id=21) const uint receiverRows=8u;
+layout(push_constant) uniform LightRange {
+    layout(offset=80) uint firstLight;
+    layout(offset=84) uint endLight;
+    layout(offset=88) uint workOffset;
+    layout(offset=92) uint raySamples;
+    layout(offset=96) vec4 rayOrigin;
+    layout(offset=112) vec4 rayEye;
+};
+layout(set=0,binding=8,std430) readonly buffer LightData { LightRecord lights[]; };
+layout(set=0,binding=11,std140) uniform Parameters { ClusterParams clusters; };
+layout(set=0,binding=12,std430) buffer Visibility { uint visibility[]; };
+layout(set=0,binding=16) uniform sampler2D receiverPosition;
+layout(set=0,binding=17) uniform sampler2D receiverNormal;
+#ifdef OVR_PROFILE_AREA_SHADOWS
+#include "shadow_sample_profile.glsl"
+#endif
+// Reuse the reference sampler, numeric guard and ordinary-compute traversal.
+// The unused serial entry point is eliminated by shader compilation.
+#include "area_shadow_ray.glsl"
+shared EmitterProposal batchProposals[64];
+shared vec4 batchPoints[64],batchNormals[64],batchOrigins[64],batchRotationHeight[64];
+shared uint batchFlags[64];
+shared vec2 batchContributions[64];
+void main() {
+    uint lightIndex=firstLight+gl_WorkGroupID.z;
+    if(lightIndex>=endLight)return; // Uniform across the entire workgroup.
+    LightRecord light=lights[lightIndex];
+    if(light.intensityType.w<2.5 || light.axisU.w<=0 || light.directionOuter.w<1)return;
+    uint slot=uint(light.directionOuter.w)-1u;
+    uvec2 extent=clusters.counts.zw,offset=uvec2(0);
+    if(boundedVisibility) {
+        uint work=workOffset+slot*OVR_VISIBILITY_WORK_WORDS;
+        offset=uvec2(visibility[work+4u],visibility[work+5u]);
+        extent=uvec2(visibility[work+6u],visibility[work+7u]);
+    }
+    uint lanes=64u/(receiverColumns*receiverRows);
+    uint lane=gl_LocalInvocationIndex,receiver=lane/lanes,sampleLane=lane%lanes;
+    uvec2 localPixel=gl_WorkGroupID.xy*uvec2(receiverColumns,receiverRows)+
+                     uvec2(receiver%receiverColumns,receiver/receiverColumns);
+    uvec2 pixel=localPixel+offset;
+    if(sampleLane==0u) {
+        uint flags=0u;
+        if(all(lessThan(localPixel,extent)) && all(lessThan(pixel,clusters.counts.zw))) {
+            flags=1u; // Owns a valid output pixel, including uncovered pixels.
+            vec4 point=texelFetch(receiverPosition,ivec2(pixel),0);
+            vec3 N=texelFetch(receiverNormal,ivec2(pixel),0).xyz;
+            batchPoints[receiver]=point;batchNormals[receiver]=vec4(N,0);
+            if(point.w>0) {
+                flags|=2u;
+                vec3 R=point.xyz-light.positionRange.xyz;
+                float height=dot(R,light.directionOuter.xyz);
+                if(dot(light.intensityType.rgb,vec3(1))>0 && height>1e-6 &&
+                   dot(R,R)<light.positionRange.w*light.positionRange.w &&
+                   dot(N,R)<abs(dot(N,light.axisU.xyz))+abs(dot(N,light.axisV.xyz))) {
+                    flags|=4u;
+                    uint seed=shadowRayHash(pixel.x+pixel.y*clusters.counts.z+lightIndex*0x9e3779b9u);
+                    vec2 rotation=vec2(float(seed>>8),float(shadowRayHash(seed)>>8))*(1.0/16777216.0);
+                    float magnitude=max(max(abs(point.x),abs(point.y)),abs(point.z));
+                    vec3 origin=point.xyz-rayOrigin.xyz+N*max(1e-6,2e-6*magnitude);
+                    batchOrigins[receiver]=vec4(origin,0);
+                    batchRotationHeight[receiver]=vec4(rotation,height,0);
+                    if(areaSolidAngleProposal)
+                        batchProposals[receiver]=prepareEmitterProposal(light.positionRange.xyz-point.xyz,light.axisU.xyz,light.axisV.xyz,N);
+#ifdef OVR_PROFILE_AREA_SHADOWS
+                    shadowSampleEvent(1u);
+#endif
+                }
+            }
+        }
+        batchFlags[receiver]=flags;
+    }
+    barrier();
+    vec2 contribution=vec2(0);
+    if((batchFlags[receiver]&4u)!=0u) {
+        vec3 point=batchPoints[receiver].xyz,N=batchNormals[receiver].xyz;
+        vec3 origin=batchOrigins[receiver].xyz;
+        vec2 rotation=batchRotationHeight[receiver].xy;
+        float height=batchRotationHeight[receiver].z;
+        EmitterProposal proposal;
+        if(areaSolidAngleProposal)proposal=batchProposals[receiver];
+        for(uint i=sampleLane;i<raySamples;i+=lanes) {
+            vec2 uv=fract(vec2((float(i)+.5)/float(raySamples),float(bitfieldReverse(i))*2.3283064365386963e-10)+rotation);
+            vec3 source=light.positionRange.xyz+light.axisU.xyz*(2*uv.x-1)+light.axisV.xyz*(2*uv.y-1);
+            vec3 incident=source-point;
+            if(areaSolidAngleProposal && proposal.count>0u)incident=sampleEmitterPoint(proposal,uv);
+            float cosine=max(dot(N,incident),0);
+            if(cosine<=0) {
+#ifdef OVR_PROFILE_AREA_SHADOWS
+                shadowSampleEvent(2u);
+#endif
+                continue;
+            }
+            float distance2=dot(incident,incident);
+            float weight=cosine*height/max(distance2*distance2,1e-20);
+            if(areaSolidAngleProposal && proposal.count>0u && proposal.solidAngle)
+                weight=cosine*inversesqrt(distance2);
+            vec3 direction=(source-rayOrigin.xyz)-origin;
+            if(areaSolidAngleProposal && proposal.count>0u)direction=point-rayOrigin.xyz+incident-origin;
+#ifdef OVR_PROFILE_AREA_SHADOWS
+            shadowSampleEvent(3u);
+#endif
+            float visible=raySegmentVisibility(origin,direction,uintBitsToFloat(0x3f7fffffu));
+            contribution+=vec2(weight*visible,weight);
+        }
+    }
+    batchContributions[lane]=contribution;
+    barrier();
+    if(sampleLane==0u && (batchFlags[receiver]&1u)!=0u) {
+        vec2 sum=vec2(0);
+        for(uint i=0u;i<lanes;++i)sum+=batchContributions[receiver*lanes+i];
+        float value=sum.y>0?clamp(sum.x/sum.y,0,1):1;
+        visibility[OVR_LIGHTING_TABLE_FLOATS+slot*clusters.counts.z*clusters.counts.w+
+                   pixel.y*clusters.counts.z+pixel.x]=floatBitsToUint(value);
+#ifdef OVR_PROFILE_AREA_SHADOWS
+        if((batchFlags[receiver]&2u)!=0u) {
+            shadowSampleEvent(0u);
+            if(value>=1)shadowSampleEvent(6u);
+            else if(value>0)shadowSampleEvent(7u);
+            if((batchFlags[receiver]&4u)!=0u && !(sum.y>0))shadowSampleEvent(11u);
+        }
+#endif
+    }
+#ifdef OVR_PROFILE_AREA_SHADOWS
+    // Padded pixels retain all barriers, including the counter reduction.
+    writeShadowSampleProfile();
+#endif
+}

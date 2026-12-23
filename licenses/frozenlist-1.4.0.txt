@@ -1,8 +1,8 @@
 Package: frozenlist
 Version: 1.4.0
 Ecosystem: pypi
-License: Apache-2.0
-Homepage: https://github.com/aio-libs/frozenlist
+License: NOASSERTION
+Homepage: Not provided
 
 Apache License
                            Version 2.0, January 2004

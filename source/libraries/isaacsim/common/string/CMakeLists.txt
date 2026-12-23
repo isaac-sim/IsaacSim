@@ -29,6 +29,4 @@ isaacsim_add_cpp_tests(
     MODULE isaacsim.common.string
     SOURCES
         tests/cpp/String.cpp
-    LABELS
-        unit
 )

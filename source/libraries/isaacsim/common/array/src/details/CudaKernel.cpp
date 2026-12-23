@@ -15,112 +15,88 @@
 
 #include "CudaKernel.hpp"
 
+#include <isaacsim/common/array/Dtype.hpp>
 #include <isaacsim/common/exceptions/Exceptions.hpp>
+#include <isaacsim/common/system/SharedLibrary.hpp>
 
+#include <cstddef>
+#include <cstdint>
+#include <cuda.h>
 #include <filesystem>
+#include <initializer_list>
+#include <memory>
+#include <optional>
 #include <string>
-
-#if defined(_WIN32)
-#    if !defined(NOMINMAX)
-#        define NOMINMAX
-#    endif
-#    if !defined(WIN32_LEAN_AND_MEAN)
-#        define WIN32_LEAN_AND_MEAN
-#    endif
-#    include <windows.h>
-#else
-#    include <dlfcn.h>
-#endif
+#include <utility>
+#include <vector>
 
 namespace
 {
 
-#if defined(_WIN32)
-constexpr const char* g_kKernelLibraryFileName = "isaacsim-common-array-cuda-kernels.dll";
-
-// Resolves the sibling kernel library next to the DLL this code itself lives in, so the lookup
-// does not depend on the process' PATH or working directory.
+// Resolves the sibling kernel library next to the library this code itself lives in, so the lookup
+// depends on neither the process' PATH and working directory nor RPATH/RUNPATH propagation.
 std::filesystem::path siblingLibraryPath()
 {
-    HMODULE ownModule = nullptr;
-    if (!::GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                              reinterpret_cast<LPCSTR>(&siblingLibraryPath), &ownModule))
+    namespace system = isaacsim::common::system;
+    const std::string fileName = system::getSharedLibraryFileName("isaacsim-common-array-cuda-kernels");
+    const std::filesystem::path modulePath = system::getModulePath(reinterpret_cast<const void*>(&siblingLibraryPath));
+    return modulePath.empty() ? std::filesystem::path(fileName) : modulePath.parent_path() / fileName;
+}
+
+// The kernel library takes a strided layout as one buffer -- the parts in the order the caller lists them,
+// such as source strides, destination strides, shape, then any positions -- so that it can pass it by value
+// or upload it in a single copy.
+std::vector<int64_t> packLayout(std::initializer_list<const std::vector<int64_t>*> parts)
+{
+    size_t size = 0;
+    for (const std::vector<int64_t>* part : parts)
     {
-        return g_kKernelLibraryFileName;
+        size += part->size();
     }
-    char path[MAX_PATH]{};
-    if (::GetModuleFileNameA(ownModule, path, MAX_PATH) == 0)
+    std::vector<int64_t> layout;
+    layout.reserve(size);
+    for (const std::vector<int64_t>* part : parts)
     {
-        return g_kKernelLibraryFileName;
+        layout.insert(layout.end(), part->begin(), part->end());
     }
-    return std::filesystem::path(path).parent_path() / g_kKernelLibraryFileName;
+    return layout;
 }
 
-void* loadLibrary(const char* name)
+// Validates and packs the layout of a strided element-wise launch: the strides of both operands and of
+// the destination, then the shape. When the lengths differ, throws if `throwIfInvalid`, and otherwise
+// returns no layout.
+std::optional<std::vector<int64_t>> packElementWiseLayout(const char* callerName,
+                                                          const std::vector<int64_t>& strides1,
+                                                          const std::vector<int64_t>& strides2,
+                                                          const std::vector<int64_t>& destinationStrides,
+                                                          const std::vector<int64_t>& shape,
+                                                          bool throwIfInvalid)
 {
-    return reinterpret_cast<void*>(::LoadLibraryA(name));
-}
-
-std::string lastLoadError()
-{
-    return "Windows error " + std::to_string(::GetLastError());
-}
-
-void* loadSymbol(void* library, const char* name)
-{
-    return reinterpret_cast<void*>(::GetProcAddress(reinterpret_cast<HMODULE>(library), name));
-}
-
-void unloadLibrary(void* library)
-{
-    if (library)
+    if (strides1.size() != shape.size() || strides2.size() != shape.size() || destinationStrides.size() != shape.size())
     {
-        ::FreeLibrary(reinterpret_cast<HMODULE>(library));
+        if (throwIfInvalid)
+        {
+            throw isaacsim::common::exceptions::CudaRuntimeError(
+                callerName, "strides and shape have different lengths", static_cast<int>(CUDA_ERROR_INVALID_VALUE));
+        }
+        return std::nullopt;
     }
+    return packLayout({ &strides1, &strides2, &destinationStrides, &shape });
 }
-#else
-#    if defined(__APPLE__)
-constexpr const char* g_kKernelLibraryFileName = "libisaacsim-common-array-cuda-kernels.dylib";
-#    else
-constexpr const char* g_kKernelLibraryFileName = "libisaacsim-common-array-cuda-kernels.so";
-#    endif
 
-// Resolves the sibling kernel library next to the shared object this code itself lives in, so
-// the lookup does not depend on RPATH/RUNPATH propagation for bare-name dlopen() calls.
-std::filesystem::path siblingLibraryPath()
+// Reports the result of a kernel entry point the way every CudaKernel method does.
+bool checkLaunch(const char* callerName, int result, bool throwIfInvalid)
 {
-    Dl_info info{};
-    if (::dladdr(reinterpret_cast<const void*>(&siblingLibraryPath), &info) == 0 || !info.dli_fname)
+    if (result != 0)
     {
-        return g_kKernelLibraryFileName;
+        if (throwIfInvalid)
+        {
+            throw isaacsim::common::exceptions::CudaRuntimeError(callerName, "kernel launch failed", result);
+        }
+        return false;
     }
-    return std::filesystem::path(info.dli_fname).parent_path() / g_kKernelLibraryFileName;
+    return true;
 }
-
-void* loadLibrary(const char* name)
-{
-    return ::dlopen(name, RTLD_LAZY | RTLD_LOCAL);
-}
-
-std::string lastLoadError()
-{
-    const char* error = ::dlerror();
-    return error ? error : "unknown error";
-}
-
-void* loadSymbol(void* library, const char* name)
-{
-    return ::dlsym(library, name);
-}
-
-void unloadLibrary(void* library)
-{
-    if (library)
-    {
-        ::dlclose(library);
-    }
-}
-#endif
 
 } // namespace
 
@@ -146,7 +122,7 @@ CudaKernel& CudaKernel::getInstance(bool throwIfInvalid)
 
 bool CudaKernel::isLoaded() const
 {
-    return m_handle != nullptr;
+    return m_library != nullptr;
 }
 
 bool CudaKernel::cast(const void* source,
@@ -209,8 +185,9 @@ bool CudaKernel::copyStrided(const void* source,
         }
         return false;
     }
-    const int result = m_copyStrided(source, destination, sourceStrides.data(), destinationStrides.data(), shape.data(),
-                                     shape.size(), elementSize, totalElements, stream);
+    const std::vector<int64_t> layout = packLayout({ &sourceStrides, &destinationStrides, &shape });
+    const int result =
+        m_copyStrided(source, destination, layout.data(), shape.size(), elementSize, totalElements, stream);
     if (result != 0)
     {
         if (throwIfInvalid)
@@ -221,6 +198,71 @@ bool CudaKernel::copyStrided(const void* source,
         return false;
     }
     return true;
+}
+
+bool CudaKernel::scatterStrided(const void* source,
+                                void* destination,
+                                const std::vector<int64_t>& sourceStrides,
+                                const std::vector<int64_t>& destinationStrides,
+                                const std::vector<int64_t>& shape,
+                                size_t axis,
+                                const std::vector<int64_t>& positions,
+                                size_t elementSize,
+                                size_t totalElements,
+                                CUstream stream,
+                                bool throwIfInvalid) const
+{
+    if (!m_scatterStrided)
+    {
+        if (throwIfInvalid)
+        {
+            throw isaacsim::common::exceptions::CudaRuntimeError(
+                "CudaKernel::scatterStrided", "the CUDA kernel library was not loaded: " + m_loadError);
+        }
+        return false;
+    }
+    // The kernel reads `shape[axis]` positions, so a mismatch would read past the uploaded list.
+    if (sourceStrides.size() != shape.size() || destinationStrides.size() != shape.size() || axis >= shape.size() ||
+        static_cast<size_t>(shape[axis]) != positions.size())
+    {
+        if (throwIfInvalid)
+        {
+            throw isaacsim::common::exceptions::CudaRuntimeError("CudaKernel::scatterStrided",
+                                                                 "strides, shape, axis, and positions are inconsistent",
+                                                                 static_cast<int>(CUDA_ERROR_INVALID_VALUE));
+        }
+        return false;
+    }
+    const std::vector<int64_t> layout = packLayout({ &sourceStrides, &destinationStrides, &shape, &positions });
+    const int result = m_scatterStrided(
+        source, destination, layout.data(), shape.size(), positions.size(), axis, elementSize, totalElements, stream);
+    if (result != 0)
+    {
+        if (throwIfInvalid)
+        {
+            throw isaacsim::common::exceptions::CudaRuntimeError(
+                "CudaKernel::scatterStrided", "kernel launch failed", static_cast<int>(result));
+        }
+        return false;
+    }
+    return true;
+}
+
+void CudaKernel::indexedCopy(const float* source,
+                             float* destination,
+                             const int64_t* sourceIndices,
+                             const int64_t* destinationIndices,
+                             const float* scales,
+                             size_t count,
+                             CUstream stream) const
+{
+    if (!m_indexedCopy)
+    {
+        throw isaacsim::common::exceptions::CudaRuntimeError(
+            "CudaKernel::indexedCopy", "the CUDA kernel library was not loaded: " + m_loadError);
+    }
+    checkLaunch("CudaKernel::indexedCopy",
+                m_indexedCopy(source, destination, sourceIndices, destinationIndices, scales, count, stream), true);
 }
 
 bool CudaKernel::take(const void* source,
@@ -272,33 +314,71 @@ bool CudaKernel::take(const void* source,
 bool CudaKernel::binaryOp(const void* source1,
                           const void* source2,
                           void* destination,
+                          const std::vector<int64_t>& strides1,
+                          const std::vector<int64_t>& strides2,
+                          const std::vector<int64_t>& destinationStrides,
+                          const std::vector<int64_t>& shape,
                           size_t count,
                           Dtype::Kind kind,
                           BinaryOp operation,
                           CUstream stream,
                           bool throwIfInvalid) const
 {
+    constexpr const char* callerName = "CudaKernel::binaryOp";
     if (!m_binaryOp)
     {
         if (throwIfInvalid)
         {
             throw isaacsim::common::exceptions::CudaRuntimeError(
-                "CudaKernel::binaryOp", "the CUDA kernel library was not loaded: " + m_loadError);
+                callerName, "the CUDA kernel library was not loaded: " + m_loadError);
         }
         return false;
     }
-    int result = m_binaryOp(
-        source1, source2, destination, count, static_cast<int32_t>(kind), static_cast<int32_t>(operation), stream);
-    if (result != 0)
+    const std::optional<std::vector<int64_t>> layout =
+        packElementWiseLayout(callerName, strides1, strides2, destinationStrides, shape, throwIfInvalid);
+    if (!layout)
+    {
+        return false;
+    }
+    return checkLaunch(callerName,
+                       m_binaryOp(source1, source2, destination, layout->data(), shape.size(), count,
+                                  static_cast<int32_t>(kind), static_cast<int32_t>(operation), stream),
+                       throwIfInvalid);
+}
+
+bool CudaKernel::binaryPredicateOp(const void* source1,
+                                   const void* source2,
+                                   void* destination,
+                                   const std::vector<int64_t>& strides1,
+                                   const std::vector<int64_t>& strides2,
+                                   const std::vector<int64_t>& destinationStrides,
+                                   const std::vector<int64_t>& shape,
+                                   size_t count,
+                                   Dtype::Kind kind,
+                                   BinaryPredicateOp operation,
+                                   CUstream stream,
+                                   bool throwIfInvalid) const
+{
+    constexpr const char* callerName = "CudaKernel::binaryPredicateOp";
+    if (!m_binaryPredicateOp)
     {
         if (throwIfInvalid)
         {
             throw isaacsim::common::exceptions::CudaRuntimeError(
-                "CudaKernel::binaryOp", "kernel launch failed", static_cast<int>(result));
+                callerName, "the CUDA kernel library was not loaded: " + m_loadError);
         }
         return false;
     }
-    return true;
+    const std::optional<std::vector<int64_t>> layout =
+        packElementWiseLayout(callerName, strides1, strides2, destinationStrides, shape, throwIfInvalid);
+    if (!layout)
+    {
+        return false;
+    }
+    return checkLaunch(callerName,
+                       m_binaryPredicateOp(source1, source2, destination, layout->data(), shape.size(), count,
+                                           static_cast<int32_t>(kind), static_cast<int32_t>(operation), stream),
+                       throwIfInvalid);
 }
 
 bool CudaKernel::unaryOp(const void* source,
@@ -332,9 +412,41 @@ bool CudaKernel::unaryOp(const void* source,
     return true;
 }
 
+bool CudaKernel::unaryPredicateOp(const void* source,
+                                  void* destination,
+                                  size_t count,
+                                  Dtype::Kind kind,
+                                  UnaryPredicateOp operation,
+                                  CUstream stream,
+                                  bool throwIfInvalid) const
+{
+    if (!m_unaryPredicateOp)
+    {
+        if (throwIfInvalid)
+        {
+            throw isaacsim::common::exceptions::CudaRuntimeError(
+                "CudaKernel::unaryPredicateOp", "the CUDA kernel library was not loaded: " + m_loadError);
+        }
+        return false;
+    }
+    int result = m_unaryPredicateOp(
+        source, destination, count, static_cast<int32_t>(kind), static_cast<int32_t>(operation), stream);
+    if (result != 0)
+    {
+        if (throwIfInvalid)
+        {
+            throw isaacsim::common::exceptions::CudaRuntimeError(
+                "CudaKernel::unaryPredicateOp", "kernel launch failed", static_cast<int>(result));
+        }
+        return false;
+    }
+    return true;
+}
+
 bool CudaKernel::reduceOp(const void* source,
                           void* destination,
-                          size_t count,
+                          size_t rows,
+                          size_t rowLength,
                           Dtype::Kind kind,
                           ReduceOp operation,
                           CUstream stream,
@@ -349,8 +461,8 @@ bool CudaKernel::reduceOp(const void* source,
         }
         return false;
     }
-    int result =
-        m_reduceOp(source, destination, count, static_cast<int32_t>(kind), static_cast<int32_t>(operation), stream);
+    int result = m_reduceOp(
+        source, destination, rows, rowLength, static_cast<int32_t>(kind), static_cast<int32_t>(operation), stream);
     if (result != 0)
     {
         if (throwIfInvalid)
@@ -365,19 +477,22 @@ bool CudaKernel::reduceOp(const void* source,
 
 CudaKernel::CudaKernel()
 {
-    const std::string libraryPath = siblingLibraryPath().string();
-    m_handle = loadLibrary(libraryPath.c_str());
-    if (!m_handle)
+    const std::filesystem::path libraryPath = siblingLibraryPath();
+    system::LoadOptions options;
+    options.binding = system::SymbolBinding::eLazy;
+    system::SharedLibrary library = system::SharedLibrary::open(libraryPath, options);
+    if (!library.isLoaded())
     {
-        m_loadError = "could not load '" + libraryPath + "': " + lastLoadError();
+        m_loadError = "could not load " + library.getError();
         return;
     }
+    m_library = std::make_unique<system::SharedLibrary>(std::move(library));
     // A library that loads but exports nothing usually means a stale copy, or entry points built
     // without the export macro, so collect every name that failed rather than just the first.
     std::string missingSymbols;
     auto resolveSymbol = [&](const char* name)
     {
-        void* symbol = loadSymbol(m_handle, name);
+        void* symbol = m_library->getSymbol(name);
         if (!symbol)
         {
             if (!missingSymbols.empty())
@@ -391,31 +506,37 @@ CudaKernel::CudaKernel()
 
     m_cast = reinterpret_cast<CastFunction>(resolveSymbol("castFunction"));
     m_copyStrided = reinterpret_cast<CopyStridedFunction>(resolveSymbol("copyStridedFunction"));
+    m_scatterStrided = reinterpret_cast<ScatterStridedFunction>(resolveSymbol("scatterStridedFunction"));
+    m_indexedCopy = reinterpret_cast<IndexedCopyFunction>(resolveSymbol("indexedCopyFunction"));
     m_take = reinterpret_cast<TakeFunction>(resolveSymbol("takeFunction"));
-    m_binaryOp = reinterpret_cast<BinaryOpFunction>(resolveSymbol("binaryOpFunction"));
+    // The binary entry points were renamed when they started taking a stride layout, so a stale kernel library with
+    // the earlier contiguous-only signatures fails to resolve instead of being called with mismatched arguments.
+    m_binaryOp = reinterpret_cast<BinaryOpFunction>(resolveSymbol("binaryOpStridedFunction"));
+    m_binaryPredicateOp = reinterpret_cast<BinaryPredicateOpFunction>(resolveSymbol("binaryPredicateOpStridedFunction"));
     m_unaryOp = reinterpret_cast<UnaryOpFunction>(resolveSymbol("unaryOpFunction"));
+    m_unaryPredicateOp = reinterpret_cast<UnaryPredicateOpFunction>(resolveSymbol("unaryPredicateOpFunction"));
     m_reduceOp = reinterpret_cast<ReduceOpFunction>(resolveSymbol("reduceOpFunction"));
 
     if (!missingSymbols.empty())
     {
         // Every entry point is cleared, not just the ones that failed: the library is unloaded
         // below, so a pointer that did resolve would dangle into unmapped memory.
-        m_loadError = "loaded '" + libraryPath + "' but could not resolve: " + missingSymbols;
-        unloadLibrary(m_handle);
-        m_handle = nullptr;
+        m_loadError = "loaded '" + libraryPath.string() + "' but could not resolve: " + missingSymbols;
+        m_library.reset();
         m_cast = nullptr;
         m_copyStrided = nullptr;
+        m_scatterStrided = nullptr;
+        m_indexedCopy = nullptr;
         m_take = nullptr;
         m_binaryOp = nullptr;
+        m_binaryPredicateOp = nullptr;
         m_unaryOp = nullptr;
+        m_unaryPredicateOp = nullptr;
         m_reduceOp = nullptr;
     }
 }
 
-CudaKernel::~CudaKernel()
-{
-    unloadLibrary(m_handle);
-}
+CudaKernel::~CudaKernel() = default;
 
 } // namespace details
 } // namespace array

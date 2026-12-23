@@ -1,0 +1,152 @@
+
+### 1 paused, stored type
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: 100000012
+    attributes: "size"
+    columns {
+      packed_double {
+        values: [4]
+      }
+    }
+  }
+  result_sets {
+    simulation_time_ns: 100000012
+    attributes: "extent"
+    columns {
+      packed_float3_array {
+        values {
+          values {
+            x: -2
+            y: -2
+            z: -2
+          }
+          values {
+            x: 2
+            y: 2
+            z: 2
+          }
+        }
+      }
+    }
+  }
+  read_watermark_ns: 140000008
+  available_watermark_ns: 140000008
+
+### 2 running, stored type
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: 160000012
+    attributes: "size"
+    columns {
+      packed_double {
+        values: [6]
+      }
+    }
+  }
+  result_sets {
+    simulation_time_ns: 160000012
+    attributes: "extent"
+    columns {
+      packed_float3_array {
+        values {
+          values {
+            x: -3
+            y: -3
+            z: -3
+          }
+          values {
+            x: 3
+            y: 3
+            z: 3
+          }
+        }
+      }
+    }
+  }
+  read_watermark_ns: 220000008
+  available_watermark_ns: 220000008
+
+### 3 paused, converted
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: 220000012
+    attributes: "size"
+    columns {
+      packed_double {
+        values: [3]
+      }
+    }
+  }
+  result_sets {
+    simulation_time_ns: 220000012
+    attributes: "extent"
+    columns {
+      packed_float3_array {
+        values {
+          values {
+            x: -1.5
+            y: -1.5
+            z: -1.5
+          }
+          values {
+            x: 1.5
+            y: 1.5
+            z: 1.5
+          }
+        }
+      }
+    }
+  }
+  read_watermark_ns: 260000008
+  available_watermark_ns: 260000008
+
+### 4 running, converted
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: 280000012
+    attributes: "size"
+    columns {
+      packed_double {
+        values: [5]
+      }
+    }
+  }
+  result_sets {
+    simulation_time_ns: 280000012
+    attributes: "extent"
+    columns {
+      packed_float3_array {
+        values {
+          values {
+            x: -2.5
+            y: -2.5
+            z: -2.5
+          }
+          values {
+            x: 2.5
+            y: 2.5
+            z: 2.5
+          }
+        }
+      }
+    }
+  }
+  read_watermark_ns: 340000008
+  available_watermark_ns: 340000008

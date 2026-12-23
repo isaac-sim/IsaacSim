@@ -1,0 +1,42 @@
+id = "benchmarks.robot_motion.cumotion.pick_place"
+title = "Pick-and-Place State Machine"
+summary = "Use cuMotion RMPflow and measured state to stack and unstack two cubes with a Franka Panda robot."
+owners = [
+    "isaacsim.performance.benchmarking",
+    "isaacsim.client.prims",
+    "isaacsim.client.stage",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+    "isaacsim.robot_motion.cumotion",
+    "isaacsim.robot_motion.motion_generation",
+    "isaacsim.context.local",
+]
+topics = ["controllers", "manipulation", "motion_generation", "physics", "state_machine"]
+references = ["motion_generation.pick_place_state_machine"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+system = ["python"]
+python_packages = ["transitions==0.9.3", "numpy==2.5.3", "warp-lang==1.18.0", "usd-exchange==3.1.0"]
+modules = [
+    { name = "isaacsim_storage", surfaces = ["python"] },
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_robot_motion", surfaces = ["python"] },
+    { name = "isaacsim_performance", surfaces = ["python"] },
+]
+
+[[test]]
+name = "smoke"
+path = "test.py"
+timeout_seconds = 300
+stdout_contains = ["Benchmark smoke test passed."]

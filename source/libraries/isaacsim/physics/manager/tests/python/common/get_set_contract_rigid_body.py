@@ -41,7 +41,7 @@ from __future__ import annotations
 import os
 import sys
 
-import isaacsim.physics.manager.impl.tensors as t
+import isaacsim.physics.registration as registration
 import pytest
 import warp as wp
 
@@ -77,16 +77,20 @@ class _RigidBodyContractBase(_ContractMixin, GridTestBase):
     Args:
         test_case: Test instance associated with the scenario.
         device_params: Simulation and tensor device selection.
+        shared_scene: Compatible scene already attached to the simulation, or None to build it.
 
     """
 
-    def __init__(self, test_case: object, device_params: DeviceParams) -> None:
+    def __init__(
+        self, test_case: object, device_params: DeviceParams, *, shared_scene: GridTestBase | None = None
+    ) -> None:
         grid_params = GridParams(num_envs=8, env_spacing=1.0)
         sim_params = SimParams()
         sim_params.gravity_mag = 0.0
-        super().__init__(test_case, grid_params, sim_params, device_params)
-        actor_path = self.env_template_path.AppendChild("ball")
-        self.create_rigid_ball(actor_path, Transform((0.0, 0.0, 0.5)), 0.15)
+        super().__init__(test_case, grid_params, sim_params, device_params, shared_scene=shared_scene)
+        if shared_scene is None:
+            actor_path = self.env_template_path.AppendChild("ball")
+            self.create_rigid_ball(actor_path, Transform((0.0, 0.0, 0.5)), 0.15)
         self.is_gpu = bool(device_params.use_gpu_pipeline)
 
     def on_start(self, sim: object) -> None:
@@ -271,13 +275,12 @@ class WriteOnlyRejectsGetCommon(_RigidBodyContractBase):
 
     def check_cell(self) -> None:
         """Verify write support and rejection of reading the force operation."""
-        tc = self.test_case
         assert list(self.view.paths) == ["/envs/*/ball"]
         empty = self.sim.create_rigid_body_view("/does/not/match")
         assert empty.count == 0
         assert list(empty.paths) == ["/does/not/match"]
-        assert self.view.has_impl("apply-forces", t.ImplKind.Set)
-        assert not (self.view.has_impl("apply-forces", t.ImplKind.Get))
+        assert self.view.has_implementation("apply-forces", registration.ImplementationKind.Set)
+        assert not (self.view.has_implementation("apply-forces", registration.ImplementationKind.Get))
         data = wp.zeros((self.num_envs, 3), dtype=wp.float32, device=self.wp_device)
         self.view.set_data("apply-forces", data)
         with pytest.raises(Exception, match="get-implementation 'apply-forces' not registered"):

@@ -1,0 +1,20 @@
+{
+  "extends": "./tsconfig.electron.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "dist",
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "inlineSources": true,
+    "noEmit": false,
+    "declaration": true,
+    "sourceMap": true
+  },
+  "include": [
+    "renderer/**/*",
+    "*.cts"
+  ]
+}

@@ -17,8 +17,3 @@
 
 from .impl.config import MJCFImporterConfig as MJCFImporterConfig
 from .impl.converter import MJCFImporter as MJCFImporter
-
-try:
-    from .impl.extension import *
-except ImportError:
-    pass

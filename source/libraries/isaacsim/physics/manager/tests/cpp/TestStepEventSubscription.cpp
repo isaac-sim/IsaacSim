@@ -16,6 +16,8 @@
 #include <doctest/doctest.h>
 #include <isaacsim/physics/manager/PhysicsSimulation.hpp>
 #include <isaacsim/physics/registration/Physics.hpp>
+#include <isaacsim/physics/registration/simulator/Simulation.hpp>
+#include <isaacsim/physics/registration/simulator/Simulator.hpp>
 
 #include <atomic>
 
@@ -41,13 +43,13 @@ struct CapturedSubscribe
 
 CapturedSubscribe g_capture;
 
-// Build a `Simulation` whose `simulationFunctions.subscribePhysicsOnStepEvents`
+// Build a `SimulationBackend` whose `simulationFunctions.subscribePhysicsOnStepEvents`
 // captures the call into `g_capture` and returns a unique subscription id.
-Simulation makeStubSimulation()
+SimulationBackend makeStubBackend()
 {
-    Simulation simulation;
-    simulation.simulationFunctions.subscribePhysicsOnStepEvents =
-        [](bool preStep, int order, OnPhysicsStepEventFunction onUpdate) -> SubscriptionId
+    SimulationBackend backend;
+    backend.simulationFunctions.subscribePhysicsOnStepEvents = [](bool preStep, int order,
+                                                                  OnPhysicsStepEventFunction onUpdate) -> SubscriptionId
     {
         g_capture.calls.fetch_add(1);
         g_capture.lastPreStep = preStep;
@@ -57,12 +59,12 @@ Simulation makeStubSimulation()
         g_capture.nextId = SubscriptionId(g_capture.nextId.id + 1);
         return id;
     };
-    simulation.simulationFunctions.unsubscribePhysicsOnStepEvents = [](SubscriptionId id)
+    backend.simulationFunctions.unsubscribePhysicsOnStepEvents = [](SubscriptionId id)
     {
         g_capture.unsubscribeCallCount.fetch_add(1);
         g_capture.lastUnsubscribedSubscriptionId = id;
     };
-    return simulation;
+    return backend;
 }
 
 void resetCapture()
@@ -86,7 +88,7 @@ TEST_CASE("subscribePhysicsOnStepEvents forwards preStep=true")
 {
     resetCapture();
 
-    Simulation engine = makeStubSimulation();
+    SimulationBackend engine = makeStubBackend();
     SimulationId simulationId = registerSimulation(engine, "PreStepTest");
     REQUIRE(simulationId != g_kInvalidSimulationId);
 
@@ -111,7 +113,7 @@ TEST_CASE("subscribePhysicsOnStepEvents forwards preStep=true")
 TEST_CASE("subscribePhysicsOnStepEvents forwards preStep=false")
 {
     resetCapture();
-    Simulation engine = makeStubSimulation();
+    SimulationBackend engine = makeStubBackend();
     SimulationId simulationId = registerSimulation(engine, "PostStepTest");
 
     OnPhysicsStepEventFunction callback = [](float /*elapsedTime*/, const PhysicsStepContext& /*context*/) {};
@@ -133,7 +135,7 @@ TEST_CASE("subscribePhysicsOnStepEvents forwards preStep=false")
 TEST_CASE("subscribePhysicsOnStepEvents preserves the order integer")
 {
     resetCapture();
-    Simulation engine = makeStubSimulation();
+    SimulationBackend engine = makeStubBackend();
     SimulationId simulationId = registerSimulation(engine, "OrderTest");
 
     OnPhysicsStepEventFunction callback = [](float /*elapsedTime*/, const PhysicsStepContext& /*context*/) {};
@@ -157,7 +159,7 @@ TEST_CASE("subscribePhysicsOnStepEvents preserves the order integer")
 TEST_CASE("subscribePhysicsOnStepEvents pre+post produce distinct subscription ids")
 {
     resetCapture();
-    Simulation engine = makeStubSimulation();
+    SimulationBackend engine = makeStubBackend();
     SimulationId simulationId = registerSimulation(engine, "DistinctIdTest");
 
     OnPhysicsStepEventFunction callback = [](float /*elapsedTime*/, const PhysicsStepContext& /*context*/) {};
@@ -188,7 +190,7 @@ TEST_CASE("subscribePhysicsOnStepEvents returns invalid id when no simulation su
     // Register a simulation whose simulationFunctions.subscribePhysicsOnStepEvents
     // is *not* set — the umbrella should skip it and ultimately return
     // invalid.
-    Simulation engine; // default: all functions null
+    SimulationBackend engine; // default: all functions null
     SimulationId simulationId = registerSimulation(engine, "NoStepFunctionsTest");
     REQUIRE(simulationId != g_kInvalidSimulationId);
 

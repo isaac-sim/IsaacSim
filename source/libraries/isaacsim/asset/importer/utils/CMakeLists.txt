@@ -20,6 +20,4 @@ isaacsim_add_python_module(
 
 isaacsim_add_python_tests(
     MODULE isaacsim.asset.importer.utils
-    LABELS
-        unit
 )

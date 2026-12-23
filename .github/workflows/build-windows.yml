@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
 name: Build (Windows)
@@ -22,9 +22,20 @@ jobs:
       run:
         shell: powershell
     env:
-      PM_PACKAGES_ROOT: ${{ github.workspace }}\.cache\packman
+      BUILD_CONFIG: ${{ inputs.config }}
+      BUILD_PLATFORM: ${{ inputs.platform }}
+      ISAACSIM_SKIP_PACKAGE_NOTICES: "1"
 
     steps:
+      - name: Validate build inputs
+        run: |
+          if ($env:BUILD_PLATFORM -ne 'windows-x86_64') { throw "Unsupported platform: $env:BUILD_PLATFORM" }
+          switch ($env:BUILD_CONFIG) {
+            'release' { "BUILD_FLAG=-r" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV }
+            'debug'   { "BUILD_FLAG=-d" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV }
+            default   { throw "Unsupported configuration: $env:BUILD_CONFIG" }
+          }
+
       - name: Enable Git long paths
         run: git config --global core.longpaths true
 
@@ -39,89 +50,97 @@ jobs:
           git clean -fdx
           git reset --hard HEAD
 
-      - name: Create short-path junction
+      - name: Toolchain diagnostics
         run: |
-          # Windows path lengths blow up MSVC compiles on deep extension paths.
-          # Junction C:\b -> workspace keeps paths short.
-          if (Test-Path 'C:\b') {
-            cmd /c "rmdir C:\b" 2>$null
-            if (Test-Path 'C:\b') { Remove-Item -Recurse -Force 'C:\b' }
-          }
-          cmd /c "mklink /J C:\b ${{ github.workspace }}"
-          Write-Host "Junction created: C:\b -> ${{ github.workspace }}"
-          if (!(Test-Path 'C:\b\build.bat')) {
-            throw "Junction verification failed - build.bat not found at C:\b\build.bat"
-          }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vswhere) { & $vswhere -all -products * -property installationPath } else { Write-Host "vswhere missing" }
+          Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Include" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name
+          git --version; git lfs version
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Free
+          $PSVersionTable.PSVersion
 
-      - name: Patch repoman.py to respect OMNI_REPO_ROOT
+      # Short path: MSVC/CMake object paths easily exceed MAX_PATH under the runner workspace. A real
+      # worktree (not a junction) is required: build.py's Path.resolve() expands junctions to the long path.
+      - name: Create short-path worktree
         run: |
-          # repoman.py uses os.path.realpath(__file__) which follows the junction
-          # back to the long checkout path. Patch it to prefer OMNI_REPO_ROOT.
-          python 'C:\b\.github\ci\patch_repoman.py'
+          # Cleanup goes through cmd: under PowerShell 5.1 (ErrorActionPreference=Stop) native stderr is fatal.
+          if (Test-Path 'C:\b') { cmd /c "rmdir C:\b >nul 2>&1" }
+          if (Test-Path 'C:\b') { cmd /c "git worktree remove --force C:\b >nul 2>&1" }
+          if (Test-Path 'C:\b') { cmd /c "rmdir /s /q C:\b >nul 2>&1" }
+          cmd /c "git worktree prune >nul 2>&1"
+          git worktree add --detach C:\b HEAD
+          if ($LASTEXITCODE -ne 0) { throw "git worktree add failed" }
+          git -C C:\b lfs checkout
+          if (!(Test-Path 'C:\b\build.bat')) { throw "Worktree verification failed" }
 
-      - name: Build and Package
+      # The internal packman MSVC/WinSDK toolchain package is not part of this repo; build.py falls
+      # back to the Visual Studio install found via vswhere.
+      - name: Build and package libraries
         working-directory: C:\b
-        env:
-          OMNI_REPO_ROOT: "C:\\b"
         run: |
-          $ErrorActionPreference = 'Stop'
-
-          New-Item -Path 'C:\b\.eula_accepted' -ItemType File -Force | Out-Null
-
-          Write-Host "::group::Build (${{ inputs.config }})"
-          cmd /c "cd /d C:\b && C:\b\build.bat -r"
-          if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
+          # WORKAROUND: pwsh 7 exports a PSModulePath that makes the Windows PowerShell 5.1 spawned by
+          # tools\pixi.bat lose Microsoft.PowerShell.Utility (Get-FileHash not found). Reset it.
+          $env:PSModulePath = "$env:WINDIR\System32\WindowsPowerShell\v1.0\Modules"
+          Write-Host "::group::Build Libraries ($env:BUILD_CONFIG)"
+          cmd /c "cd /d C:\b && build.bat libraries $env:BUILD_FLAG --rebuild --profile standard --wheel --skip-developer-environment"
+          if ($LASTEXITCODE -ne 0) { throw "Libraries build failed with exit code $LASTEXITCODE" }
           Write-Host "::endgroup::"
 
-          Write-Host "::group::Package"
-          cmd /c "cd /d C:\b && C:\b\repo.bat package -c ${{ inputs.config }} -m isaac-sim-standalone"
-          if ($LASTEXITCODE -ne 0) { throw "Package failed with exit code $LASTEXITCODE" }
-          Write-Host "::endgroup::"
-
-      - name: List packaged artifacts
+      - name: Archive library build tree
+        working-directory: C:\b
         run: |
-          Write-Host "=== Packages created ==="
-          if (Test-Path "C:\b\_build\packages\") {
-            Get-ChildItem -Path "C:\b\_build\packages\" | Format-Table Name, Length, LastWriteTime
-          } else {
-            Write-Host "No packages directory found"
-          }
+          Start-Sleep -Seconds 5
+          $dir = "isaacsim-libraries-$env:BUILD_CONFIG"
+          tar -cf "_build\$dir.tar" `
+            --exclude="$dir/developer-environment" --exclude="$dir/ovphysx-cache" `
+            --exclude="$dir/Testing" --exclude="$dir/warp-cache" `
+            -C _build $dir
+          if ($LASTEXITCODE -ne 0) { throw "tar failed" }
 
-      - name: Fingerprint artifacts (pre-upload)
+          $archive = Get-Item -LiteralPath "_build\$dir.tar"
+          $sha = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha  $($archive.Length)  $($archive.Name)" |
+            Set-Content -LiteralPath '_build\artifact-manifest.txt' -Encoding Ascii -NoNewline
+
+      # Compiled pixi source packages (openssl, libdatachannel, ...), reused by the test jobs of this run.
+      - name: Archive pixi source-package artifacts
+        working-directory: C:\b
         run: |
-          Write-Host '=== Artifact fingerprints (pre-upload) ==='
-          $manifest = 'C:\b\_build\packages\artifact-manifest.txt'
-          '' | Set-Content -Path $manifest -NoNewline
-          $files = Get-ChildItem -Path 'C:\b\_build\packages\' -Recurse -Include '*.7z','*.zip' | Sort-Object FullName
-          foreach ($f in $files) {
-            $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLower()
-            Write-Host ('  ' + $f.FullName + '  size=' + $f.Length + '  sha256=' + $hash)
-            "$hash  $($f.Length)  $($f.Name)" | Add-Content -Path $manifest
-          }
-          Write-Host '--- Manifest ---'
-          Get-Content $manifest
+          tar -cf _build\pixi-artifacts.tar -C .pixi artifacts-v0
+          if ($LASTEXITCODE -ne 0) { throw "tar failed" }
 
-      - name: Upload packaged artifacts
+      - name: Upload pixi source-package artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: isaac-sim-packages-${{ inputs.platform }}-${{ inputs.config }}
-          path: C:\b\_build\packages\
-          compression-level: 0
+          name: pixi-artifacts-${{ inputs.platform }}-${{ inputs.config }}
+          path: C:/b/_build/pixi-artifacts.tar
+          retention-days: 1
+
+      - name: Upload library build tree
+        uses: actions/upload-artifact@v4
+        with:
+          name: isaacsim-libraries-build-${{ inputs.platform }}-${{ inputs.config }}
+          path: |
+            C:/b/_build/isaacsim-libraries-${{ inputs.config }}.tar
+            C:/b/_build/artifact-manifest.txt
+          if-no-files-found: error
           retention-days: 7
-        if: success()
+
+      - name: Upload wheels
+        uses: actions/upload-artifact@v4
+        with:
+          name: isaacsim-libraries-${{ inputs.platform }}-${{ inputs.config }}
+          path: C:/b/_build/isaacsim-libraries-artifacts/
+          retention-days: 7
 
       - name: Upload build logs (on failure)
         uses: actions/upload-artifact@v4
-        with:
-          name: build-logs-${{ inputs.platform }}-${{ inputs.config }}
-          path: |
-            C:\b\_build\**\*.log
-            C:\b\_repo\repo.log
-            C:\b\_repo\repolog*.txt
-          retention-days: 7
         if: failure()
+        with:
+          name: build-libraries-logs-${{ inputs.platform }}-${{ inputs.config }}
+          path: C:/b/_build/**/*.log
+          retention-days: 7
 
-      - name: Remove junction
+      - name: Remove worktree
         if: always()
-        run: |
-          if (Test-Path 'C:\b') { cmd /c "rmdir C:\b" }
+        run: if (Test-Path 'C:\b') { cmd /c "git worktree remove --force C:\b >nul 2>&1"; if (Test-Path 'C:\b') { cmd /c "rmdir /s /q C:\b >nul 2>&1" }; $global:LASTEXITCODE = 0 }

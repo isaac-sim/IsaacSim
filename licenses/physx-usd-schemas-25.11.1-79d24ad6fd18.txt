@@ -1,0 +1,7 @@
+Package: physx-usd-schemas
+Version: 25.11.1
+Ecosystem: pypi
+License: LicenseRef-NVIDIA-Omniverse
+Homepage: Not provided
+
+License text is unavailable for this entry.

@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+[build-system]
+requires = ["setuptools>=84,<85", "packaging>=24.2"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "isaacsim-cli"
+dynamic = ["version"]
+description = "Isaac Sim CLI with an optional terminal frontend"
+license = "Apache-2.0"
+license-files = ["LICENSE", "THIRD-PARTY.txt"]
+requires-python = ">=3.11"
+dependencies = ["packaging>=23.2,<24", "rich>=14.3.4"]
+
+[project.scripts]
+isaacsim-cli = "isaacsim_cli.main:main"
+isaacsim-cli-completion = "isaacsim_cli.completion_dispatch:entrypoint"
+
+[project.optional-dependencies]
+tui = ["textual>=8.2,<9"]
+test = ["pytest>=8,<10", "pytest-asyncio>=0.24,<2"]
+
+[tool.setuptools]
+packages = ["isaacsim_cli", "isaacsim_cli.core", "isaacsim_cli.tui"]
+package-dir = { isaacsim_cli = "." }
+include-package-data = false
+
+[tool.setuptools.dynamic]
+version = { file = "VERSION" }
+
+[tool.setuptools.package-data]
+"isaacsim_cli" = ["release.json", "VERSION", "completions/*", "_templates/*/*"]
+"isaacsim_cli.tui" = ["*.tcss"]
+"isaacsim_cli.core" = ["pixi-bootstrap.json", "system_requirements.toml"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]

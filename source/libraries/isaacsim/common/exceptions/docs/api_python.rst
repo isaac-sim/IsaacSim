@@ -20,8 +20,9 @@
 Python guide and API reference
 ==============================
 
-The Python API exposes the same exception hierarchy as the C++ API through nanobind. Every exception is a subclass of
-``IsaacSimException``, which is itself a subclass of the built-in ``Exception``.
+The Python API exposes the exception types below through nanobind. Native-only
+``CudaRuntimeError`` is not exported. Every exception
+is a subclass of ``IsaacSimException``, which is itself a subclass of the built-in ``Exception``.
 
 .. _isaacsim-common-exceptions-python-summary:
 
@@ -33,78 +34,78 @@ Summary
 * ``PrimPathStringError``
 * ``AttributeNameError``
 * ``ValueTypeError``
+* ``StatusError``
+
+Native operations set the structured attributes of ``PrimPathError``, ``PrimPathStringError``,
+``AttributeNameError`` and ``ValueTypeError``. Constructing these exceptions directly in Python
+accepts positional message arguments only, and the instance has no structured attributes. When an
+exception may come from either source, read its attributes with ``getattr``, such as
+``getattr(error, "prim_path", None)``.
+``StatusError`` accepts its code and details in Python as well.
 
 .. _isaacsim-common-exceptions-python-base:
 
 IsaacSimException
 ==================
 
-Catch ``IsaacSimException`` to handle any exception raised by Isaac Sim code without depending on a specific
-exception subtype:
+Catch ``IsaacSimException`` to handle any Isaac Sim exception, independently of its subtype:
 
-.. code-block:: python
-
-    from isaacsim.common.exceptions import IsaacSimException
-
-    try:
-        ...
-    except IsaacSimException as error:
-        print(str(error))
+.. literalinclude:: snippets/handling.py
+   :language: python
+   :start-after: # [start-base]
+   :end-before: # [end-base]
+   :dedent: 4
 
 .. _isaacsim-common-exceptions-python-invalid-prim-path:
 
 PrimPathError
 ================
 
-Raised when a USD prim path does not refer to a usable prim. Exposes the offending path through ``prim_path``:
-
-.. code-block:: python
-
-    from isaacsim.common.exceptions import PrimPathError
-
-    try:
-        ...
-    except PrimPathError as error:
-        print(error.prim_path)
+This exception indicates that a USD prim path does not refer to a usable prim. It exposes the
+invalid path through ``prim_path``.
 
 .. _isaacsim-common-exceptions-python-invalid-prim-path-string:
 
 PrimPathStringError
 =======================
 
-Raised when a string does not parse as a valid USD prim path. Exposes the offending string through
-``prim_path``:
-
-.. code-block:: python
-
-    from isaacsim.common.exceptions import PrimPathStringError
-
-    try:
-        ...
-    except PrimPathStringError as error:
-        print(error.prim_path)
+This exception indicates that a string does not parse as a valid USD prim path. It exposes the
+invalid string through ``prim_path``.
 
 .. _isaacsim-common-exceptions-python-invalid-attribute-name:
 
 AttributeNameError
 ======================
 
-Raised when a caller references an attribute name that does not exist or is not accepted. Exposes the offending name
-through ``attribute_name``.
+This exception indicates that a caller references a nonexistent or unsupported attribute name. It
+exposes the invalid name through ``attribute_name``.
 
 .. _isaacsim-common-exceptions-python-invalid-value-type:
 
 ValueTypeError
 ==================
 
-Raised when a value's type does not match the type expected for an attribute. Exposes ``attribute_name``,
-``expected_type``, and ``actual_type``:
+This exception indicates that a value's type does not match the expected attribute type. It exposes
+``attribute_name``, ``expected_type``, and ``actual_type``.
 
-.. code-block:: python
+.. _isaacsim-common-exceptions-python-status-error:
 
-    from isaacsim.common.exceptions import ValueTypeError
+StatusError
+===========
 
-    try:
-        ...
-    except ValueTypeError as error:
-        print(f"{error.attribute_name}: expected {error.expected_type}, got {error.actual_type}")
+This exception indicates a failed operation that reports failure through an
+``isaacsim.common.interfaces`` result. It exposes the ``StatusCode`` through ``code``. It exposes
+typed diagnostics, such as a failed participant, through ``details``. Python code can also raise
+this exception, for example to report a specific code from an orchestration participant:
+
+.. literalinclude:: snippets/handling.py
+   :language: python
+   :start-after: # [start-status]
+   :end-before: # [end-status]
+   :dedent: 4
+
+.. autoexception:: isaacsim.common.exceptions.StatusError
+    :members:
+
+.. autoclass:: isaacsim.common.exceptions.StatusCode
+    :members:

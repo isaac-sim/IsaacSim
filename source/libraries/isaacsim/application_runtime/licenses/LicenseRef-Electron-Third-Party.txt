@@ -1,0 +1,24 @@
+LicenseRef-Electron-Third-Party identifies the collection of third-party
+license terms reproduced in the accompanying LICENSES.chromium.html.
+Those terms apply to their respective components, not to the Isaac Sim
+wrapper as a whole. This reference does not grant a new license or
+replace any upstream terms.
+
+Electron's own MIT license is reproduced in Electron-LICENSE.txt.
+The Isaac Sim wrapper and optional native texture bridge are covered
+by the distribution's LICENSE (Apache-2.0).
+
+The upstream notices and electron-version.txt are copied without
+modification from the Electron binary distribution used for packaging.
+The build checks that they match that distribution. Wheels include the
+complete notices once in their .dist-info/licenses directory.
+ELECTRON-LICENSES.txt beside the executable explains how to find them.
+Direct CMake installations retain the original notices beside the executable.
+
+Upstream releases: https://github.com/electron/electron/releases
+Upstream source: https://github.com/electron/electron
+Source checkout instructions:
+https://www.electronjs.org/docs/latest/development/build-instructions-gn
+
+These source links identify upstream projects; they are not a written
+source offer and do not replace any corresponding-source obligations.

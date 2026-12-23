@@ -2,7 +2,9 @@ Package: axum-macros
 Version: 0.4.1
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/tokio-rs/axum
+Homepage: https://crates.io/crates/axum-macros/0.4.1
+
+[LICENSE]
 
 Copyright 2021 Axum Contributors
 

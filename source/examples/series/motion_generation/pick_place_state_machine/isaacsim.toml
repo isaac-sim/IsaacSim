@@ -1,0 +1,61 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "motion_generation.pick_place_state_machine"
+title = "Pick-and-Place State Machine"
+summary = "Use cuMotion RMPflow and measured state to stack and unstack two cubes with a Franka Panda robot."
+owners = [
+    "isaacsim.client.prims",
+    "isaacsim.client.stage",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+    "isaacsim.robot_motion.cumotion",
+    "isaacsim.robot_motion.motion_generation",
+    "isaacsim.viewer",
+    "isaacsim.context.local",
+    "isaacsim.rendering.lite.gl",
+    "isaacsim.rendering.manager",
+]
+topics = ["controllers", "manipulation", "motion_generation", "physics", "rendering", "state_machine", "viewport"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+system = ["python"]
+python_packages = ["transitions==0.9.3", "numpy==2.5.3", "warp-lang==1.18.0", "usd-exchange==3.1.0"]
+modules = [
+    { name = "isaacsim_storage", surfaces = ["python"] },
+    { name = "isaacsim_viewer", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_rendering_lite_gl", surfaces = ["python"] },
+    { name = "isaacsim_rendering", surfaces = ["python"] },
+    { name = "isaacsim_robot_motion", surfaces = ["python"] },
+    { name = "isaacsim_viewports", surfaces = ["python"] },
+]
+
+[[test]]
+name = "headless"
+path = "test.py"
+timeout_seconds = 420
+stdout_contains = [
+    "Transfer 1 completed:",
+    "Transfer 2 completed:",
+    "Pick-and-place state-machine example passed.",
+    "Headless rendering smoke test passed.",
+]
+
+[[test]]
+name = "unknown_option"
+arguments = ["--headless"]
+expected_exit_code = 2
+stderr_contains = ["--headless"]
+timeout_seconds = 60

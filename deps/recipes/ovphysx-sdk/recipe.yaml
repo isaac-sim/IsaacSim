@@ -1,5 +1,7 @@
 context:
-  version: "0.6.3"
+  version: "0.8.1.45833638316"
+  release: "0.8.1"
+  series: "0.8"
 
 package:
   name: ovphysx-sdk
@@ -8,16 +10,16 @@ package:
 source:
   - if: linux and x86_64
     then:
-      - url: https://github.com/NVIDIA-Omniverse/PhysX/releases/download/ovphysx-${{ version }}/ovphysx-linux-x86_64-${{ version }}.tar.gz
-        sha256: e112b3e7ce608f85d519d8b755632a494d0f89cf2f8afb14f31833c215e1fc37
+      - url: https://github.com/NVIDIA-Omniverse/PhysX/releases/download/ovphysx-${{ release }}/ovphysx-linux-x86_64-${{ version }}.tar.gz
+        sha256: b9b0d9ed51c8f41b28925595c42266109db63ea2fd83561ecc71565e0a17756b
   - if: linux and aarch64
     then:
-      - url: https://github.com/NVIDIA-Omniverse/PhysX/releases/download/ovphysx-${{ version }}/ovphysx-linux-aarch64-${{ version }}.tar.gz
-        sha256: 54f1a322cf049d5c10a694429dbd80192ebcb6dba60d0e728ff240f0bd821233
+      - url: https://github.com/NVIDIA-Omniverse/PhysX/releases/download/ovphysx-${{ release }}/ovphysx-linux-aarch64-${{ version }}.tar.gz
+        sha256: 883ee93e19afa15b6a1487bbdf7037e82238f54a77b65ab0c4c185da4659793d
   - if: win
     then:
-      - url: https://github.com/NVIDIA-Omniverse/PhysX/releases/download/ovphysx-${{ version }}/ovphysx-windows-x86_64-${{ version }}.zip
-        sha256: baaaf6981e52b39f29d6498524fae39a2e3a17fa5225bd6db1fc0a5fe88dea92
+      - url: https://github.com/NVIDIA-Omniverse/PhysX/releases/download/ovphysx-${{ release }}/ovphysx-windows-x86_64-${{ version }}.zip
+        sha256: 77dd456778ac0a7b17a63f47d1a690ce71b662ec624e882fcdec443fa04f62e4
 
 requirements:
   build:

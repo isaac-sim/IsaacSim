@@ -1,0 +1,41 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#include "../../../shaders/cluster.h"
+layout(local_size_x=64) in;
+layout(set=0,binding=9,std430) readonly buffer Counts { uint counts[]; };
+layout(set=0,binding=10,std430) buffer Indices { uint indices[]; };
+layout(set=0,binding=11,std140) uniform Parameters { ClusterParams clusters; };
+shared uint localIndices[64];
+void main() {
+    uint cell=gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x;
+    uint n=clusters.grid.x*clusters.grid.y*clusters.grid.z;
+    if(cell>=n) return;
+    uint count=counts[cell],offset=counts[n+cell]+counts[2*n+cell/256];
+    uint capacity=n*clusters.grid.w;
+    // Overflow consumers already use the stable global light list.
+    if(count<2u || offset>=capacity || count>capacity-offset) return;
+    uint lane=gl_LocalInvocationIndex;
+    bool local=count<=64u;
+    if(local && lane<count) localIndices[lane]=indices[offset+lane];
+    barrier();
+    // Batcher odd-even mergesort. Every comparator is ascending, so truncated
+    // (non-power-of-two) tails behave as +infinity without padded storage.
+    // Larger lists use the same disjoint comparators directly in their SSBO
+    // segment; no extra capacity assumption or quadratic insertion sort.
+    for(uint p=1u;p<count;p*=2u) for(uint k=p;k>0u;k/=2u) {
+        for(uint t=lane;t<count;t+=64u) {
+            uint a=(k%p)+(t/k)*(2u*k)+(t%k),b=a+k;
+            if(b>=count || a/(2u*p)!=b/(2u*p)) continue;
+            uint x=local?localIndices[a]:indices[offset+a];
+            uint y=local?localIndices[b]:indices[offset+b];
+            if(local) {localIndices[a]=min(x,y);localIndices[b]=max(x,y);}
+            else {indices[offset+a]=min(x,y);indices[offset+b]=max(x,y);}
+        }
+        if(!local) memoryBarrierBuffer();
+        barrier();
+    }
+    if(local && lane<count) indices[offset+lane]=localIndices[lane];
+}

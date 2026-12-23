@@ -214,24 +214,6 @@ struct PhysicsStepContext
 using OnPhysicsStepEventFunction = std::function<void(float elapsedTime, const PhysicsStepContext& context)>;
 
 /**
- * @brief Specifies how a force-like value affects a body.
- */
-enum class ForceModeType : uint32_t
-{
-    /** @brief Applies a force with units of mass times distance per second squared. */
-    eForce,
-
-    /** @brief Applies a linear impulse with units of mass times distance per second. */
-    eImpulse,
-
-    /** @brief Applies a mass-independent velocity change with units of distance per second. */
-    eVelocityChange,
-
-    /** @brief Applies a mass-independent acceleration with units of distance per second squared. */
-    eAcceleration
-};
-
-/**
  * @brief Initializes the simulation backend from caller-supplied stage inputs.
  *
  * @param[in] ovstage An opaque, caller-owned @c ovstage_instance_t pointer, or @c nullptr when no ovstage instance is
@@ -244,7 +226,7 @@ enum class ForceModeType : uint32_t
  * @note A null @p ovstage together with a null or empty @p usdIdentifier represents an explicit empty scene.
  *       Initialization may succeed without attaching a borrowed stage pointer.
  * @note After a failed call, use @c HasAttachedStageFunction to determine whether the backend still retains a
- * previously attached stage. Its caller-owned stage must remain alive until @c DetachStageFunction succeeds.
+ *       previously attached stage. Its caller-owned stage must remain alive until @c DetachStageFunction succeeds.
  */
 using AttachStageFunction = std::function<bool(void* ovstage, const char* usdIdentifier)>;
 
@@ -261,7 +243,7 @@ using DetachStageFunction = std::function<bool()>;
  * @return The StageCache identifier, or zero when the attached stage has no StageCache identifier or no stage is
  *         attached.
  */
-using GetAttachedStageFunction = std::function<long()>;
+using GetAttachedStageFunction = std::function<int64_t()>;
 
 /**
  * @brief Reports whether the backend currently has an attached stage.
@@ -304,9 +286,8 @@ using SimulateFunction = std::function<void(float elapsedTime, float currentTime
  * @brief Waits for simulation completion and fetches the resulting state.
  *
  * @note This function blocks until simulation finishes.
- * @note Use this function to complete a step started through @c SimulateAsynchronouslyFunction. Do not automatically
- * invoke it after
- *       @c SimulateFunction because the synchronous operation already completes its result processing.
+ * @note Use this function to complete a step started through @c SimulateAsynchronouslyFunction. Do not invoke it
+ *       after @c SimulateFunction, which already completes its result processing.
  */
 using FetchResultsFunction = std::function<void()>;
 
@@ -379,12 +360,13 @@ using UnsubscribePhysicsContactReportEventsFunction = std::function<void(Subscri
  * @param[in] scenePath The encoded USD path of the physics scene. An empty path selects the first available scene.
  * @return The current simulation frequency, in steps per second.
  */
-using GetSimulationTimeStepsPerSecondFunction = std::function<uint32_t(long stageId, PathToken scenePath)>;
+using GetSimulationTimeStepsPerSecondFunction = std::function<uint32_t(int64_t stageId, PathToken scenePath)>;
 
 /**
  * @brief Returns the current simulation timestamp.
  *
- * The timestamp increases with every simulation step.
+ * The timestamp increases with every simulation step. A backend may reset it when a stage is attached or
+ * initialized.
  *
  * @return The current simulation timestamp.
  */

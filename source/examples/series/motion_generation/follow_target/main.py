@@ -13,29 +13,45 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Drive a Franka end effector to a target with cuMotion RMPflow and an OVGL viewport."""
+"""Drive a Franka end effector to a target with cuMotion RMPflow and an OpenGL viewport."""
 
 from __future__ import annotations
 
-import os
-import time
+import argparse
+import posixpath
+from collections.abc import Iterator
+from contextlib import ExitStack
 
-import isaacsim.physics_engines.ovphysx  # noqa: F401
-import isaacsim.robot_motion.experimental.motion_generation as mg
+import isaacsim.physics_engines.physx  # noqa: F401
+import isaacsim.robot_motion.motion_generation as mg
 import numpy as np
 import warp as wp
-from isaacsim.foundation.objects import Cube, DistantLight, PhysicsScene, Stage, Xform
-from isaacsim.foundation.prims import GroundPlane
-from isaacsim.physics.entities import ArticulationEntity
-from isaacsim.physics.manager import PhysicsManager
+from isaacsim.client.prims.composites import GroundPlane
+from isaacsim.client.prims.lights import DistantLight
+from isaacsim.client.prims.physics import Articulation
+from isaacsim.client.prims.physics_scenes import PhysxScene
+from isaacsim.client.prims.sensors.rendered import CameraSensor
+from isaacsim.client.prims.shapes import Cube
+from isaacsim.client.stage import Stage
+from isaacsim.context.local import LocalContext, make_local_context
+from isaacsim.physics.manager import PhysicsConfig, make_physics
+from isaacsim.rendering.lite.gl import RENDERER_ID, GlConfig
+from isaacsim.rendering.manager import RendererConfig, make_renderer
 from isaacsim.robot_motion.cumotion import (
     CumotionRobot,
     CumotionWorldInterface,
     RmpFlowController,
     load_cumotion_supported_robot,
 )
+from isaacsim.simulation import FrameClock, PythonParticipant, RationalRate, SimulationView, make_simulation
+from isaacsim.storage.native import get_asset_root_path
+from isaacsim.viewer import Viewer, ViewerConfig
+from isaacsim.viewports import CameraNavigation, RenderProductSource, Viewport
 
-ENGINE = "ovphysx"
+RATE = RationalRate(60)
+CAMERA_PATH = "/Viewer/Camera"
+PRODUCT_PATH = f"{CAMERA_PATH}/RenderProduct"
+
 ROBOT_PATH = "/World/Franka"
 TARGET_PATH = "/World/Target"
 TOOL_FRAME = "panda_hand"
@@ -46,7 +62,7 @@ TARGET_ANGULAR_SPEED = 0.8
 TARGET_X_AMPLITUDE = 0.06
 TARGET_Y_AMPLITUDE = 0.14
 TARGET_Z_AMPLITUDE = 0.06
-TIME_STEP = 1.0 / 60.0
+TIME_STEP = 1.0 / RATE.hz
 STEP_COUNT = 360
 DEFAULT_JOINT_POSITIONS = {
     "panda_joint1": 0.012,
@@ -60,48 +76,37 @@ DEFAULT_JOINT_POSITIONS = {
     "panda_finger_joint2": 0.04,
 }
 
-_DEFAULT_ASSET_ROOT = "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.1"
-_ASSET_ROOT = (os.environ.get("ISAACSIM_ASSET_ROOT") or _DEFAULT_ASSET_ROOT).rstrip("/\\")
-FRANKA_USD = f"{_ASSET_ROOT}/Isaac/Robots_Multiphysics/FrankaRobotics/FrankaPanda/franka/franka.usda"
+_ASSET_ROOT = get_asset_root_path()
+FRANKA_USD = posixpath.join(_ASSET_ROOT, "Isaac/Robots_Multiphysics/FrankaRobotics/FrankaPanda/franka/franka.usda")
 
 
-def _author_stage() -> str:
-    """Create, populate, export, and close the standalone Franka stage.
+def _author_stage(context: LocalContext) -> None:
+    """Author the Franka scene.
 
-    Returns:
-        USDA text containing the scene and unresolved Franka reference.
+    Args:
+        context: Local context in its authoring phase.
     """
-    from isaacsim.ovgl_viewport.debug import author_viewport
-    from pxr import Sdf
+    stage = Stage(context)
+    stage.define_prim("/World")
+    GroundPlane.define(context, "/World/Ground", sizes=2.2, colors=[[0.22, 0.24, 0.28]]).set_local_poses(
+        translations=[0.3, 0.0, 0.0]
+    )
+    Cube.define(context, TARGET_PATH, sizes=TARGET_MARKER_SIZE, colors=[[0.85, 0.12, 0.08]]).set_local_poses(
+        translations=(TARGET_POSITION + TARGET_MARKER_OFFSET).tolist()
+    )
+    scene = PhysxScene.define(context, "/World/PhysicsScene")
+    scene.set_enabled_gpu_dynamics(False)
+    scene.set_broadphase_types("MBP")
 
-    stage = Stage("openusd").create_stage()
-    try:
-        stage.define_prim("/World")
-        GroundPlane("/World/Ground", sizes=2.2, colors=[[0.22, 0.24, 0.28]]).set_local_poses(
-            translations=[0.3, 0.0, 0.0]
-        )
-        Cube(TARGET_PATH, sizes=TARGET_MARKER_SIZE, colors=[[0.85, 0.12, 0.08]]).set_local_poses(
-            translations=(TARGET_POSITION + TARGET_MARKER_OFFSET).tolist()
-        )
-        PhysicsScene("/World/PhysicsScene").set_gravities([0.0, 0.0, -9.81])
-
-        light = DistantLight("/World/KeyLight")
-        light.set_intensities([[3500.0]])
-        light.set_colors([[1.0, 0.93, 0.82]])
-        author_viewport(stage)
-        authored_stage_text = stage.export_stage_to_string()
-    finally:
-        stage.close_stage()
-
-    # `Stage.add_reference()` resolves assets before authoring, so Sdf is required for this unresolved remote URI.
-    detached_layer = Sdf.Layer.CreateAnonymous("follow_target.usda")
-    if not detached_layer.ImportFromString(authored_stage_text):
-        raise RuntimeError("OpenUSD could not reconstruct the authored stage layer.")
-    robot_spec = Sdf.CreatePrimInLayer(detached_layer, ROBOT_PATH)
-    robot_spec.specifier = Sdf.SpecifierDef
-    robot_spec.typeName = "Xform"
-    robot_spec.referenceList.prependedItems = [Sdf.Reference(FRANKA_USD)]
-    return detached_layer.ExportToString()
+    light = DistantLight.define(context, "/World/KeyLight")
+    light.set_intensities([[3500.0]])
+    light.set_colors([[1.0, 0.93, 0.82]])
+    # `CameraSensor.define` also defines the camera's RenderProduct, with an LdrColor output, at PRODUCT_PATH.
+    camera = CameraSensor.define(context, CAMERA_PATH, provider=RENDERER_ID)
+    camera.get_render_products().set_resolutions([1280, 720])
+    # A wide field of view, so the scene fits in view from the navigation eye.
+    camera.get_cameras().set_fields_of_view([60.0])
+    stage.add_reference(FRANKA_USD, ROBOT_PATH)
 
 
 def _compute_moving_target(simulation_time: float) -> np.ndarray:
@@ -125,94 +130,51 @@ def _compute_moving_target(simulation_time: float) -> np.ndarray:
     return TARGET_POSITION + offset
 
 
-def _make_setpoint(robot_site_space: list[str], target_position: np.ndarray) -> mg.RobotState:
-    """Build the target position requested from RMPflow.
-
-    Args:
-        robot_site_space: Site names exposed by the robot description.
-        target_position: Requested world-space tool position.
-
-    Returns:
-        Named site-position setpoint.
-    """
-    return mg.RobotState(
-        sites=mg.SpatialState.from_name(
-            spatial_space=robot_site_space,
-            positions=([TOOL_FRAME], wp.array([target_position], dtype=wp.float32, device="cpu")),
-        )
-    )
-
-
-def _make_estimated_state(robot: ArticulationEntity) -> mg.RobotState:
-    """Build the measured joint state used to reset RMPflow.
-
-    Args:
-        robot: Simulated Franka articulation.
-
-    Returns:
-        Named measured joint state.
-    """
-    robot_joint_space = list(robot.dof_names)
-    return mg.RobotState(
-        joints=mg.JointState.from_name(
-            robot_joint_space=robot_joint_space,
-            positions=(robot_joint_space, robot.get_dof_positions()),
-            velocities=(robot_joint_space, robot.get_dof_velocities()),
-        )
-    )
-
-
-def _set_natural_robot_pose(robot: ArticulationEntity, manager: PhysicsManager) -> None:
+def _set_natural_robot_pose(robot: Articulation) -> None:
     """Move Franka to a relaxed initial configuration before starting RMPflow.
 
     Args:
         robot: Simulated Franka articulation.
-        manager: Active physics manager.
     """
     positions = np.asarray([[DEFAULT_JOINT_POSITIONS.get(name, 0.0) for name in robot.dof_names]], dtype=np.float32)
     robot.set_dof_positions(positions)
     robot.set_dof_position_targets(positions)
-    manager.step()
-    if not manager.publish_transforms_to_stage():
-        raise RuntimeError("Physics transform publication failed.")
 
 
-def _advance_simulation(
-    robot: ArticulationEntity,
-    manager: PhysicsManager,
+# <start-command-robot-snippet>
+def _command_robot(
+    robot: Articulation,
     controller: RmpFlowController,
     setpoint: mg.RobotState,
     simulation_time: float,
-) -> float:
-    """Apply one RMPflow command, advance physics, and publish its transforms to OVStage.
+) -> None:
+    """Apply the RMPflow position command and gravity compensation before the next physics activation.
 
     Args:
-        robot: Simulated Franka articulation.
-        manager: Active physics manager.
-        controller: Initialized RMPflow controller.
-        setpoint: Desired robot state for this step.
+        robot: Simulated articulation receiving joint targets and gravity-compensation efforts.
+        controller: RMPflow controller producing the desired joint state.
+        setpoint: Requested task-space target.
         simulation_time: Current simulation time in seconds.
 
-    Returns:
-        Simulation time after the step.
+    Raises:
+        RuntimeError: The controller produces no joint position targets.
     """
-    desired_state = controller.forward(_make_estimated_state(robot), setpoint, simulation_time)
+    desired_state = controller.forward(setpoint_state=setpoint, t=simulation_time)
     if desired_state is None or desired_state.joints is None or desired_state.joints.positions is None:
         raise RuntimeError("RmpFlowController did not produce joint position targets.")
     position_targets = robot.get_dof_positions().numpy().copy()
     position_targets[:, desired_state.joints.position_indices.numpy()] = desired_state.joints.positions.numpy()
     robot.set_dof_position_targets(position_targets)
-    manager.step()
-    if not manager.publish_transforms_to_stage():
-        raise RuntimeError("Physics transform publication failed.")
-    return simulation_time + TIME_STEP
+    # The arm drives' gains alone let gravity hold the tool centimeters from its target, so the controlled joints
+    # also apply the efforts that cancel gravity in the measured configuration.
+    arm_indices = desired_state.joints.position_indices
+    robot.set_dof_efforts(robot.get_dof_gravity_compensation_forces(dof_indices=arm_indices), dof_indices=arm_indices)
 
 
-def _report_result(
-    robot: ArticulationEntity,
-    robot_config: CumotionRobot,
-    target_position: np.ndarray,
-) -> float:
+# <end-command-robot-snippet>
+
+
+def _report_result(robot: Articulation, robot_config: CumotionRobot, target_position: np.ndarray) -> float:
     """Report the measured tool-position error.
 
     Args:
@@ -234,130 +196,139 @@ def _report_result(
     return position_error
 
 
-def main(*, visible: bool = True) -> None:
-    """Run cuMotion RMPflow without loading Kit.
+def _run(context: LocalContext, view: SimulationView, *, visible: bool) -> Iterator[None]:
+    """Follow the moving target, or finish one bounded headless controller run.
 
     Args:
-        visible: Whether to present an interactive viewport.
+        context: Finalized scene context used by the physics clients.
+        view: Activation-scoped view for publishing the moving marker.
+        visible: Whether to continue the interactive task until the viewer closes.
+
+    Yields:
+        Control to the next physics and rendering activation.
+
+    Raises:
+        RuntimeError: The robot configuration lacks the tool frame or the controller fails to reset from the
+            measured state.
     """
-    os.environ.setdefault("OVGL_SS", "1")
+    # Initialize Franka from a measured, natural starting configuration.
+    robot = Articulation(context, ROBOT_PATH)
+    _set_natural_robot_pose(robot)
+    # Time zero publishes the initialized state; integration starts on the next activation.
+    yield
+    robot_joint_space = list(robot.dof_names)
 
-    stage = None
-    physics_manager = None
-    viewport = None
-    controller = None
-    world_interface = None
-    try:
-        # Load the authored scene and initialize its physics simulation.
-        stage = Stage("ovstage").import_stage_from_string(_author_stage())
-        physics_manager = PhysicsManager.get_instance()
-        if not physics_manager.switch_physics_engine(ENGINE):
-            raise RuntimeError("OvPhysX physics engine is unavailable.")
-        physics_manager.setup(dt=TIME_STEP)
-        if not physics_manager.initialize(stage.get_stage_ptr(), stage.get_stage_id()):
-            raise RuntimeError("Physics initialization failed.")
+    # <start-initialize-rmpflow-snippet>
+    # Configure RMPflow with the robot model, tool frames, and world transform.
+    robot_config = load_cumotion_supported_robot("franka")
+    robot_site_space = list(robot_config.robot_description.tool_frame_names())
+    robot_spec = mg.RobotSpec(joint_space=robot_joint_space, site_space=robot_site_space)
+    if TOOL_FRAME not in robot_site_space:
+        raise RuntimeError(f"Franka cuMotion configuration does not expose tool frame {TOOL_FRAME!r}.")
+    world_interface = CumotionWorldInterface(device="cpu")
+    world_interface.update_world_to_robot_root_transforms(poses=robot.get_world_poses())
+    controller = RmpFlowController(
+        cumotion_robot=robot_config,
+        cumotion_world_interface=world_interface,
+        robot_spec=robot_spec,
+        tool_frame=TOOL_FRAME,
+    )
+    reset_state = controller.robot_spec.joint_state(
+        positions=robot.get_dof_positions(), velocities=robot.get_dof_velocities(), as_robot_state=True
+    )
+    if not controller.reset(estimated_state=reset_state, t=0.0):
+        raise RuntimeError("RmpFlowController failed to reset from the measured Franka state.")
+    # <end-initialize-rmpflow-snippet>
 
-        # Initialize Franka from a measured, natural starting configuration.
-        robot = ArticulationEntity(ENGINE, ROBOT_PATH)
-        _set_natural_robot_pose(robot, physics_manager)
-        robot_joint_space = list(robot.dof_names)
-        robot_positions, robot_orientations_xyzw = robot.get_world_poses()
-        robot_orientations_wxyz = wp.array(
-            np.ascontiguousarray(robot_orientations_xyzw.numpy()[:, [3, 0, 1, 2]]),
-            dtype=wp.float32,
-            device="cpu",
+    target_matrix = np.eye(4)
+    step = 0
+    while visible or step < STEP_COUNT:
+        current_target = _compute_moving_target(step * TIME_STEP) if visible else TARGET_POSITION
+        # <start-tool-setpoint-snippet>
+        setpoint = robot_spec.spatial_state(
+            names=[TOOL_FRAME],
+            positions=wp.array([current_target], dtype=wp.float32, device="cpu"),
+            as_robot_state=True,
         )
-
-        # Configure RMPflow with the robot model, tool frames, and world transform.
-        robot_config = load_cumotion_supported_robot("franka")
-        robot_site_space = list(robot_config.robot_description.tool_frame_names())
-        if TOOL_FRAME not in robot_site_space:
-            raise RuntimeError(f"Franka cuMotion configuration does not expose tool frame {TOOL_FRAME!r}.")
-        world_interface = CumotionWorldInterface(device="cpu")
-        world_interface.update_world_to_robot_root_transforms(poses=(robot_positions, robot_orientations_wxyz))
-        controller = RmpFlowController(
-            cumotion_robot=robot_config,
-            cumotion_world_interface=world_interface,
-            robot_joint_space=robot_joint_space,
-            robot_site_space=robot_site_space,
-            tool_frame=TOOL_FRAME,
-        )
-        setpoint = _make_setpoint(robot_site_space, TARGET_POSITION)
-        if not controller.reset(_make_estimated_state(robot), setpoint, 0.0):
-            raise RuntimeError("RmpFlowController failed to reset from the measured Franka state.")
-
-        # Create the interactive or offscreen viewport used to render the simulation.
-        from isaacsim.ovgl_viewport.debug import Camera, Viewport
-
-        target_xform = Xform(TARGET_PATH, resolve_paths=False, reset_xform_op_properties=False)
-        viewport = Viewport(
-            stage,
-            title="cuMotion RMPflow Follow Target",
-            visible=visible,
-            camera=Camera(target=(0.3, 0.0, 0.45), yaw_radians=0.75, pitch_radians=0.35, distance=1.8),
-        )
-        if not viewport.poll_events():
-            raise RuntimeError("OVGL viewport closed before its initial render.")
-        viewport.render()
-
-        # Follow a moving target interactively or a fixed target during a bounded offscreen run.
-        simulation_time = 0.0
+        # <end-tool-setpoint-snippet>
         if visible:
-            step = 0
-            reported = False
-            current_target_position = TARGET_POSITION
-            last_frame_time = time.monotonic()
-            accumulated_simulation_time = 0.0
-            while viewport.poll_events():
-                current_time = time.monotonic()
-                # Limit catch-up to 15 fixed physics steps (0.25 seconds) per rendered frame.
-                accumulated_simulation_time += min(current_time - last_frame_time, 0.25)
-                last_frame_time = current_time
-                steps_this_frame = 0
-                while accumulated_simulation_time >= TIME_STEP and steps_this_frame < 15:
-                    current_target_position = _compute_moving_target(simulation_time)
-                    target_xform.set_world_poses(positions=current_target_position + TARGET_MARKER_OFFSET)
-                    setpoint = _make_setpoint(robot_site_space, current_target_position)
-                    simulation_time = _advance_simulation(
-                        robot,
-                        physics_manager,
-                        controller,
-                        setpoint,
-                        simulation_time,
-                    )
-                    accumulated_simulation_time -= TIME_STEP
-                    step += 1
-                    steps_this_frame += 1
-                viewport.render()
-                if step >= STEP_COUNT and not reported:
-                    _report_result(robot, robot_config, current_target_position)
-                    reported = True
-            if not reported:
-                print(f"Viewport closed after {step} of {STEP_COUNT} reporting steps.")
-        else:
-            for _ in range(STEP_COUNT):
-                simulation_time = _advance_simulation(
-                    robot,
-                    physics_manager,
-                    controller,
-                    setpoint,
-                    simulation_time,
-                )
-            _report_result(robot, robot_config, TARGET_POSITION)
-            viewport.render()
-    finally:
-        if viewport is not None:
-            viewport.close()
-        controller = None
-        world_interface = None
-        if physics_manager is not None and physics_manager.is_initialized():
-            physics_manager.invalidate()
-        if stage is not None:
-            stage.close_stage()
+            # The marker is directly under the identity World transform. Publish its pose with this activation.
+            target_matrix[3, :3] = current_target + TARGET_MARKER_OFFSET
+            view.write(TARGET_PATH, "omni:xform", target_matrix.reshape(1, 16))
+        _command_robot(robot, controller, setpoint, step * TIME_STEP)
+        yield
+        step += 1
+        if step == STEP_COUNT:
+            _report_result(robot, robot_config, current_target)
+
+
+def main(*, visible: bool = True) -> None:
+    """Run the example with explicitly scheduled control, physics and rendering.
+
+    Args:
+        visible: Whether to open Electron; headless runs finish after the task completes.
+    """
+    physics_config = PhysicsConfig()
+    physics_config.rate = RATE
+    # Headless checks need sampled images, not a desktop stream.
+    render_rate = RATE if visible else RationalRate(2)
+    render_config = RendererConfig()
+    render_config.provider_config = GlConfig()
+    render_config.render_products = [PRODUCT_PATH]
+    render_config.rate = render_rate
+    render_config.gpu_presentation = visible
+    render_config.cpu_readback = not visible
+
+    with ExitStack() as cleanup:
+        context = make_local_context()
+        context.create()
+        cleanup.callback(context.close)
+        _author_stage(context)
+        context.finalize()
+
+        renderer = make_renderer(render_config)
+        cleanup.callback(renderer.close)
+        simulation = make_simulation(
+            context.stage_id, startup_timeout_ns=420_000_000_000, activation_timeout_ns=420_000_000_000
+        )
+        cleanup.enter_context(simulation)
+        simulation.create()
+        control = PythonParticipant(lambda view: _run(context, view, visible=visible), rate=RATE)
+
+        viewport = Viewport(
+            RenderProductSource(context, PRODUCT_PATH),
+            navigation=CameraNavigation(path=CAMERA_PATH, eye=(1.55, -1.15, 1.1), target=(0.3, 0.0, 0.45)),
+        )
+        cleanup.enter_context(viewport)
+        viewer = Viewer(
+            viewport,
+            ViewerConfig(
+                title="cuMotion RMPflow Follow Target",
+                desktop=visible,
+                rate=render_rate,
+                clicks=False,
+                layout_editing=False,
+            ),
+        )
+        cleanup.enter_context(viewer)
+
+        simulation.attach_participant("viewer_control", viewer.control, position=1)
+        simulation.attach_participant("control", control, position=2)
+        simulation.attach_participant("physics", make_physics(physics_config), position=3)
+        simulation.attach_participant("renderer", renderer, position=4)
+
+        # Keep the initial scene still while Electron opens.
+        if visible:
+            viewer.wait_until_ready(simulation, suspend=("control", "physics"))
+
+        clock = FrameClock(RATE, realtime=visible)
+        while viewer.alive and not control.done:
+            simulation.step(clock.next_interval_ns())
 
 
 if __name__ == "__main__":
     try:
+        argparse.ArgumentParser(description=__doc__).parse_args()
         main()
     except KeyboardInterrupt:
         pass

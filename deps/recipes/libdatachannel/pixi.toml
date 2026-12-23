@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "libdatachannel"
+version = "0.23.2"
+
+[package.build.backend]
+name = "pixi-build-rattler-build"
+version = "*"
+
+[package.host-dependencies]
+openssl = { path = "../openssl" }
+
+[package.run-dependencies]
+openssl = { path = "../openssl" }

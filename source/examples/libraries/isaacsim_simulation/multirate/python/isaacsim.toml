@@ -1,0 +1,38 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "simulation.multirate.python"
+title = "Multirate orchestration (Python)"
+summary = "Use Simulation and SimulationView with application workers and ordinary data, without physics or Kit."
+owners = ["isaacsim.simulation", "isaacsim.context.local"]
+topics = ["orchestration", "async"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+system = ["python"]
+modules = [
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+]
+
+[[test]]
+name = "default"
+path = "test.py"
+timeout_seconds = 15
+stdout_contains = [
+    "producer=7 activations, controller=5 activations, reporter=4 activations",
+    "Multirate orchestration test passed.",
+]
+
+[[test]]
+name = "unknown_option"
+arguments = ["--definitely-invalid-option"]
+expected_exit_code = 2
+stderr_contains = ["--definitely-invalid-option"]
+timeout_seconds = 60

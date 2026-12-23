@@ -105,15 +105,17 @@ public:
 private:
     void _release()
     {
-        if (m_id != g_kInvalidSubscriptionId && m_unsubscribe)
+        // Taken while the GIL is held, as every call on the handle holds it, so of two threads that unsubscribe the
+        // same handle only one finds the subscription.
+        const SubscriptionId id = std::exchange(m_id, g_kInvalidSubscriptionId);
+        const auto unsubscribe = std::exchange(m_unsubscribe, nullptr);
+        if (id != g_kInvalidSubscriptionId && unsubscribe)
         {
             // Release the GIL since unsubscribe may block on a C++ mutex and
             // the subscribing thread might be trying to acquire the GIL.
             nanobind::gil_scoped_release globalInterpreterLockRelease;
-            m_unsubscribe(m_id);
+            unsubscribe(id);
         }
-        m_id = g_kInvalidSubscriptionId;
-        m_unsubscribe = nullptr;
     }
 
     SubscriptionId m_id{ g_kInvalidSubscriptionId };

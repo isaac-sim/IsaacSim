@@ -1,0 +1,880 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: NVIDIA Isaac Sim Team <info@nvidia.com>
+Date: Fri, 11 Dec 2026 12:00:00 -0800
+Subject: [PATCH 3/5] Isaac Sim journal step hardening
+
+Fixes in the transform-journal step that change no acceptance rule except
+a narrower producer-locals refusal, and the removal of speculative
+journal frames.
+
+- The journal step always proves its window before it renders the
+  window's frame. After eight published journal steps it used to prove
+  the window on a worker while rendering, and render the step again on
+  the ordinary path when the proof failed; a discarded frame could stay
+  in the backend's cross-frame state (surface and shadow histories, sky
+  visibility, scene probes). The speculative path, its OVR_JOURNAL_OVERLAP
+  switch, the proof worker, the proof-owned results that let prove() run
+  on another thread (finishProof), the published-step streak, and the
+  OVRJOURNAL "overlapped=" field and "speculative=1" refusal are removed.
+- A refused apply() left a driver's edit mark set, so the next step could
+  edit an unchanged driver below it. apply() now clears its marks on every
+  return.
+- A proven window whose producer wrote locals required only that every
+  driver with retained locals had some local row; the fold then wrote the
+  journal world into every retained local spelling, including an
+  independent localMatrix nobody wrote. Each such driver's written
+  spellings must now cover its retained ones (omni:xform and
+  omni:fabric:localMatrix count as one value); otherwise the step refuses
+  with "partial producer locals". A driver that retains localMatrix is not
+  pose-only eligible, since pose-only writes every retained spelling.
+- The driver binding kept its reset flags across an ordinary step that
+  changed a driver's reset in place (same graph generation and snapshot).
+  After any step that was not a journal publication, every binding input
+  that a snapshot value decides (the retained prims, the drivers' worlds
+  and local spellings, the other prims' worlds, the drivers' resets) is
+  checked again, and any difference rebuilds the binding.
+- A window that retained history no longer covers ("history frontier"),
+  or whose ordinals are invalid, is refused before the driver binding is
+  checked, unless the caller may certify it pose-only, which needs no
+  history. A scene whose journal attempts are all refused no longer binds
+  on every step.
+- Every exit after a journal frame is published but before it is committed
+  restores the pending picks and makes the next publication full; the
+  journal step honours that, and the ordinary step then also refreshes
+  bounds, so a body back at its committed pose is not left drawn, or
+  bounded, at the rejected one.
+- OVR_VERIFY_NATIVE_WORLDS also checks a journal frame's graph against
+  the stage's native worlds. The OVRJOURNAL stats line reports the local
+  rows per spelling that the step folds.
+
+diff --git a/src/provider/stage/context.h b/src/provider/stage/context.h
+index 0e9d29d4..685b2d1a 100644
+--- a/src/provider/stage/context.h
++++ b/src/provider/stage/context.h
+@@ -261,7 +261,6 @@ struct be_ctx {
+     std::unique_ptr<ovr::provider::stage::JournalIngestion> journal;
+     std::unique_ptr<ReadWorker> world_read_worker;
+     std::unique_ptr<ReadWorker> change_read_worker;
+-    std::unique_ptr<ReadWorker> journal_proof_worker;
+     ovr::scene::TransformState direct_transforms;
+     ovr::scene::TransformWorkspace direct_workspace;
+     DirectSourceBindings direct_bindings;
+@@ -281,8 +280,8 @@ struct be_ctx {
+     bool direct_world_compatible = false;
+     bool direct_mirror_stale = false;
+     bool direct_bypass_active = false;
+-    // A discarded speculative journal frame left unproven instance poses in the
+-    // renderer: the next ordinary publication refreshes every record.
++    // A journal frame published but not committed left rejected instance poses
++    // in the renderer: the next publication refreshes every record.
+     bool direct_force_full_publication = false;
+     // Journal steps counted for OVR_VERIFY_JOURNAL=N.
+     uint64_t journal_verify_steps = 0;
+diff --git a/src/provider/stage/journal_ingestion.cpp b/src/provider/stage/journal_ingestion.cpp
+index 92d5d673..8bc96ed2 100644
+--- a/src/provider/stage/journal_ingestion.cpp
++++ b/src/provider/stage/journal_ingestion.cpp
+@@ -61,9 +61,10 @@ bool canonical_matrix_group(const ovr::source::ReadColumn& group, size_t bytes)
+ // world. Any other row stops the read and refuses the window.
+ class ResidualRows final : public ovr::source::ReadRowSink {
+ public:
++    static constexpr size_t kSpellings = JournalIngestion::kLocalSpellings;
+     ResidualRows(const std::unordered_map<ovx_primpath_t, uint32_t>& drivers,
+-                 const std::vector<std::array<PulledColumn*, 3>>& locals,
+-                 const std::array<ovx_token_t, 3>& local_tokens, const std::vector<uint8_t>& resets,
++                 const std::vector<std::array<PulledColumn*, kSpellings>>& locals,
++                 const std::array<ovx_token_t, kSpellings>& local_tokens, const std::vector<uint8_t>& resets,
+                  const std::unordered_set<ovx_primpath_t>& ignored, const TransformJournalView& journal,
+                  ovstage_ordinal_t end, path_dictionary_instance_t* dictionary)
+         : drivers_(drivers), locals_(locals), local_tokens_(local_tokens), resets_(resets), ignored_(ignored),
+@@ -107,18 +108,17 @@ public:
+             !canonical_matrix_group(group, count) || (seen_[i] & (1u << k))) return false;
+         double world[16];
+         if (!journal_.world(i, world) || std::memcmp(bytes, world, sizeof(world)) != 0) return false;
+-        if (!seen_[i]) ++seen_drivers_;
+         seen_[i] = uint8_t(seen_[i] | (1u << k));
+         ++rows_;
++        ++spelling_rows_[k];
+         refused_prim_ = {};
+         refused_attribute_ = OVX_INVALID_TOKEN;
+         return true;
+     }
+     size_t rows() const { return rows_; }
+-    // Drivers with at least one producer local row. A named read reports a
+-    // write under every requested alias; a pattern read reports it only under
+-    // the alias it was written through.
+-    size_t drivers() const { return seen_drivers_; }
++    const std::array<size_t, kSpellings>& spellingRows() const { return spelling_rows_; }
++    // The local spellings with a producer row for journal entry i.
++    uint8_t seen(size_t i) const { return seen_[i]; }
+     size_t worldRows() const { return world_rows_; }
+     bool refused() const { return refused_prim_.raw_id != 0; }
+     std::string describeRefusal(ovstage_instance_t* stage) const {
+@@ -178,8 +178,8 @@ private:
+     ovstage_ordinal_t previous_{};
+     size_t world_rows_{};
+     const std::unordered_map<ovx_primpath_t, uint32_t>& drivers_;
+-    const std::vector<std::array<PulledColumn*, 3>>& locals_;
+-    const std::array<ovx_token_t, 3>& local_tokens_;
++    const std::vector<std::array<PulledColumn*, kSpellings>>& locals_;
++    const std::array<ovx_token_t, kSpellings>& local_tokens_;
+     const std::vector<uint8_t>& resets_;
+     const std::unordered_set<ovx_primpath_t>& ignored_;
+     const TransformJournalView& journal_;
+@@ -187,7 +187,8 @@ private:
+     path_dictionary_instance_t* dictionary_;
+     std::vector<std::pair<ovx_token_t, bool>> outputs_;
+     std::vector<uint8_t> seen_;
+-    size_t rows_{}, seen_drivers_{};
++    size_t rows_{};
++    std::array<size_t, kSpellings> spelling_rows_{};
+     ovx_primpath_t refused_prim_{};
+     ovx_token_t refused_attribute_ = OVX_INVALID_TOKEN;
+ };
+@@ -256,11 +257,6 @@ bool JournalIngestion::refuse(std::string reason) {
+     return false;
+ }
+ 
+-bool JournalIngestion::refuseProof(std::string reason) {
+-    proof_refusal_ = std::move(reason);
+-    return false;
+-}
+-
+ bool JournalIngestion::createPathQuery(ovstage_instance_t* stage, std::span<const ovx_primpath_t> ids,
+                                        ovx_primpath_list_t& list, PullQuery& query) {
+     list = OVX_INVALID_PRIMPATH_LIST;
+@@ -325,7 +321,6 @@ bool JournalIngestion::reset() {
+     pending_ = false;
+     pending_locals_ = false;
+     committed_ = committed_locals_ = false;
+-    streak_ = 0;
+     driver_index_.clear();
+     resets_.clear();
+     ignored_prims_.clear();
+@@ -441,6 +436,12 @@ bool JournalIngestion::bind(const Inputs& in) {
+         bound_revision_ == in.snapshot_revision && bound_snapshot_ == in.snapshot &&
+         bound_universe_ == *in.universe && drivers_.size() == count;
+     for (size_t i = 0; same && i < count; ++i) same = drivers_[i] == ovx_primpath_t{journal_.path(i)};
++    // Any step that is not a journal publication may change snapshot values
++    // in place without changing this key (a fold, or a complete reread that
++    // diffs as a delta), so every binding cache derived from values (such as
++    // the drivers' resets) is then checked again; any difference rebinds.
++    if (same && !continuesPublication(in.previous))
++        same = (!pending_ || flush(in.stage, *in.snapshot, in.previous)) && revalidate(in);
+     if (same) return true;
+ 
+     // Pending folds live in this binding's columns.
+@@ -462,12 +463,12 @@ bool JournalIngestion::bind(const Inputs& in) {
+     std::array<ovx_string_t, kLocalSpellings> local_names{};
+     for (size_t k = 0; k < kLocalSpellings; ++k) local_names[k] = {kLocalNames[k], std::strlen(kLocalNames[k])};
+     local_tokens_.fill(OVX_INVALID_TOKEN);
+-    std::array<ovx_token_t, 2> reset_tokens{OVX_INVALID_TOKEN, OVX_INVALID_TOKEN};
++    reset_tokens_ = {OVX_INVALID_TOKEN, OVX_INVALID_TOKEN};
+     const ovx_string_t reset_names[]{{kResetNames[0], std::strlen(kResetNames[0])},
+                                      {kResetNames[1], std::strlen(kResetNames[1])}};
+     if (path_dictionary_create_tokens_from_strings(dictionary, local_names.data(), local_names.size(),
+             local_tokens_.data()).status != OVX_API_SUCCESS ||
+-        path_dictionary_create_tokens_from_strings(dictionary, reset_names, 2, reset_tokens.data()).status !=
++        path_dictionary_create_tokens_from_strings(dictionary, reset_names, 2, reset_tokens_.data()).status !=
+             OVX_API_SUCCESS)
+         return refuse("local token");
+     {
+@@ -517,13 +518,6 @@ bool JournalIngestion::bind(const Inputs& in) {
+         world_ids.push_back(drivers_[i]);
+         const std::string* name = in.snapshot->primName(drivers_[i]);
+         if (!name) return refuse("journal prim name");
+-        // A reset stack makes the driver's local its world: only then can the
+-        // journal certify the producer's local writes.
+-        for (const auto token : reset_tokens) {
+-            const auto* reset = in.snapshot->find(drivers_[i], token);
+-            const auto bytes = reset && !reset->deleted ? ovr::source::columnBytes(*reset) : std::span<const uint8_t>{};
+-            if (bytes.size() == 1 && bytes[0] != 0) resets_[i] = 1;
+-        }
+         bool locals = false;
+         for (size_t k = 0; k < kLocalSpellings; ++k) {
+             const auto* local = in.snapshot->find(drivers_[i], local_tokens_[k]);
+@@ -581,21 +575,28 @@ bool JournalIngestion::bind(const Inputs& in) {
+     others_ = std::move(others);
+     // A pose-only window moves drivers and whatever lies below them; the
+     // retained snapshot's other worlds must therefore lie elsewhere.
+-    pose_only_eligible_ = true;
+-    for (size_t i = 0; pose_only_eligible_ && i < count; ++i)
+-        if (local_columns_[i] != decltype(local_columns_)::value_type{} && !resets_[i]) pose_only_eligible_ = false;
+-    if (pose_only_eligible_ && !other_worlds_.empty()) {
++    // Pose-only writes the journal world into every retained local spelling,
++    // so a driver that retains the independent localMatrix, which producers
++    // do not write, is excluded too.
++    bound_spellings_ = {};
++    pose_only_structure_ = true;
++    for (size_t i = 0; i < count; ++i) {
++        for (size_t k = 0; k < kLocalSpellings; ++k) bound_spellings_[k] += local_columns_[i][k] != nullptr;
++        if (local_columns_[i][kIndependentLocal]) pose_only_structure_ = false;
++    }
++    if (pose_only_structure_ && !other_worlds_.empty()) {
+         std::vector<uint8_t> driver(state.size(), 0);
+         for (const auto node : nodes_)
+             if (node != ovr::scene::TransformState::noParent) driver[node] = 1;
+         for (const auto& [prim, slot] : other_worlds_) {
+             const std::string* name = in.snapshot->primName(prim);
+             auto node = name ? state.id(*name) : ovr::scene::TransformState::noParent;
+-            if (!name) { pose_only_eligible_ = false; break; }
++            if (!name) { pose_only_structure_ = false; break; }
+             while (node != ovr::scene::TransformState::noParent && !driver[node]) node = state.parent(node);
+-            if (node != ovr::scene::TransformState::noParent) { pose_only_eligible_ = false; break; }
++            if (node != ovr::scene::TransformState::noParent) { pose_only_structure_ = false; break; }
+         }
+     }
++    readResets(in);
+ 
+     nonworld_attributes_ = *in.universe;
+     nonworld_attributes_.insert(std::begin(kDirectAttributes), std::end(kDirectAttributes));
+@@ -613,18 +614,28 @@ bool JournalIngestion::bind(const Inputs& in) {
+     return true;
+ }
+ 
+-bool JournalIngestion::proveResidual(const Inputs& in) {
++bool JournalIngestion::checkWindow(const Inputs& in) {
+     // The caller derives window_start from the retained step and any host
+     // certification; it can never precede previous + 1.
+-    ovstage_ordinal_t start = in.window_start;
+-    if (start <= in.previous || start > in.previous + 2) return refuseProof("window start");
++    const ovstage_ordinal_t start = in.window_start;
++    if (start <= in.previous || start > in.previous + 2) return refuse("window start");
+     ovstage_ordinal_t frontier = 0;
+-    if (!ovr::source::preservedHistoryFrontier(in.stage, frontier)) return refuseProof("frontier: " + g_be_err);
+-    proof_stats_.frontier = frontier;
++    if (!ovr::source::preservedHistoryFrontier(in.stage, frontier)) return refuse("frontier: " + g_be_err);
++    stats_.frontier = frontier;
+     // Retained history must cover every ordinal this proof relies on.
+-    if (frontier > start) return refuseProof("history frontier");
+-    if (start > in.end) return refuseProof("empty window");
+-    proof_stats_.window_start = start;
++    if (frontier > start) return refuse("history frontier");
++    if (start > in.end) return refuse("empty window");
++    window_checked_ = true;
++    return true;
++}
++
++bool JournalIngestion::proveResidual(const Inputs& in) {
++    // prepare() checks the window unless the caller may certify it pose-only.
++    // The frontier only advances, so the check after both reads below keeps
++    // the proof sound when the first one ran earlier.
++    if (!window_checked_ && !checkWindow(in)) return false;
++    ovstage_ordinal_t start = in.window_start;
++    stats_.window_start = start;
+     residual_rows_.clear();
+     ResidualRows rows(driver_index_, local_columns_, local_tokens_, resets_, ignored_prims_, journal_, in.end,
+                       ovstage_get_path_dictionary(in.stage));
+@@ -636,20 +647,35 @@ bool JournalIngestion::proveResidual(const Inputs& in) {
+     if (!pull_scene(in.stage, in.end, &residual_rows_, &start, pattern ? &pattern_attributes_ : &nonworld_attributes_,
+                     true, pattern ? &pattern_query_ : &all_query_,
+                     &rows, true, nullptr, false, false, nullptr, in.storage))
+-        return refuseProof(rows.refused() ? "residual change " + rows.describeRefusal(in.stage)
++        return refuse(rows.refused() ? "residual change " + rows.describeRefusal(in.stage)
+                                      : "residual read: " + g_be_err);
+     // Producer locals arrive for every driver with a retained local or for
+-    // none; the fold then writes all of that driver's retained aliases.
+-    proof_stats_.local_rows = rows.rows();
+-    if (rows.rows() && rows.drivers() != local_drivers_) return refuseProof("partial producer locals");
++    // none, and for each such driver in every retained spelling: the fold
++    // writes the journal world into all of them. omni:xform and
++    // omni:fabric:localMatrix are one value that a named read reports under
++    // both names and a pattern read under the written one; localMatrix is
++    // independent and must be written itself.
++    stats_.local_rows = rows.rows();
++    stats_.local_spelling_rows = rows.spellingRows();
++    if (rows.rows()) {
++        const auto aliases = [](unsigned mask) {
++            return mask & kProducerLocalAliases ? mask | kProducerLocalAliases : mask;
++        };
++        for (size_t i = 0; i < local_columns_.size(); ++i) {
++            unsigned retained = 0;
++            for (size_t k = 0; k < kLocalSpellings; ++k)
++                if (local_columns_[i][k]) retained |= 1u << k;
++            if (aliases(retained) != aliases(rows.seen(i))) return refuse("partial producer locals");
++        }
++    }
+     locals_changed_ = rows.rows() != 0;
+-    proof_stats_.restamped_worlds = rows.worldRows();
++    stats_.restamped_worlds = rows.worldRows();
+     if (!pattern && others_query_.query != OVSTAGE_INVALID_QUERY_HANDLE) {
+         if (!pull_scene(in.stage, in.end, &residual_rows_, &start, &world_attributes_, true, &others_query_,
+                         nullptr, false, nullptr, false, false, nullptr, in.storage))
+-            return refuseProof("residual world read: " + g_be_err);
++            return refuse("residual world read: " + g_be_err);
+         discard_viewport_lights(residual_rows_);
+-        proof_stats_.residual_rows = residual_rows_.size();
++        stats_.residual_rows = residual_rows_.size();
+         // A hierarchy pass may restamp unchanged derived worlds. Accept only a
+         // canonical world row inside the window whose bytes equal the retained
+         // world; anything else is a pose change the journal cannot certify.
+@@ -662,9 +688,9 @@ bool JournalIngestion::proveResidual(const Inputs& in) {
+                     ? in.snapshot->find(prim, world_tokens_[0]) : nullptr;
+                 if (!retained || value.deleted || !canonicalTransformColumn(value) || value.ordinal <= in.previous ||
+                     value.ordinal > in.end || !equalColumnValue(*retained, value))
+-                    return refuseProof("residual world change " + path + ":" + name);
++                    return refuse("residual world change " + path + ":" + name);
+                 restamps_[size_t(slot - other_worlds_.begin())] = value.ordinal;
+-                ++proof_stats_.restamped_worlds;
++                ++stats_.restamped_worlds;
+             }
+         }
+     }
+@@ -676,7 +702,7 @@ bool JournalIngestion::proveResidual(const Inputs& in) {
+         residual_rows_.clear();
+         if (!pull_scene(in.stage, in.end, &residual_rows_, nullptr, &world_attributes_, true, &others_query_,
+                         nullptr, false, nullptr, false, false, nullptr, in.storage))
+-            return refuseProof("current world read: " + g_be_err);
++            return refuse("current world read: " + g_be_err);
+         size_t retained_worlds = 0;
+         for (const auto prim : others_)
+             for (const auto token : world_tokens_)
+@@ -694,26 +720,26 @@ bool JournalIngestion::proveResidual(const Inputs& in) {
+                     !(ovr::source::columnBytes(*retained).size() == ovr::source::columnBytes(value).size() &&
+                       std::memcmp(ovr::source::columnBytes(*retained).data(), ovr::source::columnBytes(value).data(),
+                                   ovr::source::columnBytes(value).size()) == 0))
+-                    return refuseProof("current world change " + path + ":" + name);
++                    return refuse("current world change " + path + ":" + name);
+             }
+         }
+-        if (current_worlds != retained_worlds) return refuseProof("current world membership");
++        if (current_worlds != retained_worlds) return refuse("current world membership");
+     }
+-    proof_stats_.poll_ms = elapsed_ms(poll_start, Clock::now());
++    stats_.poll_ms = elapsed_ms(poll_start, Clock::now());
+     // A name authored for the first time is invisible to range proofs, which
+     // request only names discovered by the last complete read.
+     const auto registry_start = Clock::now();
+     if (!pattern) {
+         size_t registry = 0;
+-        if (!stage_attribute_count(in.stage, registry)) return refuseProof("attribute registry: " + g_be_err);
+-        if (!in.registry_attributes || registry != in.registry_attributes) return refuseProof("attribute registry changed");
++        if (!stage_attribute_count(in.stage, registry)) return refuse("attribute registry: " + g_be_err);
++        if (!in.registry_attributes || registry != in.registry_attributes) return refuse("attribute registry changed");
+     }
+-    proof_stats_.registry_ms = elapsed_ms(registry_start, Clock::now());
++    stats_.registry_ms = elapsed_ms(registry_start, Clock::now());
+     // Other producers may advance history while groups are copied; the
+     // proven interval must still be retained after both reads.
+     ovstage_ordinal_t after = 0;
+-    if (!ovr::source::preservedHistoryFrontier(in.stage, after)) return refuseProof("frontier: " + g_be_err);
+-    if (after > start) return refuseProof("history changed during proof");
++    if (!ovr::source::preservedHistoryFrontier(in.stage, after)) return refuse("frontier: " + g_be_err);
++    if (after > start) return refuse("history changed during proof");
+     return true;
+ }
+ 
+@@ -736,53 +762,90 @@ bool JournalIngestion::prepare(const Inputs& in) {
+     if (!readJournal(in)) return false;
+     stats_.entries = journal_.size();
+     stats_.journal_ms = elapsed_ms(start, Clock::now());
++    // Refuse a window that history no longer covers before binding: a scene
++    // whose every attempt is refused then never binds. A window the caller
++    // may certify pose-only needs no history.
++    window_checked_ = false;
++    if (!in.pose_only_window && !checkWindow(in)) return false;
+     return bind(in);
+ }
+ 
++bool JournalIngestion::revalidate(const Inputs& in) {
++    // Every bind() input that a snapshot value decides: the retained prim set,
++    // each retained driver's canonical world and retained local spellings, and
++    // the other prims' retained worlds. The drivers' resets only refine
++    // eligibility and are read again. Tokens, names, graph nodes and attribute
++    // sets follow the reuse key.
++    // The prim set is unchanged when every retained driver keeps its world,
++    // every other prim stays, and the count matches: a driver that became a
++    // snapshot prim would raise the count unless another prim left.
++    size_t retained = 0;
++    for (size_t i = 0; i < drivers_.size(); ++i) {
++        if (!retained_[i]) continue;
++        ++retained;
++        const auto* world = in.snapshot->find(drivers_[i], world_tokens_[0]);
++        if (!world || !canonicalTransformColumn(*world)) return false;
++        for (size_t k = 0; k < kLocalSpellings; ++k) {
++            const auto* local = in.snapshot->find(drivers_[i], local_tokens_[k]);
++            const bool present = local && !local->deleted && canonicalTransformColumn(*local);
++            if (present != (local_columns_[i][k] != nullptr)) return false;
++        }
++    }
++    if (in.snapshot->primCount() != retained + others_.size()) return false;
++    size_t bound = 0; // other_worlds_ follows others_ order.
++    for (const auto prim : others_) {
++        if (!in.snapshot->contains_prim(prim)) return false;
++        const auto* world = in.snapshot->find(prim, world_tokens_[0]);
++        const bool present = world && !world->deleted && canonicalTransformColumn(*world);
++        const bool was = bound < other_worlds_.size() && other_worlds_[bound].first == prim;
++        if (present != was) return false;
++        bound += was;
++    }
++    readResets(in);
++    return true;
++}
++
++void JournalIngestion::readResets(const Inputs& in) {
++    // A reset stack makes the driver's local its world: only then can the
++    // journal certify the producer's local writes, or pose-only write them.
++    pose_only_eligible_ = pose_only_structure_;
++    for (size_t i = 0; i < drivers_.size(); ++i) {
++        resets_[i] = 0;
++        if (!retained_[i]) continue;
++        for (const auto token : reset_tokens_) {
++            const auto* reset = in.snapshot->find(drivers_[i], token);
++            const auto bytes = reset && !reset->deleted ? ovr::source::columnBytes(*reset) : std::span<const uint8_t>{};
++            if (bytes.size() == 1 && bytes[0] != 0) resets_[i] = 1;
++        }
++        if (local_columns_[i] != decltype(local_columns_)::value_type{} && !resets_[i]) pose_only_eligible_ = false;
++    }
++}
++
+ bool JournalIngestion::prove(const Inputs& in) {
+-    proof_stats_ = {};
+-    proof_refusal_.clear();
+     const auto start = Clock::now();
+     bool proven = false;
+     try {
+         proven = proveResidual(in);
+     } catch (const std::exception& error) {
+-        proven = refuseProof(std::string("residual proof: ") + error.what());
++        proven = refuse(std::string("residual proof: ") + error.what());
+     }
+-    proof_stats_.proof_ms = elapsed_ms(start, Clock::now());
++    stats_.proof_ms = elapsed_ms(start, Clock::now());
+     return proven;
+ }
+ 
+ bool JournalIngestion::certifyPoseOnly(const Inputs& in) {
+-    proof_stats_ = {};
+-    proof_refusal_.clear();
+-    if (!poseOnlyEligible()) return refuseProof("pose-only window ineligible");
+-    if (in.window_start <= in.previous || in.window_start > in.end) return refuseProof("window start");
+-    proof_stats_.window_start = in.window_start;
++    if (!poseOnlyEligible()) return refuse("pose-only window ineligible");
++    if (in.window_start <= in.previous || in.window_start > in.end) return refuse("window start");
++    stats_.window_start = in.window_start;
+     // Producers write every body's resetting local with its world pose.
+     locals_changed_ = local_drivers_ != 0;
++    if (locals_changed_) stats_.local_spelling_rows = bound_spellings_; // The spellings the fold writes.
+     std::fill(restamps_.begin(), restamps_.end(), std::nullopt);
+     return true;
+ }
+ 
+-void JournalIngestion::finishProof(bool proven) {
+-    stats_.residual_rows = proof_stats_.residual_rows;
+-    stats_.local_rows = proof_stats_.local_rows;
+-    stats_.restamped_worlds = proof_stats_.restamped_worlds;
+-    stats_.window_start = proof_stats_.window_start;
+-    stats_.frontier = proof_stats_.frontier;
+-    stats_.proof_ms = proof_stats_.proof_ms;
+-    stats_.poll_ms = proof_stats_.poll_ms;
+-    stats_.registry_ms = proof_stats_.registry_ms;
+-    // A refusal the caller hit first (apply, products) names the step's cause.
+-    if (!proven && refusal_.empty()) refusal_ = proof_refusal_;
+-}
+-
+ bool JournalIngestion::certify(const Inputs& in) {
+-    if (!prepare(in)) return false;
+-    const bool proven = prove(in);
+-    finishProof(proven);
+-    return proven;
++    return prepare(in) && prove(in);
+ }
+ 
+ bool JournalIngestion::apply(const Inputs& in, std::optional<ovr::scene::TransformTransaction>& transaction) {
+@@ -795,7 +858,12 @@ bool JournalIngestion::apply(const Inputs& in, std::optional<ovr::scene::Transfo
+     worlds_.resize(count);
+     edits_.clear();
+     unchanged_.clear();
++    // Every return leaves no edit marks for the next step.
+     edited_.resize(state.size());
++    struct ClearMarks {
++        JournalIngestion& self;
++        ~ClearMarks() { for (const auto& edit : self.edits_) self.edited_[edit.id] = 0; }
++    } clear_marks{*this};
+     for (size_t i = 0; i < count; ++i) {
+         double world[16];
+         if (!journal_.world(i, world)) return refuse("non-finite journal world");
+@@ -823,7 +891,6 @@ bool JournalIngestion::apply(const Inputs& in, std::optional<ovr::scene::Transfo
+         if (inherits_edit)
+             edits_.push_back({nodes_[i], worlds_[i], ovr::scene::Authority::World, state.reset(nodes_[i]), true});
+     }
+-    for (const auto& edit : edits_) edited_[edit.id] = 0;
+     stats_.edits = edits_.size();
+     const auto edited = Clock::now();
+     try {
+diff --git a/src/provider/stage/journal_ingestion.h b/src/provider/stage/journal_ingestion.h
+index 52ed109d..4f8a623d 100644
+--- a/src/provider/stage/journal_ingestion.h
++++ b/src/provider/stage/journal_ingestion.h
+@@ -59,6 +59,12 @@ using ovr::source::PulledScene;
+ // the ordinary path.
+ class JournalIngestion {
+ public:
++    // Local transform spellings a producer may publish a driver's pose
++    // through, in this order: omni:xform, omni:fabric:localMatrix (one value
++    // that OVStage reports under both names) and the independent localMatrix.
++    static constexpr size_t kLocalSpellings = 3;
++    static constexpr size_t kIndependentLocal = 2;
++    static constexpr unsigned kProducerLocalAliases = 0b011;
+     struct Inputs {
+         ovstage_instance_t* stage{};
+         ovstage_ordinal_t previous{}; // Last ordinal reflected by snapshot/state.
+@@ -77,9 +83,17 @@ public:
+         std::function<bool(const ovr::scene::TransformState&)> accept;
+         // Attribute registry size at the retained snapshot's complete read.
+         size_t registry_attributes{};
++        // The caller may certify this window pose-only (certifyPoseOnly()),
++        // which needs no history: prepare() then leaves the window check to
++        // prove().
++        bool pose_only_window{};
+     };
+     struct Stats {
+         size_t entries{}, edits{}, changed{}, residual_rows{}, local_rows{}, restamped_worlds{};
++        // Local rows per spelling (kLocalSpellings order) that the step folds:
++        // proven producer rows, or on a pose-only step the retained spellings
++        // it writes.
++        std::array<size_t, kLocalSpellings> local_spelling_rows{};
+         ovstage_ordinal_t window_start{}, frontier{};
+         double journal_ms{}, proof_ms{}, apply_ms{};
+         double edit_ms{}, transaction_ms{}, fold_ms{}, poll_ms{}, registry_ms{};
+@@ -97,24 +111,20 @@ public:
+ 
+     // Phase 1, read-only: read and validate the journal and bind drivers
+     // (prepare), then prove the residual window (prove); certify() runs both.
+-    // prove() touches only proof-owned state and reads the stage, the retained
+-    // snapshot and the journal, so it may run on another thread while the
+-    // caller prepares and renders the same step; call finishProof() on the
+-    // calling thread before using its result.
++    // The caller proves a window before it renders the window's frame.
+     bool prepare(const Inputs& inputs);
+     bool prove(const Inputs& inputs);
+     // Stands in for prove() when the host certifies a pose-only window
+     // (ovrtx.raster.input_window.v2): only journal producers wrote it, each
+     // its row, its bodies' resetting locals and the derived worlds. Eligible
+-    // when no retained non-driver world lies below a driver and every driver
+-    // with a retained local resets its stack.
++    // when no retained non-driver world lies below a driver, every driver
++    // with a retained local resets its stack, and no driver retains the
++    // independent localMatrix spelling.
+     bool poseOnlyEligible() const { return bound_ && pose_only_eligible_; }
+     bool certifyPoseOnly(const Inputs& inputs);
+-    void finishProof(bool proven);
+     bool certify(const Inputs& inputs);
+     // Phase 2, all-or-nothing after prepare(): stage the journal worlds as a
+-    // pending transaction (possibly empty). Reads no proof result and changes
+-    // no retained value, so it may run beside prove().
++    // pending transaction (possibly empty). Changes no retained value.
+     bool apply(const Inputs& inputs, std::optional<ovr::scene::TransformTransaction>& transaction);
+     // After the step published this window (proof finished): record its poses
+     // and restamps for the retained snapshot. The snapshot itself is folded
+@@ -133,9 +143,6 @@ public:
+     ovstage_ordinal_t retainedOrdinal(ovstage_ordinal_t previous) const {
+         return pending_ ? folded_ordinal_ : previous;
+     }
+-    // Consecutive published journal steps.
+-    uint32_t streak() const { return streak_; }
+-
+     // Whether to attempt this step. Before any journal has been read on the
+     // stage, attempts are periodic so journal-less scenes keep their overlap.
+     bool shouldAttempt();
+@@ -158,17 +165,18 @@ public:
+     bool continuesPublication(ovstage_ordinal_t previous) const {
+         return published_ordinal_ == previous;
+     }
+-    void published(ovstage_ordinal_t previous, ovstage_ordinal_t ordinal) {
+-        streak_ = continuesPublication(previous) ? streak_ + 1 : 1;
+-        published_ordinal_ = ordinal;
+-    }
++    void published(ovstage_ordinal_t ordinal) { published_ordinal_ = ordinal; }
+ 
+ private:
+     bool refuse(std::string reason);
+-    bool refuseProof(std::string reason);
+     bool readJournal(const Inputs& inputs);
+     bool bind(const Inputs& inputs);
+     bool proveResidual(const Inputs& inputs);
++    // The window's ordinals and the history frontier (prepare() or prove()).
++    bool checkWindow(const Inputs& inputs);
++    // After a step that was not a journal publication: whether every
++    // value-derived binding input still matches the snapshot.
++    bool revalidate(const Inputs& inputs);
+     bool createPathQuery(ovstage_instance_t* stage, std::span<const ovx_primpath_t> ids,
+                          ovx_primpath_list_t& list, PullQuery& query);
+     bool releasePathQuery(ovx_primpath_list_t& list, PullQuery& query, const char* operation);
+@@ -184,7 +192,8 @@ private:
+     std::vector<uint8_t> journal_bytes_;
+     ovx_token_t journal_read_token_ = OVX_INVALID_TOKEN;
+     ovr::source::TransformJournalView journal_;
+-    // Driver binding, valid for one graph generation, snapshot and driver list.
++    // Driver binding, valid for one graph generation, snapshot and driver
++    // list, and for the snapshot values it derives from (revalidate()).
+     std::vector<ovx_primpath_t> drivers_;
+     std::vector<ovr::scene::TransformState::NodeId> nodes_;
+     std::vector<uint8_t> retained_; // Driver is a retained snapshot prim.
+@@ -206,8 +215,10 @@ private:
+     std::set<std::string> nonworld_attributes_, world_attributes_;
+     PulledScene residual_rows_;
+     // Producer local writes certified by the journal (see the class comment).
+-    static constexpr size_t kLocalSpellings = 3;
+     std::array<ovx_token_t, kLocalSpellings> local_tokens_{};
++    std::array<ovx_token_t, 2> reset_tokens_{OVX_INVALID_TOKEN, OVX_INVALID_TOKEN};
++    // Retained local spellings per spelling over all drivers (pose-only stats).
++    std::array<size_t, kLocalSpellings> bound_spellings_{};
+     std::unordered_map<ovx_primpath_t, uint32_t> driver_index_; // Path id -> journal index.
+     std::vector<uint8_t> resets_; // Retained driver resets its transform stack.
+     std::unordered_set<ovx_primpath_t> ignored_prims_; // Renderer-owned viewport lights.
+@@ -239,13 +250,7 @@ private:
+     std::vector<ovr::scene::TransformEdit> edits_;
+     std::string refusal_;
+     Stats stats_;
+-    // Proof-owned results, merged by finishProof().
+-    std::string proof_refusal_;
+-    struct ProofStats {
+-        size_t residual_rows{}, local_rows{}, restamped_worlds{};
+-        ovstage_ordinal_t window_start{}, frontier{};
+-        double proof_ms{}, poll_ms{}, registry_ms{};
+-    } proof_stats_;
++    bool window_checked_{}; // checkWindow() passed for this prepare().
+     // Journal steps published but not yet folded into the retained snapshot.
+     bool pending_{}, pending_locals_{};
+     ovstage_ordinal_t folded_ordinal_{}, pending_end_{};
+@@ -256,8 +261,12 @@ private:
+     ovstage_ordinal_t committed_end_{}, committed_local_end_{};
+     bool committed_{}, committed_locals_{};
+     bool pose_only_eligible_{};
++    // The binding's pose-only facts that do not depend on reset values: no
++    // retained non-driver world below a driver, no independent localMatrix.
++    bool pose_only_structure_{};
++    // Read the drivers' reset values and derive pose-only eligibility (bind()).
++    void readResets(const Inputs& inputs);
+     void scatterCommitted();
+-    uint32_t streak_{};
+     std::optional<ovstage_ordinal_t> published_ordinal_; // Every ordinal is valid.
+     bool journal_seen_{};
+     uint64_t attempts_{};
+diff --git a/src/provider/stage_backend.cpp b/src/provider/stage_backend.cpp
+index 2da7d9f2..6113e130 100644
+--- a/src/provider/stage_backend.cpp
++++ b/src/provider/stage_backend.cpp
+@@ -541,17 +541,6 @@ int be_step_attached(be_ctx* be, int64_t ordinal,
+         const char* verify_setting = std::getenv("OVR_VERIFY_JOURNAL");
+         const long verify_every = verify_setting ? std::max(1L, std::strtol(verify_setting, nullptr, 10)) : 0;
+         const bool verify = verify_every && ++be->journal_verify_steps % static_cast<uint64_t>(verify_every) == 0;
+-        // After a run of published journal steps, prove the window on a worker
+-        // while this thread prepares and renders the frame, as OVGL does. The
+-        // frame is kept only if the proof holds; otherwise the ordinary path
+-        // renders this step again. Neither side writes what the other reads:
+-        // journal steps leave the retained snapshot unchanged (commitPending).
+-        // OVR_JOURNAL_OVERLAP=0 proves every window before rendering.
+-        const char* overlap_setting = std::getenv("OVR_JOURNAL_OVERLAP");
+-        constexpr uint32_t kSpeculativeStreak = 8;
+-        const bool overlap = (!overlap_setting || std::strcmp(overlap_setting, "0") != 0) && !verify &&
+-            journal.streak() >= kSpeculativeStreak;
+-        bool certified = journal.prepare(inputs);
+         // A host-certified pose-only window (input_window.v2) needs no
+         // residual proof. OVR_JOURNAL_POSE_ONLY=1 is a diagnostic stand-in for
+         // the declaration on every host window. Isaac Sim's stage input record
+@@ -564,38 +553,19 @@ int be_step_attached(be_ctx* be, int64_t ordinal,
+         // residual proof, which reads the locals the producer wrote, so its
+         // reread compares like with like.
+         const char* pose_only_setting = std::getenv("OVR_JOURNAL_POSE_ONLY");
+-        const bool pose_only = certified && !verify &&
++        inputs.pose_only_window = !verify &&
+             ((host_window &&
+               ((declared_input_flags & OVR_INPUT_WINDOW_POSE_ONLY) ||
+                (pose_only_setting && std::strcmp(pose_only_setting, "1") == 0))) ||
+-             stage_inputs.pose) &&
+-            journal.poseOnlyEligible();
+-        if (pose_only) {
++             stage_inputs.pose);
++        // The window is proven before the step renders: a frame is published
++        // only for a window that holds.
++        bool certified = journal.prepare(inputs);
++        const bool pose_only = certified && inputs.pose_only_window && journal.poseOnlyEligible();
++        if (pose_only)
+             certified = journal.certifyPoseOnly(inputs);
+-            journal.finishProof(certified);
+-        }
+-        // A persistent worker: starting a thread per step cost about 0.27 ms
+-        // of Pyramid's 1.29 ms native step.
+-        struct ProofTask {
+-            ovr::provider::stage::JournalIngestion* journal;
+-            const ovr::provider::stage::JournalIngestion::Inputs* inputs;
+-            bool proven = false;
+-        } proof_task{&journal, &inputs};
+-        ReadWorker::Ticket proof;
+-        if (certified && overlap && !pose_only) {
+-            try {
+-                if (!be->journal_proof_worker) be->journal_proof_worker = std::make_unique<ReadWorker>();
+-                proof = be->journal_proof_worker->start([](void* context) {
+-                    auto& task = *static_cast<ProofTask*>(context);
+-                    task.proven = task.journal->prove(*task.inputs);
+-                }, &proof_task);
+-            } catch (const std::exception&) {}
+-        }
+-        if (certified && !proof && !pose_only) {
+-            const bool proven = journal.prove(inputs);
+-            journal.finishProof(proven);
+-            certified = proven;
+-        }
++        else if (certified)
++            certified = journal.prove(inputs);
+         // Products come from the retained snapshot: the residual proofs show
+         // that none of their inputs changed after it. Camera worlds, including
+         // cameras under journal drivers, come from the transaction.
+@@ -655,10 +625,6 @@ int be_step_attached(be_ctx* be, int64_t ordinal,
+                 return fail("journal verification failed at " + check.first_material);
+         }
+         if (!certified) {
+-            if (proof) {
+-                proof.wait();
+-                journal.finishProof(proof_task.proven);
+-            }
+             if (wall.enabled())
+                 std::fprintf(stderr, "OVRJOURNAL ordinal=%llu refused reason=%s\n",
+                     static_cast<unsigned long long>(end_ordinal), journal.refusal().c_str());
+@@ -669,17 +635,27 @@ int be_step_attached(be_ctx* be, int64_t ordinal,
+                 return fail("direct scene ordinal space exhausted");
+             const ovstage_ordinal_t render_ordinal = be->cur_ordinal + 1;
+             be->cur_ordinal = render_ordinal + 1;
+-            bool speculation_refused = false;
+-            // Rendering answers pending picks. A refused speculative frame is
+-            // discarded and rendered again, and that frame must answer them.
+-            const auto pending_picks = be->pending_pick_rects;
++            // Until the frame is committed, the renderer may hold poses the
++            // graph rolls back, and rendering answers pending picks. On every
++            // other exit (failed publication, render or verification) the next
++            // publication must be full and the picks stay pending.
++            struct UncommittedFrame {
++                be_ctx* be;
++                std::map<std::string, PendingPickRect> picks;
++                ~UncommittedFrame() {
++                    if (!be) return;
++                    be->pending_pick_rects = std::move(picks);
++                    be->direct_force_full_publication = true;
++                }
++            } uncommitted{be, be->pending_pick_rects};
+             {
+                 // The private mirror does not receive journal poses.
+                 be->direct_mirror_stale |= !changed.empty();
+                 be->direct_bypass_active = true;
+                 be->direct_pending = &journal_transaction->view();
+-                // Sparse records are valid only after a previous journal publication.
+-                const bool sparse = journal.continuesPublication(previous);
++                // Sparse records are valid only after a previous journal
++                // publication, and only if no frame since left other poses.
++                const bool sparse = journal.continuesPublication(previous) && !be->direct_force_full_publication;
+                 ovr_set_direct_scene(be->renderer, be->direct_pending, &be->direct_visibility,
+                     changed.data(), changed.size(), sparse);
+                 struct JournalPendingReset { be_ctx* be; ~JournalPendingReset() {
+@@ -707,56 +683,43 @@ int be_step_attached(be_ctx* be, int64_t ordinal,
+                                         step_start, step_end, &journal_history, &render_error, &source_context))
+                     return fail(render_error);
+                 wall.mark("render");
+-                if (proof) {
+-                    bool proven = false;
+-                    try {
+-                        proof.wait();
+-                        proven = proof_task.proven;
+-                    } catch (const std::exception&) {}
+-                    journal.finishProof(proven);
+-                    speculation_refused = !proven;
+-                    wall.mark("proof-join");
+-                }
+-            }
+-            if (speculation_refused) {
+-                // Discard the speculative frame: the transaction is not
+-                // committed, the retained snapshot never changed, and the
+-                // ordinary path renders this step again with a full instance
+-                // publication, so no unproven pose outlives the step.
+-                be->direct_force_full_publication = true;
+-                be->pending_pick_rects = pending_picks;
+-                if (wall.enabled())
+-                    std::fprintf(stderr, "OVRJOURNAL ordinal=%llu refused reason=%s speculative=1\n",
+-                        static_cast<unsigned long long>(end_ordinal), journal.refusal().c_str());
+-            } else {
+-                journal_transaction->commit();
+-                be->direct_transforms_valid = true;
+-                if (!folded) journal.commitPending(inputs);
+-                const auto& stats = journal.stats();
+-                // Declared-window bindings record the snapshot ordinal they last
+-                // published; journal steps advance the retained step independently.
+-                be->transform_updates.reset();
+-                be->pending_sensor_history = std::move(journal_history);
+-                be->sensor_history_pending = true;
+-                be->attached_pull_ordinal = end_ordinal;
+-                be->attached_render_ordinal = render_ordinal;
+-                // A producer declaration is per window; this window is consumed.
+-                be->owned_transforms = {};
+-                be->owned_after = 0;
+-                be->owned_notified = false;
+-                be->attached_pull_valid = true;
+-                journal.published(previous, end_ordinal);
+-                if (wall.enabled())
+-                    std::fprintf(stderr, "OVRJOURNAL ordinal=%llu entries=%zu edits=%zu changed=%zu window=%llu "
+-                        "frontier=%llu journal_ms=%.3f proof_ms=%.3f (poll=%.3f registry=%.3f) apply_ms=%.3f "
+-                        "(edit=%.3f tx=%.3f fold=%.3f) rebound=%d overlapped=%d\n",
+-                        static_cast<unsigned long long>(end_ordinal), stats.entries, stats.edits, stats.changed,
+-                        static_cast<unsigned long long>(stats.window_start),
+-                        static_cast<unsigned long long>(stats.frontier), stats.journal_ms, stats.proof_ms,
+-                        stats.poll_ms, stats.registry_ms, stats.apply_ms, stats.edit_ms, stats.transaction_ms,
+-                        stats.fold_ms, int(stats.rebound), int(bool(proof) || overlap));
+-                return 0;
++                // Qualification only: the frame's graph against the stage's
++                // native worlds, as on the ordinary path.
++                if (std::getenv("OVR_VERIFY_NATIVE_WORLDS") &&
++                    !verify_native_worlds(be, end_ordinal, source_context, journal_transaction->view()))
++                    return fail(g_be_err);
+             }
++            journal_transaction->commit();
++            uncommitted.be = nullptr;
++            be->direct_force_full_publication = false;
++            be->direct_transforms_valid = true;
++            if (!folded) journal.commitPending(inputs);
++            const auto& stats = journal.stats();
++            // Declared-window bindings record the snapshot ordinal they last
++            // published; journal steps advance the retained step independently.
++            be->transform_updates.reset();
++            be->pending_sensor_history = std::move(journal_history);
++            be->sensor_history_pending = true;
++            be->attached_pull_ordinal = end_ordinal;
++            be->attached_render_ordinal = render_ordinal;
++            // A producer declaration is per window; this window is consumed.
++            be->owned_transforms = {};
++            be->owned_after = 0;
++            be->owned_notified = false;
++            be->attached_pull_valid = true;
++            journal.published(end_ordinal);
++            if (wall.enabled())
++                std::fprintf(stderr, "OVRJOURNAL ordinal=%llu entries=%zu edits=%zu changed=%zu window=%llu "
++                    "frontier=%llu journal_ms=%.3f proof_ms=%.3f (poll=%.3f registry=%.3f) apply_ms=%.3f "
++                    "(edit=%.3f tx=%.3f fold=%.3f) rebound=%d "
++                    "local_rows=xform:%zu,fabric:%zu,localMatrix:%zu\n",
++                    static_cast<unsigned long long>(end_ordinal), stats.entries, stats.edits, stats.changed,
++                    static_cast<unsigned long long>(stats.window_start),
++                    static_cast<unsigned long long>(stats.frontier), stats.journal_ms, stats.proof_ms,
++                    stats.poll_ms, stats.registry_ms, stats.apply_ms, stats.edit_ms, stats.transaction_ms,
++                    stats.fold_ms, int(stats.rebound),
++                    stats.local_spelling_rows[0], stats.local_spelling_rows[1], stats.local_spelling_rows[2]);
++            return 0;
+         }
+     }
+     // Journal steps leave the retained snapshot at its last fold; everything
+@@ -1343,6 +1306,8 @@ int be_step_attached(be_ctx* be, int64_t ordinal,
+     // sparse instance update. Rebuilds and visibility changes use the full path.
+     const bool changed_complete = !be->direct_force_full_publication && direct_bypass && direct_candidate &&
+         direct_candidate->update && !direct_visibility_candidate;
++    // A frame left uncommitted may have moved instances and their bounds.
++    const bool force_full = be->direct_force_full_publication;
+     be->direct_force_full_publication = false;
+     const auto changed_nodes = changed_complete
+         ? direct_candidate->update->affectedNodes()
+@@ -1378,7 +1343,7 @@ int be_step_attached(be_ctx* be, int64_t ordinal,
+         // Invalidate before publishing changed state, including failure. A
+         // repeated unchanged frame does not make a synchronized mirror stale.
+         be->direct_mirror_stale |= mode != kUnchanged;
+-        if (ovr_publish_direct_scene(be->renderer, render_ordinal, mode != kUnchanged))
++        if (ovr_publish_direct_scene(be->renderer, render_ordinal, mode != kUnchanged || force_full))
+             return fail("Persistent scene publication failed");
+ 
+     }

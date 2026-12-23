@@ -32,7 +32,7 @@ class CumotionDebugVisualizer(Protocol):
             source_prim_path: Path of the source geometry prim.
             geometry_index: Index of the geometry on the source prim.
             radius: Geometry radius.
-            enabled: Whether the feature is enabled.
+            enabled: Whether the collider that the debug prim shows is enabled.
 
         Returns:
             Path to the created sphere prim.
@@ -45,7 +45,7 @@ class CumotionDebugVisualizer(Protocol):
             source_prim_path: Path of the source geometry prim.
             geometry_index: Index of the geometry on the source prim.
             side_lengths: Cube side lengths.
-            enabled: Whether the feature is enabled.
+            enabled: Whether the collider that the debug prim shows is enabled.
 
         Returns:
             Path to the created cube prim.
@@ -66,7 +66,7 @@ class CumotionDebugVisualizer(Protocol):
             geometry_index: Index of the geometry on the source prim.
             radius: Geometry radius.
             height: Geometry height.
-            enabled: Whether the feature is enabled.
+            enabled: Whether the collider that the debug prim shows is enabled.
 
         Returns:
             Path to the created capsule prim.
@@ -76,15 +76,15 @@ class CumotionDebugVisualizer(Protocol):
         """Update world poses for debug prims.
 
         Args:
-            paths: Paths values.
-            positions: Positions values.
-            orientations: Orientations values.
+            paths: Paths of debug prims returned by the ``create_*`` methods.
+            positions: World positions, one row per path.
+            orientations: World orientations as (x, y, z, w) quaternions, one row per path.
         """
 
     def set_enabled(self, path: str, enabled: bool) -> None:
         """Update the visual state of a debug prim.
 
         Args:
-            path: Filesystem path to process.
-            enabled: Whether the feature is enabled.
+            path: Path of a debug prim returned by a ``create_*`` method.
+            enabled: Whether the collider that the debug prim shows is enabled.
         """

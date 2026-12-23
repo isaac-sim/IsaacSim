@@ -1,0 +1,40 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// Exact content comparison, not a hash or a scene revision heuristic.
+layout(local_size_x=16,local_size_y=16) in;
+layout(binding=0) uniform sampler2DArray currentField;
+layout(binding=1) uniform sampler2DArray currentSources;
+layout(binding=2,std430) buffer Snapshot { uint previousDepth[]; };
+layout(binding=3,std430) buffer Counts { uint changedTexels[]; };
+layout(push_constant) uniform Parameters {
+    uvec4 fieldExtentValid;
+    uvec4 sourceExtent;
+};
+shared uint differences;
+void main() {
+    if(gl_LocalInvocationIndex==0u) differences=0u;
+    barrier();
+    uint layer=gl_GlobalInvocationID.z;
+    bool source=layer>=fieldExtentValid.z;
+    uvec3 extent=source?sourceExtent.xyz:fieldExtentValid.xyz;
+    uvec3 pixel=uvec3(gl_GlobalInvocationID.xy,source?layer-fieldExtentValid.z:layer);
+    if(all(lessThan(pixel,extent))) {
+        uint offset=source?fieldExtentValid.x*fieldExtentValid.y*fieldExtentValid.z:0u;
+        uint at=offset+(pixel.z*extent.y+pixel.y)*extent.x+pixel.x;
+        float value=source?texelFetch(currentSources,ivec3(pixel),0).r:
+                           texelFetch(currentField,ivec3(pixel),0).r;
+        uint bits=floatBitsToUint(value);
+        bool changed=fieldExtentValid.w==0u || previousDepth[at]!=bits;
+        if(changed) {
+            previousDepth[at]=bits;
+            atomicAdd(differences,1u);
+        }
+    }
+    barrier();
+    if(gl_LocalInvocationIndex==0u && differences!=0u) {
+        atomicAdd(changedTexels[layer],differences);
+        atomicOr(changedTexels[108],1u);
+    }
+}

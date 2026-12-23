@@ -115,9 +115,7 @@ def test_udim_round_trip_survives_relocation(tmp_path: Path, transform: bool, me
         merge_fixed: Whether to preprocess the URDF by merging fixed joints.
     """
     if transform:
-        pytest.importorskip(
-            "isaacsim.asset.transformer.rules", reason="Default profile is delivered by the Kit adapter"
-        )
+        pytest.importorskip("isaacsim.common.logging", reason="Transformation rules require the logging binding")
     expected = _export_robot(tmp_path)
     imported = URDFImporter(
         URDFImporterConfig(

@@ -8,13 +8,19 @@ build-backend = "scikit_build_core.build"
 [project]
 name = "isaacsim-robot-motion"
 dynamic = ["version", "dependencies"]
-description = "Kit-independent Isaac Sim motion generation, controllers, and cuMotion integration"
+description = "Kit-independent Isaac Sim motion generation, controllers, cuMotion, and Pink integration"
 requires-python = "==3.12.*"
 license = "Apache-2.0"
 authors = [{ name = "NVIDIA Corporation" }]
 dependencies = [
     "warp-lang>=1.16.0",
     "numpy>=2.1.0",
+    "PyYAML>=6.0.3,<7",
+    "pin-pink>=4.2.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "typing-extensions>=4.5.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "pin>=4.0.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "osqp>=1.0.5; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "scipy>=1.13.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -31,7 +37,7 @@ regex = '''^(?P<value>[^\r\n]+)$'''
 [[tool.dynamic-metadata]]
 provider = { path = "../../packaging", module = "isaacsim_libraries_metadata" }
 field = "dependencies"
-names = ["isaacsim-common", "isaacsim-deprecated", "isaacsim-robot-motion-schema"]
+names = ["isaacsim-common", "isaacsim-client", "isaacsim-usd", "isaacsim-context", "isaacsim-robot-motion-schema"]
 
 [tool.scikit-build]
 minimum-version = "build-system.requires"
@@ -40,3 +46,9 @@ wheel.cmake = false
 wheel.packages = []
 wheel.platlib = true
 wheel.reproducible = true
+
+[project.optional-dependencies]
+policy = ["warp-nn[onnx]==0.4.1"]
+policy-onnx = ["onnxruntime==1.31.0", "onnx==1.23.2"]
+policy-onnx-cuda = ["onnxruntime-gpu==1.31.0", "onnx==1.23.2"]
+policy-torch = ["torch==2.12.0"]

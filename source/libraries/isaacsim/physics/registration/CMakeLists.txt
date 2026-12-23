@@ -19,30 +19,28 @@ isaacsim_add_module(
     EXPORT_MACRO ISAACSIM_PHYSICS_REGISTRATION_API
     PUBLIC_CPP_HEADERS
         isaacsim/physics/registration/Types.hpp
+        isaacsim/physics/registration/EngineExecution.hpp
         isaacsim/physics/registration/Physics.hpp
         isaacsim/physics/registration/simulator/Simulator.hpp
         isaacsim/physics/registration/simulator/Simulation.hpp
-        isaacsim/physics/registration/simulator/Benchmark.hpp
-        isaacsim/physics/registration/simulator/Interaction.hpp
-        isaacsim/physics/registration/simulator/InteractionTools.hpp
         isaacsim/physics/registration/simulator/SceneQuery.hpp
         isaacsim/physics/registration/simulator/ContactEvent.hpp
-        isaacsim/physics/registration/tensors/TensorTypes.hpp
-        isaacsim/physics/registration/tensors/TensorSpecification.hpp
-        isaacsim/physics/registration/tensors/ArrayTensorSpecification.hpp
-        isaacsim/physics/registration/tensors/TensorDescription.hpp
-        isaacsim/physics/registration/tensors/TensorConversion.hpp
-        isaacsim/physics/registration/tensors/PhysicsEnums.hpp
-        isaacsim/physics/registration/tensors/Metadata.hpp
-        isaacsim/physics/registration/tensors/IEntityView.hpp
-        isaacsim/physics/registration/tensors/TensorRegistry.hpp
+        isaacsim/physics/registration/TensorTypes.hpp
+        isaacsim/physics/registration/TensorSpecification.hpp
+        isaacsim/physics/registration/PhysicsEnums.hpp
+        isaacsim/physics/registration/Metadata.hpp
+        isaacsim/physics/registration/IEntityView.hpp
+        isaacsim/physics/registration/TensorRegistry.hpp
     SOURCES
+        src/NoDestructor.hpp
         src/SimulationRegistry.hpp
         src/Physics.cpp
         src/SimulationRegistry.cpp
-        src/tensors/TensorRegistry.cpp
+        src/TensorRegistry.cpp
     PUBLIC_DEPENDENCIES
         isaacsim::common-array
+        isaacsim::common-interfaces
+        isaacsim::common-ovstage
     PRIVATE_DEPENDENCIES
         isaacsim::common-logging
 )

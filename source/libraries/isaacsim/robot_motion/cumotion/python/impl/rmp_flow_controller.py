@@ -21,9 +21,10 @@ import pathlib
 from typing import Any
 
 import cumotion
-import isaacsim.robot_motion.experimental.motion_generation as mg
+import isaacsim.robot_motion.motion_generation as mg
 import numpy as np
 import warp as wp
+from isaacsim.common.profiling import ovpc
 
 from ._logging import get_logger
 from .configuration_loader import CumotionRobot
@@ -49,9 +50,7 @@ class RmpFlowController(mg.BaseController):
     Args:
         cumotion_robot: Robot containing kinematics and joint information.
         cumotion_world_interface: World interface providing collision geometry.
-        robot_joint_space: The full ordered joint-space of the controlled robot.
-        robot_site_space: The full ordered site-space of the controlled robot. Used only to validate the tool-frame
-            name.
+        robot_spec: Shared joint and site interface for states and controllers.
         rmp_flow_configuration_filename: Path to the RMPflow YAML configuration file.
             If a relative path is provided, it is resolved relative to
             cumotion_robot.directory. If an absolute path is provided,
@@ -75,23 +74,27 @@ class RmpFlowController(mg.BaseController):
             controller = RmpFlowController(
                 cumotion_robot=robot,
                 cumotion_world_interface=world_interface,
-                rmp_flow_configuration_filename="rmp_flow.yaml"
+                robot_spec=mg.RobotSpec(joint_space=dof_names, site_space=site_names),
             )
-            controller.reset(estimated_state, setpoint_state, t=0.0)
-            desired_state = controller.forward(estimated_state, setpoint_state, t=0.1)
+            controller.reset(estimated_state=estimated_state, setpoint_state=setpoint_state, t=0.0)
+            desired_state = controller.forward(estimated_state=estimated_state, setpoint_state=setpoint_state, t=0.1)
     """
 
     def __init__(
         self,
         cumotion_robot: CumotionRobot,
         cumotion_world_interface: CumotionWorldInterface,
-        robot_joint_space: list[str],
-        robot_site_space: list[str],
+        robot_spec: mg.RobotSpec,
         rmp_flow_configuration_filename: pathlib.Path | str = "rmp_flow.yaml",
         tool_frame: str | None = None,
         maximum_substep_size: float = 1.0 / 120.0,
     ) -> None:
 
+        self._robot_spec: mg.RobotSpec = robot_spec
+        if not isinstance(self._robot_spec, mg.RobotSpec):
+            raise ValueError("robot_spec must be a RobotSpec.")
+        robot_joint_space = robot_spec.joint_space
+        robot_site_space = robot_spec.site_space
         if not set(cumotion_robot.controlled_joint_names).issubset(set(robot_joint_space)):
             raise ValueError(
                 f"Cumotion controlled joints {cumotion_robot.controlled_joint_names} are not a subset of the "
@@ -155,9 +158,24 @@ class RmpFlowController(mg.BaseController):
         self._rmp_flow_config = cumotion.create_rmpflow_config_from_file(
             rmpflow_config_file=full_rmp_flow_path,
             robot_description=cumotion_robot.robot_description,
-            end_effector_frame=self._tool_frame,
             world_view=cumotion_world_interface.world_view,
         )
+
+    @property
+    def robot_spec(self) -> mg.RobotSpec:
+        """Return the shared robot interface.
+
+        Returns:
+            The spec supplied when constructing this controller.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> controller.robot_spec is spec
+                True
+        """
+        return self._robot_spec
 
     def get_rmp_flow_config(self) -> cumotion.RmpFlowConfig:
         """Get the RMPflow configuration object.
@@ -177,8 +195,16 @@ class RmpFlowController(mg.BaseController):
         """
         return self._rmp_flow_config
 
+    @ovpc.profile(
+        name="RmpFlowController.forward", category="isaacsim.robot_motion.cumotion", modes=ovpc.InstrumentationMode.NVTX
+    )
     def forward(
-        self, estimated_state: mg.RobotState, setpoint_state: mg.RobotState | None, t: float, **kwargs: Any
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: Any,
     ) -> mg.RobotState | None:
         """Compute the desired joint action for the next time-step.
 
@@ -187,7 +213,7 @@ class RmpFlowController(mg.BaseController):
         the computed accelerations over time.
 
         Args:
-            estimated_state: Current estimated state of the robot.
+            estimated_state: Optional estimated state (unused during forward).
             setpoint_state: Desired setpoint state containing target attractors. Can include
                 joint positions, end-effector positions, and/or orientations. End-effector inputs
                 must match the tool frame defined at initialization for this controller.
@@ -223,7 +249,7 @@ class RmpFlowController(mg.BaseController):
 
             .. code-block:: python
 
-                desired_state = controller.forward(current_state, target_state, t=1.0)
+                desired_state = controller.forward(setpoint_state=target_state, t=1.0)
                 if desired_state is not None:
                     robot.set_dof_position_targets(
                         desired_state.joints.positions,
@@ -235,6 +261,8 @@ class RmpFlowController(mg.BaseController):
                 # since the next forward() call will overwrite it.
                 positions_t1 = desired_state.joints.positions.numpy().copy()
         """
+        if not mg.check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return None
         # if we haven't initialized our rmp flow algorithm, return:
         if self._rmp_flow is None:
             get_logger().warning(
@@ -255,11 +283,11 @@ class RmpFlowController(mg.BaseController):
 
             tool_position = self._tool_position_from_robot_state(setpoint_state)
             if tool_position is not None:
-                self._rmp_flow.set_end_effector_position_attractor(tool_position)
+                self._rmp_flow.set_position_target(self._tool_frame, tool_position)
 
             tool_orientation = self._tool_orientation_from_robot_state(setpoint_state)
             if tool_orientation is not None:
-                self._rmp_flow.set_end_effector_orientation_attractor(tool_orientation)
+                self._rmp_flow.set_orientation_target(self._tool_frame, tool_orientation)
 
         frame_duration = t - self._previous_run_time
         self._output_position, self._output_velocity = self._euler_integration(
@@ -275,8 +303,16 @@ class RmpFlowController(mg.BaseController):
         )
         return self._cached_output_robot_state
 
+    @ovpc.profile(
+        name="RmpFlowController.reset", category="isaacsim.robot_motion.cumotion", modes=ovpc.InstrumentationMode.NVTX
+    )
     def reset(
-        self, estimated_state: mg.RobotState, setpoint_state: mg.RobotState | None, t: float, **kwargs: Any
+        self,
+        *,
+        estimated_state: mg.RobotState | None = None,
+        setpoint_state: mg.RobotState | None = None,
+        t: float,
+        **kwargs: Any,
     ) -> bool:
         """Reset the controller to a safe initial state.
 
@@ -293,7 +329,7 @@ class RmpFlowController(mg.BaseController):
             is no longer updated by future ``forward()`` calls.
 
         Args:
-            estimated_state: Current estimated state of the robot.
+            estimated_state: Estimated state containing the joint positions required for reset.
             setpoint_state: Initial setpoint state (currently unused).
             t: Current clock time (simulation or real).
             **kwargs: Additional arguments for the controller.
@@ -305,10 +341,13 @@ class RmpFlowController(mg.BaseController):
 
             .. code-block:: python
 
-                success = controller.reset(current_state, None, t=0.0)
+                success = controller.reset(estimated_state=current_state, t=0.0)
                 if success:
                     print("Controller initialized successfully")
         """
+        self._rmp_flow = None
+        if not mg.check_robot_state_specs(self.robot_spec, estimated_state, setpoint_state):
+            return False
         # Get all of the joint relevant joint-states from the estimated
         current_joint_positions = self._joint_position_from_robot_state(estimated_state)
         if current_joint_positions is None:
@@ -323,10 +362,10 @@ class RmpFlowController(mg.BaseController):
             # We don't have the required joint-positions to reset RmpFlow.
             return False
 
-        self._rmp_flow = cumotion.create_rmpflow(self._rmp_flow_config)
+        rmp_flow = cumotion.create_rmpflow(self._rmp_flow_config)
 
         # Check if initialization was successful:
-        if self._rmp_flow is None:
+        if rmp_flow is None:
             get_logger().warning(
                 "RmpFlowController: reset failed because cuMotion RMPflow could not be initialized.",
                 capture_source=True,
@@ -336,12 +375,11 @@ class RmpFlowController(mg.BaseController):
             self._output_velocity = None
             return False
 
-        # otherwise, reset the attractors:
-        self._rmp_flow.clear_end_effector_orientation_attractor()
-        self._rmp_flow.clear_end_effector_position_attractor()
+        # Enable the tool target now: its damping RMP is active as soon as the frame is added.
+        rmp_flow.add_target_frame(self._tool_frame)
 
         # Set the attractor to our current position.
-        self._rmp_flow.set_cspace_attractor(current_joint_positions)
+        rmp_flow.set_cspace_attractor(current_joint_positions)
 
         # set the internal integrator to be stationary at the current joint position.
         self._output_position = current_joint_positions
@@ -372,15 +410,25 @@ class RmpFlowController(mg.BaseController):
             self._output_joint_data,
             self._output_joint_valid,
         )
-        self._cached_output_robot_state = mg.RobotState(joints=self._output_joint_state)
+        self._cached_output_robot_state = mg.RobotState(robot_spec=self.robot_spec, joints=self._output_joint_state)
 
         self._previous_run_time = t
+        self._rmp_flow = rmp_flow
 
         # successful reset.
         return True
 
-    def _joint_position_from_robot_state(self, state: mg.RobotState) -> np.ndarray | None:
-        if state.joints is None:
+    def _joint_position_from_robot_state(self, state: mg.RobotState | None) -> np.ndarray | None:
+        """Extract joint positions in the cuMotion controlled-joint order.
+
+        Args:
+            state: Robot state containing measured or target joint positions.
+
+        Returns:
+            Joint positions with shape (N,), where N is the number of controlled joints.
+            Return None if the state has no joints or lacks a position for any controlled joint.
+        """
+        if state is None or state.joints is None:
             return None
 
         # Check whether all of the controller joint names are available in the input state:
@@ -422,6 +470,15 @@ class RmpFlowController(mg.BaseController):
         return self._cached_world_to_base_pos_np, self._cached_world_to_base_quat_np
 
     def _tool_position_from_robot_state(self, state: mg.RobotState) -> np.ndarray | None:
+        """Express the tool position in the robot base frame.
+
+        Args:
+            state: Robot state containing site positions in the world frame.
+
+        Returns:
+            Tool position with shape (3,) in the robot base frame, or None if the state
+            has no sites or lacks a position for the controlled tool frame.
+        """
         if state.sites is None:
             return None
 
@@ -444,6 +501,16 @@ class RmpFlowController(mg.BaseController):
         )
 
     def _tool_orientation_from_robot_state(self, state: mg.RobotState) -> np.ndarray | None:
+        """Express the tool orientation as a cuMotion rotation in the robot base frame.
+
+        Args:
+            state: Robot state containing site orientations in the world frame. Orientations
+                use xyzw quaternion order.
+
+        Returns:
+            cuMotion rotation for the tool in the robot base frame, or None if the state
+            has no sites or lacks an orientation for the controlled tool frame.
+        """
         if state.sites is None:
             return None
 

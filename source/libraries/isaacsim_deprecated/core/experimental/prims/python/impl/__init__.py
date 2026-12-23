@@ -17,18 +17,19 @@
 
 .. deprecated::
     This module preserves the ``isaacsim.core.experimental.prims`` import path for existing code.
-    New code should import base wrappers from :mod:`isaacsim.foundation.objects` and physics-aware wrappers from
-    :mod:`isaacsim.foundation.prims` instead.
+    New code should import base wrappers from :mod:`isaacsim.client.prims` and physics-aware wrappers from
+    :mod:`isaacsim.client.prims.physics` instead.
 
-``Prim`` aliases its Kit-independent foundation implementation. ``XformPrim`` and ``GeomPrim`` are thin compatibility
-subclasses that preserve the experimental non-destructive construction defaults.
+``Prim`` is a thin subclass of its Kit-independent client implementation that keeps the context-free
+signatures. ``XformPrim`` and ``GeomPrim`` are thin compatibility subclasses that preserve the experimental
+non-destructive construction defaults.
 """
 
 # Bind the bundled Kit-free OpenUSD into the process before importing anything that uses ``pxr``.
-import isaacsim.foundation.usd.openusd  # noqa: F401
-from isaacsim.foundation.objects import Prim
+import isaacsim.usd.openusd  # noqa: F401
 
 from .geom_prim import GeomPrim
+from .prim import Prim
 from .xform_prim import XformPrim
 
 __all__ = [

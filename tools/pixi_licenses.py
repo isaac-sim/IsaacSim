@@ -33,7 +33,17 @@ class _DistributionLicenses:
 
 
 def _read_distribution_metadata(metadata_path: Path) -> Message:
-    """Read one installed distribution's core metadata."""
+    """Read one installed distribution's core metadata.
+
+    Args:
+        metadata_path: Path of the distribution ``METADATA`` file.
+
+    Returns:
+        Parsed core metadata.
+
+    Raises:
+        PixiLicenseError: The distribution metadata cannot be read.
+    """
     try:
         return Parser().parsestr(metadata_path.read_text(encoding="utf-8", errors="replace"))
     except OSError as error:
@@ -60,7 +70,16 @@ def _find_license_files(distribution_directory: Path) -> tuple[Path, ...]:
 def _merge_distribution(
     distributions: dict[tuple[str, str], _DistributionLicenses], distribution_directory: Path
 ) -> None:
-    """Merge one installed distribution into the aggregate license inventory."""
+    """Merge one installed distribution into the aggregate license inventory.
+
+    Args:
+        distributions: License inventory being aggregated.
+        distribution_directory: Installed distribution metadata directory.
+
+    Raises:
+        PixiLicenseError: The metadata lacks a name or version, a license file cannot be read or conflicts with
+            another, or no license information is provided.
+    """
     metadata_path = distribution_directory / "METADATA"
     metadata = _read_distribution_metadata(metadata_path)
     name = metadata.get("Name", "").strip()
@@ -73,6 +92,9 @@ def _merge_distribution(
     for value in metadata.get_all("License-Expression", []):
         if normalized := " ".join(value.split()):
             record.metadata.add(f"License-Expression: {normalized}")
+    for value in metadata.get_all("License", []):
+        if normalized := " ".join(value.split()):
+            record.metadata.add(f"License: {normalized}")
     for license_path in _find_license_files(distribution_directory):
         relative = license_path.relative_to(distribution_directory).as_posix()
         try:
@@ -87,10 +109,6 @@ def _merge_distribution(
                 )
             record.files[relative] = contents
 
-    if not record.files and not record.metadata:
-        for value in metadata.get_all("License", []):
-            if normalized := " ".join(value.split()):
-                record.metadata.add(f"License: {normalized}")
     if not record.files and not record.metadata:
         raise PixiLicenseError(f"Installed distribution does not provide license information: {name} {version}")
 

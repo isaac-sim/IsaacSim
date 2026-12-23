@@ -1,0 +1,66 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Isaac Sim CLI: worktree-aware command and completion. Turn completion off and on with
+# isaacsim_cli_completion_off and isaacsim_cli_completion_on. Nothing is changed when an
+# isaacsim-cli alias, function or completion that this adapter does not own already exists.
+# Zsh matches a quoted launcher path by pattern, so register that pattern as well.
+_ISAACSIM_CLI_QUOTED='*/isaacsim-cli.sh["'"'"']'
+(( $+functions[compdef] )) || { autoload -Uz compinit && compinit; }
+_isaacsim_cli_conflict() {
+    local name found=
+    if (( $+aliases[isaacsim-cli] )); then
+        found='alias isaacsim-cli'
+    elif (( $+functions[isaacsim-cli] )) && [[ $functions[isaacsim-cli] != *_ISAACSIM_CLI_DISPATCHER* ]]; then
+        found='function isaacsim-cli'
+    else
+        for name in isaacsim-cli isaacsim-cli.sh; do
+            [[ -z $_comps[$name] || $_comps[$name] == _isaacsim_cli_complete ]] || found="completion for $name"
+        done
+        [[ -z ${_patcomps[$_ISAACSIM_CLI_QUOTED]} || ${_patcomps[$_ISAACSIM_CLI_QUOTED]} == _isaacsim_cli_complete ]] ||
+            found="completion for $_ISAACSIM_CLI_QUOTED"
+    fi
+    [[ -z $found ]] && return 1
+    print -u2 "isaacsim-cli: completion not enabled; a $found already exists"
+}
+if ! _isaacsim_cli_conflict; then
+    _ISAACSIM_CLI_PYTHON=@PYTHON@
+    _ISAACSIM_CLI_DISPATCHER=@DISPATCHER@
+    function isaacsim-cli {
+        if [[ ! -x $_ISAACSIM_CLI_PYTHON ]]; then
+            print -u2 "isaacsim-cli: $_ISAACSIM_CLI_PYTHON is missing; run './isaacsim-cli.sh completion install' from the checkout root, or 'command isaacsim-cli completion install' for a pip install"
+            return 1
+        fi
+        "$_ISAACSIM_CLI_PYTHON" -I -S -B "$_ISAACSIM_CLI_DISPATCHER" run "$_ISAACSIM_CLI_PYTHON" '' "$@"
+    }
+    _isaacsim_cli_complete() {
+        [[ -x $_ISAACSIM_CLI_PYTHON ]] || return 0
+        local launcher='' command=${(Q)words[1]}
+        local -a ids previous
+        [[ $command == */isaacsim-cli.sh ]] && launcher=$command
+        previous=("${(@Q)words[2,CURRENT-1]}")
+        ids=("${(@f)$("$_ISAACSIM_CLI_PYTHON" -I -S -B "$_ISAACSIM_CLI_DISPATCHER" complete "$_ISAACSIM_CLI_PYTHON" \
+            "$launcher" "--prefix=$PREFIX" -- "${previous[@]}" 2>/dev/null)}")
+        if [[ -n ${ids[1]} ]]; then
+            compadd -- "${ids[@]}"
+        else
+            _files
+        fi
+        _compskip=all
+        return 0
+    }
+    isaacsim_cli_completion_on() {
+        _isaacsim_cli_conflict && return 1
+        compdef _isaacsim_cli_complete isaacsim-cli isaacsim-cli.sh
+        compdef -p _isaacsim_cli_complete $_ISAACSIM_CLI_QUOTED
+    }
+    isaacsim_cli_completion_off() {
+        local name
+        for name in isaacsim-cli isaacsim-cli.sh; do
+            [[ $_comps[$name] == _isaacsim_cli_complete ]] && compdef -d $name
+        done
+        [[ ${_patcomps[$_ISAACSIM_CLI_QUOTED]} == _isaacsim_cli_complete ]] && compdef -d -p $_ISAACSIM_CLI_QUOTED
+        return 0
+    }
+    isaacsim_cli_completion_on
+fi

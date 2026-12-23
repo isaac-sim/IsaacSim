@@ -16,6 +16,7 @@
 // Compiled by nvcc into the standalone `isaacsim-common-array-cuda-kernels` shared library.
 // Never linked into `isaacsim-common-array` itself -- see CudaKernel.hpp.
 
+#include "ScratchBuffer.hpp"
 #include "details/KernelExport.hpp"
 
 #include <cstddef>
@@ -25,17 +26,20 @@
 namespace
 {
 
+using isaacsim::common::array::details::consumeError;
+using isaacsim::common::array::details::InlineValues;
+using isaacsim::common::array::details::launchWithValues;
+
 // Index lists up to this length travel as a by-value kernel argument instead of a device
 // allocation. The motivating cases are small -- a quaternion component reorder is 4 entries -- and
-// the scratch buffer that a device-resident list needs costs a cudaMalloc, a host-to-device copy,
-// a blocking stream synchronization, and a cudaFree, all of which dwarf the copy itself. 64 entries
-// is 512 bytes, comfortably inside the 4 KB kernel parameter limit alongside the other arguments.
-constexpr size_t kMaxInlineIndices = 64;
+// the scratch buffer that a device-resident list needs costs an allocation and a host-to-device copy,
+// which dwarf the copy itself. 64 entries is 512 bytes, comfortably inside the 4 KB kernel parameter
+// limit alongside the other arguments.
+constexpr size_t g_kMaxInlineIndices = 64;
 
-struct InlineIndices
-{
-    int64_t values[kMaxInlineIndices];
-};
+constexpr int g_kThreadsPerBlock = 256;
+
+using InlineIndices = InlineValues<g_kMaxInlineIndices>;
 
 // Both operands are viewed as three-dimensional: the source as `(outer, axisSize, inner)` and the
 // destination as `(outer, indexCount, inner)`, so that
@@ -78,8 +82,8 @@ __global__ void takeKernel(const unsigned char* source,
 } // namespace
 
 // `indices` is a host array of length `indexCount`. Short lists ride along as a by-value kernel
-// argument; longer ones are uploaded to a device scratch buffer for the lifetime of the launch,
-// since every thread has to look its own index up.
+// argument; longer ones are uploaded to a device scratch buffer ordered on `stream`, since every
+// thread has to look its own index up.
 ISAACSIM_COMMON_ARRAY_KERNEL_EXPORT cudaError_t takeFunction(const void* source,
                                                              void* destination,
                                                              const int64_t* indices,
@@ -97,55 +101,14 @@ ISAACSIM_COMMON_ARRAY_KERNEL_EXPORT cudaError_t takeFunction(const void* source,
         return cudaSuccess;
     }
 
-    constexpr int threadsPerBlock = 256;
-    const int blocks = static_cast<int>((totalElements + threadsPerBlock - 1) / threadsPerBlock);
-
-    // Short list: no allocation, no upload, and no synchronization, so the launch stays purely
-    // stream-ordered and the caller's later work on the same stream sees the result without this
-    // function ever blocking.
-    if (indexCount <= kMaxInlineIndices)
-    {
-        InlineIndices inlineIndices{};
-        for (size_t i = 0; i < indexCount; ++i)
+    const int blocks = static_cast<int>((totalElements + g_kThreadsPerBlock - 1) / g_kThreadsPerBlock);
+    return consumeError(launchWithValues<g_kMaxInlineIndices>(
+        indices, indexCount, stream,
+        [&](const InlineIndices& inlineIndices, const int64_t* deviceIndices)
         {
-            inlineIndices.values[i] = indices[i];
-        }
-        takeKernel<<<blocks, threadsPerBlock, 0, stream>>>(
-            static_cast<const unsigned char*>(source), static_cast<unsigned char*>(destination), inlineIndices, nullptr,
-            axisSize, inner, indexCount, elementSize, totalElements);
-        return cudaGetLastError();
-    }
-
-    int64_t* deviceIndices = nullptr;
-    cudaError_t result = cudaMalloc(&deviceIndices, indexCount * sizeof(int64_t));
-    if (result != cudaSuccess)
-    {
-        return result;
-    }
-    // Ordered on `stream` rather than the default stream, so the kernel below is guaranteed to see
-    // the uploaded indices even when the caller passes a non-blocking stream.
-    result = cudaMemcpyAsync(deviceIndices, indices, indexCount * sizeof(int64_t), cudaMemcpyHostToDevice, stream);
-    if (result == cudaSuccess)
-    {
-        takeKernel<<<blocks, threadsPerBlock, 0, stream>>>(
-            static_cast<const unsigned char*>(source), static_cast<unsigned char*>(destination), InlineIndices{},
-            deviceIndices, axisSize, inner, indexCount, elementSize, totalElements);
-        result = cudaGetLastError();
-    }
-    // The scratch buffer must outlive the (asynchronous) kernel launch; block here so it can be
-    // freed immediately after instead of leaking its lifetime management into the caller. The
-    // synchronization status is folded in because cudaGetLastError() above only reports launch
-    // failures -- a fault during execution surfaces here, and dropping it would hand the caller a
-    // destination full of uninitialized memory alongside cudaSuccess.
-    const cudaError_t synchronizeResult = cudaStreamSynchronize(stream);
-    if (result == cudaSuccess)
-    {
-        result = synchronizeResult;
-    }
-    const cudaError_t freeResult = cudaFree(deviceIndices);
-    if (result == cudaSuccess)
-    {
-        result = freeResult;
-    }
-    return result;
+            takeKernel<<<blocks, g_kThreadsPerBlock, 0, stream>>>(
+                static_cast<const unsigned char*>(source), static_cast<unsigned char*>(destination), inlineIndices,
+                deviceIndices, axisSize, inner, indexCount, elementSize, totalElements);
+            return cudaGetLastError();
+        }));
 }

@@ -18,16 +18,11 @@ isaacsim_add_group(
     MODULES
         isaacsim.physics.registration
         isaacsim.physics.manager
-        isaacsim.physics.entities
-        isaacsim.physics.ovsim
 )
 
-isaacsim_add_group_dependency(
-    GROUP isaacsim_physics
-    DEPENDS_ON isaacsim_common
-)
+foreach(dependency IN ITEMS common usd)
+    isaacsim_add_group_dependency(GROUP isaacsim_physics DEPENDS_ON isaacsim_${dependency})
+endforeach()
 
 add_subdirectory(registration)
 add_subdirectory(manager)
-add_subdirectory(entities)
-add_subdirectory(ovsim)

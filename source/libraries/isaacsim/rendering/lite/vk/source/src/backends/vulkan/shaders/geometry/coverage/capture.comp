@@ -1,0 +1,55 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "source.glsl"
+layout(local_size_x=64) in;
+layout(constant_id=0) const uint phase=0;
+struct Job {uvec4 key,meta;};
+struct Entry {uvec4 key,meta;};
+struct View {mat4 matrix;uvec4 info,clear,draw,tail;};
+struct Capture {uvec4 key,meta;};
+layout(set=0,binding=0,std430) readonly buffer Prototypes {Prototype prototypes[];};
+layout(set=0,binding=1,std430) readonly buffer Directions {vec4 directions[];};
+layout(set=0,binding=2,std430) readonly buffer Jobs {Job jobs[];};
+layout(set=0,binding=3,std430) readonly buffer Entries {Entry entries[];};
+layout(set=0,binding=4,std430) buffer Views {View views[];};
+layout(set=0,binding=5,std430) writeonly buffer Status {Capture captures[];};
+layout(push_constant) uniform Parameters {
+    uint budget,slots,prototypes,directions,instances,indices;
+} pc;
+bool finite3(vec3 v) {return !any(isnan(v)) && !any(isinf(v));}
+void main() {
+    uint i=gl_GlobalInvocationID.x;if(i>=pc.budget)return;
+    Job job=jobs[i];
+    bool owned=job.meta.w!=0u && job.meta.x<pc.slots;
+    if(owned)owned=entries[job.meta.x].meta.x==1u &&
+        entries[job.meta.x].meta.z==job.meta.y && all(equal(entries[job.meta.x].key,job.key));
+    if(phase==1u) {
+        captures[i]=Capture(job.key,uvec4(job.meta.y,owned && views[i].info.z!=0u?1u:2u,0,0));
+        return;
+    }
+    views[i]=View(mat4(0),uvec4(0),uvec4(0),uvec4(0),uvec4(0));
+    captures[i]=Capture(job.key,uvec4(job.meta.y,0,0,0));
+    if(!owned || job.key.x>=pc.prototypes || job.key.w>=pc.directions)return;
+    Prototype p=prototypes[job.key.x];
+    if(p.revision.x!=job.key.y || p.revision.y!=job.key.z || p.revision.z!=1u ||
+       p.draw.z>=pc.instances || p.draw.x>pc.indices || p.draw.y>pc.indices-p.draw.x ||
+       p.draw.y%3u!=0u || p.draw.w>3u)return;
+    vec3 lo=p.minimum.xyz,hi=p.maximum.xyz,d=directions[job.key.w].xyz;
+    if(!finite3(lo) || !finite3(hi) || !finite3(d) || any(greaterThan(lo,hi)))return;
+    float diagonal=length(hi-lo),norm=length(d);
+    if(!(diagonal>0) || isinf(diagonal) || !(norm>0) || isinf(norm))return;
+    mat3 basis=coverageBasis(d);
+    vec3 center=lo*.5+hi*.5;
+    vec3 x=basis[0]*(2.0*coverageCaptureFraction/diagonal),y=basis[1]*(2.0*coverageCaptureFraction/diagonal);
+    vec3 z=-basis[2]/(2.0*diagonal);
+    vec3 translation=vec3(-dot(x,center),-dot(y,center),.5-dot(z,center));
+    if(!finite3(x) || !finite3(y) || !finite3(z) || !finite3(translation))return;
+    views[i].matrix=mat4(vec4(x.x,y.x,z.x,0),vec4(x.y,y.y,z.y,0),
+        vec4(x.z,y.z,z.z,0),vec4(translation,1));
+    views[i].info=uvec4(p.draw.z,p.draw.w,1,0);
+    views[i].clear=uvec4(3,1,0,0);
+    views[i].draw=uvec4(p.draw.y,1,p.draw.x,0);
+    views[i].tail=uvec4(i,0,0,0);
+}

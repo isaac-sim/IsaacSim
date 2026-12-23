@@ -1,0 +1,228 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+#extension GL_GOOGLE_include_directive:require
+#include "moment_table.glsl"
+layout(local_size_x=64) in;
+layout(constant_id=0) const uint phase=0u;
+struct Node {vec4 lower,upper;uvec4 range;};
+struct Cut {uvec4 identity,views;vec4 weights;CoverageMomentBlend blend;};
+struct Request {uvec4 key,meta;};
+layout(set=0,binding=0,std430) readonly buffer Candidates {uvec4 candidates[];};
+layout(set=0,binding=1,std430) readonly buffer Nodes {Node nodes[];};
+layout(set=0,binding=2,std430) readonly buffer Instances {float instances[];};
+layout(set=0,binding=3,std430) readonly buffer Directions {vec4 directions[];};
+layout(set=0,binding=4,std430) readonly buffer Ranges {uvec4 ranges[];};
+layout(set=0,binding=5,std430) readonly buffer Resident {CoverageMomentRecord records[];};
+layout(set=0,binding=6,std430) writeonly buffer Cuts {Cut cuts[];};
+layout(set=0,binding=7,std430) writeonly buffer Requests {Request requests[];};
+layout(set=0,binding=8,std430) buffer State {uint counts[4];};
+layout(set=0,binding=9,std430) buffer Usage {uint epochs[];};
+layout(set=0,binding=10,std430) buffer Outcomes {uint outcomes[];};
+layout(push_constant) uniform Parameters {mat4 matrix;vec4 viewport;uvec4 inputs,outputs,residency;} pc;
+uvec4 coverageMomentRange(uint node){return ranges[node];}
+CoverageMomentRecord coverageMomentRead(uint row){return records[row];}
+// Bound both traversal and the unpublished cut. A rejected instance keeps its
+// ordinary regional LOD; it cannot invalidate successful neighboring instances.
+const uint maxVisited=256u,maxSelected=128u;
+shared uint frontier[2][256];
+shared uint sizes[2];
+shared mat4 candidateClip;
+shared uint admitted,failed,selectedCount,aggregateCount,visited,firstCut,requestCount,firstRequest;
+shared uint selectedNodes[128],requestOffsets[128];
+shared uvec4 selectedViews[128],selectedRows[128];
+shared vec4 selectedWeights[128];
+bool finite4(vec4 x){return !any(isnan(x))&&!any(isinf(x));}
+bool finiteMatrix(mat4 x){return finite4(x[0])&&finite4(x[1])&&finite4(x[2])&&finite4(x[3]);}
+// No global retry loop. At most 256 visited nodes / four requests per node and
+// 128 cuts per candidate make both counters non-wrapping at the validated
+// one-million-candidate limit. The final dispatch clamps exposed counts.
+uint reserve(uint which,uint capacity,uint flag,uint amount) {
+    uint at=atomicAdd(counts[which],amount);
+    if(at>capacity || amount>capacity-min(at,capacity))atomicOr(counts[2],flag);
+    return at;
+}
+void stage(uint node,uint kind,uvec4 views,vec4 weights,uvec4 rows) {
+    uint at=atomicAdd(selectedCount,1u);
+    if(at<maxSelected) {
+        selectedNodes[at]=node|(kind==0u?0x80000000u:0u);
+        selectedViews[at]=views;selectedWeights[at]=weights;selectedRows[at]=rows;
+        if(kind!=0u) {
+            atomicAdd(aggregateCount,1u);
+            uint missing=0u;for(uint k=0u;k<4u;++k)missing+=uint(weights[k]>0 && rows[k]==0xffffffffu);
+            requestOffsets[at]=atomicAdd(requestCount,missing);
+        }
+    } else {
+        atomicOr(failed,1u);atomicOr(counts[2],4u);
+    }
+}
+void source(uint node){stage(node,0u,uvec4(0),vec4(0),uvec4(0));}
+// Immutable node ranges/escapes are checked when published. Per-frame work
+// only checks dynamic projection and table readiness, not every source index.
+bool project(Node node,mat4 clip,out vec3 lo,out vec3 hi) {
+    lo=vec3(3.402823e38);hi=-lo;
+    for(uint k=0u;k<8u;++k) {
+        vec3 p=mix(node.lower.xyz,node.upper.xyz,bvec3((k&1u)!=0u,(k&2u)!=0u,(k&4u)!=0u));
+        vec4 q=clip*vec4(p,1);
+        if(!finite4(q)||q.w<=0||q.z<=0)return false;
+        vec3 ndc=q.xyz/q.w;if(!finite4(vec4(ndc,0)))return false;
+        lo=min(lo,ndc);hi=max(hi,ndc);
+    }
+    return true;
+}
+bool outside(vec3 lo,vec3 hi){return any(greaterThan(lo.xy,vec2(1)))||any(lessThan(hi.xy,vec2(-1)))||lo.z>1;}
+bool chooseViews(Node node,mat4 clip,out uvec4 views,out vec4 weights) {
+    vec3 center=node.lower.xyz*.5+node.upper.xyz*.5;
+    vec4 p=clip*vec4(center,1);
+    vec3 w=vec3(clip[0].w,clip[1].w,clip[2].w);
+    vec3 a=vec3(clip[0].x,clip[1].x,clip[2].x)-w*(p.x/p.w);
+    vec3 b=-vec3(clip[0].y,clip[1].y,clip[2].y)+w*(p.y/p.w);
+    vec3 direction=cross(a,b);float n=length(direction);
+    if(!(n>0)||isinf(n))return false;
+    // Capture directions point from the source toward the camera. The screen
+    // Jacobian's nullspace supplies the viewing ray, but its sign depends on
+    // the viewport and reflected instance. Moving toward the eye decreases
+    // homogeneous w; orient the ray with that invariant, not raster handedness.
+    if(dot(direction,w)>0)direction=-direction;
+    direction/=n;
+    float scores[5];uint ids[5];
+    for(uint k=0u;k<5u;++k){scores[k]=-2;ids[k]=0;}
+    // Exact reference ranking. A retained directional index can replace this
+    // search without changing selected keys/weights or the residency contract.
+    for(uint d=0u;d<pc.inputs.w;++d) {
+        float score=dot(direction,directions[d].xyz);
+        for(uint k=0u;k<5u;++k)if(score>scores[k]) {
+            for(uint j=4u;j>k;--j){scores[j]=scores[j-1u];ids[j]=ids[j-1u];}
+            scores[k]=score;ids[k]=d;break;
+        }
+    }
+    views=uvec4(ids[0],ids[1],ids[2],ids[3]);
+    weights=max(vec4(scores[0],scores[1],scores[2],scores[3])-scores[4],vec4(0));
+    weights*=weights;float total=dot(weights,vec4(1));
+    if(!(total>0)||isinf(total))return false;
+    weights/=total;return true;
+}
+bool findRows(uint node,uvec4 views,vec4 weights,out uvec4 found) {
+    uvec4 range=ranges[node];bool ready=true;
+    if(pc.residency.x==0u && (range.z>pc.outputs.x || range.w>pc.outputs.x-range.z))return false;
+    found=uvec4(0xffffffffu);
+    for(uint k=0u;k<4u;++k)if(weights[k]>0) {
+        if(views[k]>=range.w)return false;
+        found[k]=coverageMomentFind(node,range,pc.outputs.x,pc.residency.x,views[k]);
+        if(found[k]!=0xffffffffu)continue;
+        ready=false;
+    }
+    if(ready && pc.residency.x!=0u)
+        for(uint k=0u;k<4u;++k)if(weights[k]>0)atomicExchange(epochs[found[k]],pc.residency.y);
+    return true;
+}
+void main() {
+    if(phase==1u) {
+        if(gl_GlobalInvocationID.x==0u){counts[0]=min(counts[0],pc.outputs.y);counts[1]=min(counts[1],pc.outputs.z);}
+        return;
+    }
+    uint candidate=gl_WorkGroupID.y*pc.outputs.w+gl_WorkGroupID.x;
+    uint lane=gl_LocalInvocationIndex;if(candidate>=pc.inputs.x)return;
+    // Uniform instance/root work once per group, not once per hierarchy lane.
+    if(lane==0u) {
+        admitted=failed=selectedCount=aggregateCount=visited=requestCount=0u;candidateClip=mat4(1);
+        outcomes[candidate]=0u;uvec4 c=candidates[candidate];
+        if(c.w==2u) {} // Ordinary source ownership; no hierarchy is required.
+        else if(c.y>=pc.inputs.y)atomicOr(counts[2],4u);
+        else if(c.w==0u){source(c.y);admitted=2u;aggregateCount=1u;}
+        else if(c.x>=pc.inputs.z)atomicOr(counts[2],4u);
+        else if(pc.matrix[0].w!=0||pc.matrix[1].w!=0||pc.matrix[2].w!=0) {
+            mat4 model;
+            for(uint col=0u;col<4u;++col)for(uint row=0u;row<4u;++row)
+                model[col][row]=instances[c.x*16u+col*4u+row];
+            mat4 clip=pc.matrix*model;vec3 lo,hi;
+            if(finiteMatrix(model)&&finiteMatrix(clip)&&model[0].w==0&&model[1].w==0&&model[2].w==0&&model[3].w==1&&
+               project(nodes[c.y],clip,lo,hi)&&!outside(lo,hi)) {
+                float diagonal=length((hi.xy-lo.xy)*pc.viewport.xy*.5);
+                // Unsuited/near sources keep ordinary regional LOD. Emitting
+                // no cut also avoids reserving work merely to bypass it later.
+                if(!isinf(diagonal)&&diagonal<=pc.viewport.z)
+                    {candidateClip=clip;admitted=1u;frontier[0][0]=c.y;sizes[0]=1u;}
+            }
+        }
+    }
+    barrier();
+    if(admitted==0u)return;
+    mat4 clip=candidateClip;vec3 lo,hi;
+    for(uint depth=0u;admitted==1u && depth<=32u;++depth) {
+        uint inputQueue=depth&1u,outputQueue=inputQueue^1u;
+        uint count=sizes[inputQueue];
+        if(count==0u)break;
+        if(count>maxVisited-visited){if(lane==0u)atomicOr(counts[2],4u);return;}
+        barrier();
+        if(lane==0u){sizes[outputQueue]=0u;visited+=count;}
+        barrier();
+        for(uint job=lane;job<count;job+=64u) {
+            uint nodeId=frontier[inputQueue][job];Node node=nodes[nodeId];
+            if(!project(node,clip,lo,hi)){source(nodeId);continue;}
+            if(outside(lo,hi))continue;
+            vec2 span=(hi.xy-lo.xy)*pc.viewport.xy*.5;
+            if(max(span.x,span.y)<=pc.viewport.w) {
+                uvec4 views,rows;vec4 weights;
+                if(chooseViews(node,clip,views,weights)&&findRows(nodeId,views,weights,rows))
+                    stage(nodeId,1u,views,weights,rows);
+                else atomicOr(failed,1u);
+                // A missing view leaves this whole instance with ordinary LOD.
+                // The bounded current frontier can still request useful peers.
+                continue;
+            }
+            if(node.range.w!=0u){source(nodeId);continue;}
+            // At most eight children, encoded by stackless subtree escapes.
+            uint children=0u;
+            for(uint child=nodeId+1u;child<node.range.z;child=nodes[child].range.z)++children;
+            uint at=atomicAdd(sizes[outputQueue],children);
+            if(at+children>maxVisited){atomicOr(failed,1u);atomicOr(counts[2],4u);continue;}
+            for(uint child=nodeId+1u;child<node.range.z;child=nodes[child].range.z)
+                frontier[outputQueue][at++]=child;
+        }
+        barrier();
+        if(failed!=0u)return;
+        if(requestCount!=0u)break;
+        if(depth==32u && sizes[outputQueue]!=0u){if(lane==0u)atomicOr(counts[2],4u);return;}
+    }
+    // Reserve the complete instance demand together. Equal-benefit scheduling
+    // can finish an instance instead of scattering captures across every source.
+    if(requestCount!=0u) {
+        if(lane==0u)firstRequest=reserve(1u,pc.outputs.z,2u,requestCount);
+        barrier();
+        for(uint i=lane;i<selectedCount;i+=64u) {
+            if((selectedNodes[i]&0x80000000u)!=0u)continue;
+            uint node=selectedNodes[i],at=firstRequest+requestOffsets[i];
+            uvec4 range=ranges[node],views=selectedViews[i],rows=selectedRows[i];vec4 weights=selectedWeights[i];
+            uint root=candidates[candidate].y;
+            // The usable replacement is a whole instance. Rank its missing
+            // views together by that source's benefit, then by stable root ID.
+            uint benefit=min(max(1u,0xffffffffu-candidates[candidate].z),max(1u,nodes[root].range.y/3u));
+            for(uint k=0u;k<4u;++k)if(weights[k]>0 && rows[k]==0xffffffffu) {
+                if(at<pc.outputs.z)requests[at]=Request(uvec4(node,range.xy,views[k]),uvec4(0xffffffffu-benefit,1,root,0));
+                ++at;
+            }
+        }
+        return;
+    }
+    // A source-only cut offers no replacement benefit. Keep ordinary regional
+    // LOD, except for explicitly requested SourceOnly component consumers.
+    if(aggregateCount==0u || selectedCount==0u)return;
+    if(lane==0u)firstCut=reserve(0u,pc.outputs.y,1u,selectedCount);
+    barrier();
+    bool fits=firstCut<=pc.outputs.y && selectedCount<=pc.outputs.y-min(firstCut,pc.outputs.y);
+    for(uint i=lane;i<selectedCount;i+=64u) {
+        uint at=firstCut+i;if(at>=pc.outputs.y)continue;
+        uint node=selectedNodes[i]&0x7fffffffu,kind=uint((selectedNodes[i]&0x80000000u)==0u);
+        cuts[at].identity=uvec4(candidate,node,kind,0);
+        if(!fits)continue; // Initialize any partial reservation; outcome stays zero.
+        cuts[at].views=selectedViews[i];cuts[at].weights=selectedWeights[i];
+        if(kind!=0u) {
+            CoverageMomentBlend blend;
+            if(coverageMomentBlendRows(pc.outputs.x,selectedRows[i],selectedWeights[i],blend))cuts[at].blend=blend;
+            else atomicOr(failed,1u);
+        }
+    }
+    barrier();
+    if(lane==0u && fits && failed==0u){outcomes[candidate]=1u;atomicAdd(counts[3],1u);}
+}

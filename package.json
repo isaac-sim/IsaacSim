@@ -1,0 +1,27 @@
+{
+  "name": "isaacsim-applications-workspace",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "npm workspace root for the Electron application framework and the apps built on it, so node_modules lands here rather than beside their sources.",
+  "workspaces": [
+    "source/libraries/isaacsim/application/client",
+    "source/libraries/isaacsim/application_runtime"
+  ],
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "esbuild": "0.25.12",
+    "prettier": "3.9.10",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.72.0"
+  },
+  "scripts": {
+    "typecheck:clients": "node tools/build-clients.mjs framework --check",
+    "build:clients": "node tools/build-clients.mjs framework && node source/applications/apps/sim_viewer/client/build.mjs",
+    "test:clients": "npm test -w @isaacsim/application && node --test source/applications/apps/sim_viewer/client/tests/*.test.* && node --test tools/tests/client-build.test.mjs",
+    "lint:clients": "npm run lint -w @isaacsim/application && eslint source/applications/apps/sim_viewer/client",
+    "format:clients": "prettier --write \"source/libraries/isaacsim/application/client/**/*.{ts,cts}\" \"source/applications/apps/*/client/**/*.{ts,cts}\"",
+    "format:check:clients": "prettier --check \"source/libraries/isaacsim/application/client/**/*.{ts,cts}\" \"source/applications/apps/*/client/**/*.{ts,cts}\"",
+    "typecheck:client-tests": "npm run typecheck:tests -w @isaacsim/application && tsc -p source/applications/apps/sim_viewer/client/tsconfig.tests.json"
+  }
+}

@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "simulation.multirate.cpp"
+title = "Multirate orchestration (C++)"
+summary = "Compose orchestration policies around ordinary data, without physics or Kit."
+owners = ["isaacsim.simulation", "isaacsim.context.local"]
+topics = ["orchestration", "async"]
+
+[build]
+adapter = "cmake"
+targets = ["simulation_multirate"]
+
+[run]
+adapter = "executable"
+target = "simulation_multirate"
+
+[requirements]
+system = ["cmake", "cpp"]
+modules = [
+    { name = "isaacsim_common", surfaces = ["native_sdk"] },
+    { name = "isaacsim_context", surfaces = ["native_sdk"] },
+    { name = "isaacsim_simulation", surfaces = ["native_sdk"] },
+    { name = "isaacsim_usd", surfaces = ["native_sdk"] },
+]
+
+[[test]]
+name = "default"
+path = "test.py"
+timeout_seconds = 15
+stdout_contains = [
+    "Native multirate orchestration test passed.",
+]

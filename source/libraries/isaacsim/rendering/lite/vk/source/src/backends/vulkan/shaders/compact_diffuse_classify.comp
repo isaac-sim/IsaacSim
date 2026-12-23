@@ -1,0 +1,112 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x=8,local_size_y=8) in;
+#include "lighting.glsl"
+#include "compact_diffuse_inputs.glsl"
+#include "../../../shaders/cluster.h"
+layout(set=0,binding=8,std430) readonly buffer LightData { LightRecord lights[]; };
+layout(set=0,binding=9,std430) readonly buffer Counts { uint counts[]; };
+layout(set=0,binding=10,std430) readonly buffer Indices { uint indices[]; };
+layout(set=0,binding=11,std140) uniform Parameters { ClusterParams clusters; };
+#include "cluster_list.glsl"
+layout(set=0,binding=8,std430) readonly buffer PhotometricWords {uint photometricWords[];};
+#include "compact_diffuse_control.glsl"
+#include "compact_diffuse_history.glsl"
+shared uint localCount,globalOffset;
+bool stableLight(LightRecord light,vec3 position,float span) {
+    if(light.params.z<=0 || light.intensityType.w<.5)return true;
+    vec3 delta=position-light.positionRange.xyz;
+    float r=light.positionRange.w+span;
+    if(dot(delta,delta)>r*r)return true;
+    // This bound scales with scene units. A near emitter plane, point source
+    // or a narrow spot transition retains full-resolution evaluation.
+    if(light.intensityType.w>2.5)
+        return dot(delta,light.directionOuter.xyz)>64*span ||
+               dot(delta,light.directionOuter.xyz)<-span;
+    if(light.intensityType.w>1.5)return false;
+    return dot(delta,delta)>(64*span)*(64*span);
+}
+bool stableLights(uint cell,vec3 position,float span) {
+    ClusterList list=clusterList(cell);
+    for(uint i=0u;i<list.count;++i) {
+        uint index=clusterLightIndex(list,i);
+        // Geometric light-distance bounds do not bound arbitrary profile gradients.
+        uint header=clusters.counts.x*OVR_LIGHT_RECORD_WORDS;
+        if(photometricWords[header]!=0u &&
+           photometricWords[photometricWords[header+1u]+index*4u]!=0xffffffffu)return false;
+        if(!stableLight(lights[index],position,span))return false;
+    }
+    return true;
+}
+void main() {
+    if(gl_LocalInvocationIndex==0)localCount=0;
+    barrier();
+    ivec2 size=textureSize(materialDepth,0),cell=ivec2(gl_GlobalInvocationID.xy),pixel=cell*2;
+    bool inside=all(lessThan(pixel,size)),complete=all(lessThan(pixel+1,size));
+    bool visible=false,reuse=false,history=false;
+    vec3 p[4];vec2 n[4];
+    uvec2 values[4];uvec4 sources[4];
+    if(inside) {
+        for(int i=0;i<4;++i) {
+            ivec2 q=pixel+ivec2(i&1,i>>1);
+            bool valid=all(lessThan(q,size));
+            float z=valid?texelFetch(materialDepth,q,0).r:0;
+            visible=visible || z>0;
+            complete=complete && z>0;
+            p[i]=valid?relativePosition(q):vec3(0);
+            n[i]=valid?texelFetch(materialNormal,q,0).xy:vec2(0);
+        }
+        // A block whose four pixels all find their evaluated source within the
+        // reuse distance copies history instead of queuing work.
+        if(complete && (control.options&4u)!=0u) {
+            float footprint=max(length(p[1]-p[0]),length(p[2]-p[0]));
+            history=footprint>0;
+            for(int i=0;i<4 && history;++i)
+                history=historyMatch(p[i],n[i],footprint,size,values[i],sources[i]);
+        }
+        if(complete && !history) {
+            vec3 dx=p[1]-p[0],dy=p[2]-p[0],plane=cross(dx,dy);
+            float area=length(plane),span=max(length(p[3]-p[0]),length(p[2]-p[1]));
+            reuse=(control.options&1u)==0 && all(equal(n[0],n[1])) && all(equal(n[0],n[2])) && all(equal(n[0],n[3])) &&
+                area>0 && abs(dot(p[3]-p[0],plane))<area*max(length(p[0])*1e-6,span*.001);
+            if(reuse) {
+                uint cell=clusterIndex(p[0]+lighting.eye.xyz,vec2(pixel)+.5,clusters);
+                for(int i=1;i<4;++i)
+                    reuse=reuse && clusterIndex(p[i]+lighting.eye.xyz,vec2(pixel+ivec2(i&1,i>>1))+.5,clusters)==cell;
+                if(reuse && clusters.counts.x>clusters.counts.y)reuse=stableLights(cell,(p[0]+p[1]+p[2]+p[3])*.25+lighting.eye.xyz,span);
+            }
+        }
+    }
+    if(history) {
+        imageStore(workMap,cell,uvec4(kHistoryWork));
+        for(int i=0;i<4;++i) {
+            ivec2 q=pixel+ivec2(i&1,i>>1);
+            imageStore(irradianceOut,q,uvec4(values[i],0,0));
+            imageStore(sourceOut,q,sources[i]);
+        }
+    }
+    uint count=inside && visible && !history?(reuse?1u:4u):0u;
+    uint offset=count>0?atomicAdd(localCount,count):0u;
+    barrier();
+    if(gl_LocalInvocationIndex==0) {
+        globalOffset=atomicAdd(work.taskCount,localCount);
+        uint groups=(globalOffset+localCount+63u)/64u;
+        atomicMax(work.groupsX,min(groups,65535u));
+        atomicMax(work.groupsY,(groups+65534u)/65535u);
+    }
+    barrier();
+    if(count>0) {
+        uint base=uint(pixel.y*size.x+pixel.x);
+        imageStore(workMap,cell,uvec4((globalOffset+offset)|(reuse?0x80000000u:0u)));
+        if(reuse)work.tasks[globalOffset+offset].x=base|0x80000000u;
+        else for(uint i=0;i<4;++i) {
+            ivec2 q=pixel+ivec2(i&1u,i>>1u);
+            // The last row/column still reserves four tasks; out-of-bounds
+            // work uses a sentinel and never reads an image.
+            work.tasks[globalOffset+offset+i].x=all(lessThan(q,size))?uint(q.y*size.x+q.x):0xffffffffu;
+        }
+    }
+}

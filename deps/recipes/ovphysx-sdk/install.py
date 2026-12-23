@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Install the pinned public OVPhysX SDK archive into a Pixi build prefix."""
+"""Install the pinned OVPhysX SDK archive into a Pixi build prefix."""
 
 from __future__ import annotations
 

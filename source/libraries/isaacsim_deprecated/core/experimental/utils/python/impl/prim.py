@@ -46,10 +46,10 @@ def set_prim_variants(prim: str | Usd.Prim, *, variants: list[tuple[str, str]]) 
 
         >>> import isaacsim.core.experimental.utils.prim as prim_utils
         >>> import isaacsim.core.experimental.utils.stage as stage_utils
-        >>> from isaacsim.storage.native import get_assets_root_path
+        >>> from isaacsim.storage.native import get_asset_root_path
         >>>
         >>> stage_utils.open_stage(
-        ...     get_assets_root_path() + "/Isaac/Robots_Multiphysics/FrankaRobotics/FrankaPanda/franka/franka.usda"
+        ...     get_asset_root_path() + "/Isaac/Robots_Multiphysics/FrankaRobotics/FrankaPanda/franka/franka.usda"
         ... )  # doctest: +NO_CHECK
         >>>
         >>> prim_utils.set_prim_variants("/panda", variants=[("Mesh", "quality"), ("Gripper", "alternatefinger")])
@@ -85,10 +85,10 @@ def get_prim_variants(prim: str | Usd.Prim) -> list[tuple[str, str]]:
 
         >>> import isaacsim.core.experimental.utils.prim as prim_utils
         >>> import isaacsim.core.experimental.utils.stage as stage_utils
-        >>> from isaacsim.storage.native import get_assets_root_path
+        >>> from isaacsim.storage.native import get_asset_root_path
         >>>
         >>> stage_utils.open_stage(
-        ...     get_assets_root_path() + "/Isaac/Robots_Multiphysics/FrankaRobotics/FrankaPanda/franka/franka.usda"
+        ...     get_asset_root_path() + "/Isaac/Robots_Multiphysics/FrankaRobotics/FrankaPanda/franka/franka.usda"
         ... )  # doctest: +NO_CHECK
         >>>
         >>> prim_utils.get_prim_variants("/panda")
@@ -118,10 +118,10 @@ def get_prim_variant_collection(prim: str | Usd.Prim) -> dict[str, list[str]]:
 
         >>> import isaacsim.core.experimental.utils.prim as prim_utils
         >>> import isaacsim.core.experimental.utils.stage as stage_utils
-        >>> from isaacsim.storage.native import get_assets_root_path
+        >>> from isaacsim.storage.native import get_asset_root_path
         >>>
         >>> stage_utils.open_stage(
-        ...     get_assets_root_path() + "/Isaac/Robots_Multiphysics/FrankaRobotics/FrankaPanda/franka/franka.usda"
+        ...     get_asset_root_path() + "/Isaac/Robots_Multiphysics/FrankaRobotics/FrankaPanda/franka/franka.usda"
         ... )  # doctest: +NO_CHECK
         >>>
         >>> sorted(prim_utils.get_prim_variant_collection("/panda"))
@@ -615,15 +615,13 @@ def get_prim_attribute_value(prim: str | Usd.Prim | usdrt.Usd.Prim, attribute_na
 
     Backends: :guilabel:`usd`, :guilabel:`usdrt`, :guilabel:`fabric`.
 
-    For vector and matrix types (e.g., float3, matrix4d, quatf), the value is returned as a Python list.
-    For scalar and other types, the raw attribute value is returned.
-
     Args:
         prim: Prim path or prim instance.
         attribute_name: Name of the attribute to get.
 
     Returns:
-        The attribute value. Vector and matrix types are returned as lists.
+        The raw value that the backend's ``Attribute.Get`` returns, for example a ``Gf.Vec3f`` for a ``float3``
+        attribute; vector, matrix and quaternion values are not converted to lists.
 
     Raises:
         ValueError: If the prim does not have the specified attribute.
@@ -796,10 +794,10 @@ def is_prim_non_root_articulation_link(prim: str | Usd.Prim | usdrt.Usd.Prim) ->
 
         >>> import isaacsim.core.experimental.utils.prim as prim_utils
         >>> import isaacsim.core.experimental.utils.stage as stage_utils
-        >>> from isaacsim.storage.native import get_assets_root_path
+        >>> from isaacsim.storage.native import get_asset_root_path
         >>>
         >>> stage_utils.open_stage(
-        ...     get_assets_root_path() + "/Isaac/Robots_Multiphysics/FrankaRobotics/FrankaPanda/franka/franka.usda"
+        ...     get_asset_root_path() + "/Isaac/Robots_Multiphysics/FrankaRobotics/FrankaPanda/franka/franka.usda"
         ... )  # doctest: +NO_CHECK
         >>>
         >>> prim_utils.is_prim_non_root_articulation_link("/panda")

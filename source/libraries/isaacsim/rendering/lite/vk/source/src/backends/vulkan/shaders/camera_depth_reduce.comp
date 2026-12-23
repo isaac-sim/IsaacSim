@@ -1,0 +1,58 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+layout(local_size_x=8,local_size_y=8) in;
+#if defined(OVR_CAMERA_DEPTH_MSAA) && defined(OVR_WGSL)
+#extension GL_EXT_samplerless_texture_functions : require
+layout(binding=0) uniform texture2DMS sourceDepth;
+#elif defined(OVR_CAMERA_DEPTH_MSAA)
+layout(binding=0) uniform sampler2DMS sourceDepth;
+#else
+layout(binding=0) uniform sampler2D sourceDepth;
+#endif
+// RGBA32F storage is core; RG32F would require shaderStorageImageExtendedFormats.
+layout(binding=1,rgba32f) uniform writeonly image2D destinationDepth;
+#ifdef OVR_WGSL
+// The WebGPU backend's compute layouts have no push constants: each variant fixes its scale (8 from the depth, 2
+// between levels).
+const uint reduceScale=OVR_CAMERA_DEPTH_SCALE;
+#else
+layout(push_constant) uniform Reduce { uint scale,width,height; } reduce;
+#define reduceScale reduce.scale
+#endif
+void main() {
+  ivec2 dst=ivec2(gl_GlobalInvocationID.xy);
+  if(any(greaterThanEqual(dst,imageSize(destinationDepth))))return;
+#ifdef OVR_CAMERA_DEPTH_MSAA
+  ivec2 extent=textureSize(sourceDepth);
+#else
+  ivec2 extent=textureSize(sourceDepth,0);
+#endif
+  vec2 depth=vec2(1,0);
+  for(int y=0;y<int(reduceScale);++y)for(int x=0;x<int(reduceScale);++x) {
+    ivec2 p=dst*int(reduceScale)+ivec2(x,y);
+    // Padding is unoccluded. A missing pixel must never become an occluder.
+    vec2 value=vec2(0);
+    if(all(lessThan(p,extent))) {
+#ifdef OVR_CAMERA_DEPTH_MSAA
+      // Reverse-Z occlusion requires coverage at EVERY final raster sample.
+      // An uncovered sample stays zero, preventing a partially covered pixel
+      // from hiding another draw. Preserve the maximum as well for the
+      // hierarchy's conservative wholly-in-front shortcut.
+      value=vec2(1,0);
+      for(int sampleIndex=0;sampleIndex<4;++sampleIndex) {
+        float z=texelFetch(sourceDepth,p,sampleIndex).r;
+        vec2 range=isnan(z)||isinf(z)?vec2(0,1):vec2(z);
+        value=vec2(min(value.x,range.x),max(value.y,range.y));
+      }
+#else
+      vec4 sampleDepth=texelFetch(sourceDepth,p,0);
+      value=reduceScale==8u?sampleDepth.rr:sampleDepth.rg;
+      if(any(isnan(value))||any(isinf(value)))value=vec2(0,1);
+#endif
+    }
+    depth=vec2(min(depth.x,value.x),max(depth.y,value.y));
+  }
+  imageStore(destinationDepth,dst,vec4(depth,0,0));
+}

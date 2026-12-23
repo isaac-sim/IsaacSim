@@ -16,6 +16,7 @@
 // Compiled by nvcc into the standalone `isaacsim-common-array-cuda-kernels` shared library.
 // Never linked into `isaacsim-common-array` itself -- see CudaKernel.hpp.
 
+#include "StridedElementWise.hpp"
 #include "details/CudaKernel.hpp"
 #include "details/KernelExport.hpp"
 
@@ -28,6 +29,9 @@
 
 using isaacsim::common::array::Dtype;
 using isaacsim::common::array::details::BinaryOp;
+using isaacsim::common::array::details::elementWiseOffsets;
+using isaacsim::common::array::details::InlineElementWiseLayout;
+using isaacsim::common::array::details::launchStridedElementWise;
 
 namespace
 {
@@ -68,47 +72,54 @@ __device__ bool applyOperation<bool>(bool source1, bool source2, BinaryOp operat
     return operation == BinaryOp::eAdd ? (source1 || source2) : (source1 && source2);
 }
 
+// Applies the operation at every position of the shape, reading both operands and writing the destination
+// through their strides; see elementWiseOffsets().
 template <typename T>
-__global__ void binaryOpKernel(const T* source1, const T* source2, T* destination, size_t count, BinaryOp operation)
+__global__ void binaryOpKernel(const T* source1,
+                               const T* source2,
+                               T* destination,
+                               InlineElementWiseLayout inlineLayout,
+                               const int64_t* deviceLayout,
+                               size_t ndim,
+                               size_t count,
+                               BinaryOp operation)
 {
     const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i < count)
     {
-        destination[i] = applyOperation<T>(source1[i], source2[i], operation);
+        const auto offsets = elementWiseOffsets(i, inlineLayout, deviceLayout, ndim);
+        destination[offsets.destination] = applyOperation<T>(source1[offsets.first], source2[offsets.second], operation);
     }
-}
-
-template <typename T>
-cudaError_t launchKernel(
-    const void* source1, const void* source2, void* destination, size_t count, BinaryOp operation, cudaStream_t stream)
-{
-    if (count == 0)
-    {
-        return cudaSuccess;
-    }
-    constexpr int threadsPerBlock = 256;
-    const int blocks = static_cast<int>((count + threadsPerBlock - 1) / threadsPerBlock);
-    binaryOpKernel<T><<<blocks, threadsPerBlock, 0, stream>>>(
-        static_cast<const T*>(source1), static_cast<const T*>(source2), static_cast<T*>(destination), count, operation);
-    return cudaGetLastError();
 }
 
 } // namespace
 
 
-ISAACSIM_COMMON_ARRAY_KERNEL_EXPORT cudaError_t binaryOpFunction(const void* source1,
-                                                                 const void* source2,
-                                                                 void* destination,
-                                                                 size_t count,
-                                                                 int32_t kind,
-                                                                 int32_t operation,
-                                                                 cudaStream_t stream)
+// `layout` is a host array holding the strides of both operands and of the destination, then the shape, `ndim`
+// values each. The launch is ordered on `stream` and does not block the calling thread, except on a device
+// without memory pools when the layout is too long to pass by value.
+ISAACSIM_COMMON_ARRAY_KERNEL_EXPORT cudaError_t binaryOpStridedFunction(const void* source1,
+                                                                        const void* source2,
+                                                                        void* destination,
+                                                                        const int64_t* layout,
+                                                                        size_t ndim,
+                                                                        size_t count,
+                                                                        int32_t kind,
+                                                                        int32_t operation,
+                                                                        cudaStream_t stream)
 {
     return Dtype::dispatchByKind(
         static_cast<Dtype::Kind>(kind),
         [&](auto sample) -> cudaError_t
         {
             using T = decltype(sample);
-            return launchKernel<T>(source1, source2, destination, count, static_cast<BinaryOp>(operation), stream);
+            return launchStridedElementWise(
+                layout, ndim, count, stream,
+                [&](int blocks, int threads, const InlineElementWiseLayout& inlineLayout, const int64_t* deviceLayout)
+                {
+                    binaryOpKernel<T><<<blocks, threads, 0, stream>>>(
+                        static_cast<const T*>(source1), static_cast<const T*>(source2), static_cast<T*>(destination),
+                        inlineLayout, deviceLayout, ndim, count, static_cast<BinaryOp>(operation));
+                });
         });
 }

@@ -21,7 +21,11 @@ import main as example
 
 
 def main() -> None:
-    """Verify that simulation lowers the cube."""
+    """Verify that simulation lowers the cube.
+
+    Raises:
+        RuntimeError: The cube did not fall.
+    """
     initial_height, final_height = example.main()
     if final_height >= initial_height:
         raise RuntimeError("The cube did not fall.")

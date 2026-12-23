@@ -1,0 +1,17 @@
+Package: LZMA SDK
+Version: 26.03
+Ecosystem: chromium-component
+License: LZMA-SDK-9.22
+Homepage: http://www.7-zip.org/sdk.html
+Source license statement: LZMA-SDK-9.22
+Source license declaration: https://chromium.googlesource.com/chromium/src/+/92a6f15143569cf59b340472d0b5030465d95722/third_party/lzma_sdk/README.chromium?format=TEXT
+
+LZMA SDK is placed in the public domain.
+
+Anyone is free to copy, modify, publish, use, compile, sell, or distribute the
+original LZMA SDK code, either in source code form or as a compiled binary,
+for any purpose, commercial or non-commercial, and by any means.
+
+Component source declaration: https://chromium.googlesource.com/chromium/src/+/92a6f15143569cf59b340472d0b5030465d95722/third_party/lzma_sdk/README.chromium?format=TEXT
+
+Source code: https://chromium.googlesource.com/chromium/src/+/92a6f15143569cf59b340472d0b5030465d95722/third_party/lzma_sdk/src

@@ -40,7 +40,7 @@ def test_bundled_cumotion_runtime() -> None:
     """Verify the robot-motion distribution provides the pinned native cuMotion runtime."""
     import cumotion
 
-    assert cumotion.__version__ == "1.1.0a2"
+    assert cumotion.__version__ == "2.0.0"
 
 
 def test_public_import_path_and_frozen_all() -> None:

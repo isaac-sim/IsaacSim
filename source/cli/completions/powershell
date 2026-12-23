@@ -1,0 +1,84 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Isaac Sim CLI: worktree-aware command and completion (PowerShell 7.3 or later). The isaacsim-cli alias runs a native
+# program, because a PowerShell function drops an unquoted --. Turn completion off and on with
+# isaacsim_cli_completion_off and isaacsim_cli_completion_on. Nothing is changed when an
+# isaacsim-cli alias, function or completer that this adapter does not own already exists. PowerShell has no
+# public way to list or remove completers, so this script reads the internal native-completer table to detect
+# other completers and to remove only its own entries. It does not enable completion when it cannot read the table.
+$global:IsaacSimCliNames = @('isaacsim-cli', 'isaacsim-cli.sh', 'isaacsim-cli.bat')
+function _isaacsim_cli_completers {
+    $flags = [System.Reflection.BindingFlags]'NonPublic,Static,Instance'
+    $pipeline = [System.Management.Automation.PSObject].Assembly.GetType('System.Management.Automation.Runspaces.LocalPipeline')
+    $context = $pipeline.GetMethod('GetExecutionContextFromTLS', $flags).Invoke($null, $null)
+    $property = $context.GetType().GetProperty('NativeArgumentCompleters', $flags)
+    if ($property.PropertyType -ne [System.Collections.Generic.Dictionary[string, scriptblock]]) { throw 'unexpected table type' }
+    $table = $property.GetValue($context)
+    if ($null -eq $table) { $table = [System.Collections.Generic.Dictionary[string, scriptblock]]::new() }
+    , $table
+}
+function _isaacsim_cli_conflict {
+    $version = $PSVersionTable.PSVersion
+    if ([version]::new($version.Major, $version.Minor) -lt [version]'7.3') {
+        Write-Warning "isaacsim-cli: completion not enabled; PowerShell 7.3 or later is required (this is $version)"
+        return $true
+    }
+    $other = Get-Command -Name isaacsim-cli -CommandType Alias, Function -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandType -ne 'Alias' -or $_.Definition -ne $global:IsaacSimCliEntrypoint } |
+        Select-Object -First 1
+    if ($other) {
+        Write-Warning "isaacsim-cli: completion not enabled; an isaacsim-cli $($other.CommandType.ToString().ToLower()) already exists"
+        return $true
+    }
+    try {
+        $table = _isaacsim_cli_completers
+    } catch {
+        Write-Warning "isaacsim-cli: completion not enabled; this PowerShell does not expose its completer table ($($_.Exception.Message))"
+        return $true
+    }
+    $name = $global:IsaacSimCliNames |
+        Where-Object { $table.ContainsKey($_) -and -not $table[$_].ToString().Contains('IsaacSimCliDispatcher') } |
+        Select-Object -First 1
+    if ($name) { Write-Warning "isaacsim-cli: completion not enabled; a completer for $name already exists" }
+    [bool]$name
+}
+if (-not (_isaacsim_cli_conflict)) {
+    $global:IsaacSimCliPython = @PYTHON@
+    $global:IsaacSimCliDispatcher = @DISPATCHER@
+    $global:IsaacSimCliEntrypoint = @ENTRYPOINT@
+    Set-Alias -Name isaacsim-cli -Value $global:IsaacSimCliEntrypoint -Scope Global
+    function isaacsim_cli_completion_off {
+        $table = try { _isaacsim_cli_completers } catch { return }
+        foreach ($name in $global:IsaacSimCliNames) {
+            if ($table.ContainsKey($name) -and $table[$name].ToString().Contains('IsaacSimCliDispatcher')) { [void]$table.Remove($name) }
+        }
+    }
+    function isaacsim_cli_completion_on {
+        if (_isaacsim_cli_conflict) { return }
+        Register-ArgumentCompleter -Native -CommandName $global:IsaacSimCliNames -ScriptBlock {
+            param($wordToComplete, $commandAst, $cursorPosition)
+            $PSNativeCommandArgumentPassing = 'Standard'
+            if (-not (Test-Path -LiteralPath $global:IsaacSimCliPython)) { return }
+            $words = @()
+            foreach ($element in $commandAst.CommandElements | Select-Object -Skip 1) {
+                if ($element.Extent.EndOffset -ge $cursorPosition) { break }
+                if ($element -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+                    $words += $element.Value
+                } elseif ($element -is [System.Management.Automation.Language.CommandParameterAst] -and $null -eq $element.Argument) {
+                    $words += $element.Extent.Text
+                } else {
+                    return
+                }
+            }
+            if ($commandAst.CommandElements[0] -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) { return }
+            $command = $commandAst.CommandElements[0].Value
+            $launcher = if ($command -match '[\\/]isaacsim-cli\.(sh|bat)$') { $command } else { '' }
+            & $global:IsaacSimCliPython -I -S -B $global:IsaacSimCliDispatcher complete $global:IsaacSimCliPython `
+                $launcher "--prefix=$wordToComplete" -- @words 2>$null | ForEach-Object {
+                [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+            }
+        }
+    }
+    isaacsim_cli_completion_on
+}

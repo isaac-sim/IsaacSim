@@ -10,9 +10,52 @@ namespace common
 namespace array
 {
 
+namespace details
+{
+
+// Builds a nested std::vector or nested std::array of type T from the strided elements at `data`. `dimensions` and
+// `byteStrides` hold one entry per remaining nesting level of T, and `readElement` converts the element at a byte
+// address. For a std::array level, the caller has checked that `dimensions` matches its length.
+template <typename T, typename ReadElement>
+T readNestedContainer(const std::byte* data,
+                      const size_t* dimensions,
+                      const ptrdiff_t* byteStrides,
+                      const ReadElement& readElement)
+{
+    if constexpr (NestedVectorTraits<T>::s_kDepth == 0 && NestedStdArrayTraits<T>::s_kDepth == 0)
+    {
+        return readElement(data);
+    }
+    else
+    {
+        T result{};
+        if constexpr (NestedVectorTraits<T>::s_kDepth > 0)
+        {
+            result.resize(dimensions[0]);
+        }
+        for (size_t i = 0; i < result.size(); ++i)
+        {
+            result[i] = readNestedContainer<typename T::value_type>(
+                data + static_cast<ptrdiff_t>(i) * byteStrides[0], dimensions + 1, byteStrides + 1, readElement);
+        }
+        return result;
+    }
+}
+
+} // namespace details
+
 template <typename T>
 T Array::get() const
 {
+    using Traits = std::conditional_t<(details::NestedStdArrayTraits<T>::s_kDepth > 0),
+                                      details::NestedStdArrayTraits<T>, details::NestedVectorTraits<T>>;
+    using Element = typename Traits::Element;
+    constexpr size_t depth = Traits::s_kDepth;
+    static_assert(std::is_arithmetic_v<Element>,
+                  "Array::get(): T must be arithmetic or a nested std::vector or std::array of one");
+    static_assert(depth <= details::g_kMaxNestingDepth,
+                  "Array::get(): std::vector or std::array nesting deeper than 4 levels is not supported");
+
     if (this->device().isCuda())
     {
         return this->toDevice(Device::Cpu()).get<T>();
@@ -21,8 +64,7 @@ T Array::get() const
     ArrayReadAccess access = acquireRead(*this);
     const auto* data = static_cast<const std::byte*>(access.data());
 
-    // 0-dim scalar
-    if constexpr (std::is_arithmetic_v<T>)
+    if constexpr (depth == 0)
     {
         if (this->size() != 1)
         {
@@ -30,68 +72,43 @@ T Array::get() const
         }
         return _getItem<T>(data);
     }
-    // 1-dim std::vector<U>
-    else if constexpr (std::is_arithmetic_v<typename T::value_type>)
+    else
     {
-        if (this->ndim() > 1)
+        const size_t ndim = this->ndim();
+        if (ndim > depth)
         {
-            throw std::runtime_error("Array::get(): 1D vector type requested but array has ndim > 1");
+            throw std::runtime_error("Array::get(): " + std::to_string(depth) +
+                                     "D container type requested but array has ndim > " + std::to_string(depth));
         }
-        using U = typename T::value_type;
-        const size_t elementSize = m_dtype.size();
-        size_t count = (this->ndim() == 0) ? 1 : static_cast<size_t>(m_shape[0]);
-        // A 0-D array has no stride to read; its single element sits at offset 0.
-        const size_t stride = (this->ndim() == 0) ? 0 : static_cast<size_t>(m_strides[0]);
-        T result(count);
-        for (size_t i = 0; i < count; ++i)
+        // A lower-rank array reads as if it had leading axes of length 1; a zero stride keeps them in bounds.
+        std::array<size_t, depth> dimensions{};
+        std::array<ptrdiff_t, depth> byteStrides{};
+        const size_t padding = depth - ndim;
+        const auto elementSize = static_cast<ptrdiff_t>(m_dtype.size());
+        for (size_t axis = 0; axis < depth; ++axis)
         {
-            result[i] = _getItem<U>(data + i * stride * elementSize);
-        }
-        return result;
-    }
-    // 2-dim std::vector<std::vector<V>>
-    else if constexpr (std::is_arithmetic_v<typename T::value_type::value_type>)
-    {
-        if (this->ndim() > 2)
-        {
-            throw std::runtime_error("Array::get(): 2D vector type requested but array has ndim > 2");
-        }
-        using U = typename T::value_type;
-        using V = typename U::value_type;
-        const size_t elementSize = m_dtype.size();
-        if (this->ndim() == 0)
-        {
-            return T(1, U(1, _getItem<V>(data)));
-        }
-        else if (this->ndim() == 1)
-        {
-            size_t count = static_cast<size_t>(m_shape[0]);
-            U row(count);
-            for (size_t i = 0; i < count; ++i)
+            if (axis < padding)
             {
-                row[i] = _getItem<V>(data + i * static_cast<size_t>(m_strides[0]) * elementSize);
+                dimensions[axis] = 1;
+                continue;
             }
-            return T(1, std::move(row));
+            const auto sourceAxis = static_cast<int64_t>(axis - padding);
+            dimensions[axis] = static_cast<size_t>(m_shape[sourceAxis]);
+            byteStrides[axis] = static_cast<ptrdiff_t>(m_strides[static_cast<size_t>(sourceAxis)]) * elementSize;
         }
-        else
+        if constexpr (details::NestedStdArrayTraits<T>::s_kDepth > 0)
         {
-            size_t rows = static_cast<size_t>(m_shape[0]);
-            size_t cols = static_cast<size_t>(m_shape[1]);
-            T result(rows);
-            for (size_t i = 0; i < rows; ++i)
+            constexpr auto expected = details::NestedStdArrayTraits<T>::shape();
+            if (!std::equal(dimensions.begin(), dimensions.end(), expected.begin()))
             {
-                result[i].resize(cols);
-                for (size_t j = 0; j < cols; ++j)
-                {
-                    const size_t elementOffset =
-                        i * static_cast<size_t>(m_strides[0]) + j * static_cast<size_t>(m_strides[1]);
-                    result[i][j] = _getItem<V>(data + elementOffset * elementSize);
-                }
+                throw std::runtime_error("Array::get(): requested std::array lengths " +
+                                         Shape(std::vector<uint64_t>(expected.begin(), expected.end())).toString() +
+                                         " do not match array shape " + m_shape.toString());
             }
-            return result;
         }
+        return details::readNestedContainer<T>(data, dimensions.data(), byteStrides.data(),
+                                               [this](const std::byte* element) { return _getItem<Element>(element); });
     }
-    throw std::runtime_error("Array::get(): unsupported type T");
 }
 
 template <typename T>
@@ -169,6 +186,12 @@ void Array::_setItem(std::byte* data, const T& value)
         std::memcpy(data, &x, m_dtype.size());
         break;
     }
+    case Dtype::Kind::eFloat16:
+    {
+        Half x(value);
+        std::memcpy(data, &x, m_dtype.size());
+        break;
+    }
     case Dtype::Kind::eFloat32:
     {
         float x = static_cast<float>(value);
@@ -242,6 +265,12 @@ T Array::_getItem(const std::byte* data) const
     case Dtype::Kind::eUInt64:
     {
         uint64_t value;
+        std::memcpy(&value, data, sizeof(value));
+        return static_cast<T>(value);
+    }
+    case Dtype::Kind::eFloat16:
+    {
+        Half value;
         std::memcpy(&value, data, sizeof(value));
         return static_cast<T>(value);
     }

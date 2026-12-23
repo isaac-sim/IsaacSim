@@ -2,7 +2,9 @@ Package: bytes
 Version: 1.7.0
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/tokio-rs/bytes
+Homepage: https://crates.io/crates/bytes/1.7.0
+
+[LICENSE]
 
 Copyright (c) 2018 Carl Lerche
 

@@ -1,8 +1,8 @@
 Package: MarkupSafe
 Version: 2.1.3
 Ecosystem: pypi
-License: BSD-3-Clause
-Homepage: https://palletsprojects.com/p/markupsafe/
+License: NOASSERTION
+Homepage: Not provided
 
 Copyright 2010 Pallets
 

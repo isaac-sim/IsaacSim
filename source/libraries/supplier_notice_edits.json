@@ -1,0 +1,96 @@
+{
+  "archives": {
+    "OmniClient-LICENSES.zip": {
+      "omni_hub.linux-aarch64-packages.json": "catalog",
+      "omni_hub.linux-x86_64-packages.json": "catalog",
+      "omni_hub.windows-x86_64-packages.json": "catalog"
+    },
+    "ovphysx-LICENSES.zip": {
+      "ovruntime_deps.release-rendering-LICENSES.zip!mdlsdk-license.txt": "mdl",
+      "ovruntime_deps.release-rendering-LICENSES.zip!slang-LICENSE.md": "slang",
+      "ovruntime_deps.release-rendering-LICENSES.zip!omni_client_library.manylinux_2_35_aarch64-omniverse client library-LICENSES.zip!omni_hub.linux-aarch64-packages.json": "catalog",
+      "ovruntime_deps.release-rendering-LICENSES.zip!omni_client_library.manylinux_2_35_aarch64-omniverse client library-LICENSES.zip!omniverse_connection.linux-aarch64-debug-idl.py-PIP-LICENSES.txt": "idl",
+      "ovruntime_deps.release-rendering-LICENSES.zip!omni_client_library.manylinux_2_35_aarch64-omniverse client library-LICENSES.zip!omniverse_connection.linux-aarch64-release-idl.py-PIP-LICENSES.txt": "idl",
+      "ovruntime_deps.release-rendering-LICENSES.zip!omni_client_library.manylinux_2_35_x86_64-omniverse client library-LICENSES.zip!omni_hub.linux-x86_64-packages.json": "catalog",
+      "ovruntime_deps.release-rendering-LICENSES.zip!omni_client_library.manylinux_2_35_x86_64-omniverse client library-LICENSES.zip!omniverse_connection.linux-x86_64-debug-omniverse_connection-LICENSES.zip!idl.py-PIP-LICENSES.txt": "idl",
+      "ovruntime_deps.release-rendering-LICENSES.zip!omni_client_library.manylinux_2_35_x86_64-omniverse client library-LICENSES.zip!omniverse_connection.linux-x86_64-release-omniverse_connection-LICENSES.zip!idl.py-PIP-LICENSES.txt": "idl",
+      "ovruntime_deps.release-rendering-LICENSES.zip!omni_client_library.windows-x86_64-omniverse client library-LICENSES.zip!omni_hub.windows-x86_64-packages.json": "catalog",
+      "ovruntime_deps.release-rendering-LICENSES.zip!omni_client_library.windows-x86_64-omniverse client library-LICENSES.zip!omniverse_connection.windows-x86_64-debug-omniverse_connection-LICENSES.zip!idl.py-PIP-LICENSES.txt": "idl",
+      "ovruntime_deps.release-rendering-LICENSES.zip!omni_client_library.windows-x86_64-omniverse client library-LICENSES.zip!omniverse_connection.windows-x86_64-release-omniverse_connection-LICENSES.zip!idl.py-PIP-LICENSES.txt": "idl",
+      "ovruntime_deps.release-rendering-LICENSES.zip!omni_hub.linux-aarch64-packages.json": "catalog",
+      "ovruntime_deps.release-rendering-LICENSES.zip!omni_hub.linux-x86_64-packages.json": "catalog",
+      "ovruntime_deps.release-rendering-LICENSES.zip!omni_hub.windows-x86_64-packages.json": "catalog"
+    }
+  },
+  "catalog_field": "swipat_url",
+  "edits": {
+    "slang": {
+      "b738d98b7725414b534c119ac66126876b8cbd40aa8ae48210db190714b81670": {
+        "output_sha256": "5c56b2f707a2737708b020302f30b5939d5f733d457210ffd2a57c0634d4a1e9"
+      },
+      "61f6d4d529404f6f8270c30bbe15d755157424cc83a1af563b4840adfd8b5466": {
+        "output_sha256": "1f27255b9edf9eff94d401ab63ef3b571c0932c80731e69d0262e2da6da1ebc9"
+      }
+    },
+    "catalog": {
+      "33d28b889a00a6aaf0c13210e0fb391a14c18e1fd1256b01e325109aedf27b64": {
+        "output_sha256": "31a55e25900be038dee55bd6aa660a88a24e1046c541f03a1bc61349152869df"
+      },
+      "65f7ced4b4adfb5487cfc3d58edf352106d97ce69f6537ee0fde04cc5be53e4e": {
+        "output_sha256": "f9e436092e1fbddc8fb7efec3da9cd145daadc6b155b878ed4a5d39aa2fd17e1"
+      },
+      "e597deae600c5f8896c1da3df657226215cc72055f19744e215054c9437f1218": {
+        "output_sha256": "31a55e25900be038dee55bd6aa660a88a24e1046c541f03a1bc61349152869df"
+      },
+      "9fd701728662e38ce5cfc7cbc0d956cc3797e4401d8b06bebf11b854deb9e60e": {
+        "output_sha256": "f9e436092e1fbddc8fb7efec3da9cd145daadc6b155b878ed4a5d39aa2fd17e1"
+      }
+    },
+    "idl": {
+      "5fb31ccd825de38f273b5b73d8017d2dfc16432b58acf3e061a7634d526eda68": {
+        "offsets": [
+          26,
+          26638,
+          53242,
+          79848,
+          106466,
+          133082,
+          159686,
+          186314,
+          212922,
+          239540,
+          266136,
+          292744,
+          319372,
+          345994,
+          372604,
+          399212,
+          425816,
+          452414,
+          479016,
+          505626,
+          532230,
+          558850,
+          585484,
+          612108,
+          638734,
+          665340,
+          691950,
+          718550,
+          745150
+        ],
+        "size": 26575,
+        "output_sha256": "11eb34e4441c536bf9463538bc0b8619410d9ccd19d19cb50c7115d00d9d93fe"
+      }
+    },
+    "mdl": {
+      "b31e4f04694e45358589500ca5d87b20f5d5fa605cb7554e5bb9f988366c3ed1": {
+        "offsets": [
+          81974
+        ],
+        "size": 99,
+        "output_sha256": "a5ed13774074d06d381058a5289c75a09a1d785e161ba1606411b9962a2ea922"
+      }
+    }
+  }
+}

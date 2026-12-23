@@ -1,0 +1,38 @@
+id = "benchmarks.physics.manager.falling_cube"
+title = "Foundation Falling Cube Benchmark"
+summary = "Measure completed physics steps and public entity state readback."
+owners = [
+    "isaacsim.client.prims",
+    "isaacsim.client.stage",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+    "isaacsim.performance.benchmarking",
+    "isaacsim.context.local",
+]
+topics = ["physics"]
+references = ["falling_cube.simulate_cube", "orchestration.falling_cube"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+python_packages = ["numpy==2.5.3"]
+system = ["python"]
+modules = [
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_performance", surfaces = ["python"] },
+]
+
+[[test]]
+name = "smoke"
+path = "test.py"
+timeout_seconds = 300
+stdout_contains = ["Benchmark smoke test passed."]

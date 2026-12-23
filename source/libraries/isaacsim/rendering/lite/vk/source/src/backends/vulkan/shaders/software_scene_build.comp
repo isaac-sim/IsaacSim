@@ -1,0 +1,164 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#define OVR_SOFTWARE_SET 0
+#define OVR_SOFTWARE_BUILD
+#include "software_scene.glsl"
+#include "software_bounds.glsl"
+layout(local_size_x=64) in;
+layout(constant_id=52) const bool includeOpacityTextures=false;
+// Every blended instance with positive coverage, for queries that attenuate
+// through partial coverage (OVR_SOFTWARE_TRANSMITTANCE); the others ignore it
+// only under OVR_SOFTWARE_OPAQUE_COVERAGE, so only scenes all of whose
+// queries define that may set this.
+layout(constant_id=53) const bool includeBlended=false;
+layout(push_constant) uniform Build { uint mode,kind,level,count,k,j; } job;
+SoftwareNode emptyNode(uint index) {
+    return SoftwareNode(vec3(3.402823466e38),0u,vec3(-3.402823466e38),index);
+}
+SoftwareNode combine(SoftwareNode a,SoftwareNode b) {
+    if(a.valid==0u)return b;if(b.valid==0u)return a;
+    return SoftwareNode(min(a.low,b.low),1u,max(a.high,b.high),0u);
+}
+uint meshForTask(uint task) {
+    uint low=0u,high=swGeometry[0];
+    while(low+1u<high) {
+        uint middle=low+(high-low)/2u;
+        if(swMesh(middle).task<=task)low=middle;else high=middle;
+    }
+    return low;
+}
+uint expandBits(uint x) {
+    x=(x|(x<<16u))&0x030000ffu;x=(x|(x<<8u))&0x0300f00fu;
+    x=(x|(x<<4u))&0x030c30c3u;return (x|(x<<2u))&0x09249249u;
+}
+// Sort keys: (Morton high, Morton low, object index). Mesh BVHs keep 30-bit
+// codes (two words); the scene BVH uses 63-bit codes, 21 bits per axis (H46).
+// With 10 bits over Moore Lane's 3 km site a code cell was ~3 m: the house's
+// thousands of instances shared a few codes and fell into index order, so
+// GI rays through the kitchen walked most of the instance tree.
+uvec3 keyAt(bool geometry,uint id) {
+    if(geometry){uint p=swGeometry[5]+id*2u;return uvec3(swGeometry[p],0u,swGeometry[p+1u]);}
+    uint p=swScene[5]+id*3u;return uvec3(swScene[p],swScene[p+1u],swScene[p+2u]);
+}
+void keyStore(bool geometry,uint id,uvec3 key) {
+    if(geometry){uint p=swGeometry[5]+id*2u;swGeometry[p]=key.x;swGeometry[p+1u]=key.z;}
+    else {uint p=swScene[5]+id*3u;swScene[p]=key.x;swScene[p+1u]=key.y;swScene[p+2u]=key.z;}
+}
+uvec2 morton63(uvec3 q) {
+    uvec2 code=uvec2(0u);
+    for(uint bit=0u;bit<21u;++bit)
+        for(uint axis=0u;axis<3u;++axis) {
+            uint position=bit*3u+axis;
+            uint value=(q[axis]>>bit)&1u;
+            if(position<32u)code.y|=value<<position;else code.x|=value<<(position-32u);
+        }
+    return code;
+}
+void main() {
+    uint id=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*(gl_NumWorkGroups.x*64u);
+    if(id>=job.count)return;
+    bool geometry=job.kind==0u;
+    uint task=job.mode==1u?id<<job.level:id;
+    SoftwareMesh mesh;
+    uint local=task,base=0u,leaves=swScene[1]+1u,leaf=swScene[1];
+    if(geometry) {
+        if(task>=swGeometry[1])return;
+        mesh=swMesh(meshForTask(task));local=task-mesh.task;
+        base=mesh.node;leaves=mesh.leaves;leaf=mesh.leaf;
+    }
+    if(job.mode==0u) {
+        uint index=job.j==1u?keyAt(geometry,id).z:
+                   job.j==2u?(geometry?swGeometryNode(base+leaf+local).index:swSceneNode(leaf+id).index):local;
+        SoftwareNode node=emptyNode(index);
+        if(geometry) {
+            if(index<mesh.count/3u) {
+                uvec3 triangle=swTriangle(mesh,index);
+                vec3 a=swPosition(triangle.x),b=swPosition(triangle.y),c=swPosition(triangle.z);
+                if(!any(isnan(a)) && !any(isnan(b)) && !any(isnan(c)) &&
+                   !any(isinf(a)) && !any(isinf(b)) && !any(isinf(c)))
+                    node=SoftwareNode(min(a,min(b,c)),1u,max(a,max(b,c)),index);
+            }
+        } else if(index<swScene[0]) {
+            uvec4 object=swObject(index);SoftwareMesh source=swMesh(object.x);
+            SoftwareNode root=swGeometryNode(source.node);
+            SoftwareInputInstance instance=swInstance(object.y);mat4 m=instance.transform;
+            bool finite=true;
+            for(uint c=0u;c<4u;++c)finite=finite && !any(isnan(m[c])) && !any(isinf(m[c]));
+            bool opaque=instance.factors.y>0 && instance.tint.a>0 &&
+                !(instance.factors.z<=0 && (instance.factors.y<.999 || instance.tint.a<.999 || instance.extraTextures.z>=0));
+            // Texture-backed blend materials may contain fully opaque texels.
+            // GI queries evaluate coverage at the actual intersection instead
+            // of removing the whole object from the acceleration structure.
+            if(includeOpacityTextures && instance.extraTextures.z>=0 &&
+               instance.factors.y>0 && instance.tint.a>0)opaque=true;
+            if(includeBlended && instance.factors.y>0 && instance.tint.a>0)opaque=true;
+            if((object.z&4u)!=0u && instance.factors.y>0 && instance.tint.a>0)
+                opaque=includeBlended || instance.factors.z>0 || (object.z&8u)==0u || includeOpacityTextures;
+            bool affine=m[0].w==0 && m[1].w==0 && m[2].w==0 && m[3].w==1;
+            m[3].xyz-=swOrigin();
+            float det=determinant(mat3(m));
+            mat4 inv=mat4(0);
+            if(finite && affine && det!=0 && !isnan(det) && !isinf(det)) {
+                inv=inverse(m);
+                for(uint c=0u;c<4u;++c)if(any(isnan(inv[c])) || any(isinf(inv[c])))inv=mat4(0);
+            }
+            swStoreInverse(index,inv);
+            if(root.valid!=0u && opaque && finite) {
+                if(affine) {
+                    for(uint corner=0u;corner<8u;++corner) {
+                        vec3 p=mix(root.low,root.high,bvec3((corner&1u)!=0u,(corner&2u)!=0u,(corner&4u)!=0u));
+                        vec3 world=(m*vec4(p,1)).xyz;
+                        node.low=min(node.low,world);node.high=max(node.high,world);
+                    }
+                    vec3 margin=vec3(1e-6)+max(abs(node.low),abs(node.high))*2e-6;
+                    node.low-=margin;node.high+=margin;
+                } else {
+                    bool bounded=swProjectiveBounds(root.low,root.high,instance.transform,
+                                                    swOrigin(),node.low,node.high);
+                    if(bounded) {
+                        vec3 margin=vec3(1e-6)+max(abs(node.low),abs(node.high))*2e-6;
+                        node.low-=margin;node.high+=margin;
+                    } else {
+                        node.low=vec3(-3.402823466e38);node.high=-node.low;
+                    }
+                }
+                node.valid=1u;
+            }
+        }
+        swStoreNode(geometry,base+leaf+local,node);
+    } else if(job.mode==1u) {
+        uint parents=leaves>>job.level;
+        if(parents==0u)return;
+        uint index=parents-1u+(local>>job.level);
+        SoftwareNode a=geometry?swGeometryNode(base+2u*index+1u):swSceneNode(2u*index+1u);
+        SoftwareNode b=geometry?swGeometryNode(base+2u*index+2u):swSceneNode(2u*index+2u);
+        swStoreNode(geometry,base+index,combine(a,b));
+    } else if(job.mode==2u) {
+        SoftwareNode root=geometry?swGeometryNode(base):swSceneNode(0u);
+        SoftwareNode node=geometry?swGeometryNode(base+leaf+local):swSceneNode(leaf+id);
+        vec3 extent=root.high-root.low;
+        float scale=max(max(extent.x,extent.y),max(extent.z,1e-20));
+        vec3 relative=clamp((.5*node.low+.5*node.high-root.low)/scale,0,1);
+        uvec2 key=uvec2(0xffffffffu);
+        if(node.valid!=0u && !any(isnan(relative)) && !any(isinf(relative))) {
+            if(geometry) {
+                uvec3 q=uvec3(relative*1023.0);
+                key=uvec2(expandBits(q.x)|(expandBits(q.y)<<1u)|(expandBits(q.z)<<2u),0u);
+            } else key=morton63(uvec3(relative*2097151.0));
+        }
+        keyStore(geometry,id,uvec3(key,node.index));
+    } else if(job.mode==3u) {
+        if(job.k>leaves)return;
+        uint other=local^job.j;if(other<=local)return;
+        uint start=geometry?mesh.task:0u;
+        uvec3 a=keyAt(geometry,id),b=keyAt(geometry,start+other);
+        bool greater=a.x>b.x || (a.x==b.x && (a.y>b.y || (a.y==b.y && a.z>b.z)));
+        bool less=a.x<b.x || (a.x==b.x && (a.y<b.y || (a.y==b.y && a.z<b.z)));
+        if(((local&job.k)==0u && greater) || ((local&job.k)!=0u && less)) {
+            keyStore(geometry,id,b);keyStore(geometry,start+other,a);
+        }
+    }
+}

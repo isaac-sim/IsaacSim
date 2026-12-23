@@ -1,0 +1,154 @@
+HeaderFilterRegex: '.*/source/(libraries|examples)/.*'
+
+Checks: >
+    -*,
+    readability-identifier-naming,
+    modernize-use-equals-default,
+    modernize-use-override,
+    readability-braces-around-statements,
+    readability-container-size-empty,
+    cert-err60-cpp,
+    misc-include-cleaner,
+    modernize-use-nullptr,
+    modernize-use-bool-literals,
+    modernize-use-using,
+    readability-redundant-access-specifiers,
+    misc-unused-using-decls
+
+# readability-redundant-member-init is off: it strips `{}` from aggregate members, which makes GCC's
+# -Wmissing-field-initializers fire on partial aggregate initialization, and from std::atomic members,
+# which are left uninitialized by default construction before C++20.
+
+CheckOptions:
+  # Headers include-cleaner must neither add nor remove:
+  # - nanobind and our nanobind/ caster headers provide type casters that are only used implicitly,
+  #   so removing an "unused" one still compiles but breaks Python conversions at runtime (for the same
+  #   reason the check cannot report a missing caster, so bindings include their casters explicitly).
+  #   Because these headers are matched by directory, the check also stops enforcing direct includes for
+  #   nanobind's core API and for the non-caster helpers in our nanobind/ directories;
+  # - CPython, glibc (bits/, asm/), libpng, EGL, Node-API, SDL3, and libdatachannel internals are reached
+  #   through their public umbrella headers (Python.h, sys/socket.h, poll.h, png.h, EGL/egl.h, node_api.h, SDL.h,
+  #   rtc.hpp);
+  # - C++ code takes the stdint.h macros (UINT64_C, ...) from <cstdint>.
+  - key: misc-include-cleaner.IgnoreHeaders
+    value: "(^|/)nanobind/.*;(^|/)RegistrationNanobindHelpers\\.hpp;(^|/)python3[0-9.]*/.*;(^|/)bits/.*;(^|/)asm/.*;(^|/)asm-generic/.*;(^|/)sys/poll\\.h;(^|/)stdint\\.h;(^|/)pngconf\\.h;(^|/)EGL/eglplatform\\.h;(^|/)js_native_api.*\\.h;(^|/)SDL3/.*;(^|/)rtc/.*"
+
+  # C ABI headers keep typedefs inside their extern "C" blocks so they still compile as C
+  - key: modernize-use-using.IgnoreExternC
+    value: true
+
+  # Classes, structs, and enum classes use PascalCase
+  - key: readability-identifier-naming.ClassCase
+    value: CamelCase
+  - key: readability-identifier-naming.StructCase
+    value: CamelCase
+  - key: readability-identifier-naming.EnumCase
+    value: CamelCase
+  - key: readability-identifier-naming.TypedefCase
+    value: CamelCase
+  - key: readability-identifier-naming.TypeAliasCase
+    value: CamelCase
+
+  # Namespaces use lowercase
+  - key: readability-identifier-naming.NamespaceCase
+    value: lower_case
+
+  # Free functions use camelBack
+  - key: readability-identifier-naming.FunctionCase
+    value: camelBack
+  # except the CPython module entry point, which Python looks up as PyInit_<module name>
+  - key: readability-identifier-naming.FunctionIgnoredRegexp
+    value: "^PyInit_.*$"
+
+  # Public methods use camelBack
+  - key: readability-identifier-naming.MethodCase
+    value: camelBack
+  # except the nanobind type-caster hooks, which nanobind looks up by these exact names (MethodCase is also
+  # the fallback for static methods, so add this regex to any ClassMethod/PublicMethod style added later)
+  - key: readability-identifier-naming.MethodIgnoredRegexp
+    value: "^(from_python|from_cpp|can_cast)$"
+  # Private/protected methods use _camelBack
+  - key: readability-identifier-naming.PrivateMethodCase
+    value: camelBack
+  - key: readability-identifier-naming.PrivateMethodPrefix
+    value: _
+  - key: readability-identifier-naming.ProtectedMethodCase
+    value: camelBack
+  - key: readability-identifier-naming.ProtectedMethodPrefix
+    value: _
+
+  # Variables use camelBack
+  - key: readability-identifier-naming.VariableCase
+    value: camelBack
+  - key: readability-identifier-naming.ParameterCase
+    value: camelBack
+  # Local const variables stay camelBack (kCamelCase is for named/constexpr constants only)
+  - key: readability-identifier-naming.LocalConstantCase
+    value: camelBack
+  - key: readability-identifier-naming.ConstantParameterCase
+    value: camelBack
+
+  # Public class members use camelBack
+  - key: readability-identifier-naming.PublicMemberCase
+    value: camelBack
+  # Private/protected members use m_camelBack
+  - key: readability-identifier-naming.PrivateMemberCase
+    value: camelBack
+  - key: readability-identifier-naming.PrivateMemberPrefix
+    value: m_
+  - key: readability-identifier-naming.ProtectedMemberCase
+    value: camelBack
+  - key: readability-identifier-naming.ProtectedMemberPrefix
+    value: m_
+
+  # Static variables use s_camelBack
+  - key: readability-identifier-naming.StaticVariableCase
+    value: camelBack
+  - key: readability-identifier-naming.StaticVariablePrefix
+    value: s_
+  # Static data members use s_camelBack
+  - key: readability-identifier-naming.ClassMemberCase
+    value: camelBack
+  - key: readability-identifier-naming.ClassMemberPrefix
+    value: s_
+
+  # Constants — scoped rules handle static/global/class constexpr correctly;
+  # a standalone ConstexprVariable rule would conflict with StaticConstant (s_k prefix).
+  - key: readability-identifier-naming.GlobalConstantCase
+    value: CamelCase
+  - key: readability-identifier-naming.GlobalConstantPrefix
+    value: g_k
+  - key: readability-identifier-naming.ClassConstantCase
+    value: CamelCase
+  - key: readability-identifier-naming.ClassConstantPrefix
+    value: s_k
+  # except any class constant named Name, which nanobind type casters use for their signature name
+  - key: readability-identifier-naming.ClassConstantIgnoredRegexp
+    value: "^Name$"
+  - key: readability-identifier-naming.StaticConstantCase
+    value: CamelCase
+  - key: readability-identifier-naming.StaticConstantPrefix
+    value: s_k
+  - key: readability-identifier-naming.GlobalVariableCase
+    value: camelBack
+  - key: readability-identifier-naming.GlobalVariablePrefix
+    value: g_
+
+  # Enum values use eCamelCase; C ABI enumerators keep their uppercase module prefix
+  # (docs/isaacsim_libraries/development/coding-standards/c.rst)
+  - key: readability-identifier-naming.EnumConstantCase
+    value: CamelCase
+  - key: readability-identifier-naming.EnumConstantPrefix
+    value: e
+  - key: readability-identifier-naming.EnumConstantIgnoredRegexp
+    value: "^ISAACSIM_[A-Z0-9_]+$"
+
+  # Opaque types from external C libraries keep their C names (e.g. ovstage_instance_t)
+  - key: readability-identifier-naming.StructIgnoredRegexp
+    value: "^(ovstage|ovrtx|ovx|path_dictionary)_[a-z0-9_]*_t$"
+
+  # Macros use UPPER_CASE (ignore reserved identifiers starting with __)
+  - key: readability-identifier-naming.MacroDefinitionCase
+    value: UPPER_CASE
+  - key: readability-identifier-naming.MacroDefinitionIgnoredRegexp
+    value: "^__.*"

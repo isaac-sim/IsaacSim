@@ -1,12 +1,12 @@
 Package: etcetera
 Version: 0.8.0
 Ecosystem: cargo
-License: Apache-2.0
-Homepage: https://github.com/lunacookies/etcetera
+License: MIT OR Apache-2.0
+Homepage: https://crates.io/crates/etcetera/0.8.0
 
---- Exact-version artifact: etcetera-0.8.0/LICENSE-APACHE ---
+[LICENSE-APACHE]
 
-Apache License
+                              Apache License
                         Version 2.0, January 2004
                      http://www.apache.org/licenses/
 
@@ -183,8 +183,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
 END OF TERMS AND CONDITIONS
 
-
---- Exact-version artifact: etcetera-0.8.0/LICENSE-MIT ---
+[LICENSE-MIT]
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated

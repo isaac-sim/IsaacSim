@@ -1,0 +1,58 @@
+Package: ovrtx-lite-THIRD_PARTY_NOTICES.md
+Version: Not identified
+Ecosystem: unresolved-notice
+License: NOASSERTION
+Homepage: Not provided
+
+# Third-party and separately licensed components
+
+NVIDIA-authored software is licensed as described in [LICENSE](LICENSE).
+Files carrying their own license notices retain those terms. The following
+notices accompany copied code and dependencies used by the build. Dependency
+source downloaded by a build also retains its upstream notices.
+
+| Component | License / retained notice |
+| --- | --- |
+| meshoptimizer 1.3 | MIT, shipped with the Isaac Sim distribution's notices |
+| LTC tables, revision `31e5e96b54f98f33098f8503003119ba2231a1c6` | [Custom terms and paper attribution](docs/licenses/LTC.txt) |
+| stb_image 2.30 | MIT OR Unlicense, from the Pixi-locked stb package; its upstream license ships as `stb-LICENSE` |
+| MurmurHash3 from Apache DataSketches 5.3.0 | Public domain; the Pixi package supplies the upstream header with one added `#include <cstdint>` for MSVC, plus LICENSE and NOTICE |
+| TinyEXR 1.0.13, including embedded OpenEXR routines | [BSD notices](docs/licenses/TinyEXR.txt) |
+| libpng 1.6.59 | PNG Reference Library licenses, shipped with the Isaac Sim distribution's notices |
+| zlib 1.3.2 | Zlib, shipped with the Isaac Sim distribution's notices |
+| glslang 16.6.0 | Full upstream license text, including file-specific terms, shipped with the Isaac Sim distribution's notices |
+| SPIRV-Tools 2026.4 | Apache-2.0, shipped with the Isaac Sim distribution's notices |
+| SPIRV-Headers 1.4.363.0 | Khronos and file-specific terms, shipped with the Isaac Sim distribution's notices |
+| MDL-derived GLSL texture routines | [BSD-3-Clause notice](docs/licenses/MDL-derived-shaders.txt); original notices also remain in the source files |
+
+## LTC attribution
+
+The lighting implementation uses lookup data from **Real-Time Polygonal-Light
+Shading with Linearly Transformed Cosines**, Eric Heitz, Jonathan Dupuy,
+Stephen Hill and David Neubelt, ACM Transactions on Graphics (Proceedings of
+ACM SIGGRAPH 2016), 35(4), 2016.
+[Project page](https://eheitzresearch.wordpress.com/415-2/).
+
+## Copied and adapted source
+
+The OVGL compatibility helpers under src/provider/compat/ovgl and
+src/provider/compat/backend originated in the Apache-2.0-licensed OVGL
+implementation in Kit rendering revision
+`0d52360258845e1681173bb2d8433b2f02a7dee7` and carry their existing Apache-2.0
+notices.
+
+The texture-content digest uses Austin Appleby's public-domain MurmurHash3 x64_128
+through the portable header distributed with Apache DataSketches 5.3.0. Pixi
+supplies this header, with one added `#include <cstdint>` that its MSVC branch
+needs, and its upstream LICENSE and NOTICE; no copy is maintained in this source
+tree.
+
+The MDL-derived GLSL sampling and texture-filter routines are ports of SDK
+`mdlrt_texture.cpp`; their BSD notices remain in
+[mdl_runtime.glsl](materials/shader/glsl/mdl_runtime.glsl),
+[texture_filter.glsl](src/shaders/texture_filter.glsl), and
+[texture_replay.glsl](materials/mdl/experiments/glsl-runtime/texture_replay.glsl).
+
+SDKs, platform drivers and Python packages obtained separately remain subject
+to their respective terms. This project's license does not grant rights to
+those separately supplied components.

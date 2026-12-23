@@ -228,8 +228,12 @@ class RigidBodyDisableGravityCommon(GridTestBase):
         readback = self.balls.get_data("disable-gravities")
         assert readback.dtype == wp.float32, "disable-gravities readback should use float32"
         readback_values = readback.numpy().reshape(-1)
-        assert (readback_values[self.disabled_indices] == 1).all()
-        assert (readback_values[self.enabled_indices] == 0).all()
+        assert (
+            readback_values[self.disabled_indices] == 1
+        ).all(), f"disabled gravity flags did not read back as 1: {readback_values.tolist()}"
+        assert (
+            readback_values[self.enabled_indices] == 0
+        ).all(), f"enabled gravity flags did not stay 0: {readback_values.tolist()}"
 
         # Replay the public float32 output to cover adapter conversion back to
         # the uint8 representation required by the native boolean binding.
@@ -277,7 +281,15 @@ class ReproInertiaSetGetConsistencyCommon(GridTestBase):
         ball = self.create_rigid_ball(actor_path, Transform((0.0, 0.0, 0.0)))
         mass_api = UsdPhysics.MassAPI(ball)
         mass_api.CreatePrincipalAxesAttr().Set(Gf.Quatf(0.5, 0.5, 0.5, 0.5))
-        mass_api.CreateDiagonalInertiaAttr().Set(Gf.Vec3f(0.1, 0.2, 0.3))
+
+        # `Gf.Vec3f` stores (0.1, 0.2, 0.3) as float32. MuJoCo casts each moment to float64
+        # and requires A + B >= C. Those casted values sum about 7.5e-9 short, so the MuJoCo
+        # compilation fails. Subtracting epsilon from C restores the inequality. It must
+        # exceed one float32 ulp or the float32-to-float64 cast would drop it.
+        diagonal_inertia = Gf.Vec3f(0.1, 0.2, 0.3)
+        EPSILON = 1.0e-6
+        diagonal_inertia[2] -= EPSILON
+        mass_api.CreateDiagonalInertiaAttr().Set(diagonal_inertia)
 
     def on_start(self, sim: SimulationEntities) -> None:
         """Round-trip the authored inertia tensor through the rigid-body view.
@@ -344,8 +356,19 @@ class RigidBodyShapePropertiesCommon(GridTestBase):
             balls.get_data("material-properties").numpy(), mat_props
         ), "material properties round-trip"
 
+        # PhysX rejects a contact offset that is not already greater than the rest offset, so the rest
+        # offset has to be lowered before the contact offset is raised.
         contact_offsets = (
-            wp_utils.random(balls.count * max_shapes, device=self.wp_device).numpy().reshape(balls.count, max_shapes)
+            0.02
+            + wp_utils.random(balls.count * max_shapes, device=self.wp_device).numpy().reshape(balls.count, max_shapes)
+        ).astype("float32")
+        # A zero rest can already be the authored value, so the write is a no-op and the
+        # following contact offset is still compared with the previous rest. A negative
+        # rest is strictly below any positive contact offset PhysX will accept.
+        balls.set_data(
+            "rest-offsets",
+            wp.full((balls.count, max_shapes), -1.0, dtype=wp.float32, device=self.wp_device),
+            all_indices,
         )
         wp_contacts = wp.from_numpy(contact_offsets, dtype=wp.float32, device=self.wp_device)
         balls.set_data("contact-offsets", wp_contacts, all_indices)
@@ -600,8 +623,8 @@ class RigidBodyAccelerationsCommon(GridTestBase):
     def __init__(self, test_case: object, device_params: DeviceParams) -> None:
         grid_params = GridParams(num_envs=4, env_spacing=1.0)
         sim_params = SimParams()
-        sim_params.gravity_dir = Gf.Vec3f(0.0, 0.0, 1.0)
-        sim_params.gravity_mag = -10
+        sim_params.gravity_dir = Gf.Vec3f(0.0, 0.0, -1.0)
+        sim_params.gravity_mag = 10.0
         super().__init__(test_case, grid_params, sim_params, device_params)
 
         actor_path = self.env_template_path.AppendChild("ball")
@@ -990,7 +1013,6 @@ class RigidBodyForceAtPosCommon(GridTestBase):
         if stepno == 1:
             rb_wrench = pack_wrench(self.forces, None, self.positions).reshape((self.rb_view.count, 9))
             self.rb_view.set_data("apply-forces-and-torques-at-position", rb_wrench, self.indices)
-            arti_n_total = self.arti_view.count * self.arti_view.get_metadata("num-links")
             arti_wrench = pack_wrench(self.arti_forces, None, self.arti_positions).reshape(
                 (self.arti_view.count, self.arti_view.get_metadata("num-links"), 9)
             )

@@ -19,6 +19,9 @@ def percentile(samples: list[float], probability: float) -> float:
     Returns:
         Interpolated percentile value.
 
+    Raises:
+        ValueError: If ``samples`` is empty or ``probability`` is outside [0, 1].
+
     """
     if not samples:
         raise ValueError("percentiles require at least one sample")

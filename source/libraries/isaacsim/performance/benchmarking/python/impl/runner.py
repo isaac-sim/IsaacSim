@@ -19,7 +19,7 @@ from isaacsim.performance.benchmarking.impl.authoring import (
     bind_parameters,
     measurement_context,
 )
-from isaacsim.performance.benchmarking.impl.collector import _ResourceCollector
+from isaacsim.performance.benchmarking.impl.collector import _preload_native, _ResourceCollector
 from isaacsim.performance.benchmarking.impl.environment import collect_environment
 from isaacsim.performance.benchmarking.impl.model import (
     _ActiveMeasurement,
@@ -255,7 +255,6 @@ async def _measure_execution(
     result: _BenchmarkResult,
     simulated_time: float | None,
     clock_ns: Callable[[], int],
-    resource_backend: str,
     capture_collector: bool,
 ) -> None:
     """Calibrate, warm up, and collect all measured samples.
@@ -265,25 +264,31 @@ async def _measure_execution(
         result: Result receiving measured samples.
         simulated_time: Simulated seconds per operation, if configured.
         clock_ns: Monotonic nanosecond clock.
-        resource_backend: Requested resource provider.
         capture_collector: Whether to retain a native collector artifact.
 
-    """
+    """  # noqa: DOC501
     definition = result.definition
     collector = None
     try:
         collector = _ResourceCollector(
             definition.metric_profiles,
             result.run_id,
-            backend=resource_backend,
             capture=capture_collector,
         )
         collector.start()
         batch_size = await _calibrate_batch_size(execution, clock_ns) if definition.calibrated_batching else 1
-        for _ in range(definition.warmup_samples):
-            await _call_hook(execution.hook("prepare_sample"))
-            with measurement_context("warmup", None, retain=False):
-                await _run_batch(execution, batch_size)
+        if capture_collector and definition.warmup_samples:
+            collector.begin_collection()
+        warmup_started_ns = clock_ns()
+        try:
+            with collector.range("WARMUP"):
+                for sample_index in range(definition.warmup_samples):
+                    await _call_hook(execution.hook("prepare_sample"))
+                    with measurement_context("warmup", sample_index, retain=True) as state:
+                        await _run_batch(execution, batch_size)
+                    _retain_regions(result, state)
+        finally:
+            result.lifecycle_ms["warmup_ms"] = (clock_ns() - warmup_started_ns) / 1_000_000.0
 
         collector.begin_measurement()
         measure_cpu = "process" in definition.metric_profiles or capture_collector
@@ -368,7 +373,7 @@ async def _validate_execution(execution: _Execution, result: _BenchmarkResult, c
         result: Result receiving validation data.
         clock_ns: Monotonic nanosecond clock.
 
-    """
+    """  # noqa: DOC501
     validation_hook = execution.hook("validate")
     if validation_hook is None:
         result.validation = {"performed": False, "passed": True}
@@ -426,7 +431,6 @@ async def run_definition(
     seed: int | None = None,
     run_id: str | None = None,
     clock_ns: Callable[[], int] | None = None,
-    resource_backend: str = "auto",
     capture_collector: bool = False,
 ) -> _BenchmarkResult:
     """Run a decorated benchmark using the fixed lifecycle and return raw results.
@@ -437,7 +441,6 @@ async def run_definition(
         seed: Random seed override.
         run_id: Stable identifier override for this run.
         clock_ns: Monotonic nanosecond clock override.
-        resource_backend: Requested resource provider.
         capture_collector: Whether to retain a native collector artifact.
 
     Returns:
@@ -456,6 +459,7 @@ async def run_definition(
     )
     result.metric_units.update(_BUILTIN_METRIC_UNITS)
     _seed_random_generators(selected_seed)
+    _preload_native()
 
     try:
         execution = _Execution(definition, parameters)
@@ -472,7 +476,6 @@ async def run_definition(
                 result,
                 simulated_time,
                 selected_clock,
-                resource_backend,
                 capture_collector,
             )
         if setup_succeeded and not result.errors:

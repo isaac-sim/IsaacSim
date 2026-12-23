@@ -1,0 +1,113 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_GOOGLE_include_directive : require
+#include "lighting.glsl"
+layout(set=1,binding=3) uniform sampler2D textures[];
+#define OVR_FIELD_COMPUTE
+#include "environment_field.glsl"
+#define OVR_ENVIRONMENT_SAMPLING_WRITE
+#include "environment_sampling.glsl"
+layout(push_constant) uniform SamplingPass { layout(offset=80) uint phase; } pass;
+layout(local_size_x=64,local_size_y=1,local_size_z=1) in;
+float pixelSolidAngle(uint y,uint width,uint height) {
+    // sin identity avoids cancellation near the poles.
+    return (4*samplingPi/float(width))*sin(samplingPi*(float(y)+.5)/float(height))*sin(samplingPi/(2*float(height)));
+}
+void storeSourceMatrix(uint lobe,uint i,vec3 direction) {
+    vec3 z=-direction,x=fieldRight(z),y=cross(z,x);
+    vec3 center=(field.captureMinimum.xyz+field.captureMaximum.xyz)*.5;
+    vec3 extent=(field.captureMaximum.xyz-field.captureMinimum.xyz)*.5;
+    vec3 mid=vec3(dot(x,center),dot(y,center),dot(z,center));
+    vec3 radius=vec3(dot(abs(x),extent),dot(abs(y),extent),dot(abs(z),extent));
+    vec3 pad=max(2*radius,vec3(.001))*.02;
+    vec3 lo=mid-radius-pad,hi=mid+radius+pad,span=hi-lo;
+    uint base=lobe*OVR_ENVIRONMENT_SOURCE_STRIDE+OVR_ENVIRONMENT_MATRIX_OFFSET+4u*i;
+    for(int c=0;c<3;++c)
+        environmentSamples[base+uint(c)]=vec4(2*x[c]/span.x,2*y[c]/span.y,z[c]/span.z,0);
+    environmentSamples[base+3u]=vec4(-(hi.xy+lo.xy)/span.xy,-lo.z/span.z,1);
+}
+void main() {
+    uint i=gl_GlobalInvocationID.x,lobe=gl_GlobalInvocationID.z;
+    uint base=lobe*OVR_ENVIRONMENT_SOURCE_STRIDE;
+    int source=environmentSource(lobe);
+    uvec2 extent=uvec2(textureSize(textures[nonuniformEXT(source)],0));
+    uvec2 bins=min(extent,uvec2(OVR_ENVIRONMENT_BIN_WIDTH,OVR_ENVIRONMENT_BIN_HEIGHT));
+    if(pass.phase==0u) {
+        if(i>=bins.x*bins.y) return;
+        uvec2 cell=uvec2(i%bins.x,i/bins.x),begin=cell*extent/bins,end=(cell+1u)*extent/bins;
+        vec3 sum=vec3(0);
+        for(uint y=begin.y;y<end.y;++y) {
+            float omega=pixelSolidAngle(y,extent.x,extent.y);
+            for(uint x=begin.x;x<end.x;++x)
+                sum+=max(texelFetch(textures[nonuniformEXT(source)],ivec2(x,y),0).rgb,vec3(0))*omega;
+        }
+        environmentSamples[base+i]=vec4(sum,0);return;
+    }
+    if(pass.phase==1u) {
+        if(i>=bins.y) return;
+        vec3 sum=vec3(0);
+        for(uint x=0u;x<bins.x;++x) {
+            uint at=base+i*bins.x+x;sum+=environmentSamples[at].rgb;
+            environmentSamples[at]=vec4(sum,0);
+        }
+        environmentSamples[base+OVR_ENVIRONMENT_BINS+i]=vec4(sum,0);return;
+    }
+    if(pass.phase==2u) {
+        if(i!=0u) return;
+        vec3 sum=vec3(0);
+        for(uint y=0u;y<bins.y;++y) {
+            uint at=base+OVR_ENVIRONMENT_BINS+y;sum+=environmentSamples[at].rgb;
+            environmentSamples[at]=vec4(sum,0);
+        }
+        environmentSamples[base+OVR_ENVIRONMENT_TOTAL_OFFSET]=vec4(sum,0);return;
+    }
+    if(lobe==0u && i<OVR_ENVIRONMENT_QUADRATURE_SAMPLES) {
+        vec2 uv=environmentSourceUv(field.directions[i].xyz);
+        environmentSamples[base+OVR_ENVIRONMENT_QUADRATURE_OFFSET+i]=
+            vec4(environmentSourceIncoming(source,uv),environmentSourcePdf(lobe,source,uv));
+    }
+    if(i>=OVR_ENVIRONMENT_IMPORTANCE_SAMPLES) return;
+    vec3 total=environmentSourceTotal(lobe);uint count=0u;int channels[3];
+    for(int c=0;c<3;++c) if(total[c]>0) channels[count++]=c;
+    uint at=base+OVR_ENVIRONMENT_SAMPLE_OFFSET+2u*i;
+    if(count==0u) {
+        environmentSamples[at]=vec4(0,1,0,0);environmentSamples[at+1u]=vec4(0);
+        storeSourceMatrix(lobe,i,vec3(0,1,0));return;
+    }
+    int channel=channels[i%count];
+    // Each nonzero color channel receives an equal number of samples. This
+    // preserves a dim spectral channel beside a much brighter disjoint one.
+    // Interleave equal-stratum sequences for the color channels. Identical
+    // RGB distributions still receive six distinct directions, not duplicates.
+    float u=fract((float(i)+.5)/float(OVR_ENVIRONMENT_IMPORTANCE_SAMPLES)+.371);
+    float target=u*total[channel];
+    uint lo=0u,hi=bins.y-1u;
+    while(lo<hi) {uint mid=(lo+hi)/2u;if(target<environmentSamples[base+OVR_ENVIRONMENT_BINS+mid][channel]) hi=mid;else lo=mid+1u;}
+    uint by=lo;
+    if(by>0u) target-=environmentSamples[base+OVR_ENVIRONMENT_BINS+by-1u][channel];
+    lo=0u;hi=bins.x-1u;
+    while(lo<hi) {uint mid=(lo+hi)/2u;if(target<environmentSamples[base+by*bins.x+mid][channel]) hi=mid;else lo=mid+1u;}
+    uint bx=lo;
+    if(bx>0u) target-=environmentSamples[base+by*bins.x+bx-1u][channel];
+    uvec2 cell=uvec2(bx,by),begin=cell*extent/bins,end=(cell+1u)*extent/bins;
+    uvec2 pixel=end-1u;float residual=.5;bool found=false;
+    for(uint y=begin.y;y<end.y && !found;++y) for(uint x=begin.x;x<end.x;++x) {
+        float weight=max(texelFetch(textures[nonuniformEXT(source)],ivec2(x,y),0)[channel],0)*pixelSolidAngle(y,extent.x,extent.y);
+        if(weight>0) {pixel=uvec2(x,y);residual=.5;}
+        if(target<weight) {residual=target/weight;found=true;break;}
+        target-=weight;
+    }
+    float v=fract((float(i)+.5)*.754877666);
+    float cosine=mix(cos(samplingPi*float(pixel.y)/float(extent.y)),cos(samplingPi*float(pixel.y+1u)/float(extent.y)),v);
+    vec2 uv=vec2((float(pixel.x)+clamp(residual,1e-5,1-1e-5))/float(extent.x),acos(clamp(cosine,-1,1))/samplingPi);
+    uv.x=min(uv.x,uintBitsToFloat(0x3f7fffffu));
+    float phi=2*samplingPi*(uv.x-.5),sine=sqrt(max(0,1-cosine*cosine));
+    vec3 local=vec3(sine*cos(phi),cosine,sine*sin(phi));
+    vec3 direction=mat3(lighting.environmentRotation[0].xyz,lighting.environmentRotation[1].xyz,lighting.environmentRotation[2].xyz)*local;
+    environmentSamples[at]=vec4(direction,environmentSourcePdf(lobe,source,uv));
+    environmentSamples[at+1u]=vec4(environmentSourceIncoming(source,uv),0);
+    storeSourceMatrix(lobe,i,direction);
+}

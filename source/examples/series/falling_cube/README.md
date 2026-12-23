@@ -5,5 +5,6 @@ SPDX-License-Identifier: Apache-2.0
 
 # Falling cube
 
-Each step runs independently and adds one capability: Foundation authoring, OvPhysX simulation, OVGL visualization, or
-`ovrtx` rendering.
+The examples progress from authoring a cube through simulating, visualizing, and rendering it.
+Each example runs independently. For the rendering step, choose either the Python version or
+the C++ version with a Python entry point.

@@ -1,0 +1,96 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#include "../../../../shaders/cluster.h"
+layout(local_size_x=1) in;
+layout(set=0,binding=8,std430) readonly buffer LightData {LightRecord lights[];};
+layout(set=0,binding=9,std430) readonly buffer Counts {uint counts[];};
+layout(set=0,binding=11,std140) uniform Parameters {ClusterParams clusters;};
+#include "../photometric_light.glsl"
+#include "layout.glsl"
+
+layout(constant_id=0) const bool generalized=false;
+
+// Keep the inexpensive shared-basis path for uniform rectangle workloads.
+uint panelBasis(uint first,uint end) {
+    uint base=end*OVR_LIGHT_RECORD_WORDS;
+    uint runs=0u;
+    PanelRun run;
+    vec3 previousAxis=vec3(0);
+    for(uint i=first;i<end;++i) {
+        LightRecord l=lights[i];
+        if(l.intensityType.w<=2.5 || l.axisU.w>0 || l.shapingFocus.x>0 ||
+           l.shapingCone.x> -1 || l.params.z!=1 || l.params.w!=1)return 0u;
+        uvec3 profile=uvec3(0);
+        vec3 axis=vec3(0);
+        if(photometricWords[base]!=0u) {
+            uint at=photometricWords[base+1u]+i*4u;
+            if(photometricWords[at]!=0xffffffffu) {
+                if((photometricWords[at+3u]&0x80000000u)!=0u)return 0u;
+                profile=uvec3(photometricWords[base+2u]+photometricWords[at],
+                              photometricWords[at+1u],photometricWords[at+2u]);
+                axis=dot(l.shapingAxis.xyz,l.shapingAxis.xyz)>0?l.shapingAxis.xyz:l.axisU.xyz;
+            }
+        }
+        if(i==first || l.axisU.xyz!=run.u.xyz || l.axisV.xyz!=run.v.xyz ||
+           l.directionOuter.xyz!=run.polar.xyz || axis!=previousAxis ||
+           profile!=run.profileEnd.xyz) {
+            if(runs==1024u)return 0u;
+            if(runs>0u)panelRuns[runs-1u]=run;
+            ++runs;
+            previousAxis=axis;
+            vec3 n=l.directionOuter.xyz;
+            vec3 x=profile.y>0u?normalize(axis-n*dot(axis,n)):vec3(0);
+            run=PanelRun(l.axisU,l.axisV,l.directionOuter,vec4(x,0),vec4(cross(x,n),0),uvec4(profile,0));
+        }
+        run.profileEnd.w=i+1u;
+    }
+    panelRuns[runs-1u]=run;
+    return runs;
+}
+
+// Unshadowed lights have no per-cell blocker test or shadow range clamp.
+// Require the exact footprint used by clusters.comp, and verify the count
+// against its metadata. An empty plan leaves every consumer on the old path.
+void main() {
+    uint cells=clusters.grid.x*clusters.grid.y*clusters.grid.z;
+    uint globals=8u*cells+(cells+255u)/256u+1u;
+    uint first=max(clusters.counts.y,counts[globals+1u]);
+    uint end=clusters.counts.x;
+    uint suffix=end-first, total=counts[globals];
+    if(total<64u || total<suffix)return;
+    uint runs=suffix>=64u?panelBasis(first,end):0u;
+    // Prefer the grouped kernel for long uniform runs. Any earlier
+    // full-grid lights remain in the ordinary explicit loop in this case.
+    uint kernel=densePanels,extra=0u;
+    if(runs==0u) {
+        if(!generalized)return;
+        bool area=false;
+        for(uint i=first;i<end;++i)area=area || lights[i].intensityType.w>2.5;
+        if(total>suffix && end<=denseIndexLimit) {
+            for(uint i=clusters.counts.y;i<first;++i) {
+                LightRecord l=lights[i];
+                if(l.axisU.w>0)continue;
+                ClusterBounds b=clusterBounds(l,clusters);
+                if(!b.intersects || any(notEqual(b.lo,uvec3(0))) ||
+                   any(notEqual(b.hi,clusters.grid.xyz-uvec3(1))))continue;
+                denseIndices[extra++]=i;
+                denseIncluded[i>>5u]|=1u<<(i&31u);
+                area=area || l.intensityType.w>2.5;
+            }
+            if(extra+suffix!=total)return;
+        }
+        // The fixed capture cost dominates small punctual lists. Mixed
+        // scenes amortize sooner because of the area integrals.
+        if(extra+suffix<(area?96u:256u))return;
+        kernel=area?denseMixed:densePunctual;
+    }
+    panelHeader=uvec4(first,suffix+extra,runs,0u);
+    uvec2 tiles=(clusters.counts.zw+7u)/8u;
+    densePlan=uvec4(kernel,suffix,extra,2u*tiles.x*tiles.y);
+    if(extra!=0u)denseCommands[4]=uvec4((cells+63u)/64u,1,1,0);
+    denseCommands[0]=uvec4(3,1,0,0);
+    denseCommands[kernel]=uvec4(tiles,1,0);
+}

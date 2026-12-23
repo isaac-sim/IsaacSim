@@ -33,14 +33,18 @@ class URDFImporterConfig:
             this field in-place to ``os.path.dirname(urdf_path)`` (the directory
             containing the source URDF) and write all USD output there.  Pass an
             explicit value to keep import outputs out of the source tree.
-        merge_fixed_joints: If True, merges fixed joints where possible to optimize the model.
+        merge_fixed_joints: Merge fixed-child geometry and inertia while retaining named frames.
+            Joints with ``dont_collapse="true"`` keep their separate links.
         merge_mesh: If True, merges meshes where possible to optimize the model.
+        decimate_meshes: If True, decimates visual meshes after optional mesh merging.
+        mesh_decimation_max_mean_error_mm: Maximum allowed mean geometric error in millimeters.
         debug_mode: If True, enables debug mode with additional logging and visualization.
         collision_from_visuals: If True, collision geometry is generated from visual geometries.
         collision_type: Type of collision geometry to use. Options: "Convex Hull",
             "Convex Decomposition", "Bounding Sphere", "Bounding Cube".
         allow_self_collision: If True, allows the model to collide with itself.
         ros_package_paths: List of ROS package name/path mappings for resolving package:// URLs.
+        openpbr: If True, authors a MaterialX OpenPBR surface for each visual material.
         fix_base: Tri-state base-type toggle.
 
             - ``True``: adds a fixed joint from the world to the root rigid-body link and
@@ -84,11 +88,14 @@ class URDFImporterConfig:
     usd_path: str | None = None
     merge_fixed_joints: bool = False
     merge_mesh: bool = False
+    decimate_meshes: bool = False
+    mesh_decimation_max_mean_error_mm: float = 1.0
     debug_mode: bool = False
     collision_from_visuals: bool = False
     collision_type: str = "Convex Hull"
     allow_self_collision: bool = False
     ros_package_paths: list[dict[str, str]] = field(default_factory=list)
+    openpbr: bool = True
     robot_type: str = "Default"
     fix_base: bool | None = None
     link_density: float | None = None

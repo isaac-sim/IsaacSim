@@ -1,0 +1,198 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#if defined(OVR_DENSE_LOCAL) || defined(OVR_BRICK_BUILD)
+#include "../material_fresnel.glsl"
+vec3 safeNormalize(vec3 value,vec3 fallback) {
+    float magnitude=dot(value,value);
+    return magnitude>1e-20?value*inversesqrt(magnitude):fallback;
+}
+#define OVR_CLUSTER_SHADING
+#include "../../../../shaders/lighting_lut.h"
+#else
+#define OVR_AREA_DIFFUSE_ONLY
+#endif
+#include "../../../../shaders/pbr.h"
+#include "../../../../shaders/cluster.h"
+#include "../../../../shaders/area_light.h"
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=8,std430) readonly buffer LightData {LightRecord lights[];};
+layout(set=0,binding=11,std140) uniform Parameters {ClusterParams clusters;};
+#include "../photometric_light.glsl"
+#include "layout.glsl"
+
+#if defined(OVR_DENSE_LOCAL) || defined(OVR_BRICK_BUILD)
+// In the general format the tangent, diffuse, specular, matrix and coat
+// slots carry V, base, material, compensation and the grazing response.
+// Rebuild LTC data once per receiver only in the area specialization.
+AreaReceiver localSurface(PanelReceiver r) {
+    layerViewCosine=r.tangent.w;
+    shadingLayerF90=r.diffuse.w;
+    shadingLayerF0=.08*r.specular.x;
+    shadingF0=mix(vec3(shadingLayerF0),r.diffuse.rgb,r.position.w);
+    shadingF90=r.coat.rgb;
+    return prepareAreaReceiver(r.normal.xyz,r.tangent.xyz,r.diffuse.rgb,r.normal.w,
+                               r.position.w,r.specular.xyz,r.matrix.xyz);
+}
+vec3 localLight(PanelReceiver r,AreaReceiver area,LightRecord light,uint i,bool ies) {
+    vec3 c=sceneLight(light,r.position.xyz,r.normal.xyz,r.tangent.xyz,
+                      r.diffuse.rgb,r.normal.w,r.position.w,r.specular.xyz,r.matrix.xyz,area);
+    if(ies && any(greaterThan(c,vec3(0))))c*=photometricLightFactor(i,r.position.xyz);
+    return c;
+}
+#endif
+
+#ifdef OVR_DENSE_LOCAL
+shared LightRecord blockLights[64];
+shared uint blockIndices[64];
+#else
+shared vec4 positions[64],radiances[64];
+
+float panelIES(PanelRun run,vec3 delta) {
+    float d=dot(delta,delta);
+    if(d<1e-20)return 0;
+    vec3 direction=delta*inversesqrt(d);
+    float theta=acos(clamp(dot(direction,run.polar.xyz),-1.0,1.0));
+    float x=dot(direction,run.x.xyz),y=dot(direction,run.y.xyz);
+    float phi=abs(x)+abs(y)>1e-20?atan(y,x):0;
+    return photometryLookup(run.profileEnd.x,run.profileEnd.y,run.profileEnd.z,theta,phi,0);
+}
+
+struct Shape {vec3 u,v;};
+Shape transformed(Shape axes,vec4 matrix) {
+    return Shape(areaTransform(axes.u,matrix),areaTransform(axes.v,matrix));
+}
+
+vec3 panelLight(PanelReceiver r,PanelRun run,Shape axes,Shape gloss,Shape coat,
+                vec4 source,vec3 intensity) {
+    vec3 center=source.xyz-r.position.xyz;
+    float distance=length(center);
+    if(distance>=source.w || dot(-center,run.polar.xyz)<=0)return vec3(0);
+    vec3 N=r.normal.xyz,T=r.tangent.xyz;
+    vec3 c=areaProject(center,N,T,cross(N,T));
+    vec3 sc=areaTransform(c,r.matrix),cc=areaTransform(c,r.coat);
+    vec2 d=r.position.w<1?areaEstimate(c,axes.u,axes.v):vec2(0);
+    vec2 s=r.tangent.w>0?areaEstimate(sc,gloss.u,gloss.v):vec2(0);
+    vec2 a=r.normal.w>0?areaEstimate(cc,coat.u,coat.v):vec2(0);
+    // Compact the nonzero polygon requests into a lane-local queue. Keep
+    // the lobe index, so every result returns to its original slot.
+    uint mask=(d.y>0?1u:0u)|(s.y>0?2u:0u)|(a.y>0?4u:0u);
+    vec3 integrals=vec3(d.x,s.x,a.x),weights=vec3(d.y,s.y,a.y);
+    while(mask!=0u) {
+        int k=findLSB(mask);
+        mask&=mask-1u;
+        Shape shape=k==0?axes:(k==1?gloss:coat);
+        float exact=areaIntegralProjected(k==0?c:(k==1?sc:cc),shape.u,shape.v);
+        integrals[k]=weights[k]==1?exact:mix(integrals[k],exact,weights[k]);
+    }
+    vec3 diffuse=r.diffuse.rgb*integrals.x;
+    vec3 specular=r.specular.rgb*integrals.y;
+    if(r.normal.w>0) {
+        float t=r.specular.w*(1-r.normal.w*pbrCoatFresnel(dot(N,center/max(distance,1e-10))));
+        diffuse*=t;
+        specular=specular*t+vec3(r.diffuse.w*integrals.z);
+    }
+    float ratio=distance/source.w,window=1-ratio*ratio*ratio*ratio;
+    vec3 radiance=intensity*window*window;
+    vec3 result=diffuse*radiance+specular*radiance;
+    if(run.profileEnd.y>0u && any(greaterThan(result,vec3(0))))result*=panelIES(run,-center);
+    return result;
+}
+
+#endif
+
+#ifdef OVR_PANEL_BRICKS
+#include "bricks.glsl"
+#endif
+#if defined(OVR_BRICK_REQUEST)
+#include "request.glsl"
+#elif defined(OVR_BRICK_BUILD)
+#include "build.glsl"
+#else
+#ifdef OVR_PANEL_BRICKS
+shared uint exactReceivers;
+#endif
+void main() {
+    if(panelHeader.y==0u)return;
+    uvec2 pixel=gl_GlobalInvocationID.xy,mask=panelMask(pixel);
+    uint tile=mask.x&~1u;
+    // Workgroup-uniform exits only. Uncovered lanes still load emitters.
+    if((panelCoverage[tile]|panelCoverage[tile+1u])==0u)return;
+    bool covered=(panelCoverage[mask.x]&mask.y)!=0u;
+    PanelReceiver r;
+    if(covered)r=receivers[panelPixel(pixel)];
+    vec3 sum=vec3(0);
+#ifdef OVR_PANEL_BRICKS
+    if(gl_LocalInvocationIndex==0u)exactReceivers=0u;
+    barrier();
+    if(covered && all(lessThanEqual(abs(r.position.xyz),vec3(1e6)))) {
+        ivec3 cell=brickCell(r.position.xyz);
+        uint index=brickIndex(cell);
+        if(bricks[index].cell.w>0 && matchesBrick(index,cell,r)) {
+            sum=brickLookup(index,r.position.xyz/brickEdge-vec3(cell));
+            for(uint j=0u;j<bricks[index].span.z;++j) {
+                uvec2 near=bricks[index].nearList[j];
+                sum+=singlePanel(r,near.x,near.y);
+            }
+            receivers[panelPixel(pixel)].position=vec4(sum,1);
+            covered=false;
+            atomicAdd(hits,1u);
+        }
+    }
+    if(covered) {
+        atomicAdd(exactReceivers,1u);
+        atomicAdd(misses,1u);
+    }
+    barrier();
+    if(exactReceivers==0u)return;
+#endif
+#ifdef OVR_DENSE_LOCAL
+    AreaReceiver area;
+    if(covered)area=localSurface(r);
+    bool ies=photometricWords[clusters.counts.x*OVR_LIGHT_RECORD_WORDS]!=0u;
+    // Cooperative loads for both punctual and heterogeneous runs. Keep
+    // the type branch uniform per light and the original IDs for IES.
+    for(uint b=0u;b<panelHeader.y;b+=64u) {
+        uint lane=gl_LocalInvocationIndex;
+        uint n=min(64u,panelHeader.y-b);
+        barrier();
+        if(lane<n) {
+            uint index=denseIndex(b+lane);
+            blockIndices[lane]=index;
+            blockLights[lane]=lights[index];
+        }
+        barrier();
+        if(covered)for(uint j=0u;j<n;++j)
+            sum+=localLight(r,area,blockLights[j],blockIndices[j],ies);
+    }
+#else
+    uint first=panelHeader.x;
+    for(uint g=0u;g<panelHeader.z;++g) {
+        PanelRun run=panelRuns[g];
+        Shape axes,gloss,coat;
+        if(covered) {
+            vec3 N=r.normal.xyz,T=r.tangent.xyz,B=cross(N,T);
+            axes=Shape(areaProject(run.u.xyz,N,T,B),areaProject(run.v.xyz,N,T,B));
+            gloss=transformed(axes,r.matrix);
+            coat=transformed(axes,r.coat);
+        }
+        for(uint b=first;b<run.profileEnd.w;b+=64u) {
+            uint lane=gl_LocalInvocationIndex;
+            uint n=min(64u,run.profileEnd.w-b);
+            barrier();
+            if(lane<n) {
+                positions[lane]=lights[b+lane].positionRange;
+                radiances[lane]=lights[b+lane].intensityType;
+            }
+            barrier();
+            if(covered)for(uint j=0u;j<n;++j)
+                sum+=panelLight(r,run,axes,gloss,coat,positions[j],radiances[j].rgb);
+        }
+        first=run.profileEnd.w;
+    }
+#endif
+    if(covered)receivers[panelPixel(pixel)].position=vec4(sum,1);
+}
+#endif

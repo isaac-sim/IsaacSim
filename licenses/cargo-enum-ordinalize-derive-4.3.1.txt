@@ -2,7 +2,9 @@ Package: enum-ordinalize-derive
 Version: 4.3.1
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/magiclen/enum-ordinalize
+Homepage: https://crates.io/crates/enum-ordinalize-derive/4.3.1
+
+[LICENSE]
 
 MIT License
 

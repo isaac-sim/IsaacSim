@@ -1,0 +1,31 @@
+{
+  "torch": "2.12.0+cu130",
+  "onnx": "1.23.2",
+  "opset": 17,
+  "models": {
+    "h1_physx": {
+      "source": "6.1/Isaac/Samples/Policies/h1/physx_policy.pt",
+      "source-sha256": "a734d8ae13b8c3690138baf8d01d7d497f987616da2c53e00a43e0ceb31452d7",
+      "model": "policy.onnx",
+      "model-sha256": "d0f3ad42414240284b5c6749ccff56084be5fef795f38e825eeee1b6f3200b0a",
+      "observations": 69,
+      "actions": 19,
+      "maximum-absolute-error": 1.9073486328125e-06,
+      "environment": {
+        "source": "6.1/Isaac/Samples/Policies/h1/physx_env.yaml",
+        "source-sha256": "664c879bd7b07f75455b253774442d4ceec4dbe40e2dd52725b7127076273311",
+        "file": "physx_env.yaml",
+        "changes": {
+          "scene.robot.spawn.usd_path": "Isaac/IsaacLab/Robots/Unitree/H1/h1_minimal.usd",
+          "scene.terrain.visual_material.mdl_path": null,
+          "scene.sky_light.spawn.texture_file": null
+        }
+      },
+      "descriptor": {
+        "source": "6.1/Isaac/Samples/Policies/h1/h1_physx_IO_descriptors.yaml",
+        "source-sha256": "557e994425050a48e16875e38114a45911ed27f916d68f69da70775a5f72c002",
+        "file": "h1_physx_IO_descriptors.yaml"
+      }
+    }
+  }
+}

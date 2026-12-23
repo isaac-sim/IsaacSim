@@ -1,0 +1,1097 @@
+
+### 1 host: created, before the first start
+simulation: paused at 0
+
+### 2 run barrier before the first start
+rpc: ReadWorldState
+request metadata:
+  participant_id: remote
+  isaac-component-run-barrier: 1
+request:
+  simulation_id: "sim"
+  read {
+    select: "usd-path"
+    select: "__sp:timeZeroOrdinal"
+    select: "__sp:roleCount"
+    select: "__sp:position"
+    select: "__sp:reactive"
+    select: "__sp:latencyMinNs"
+    select: "__sp:latencyMinDivisor"
+    select: "__sp:initOrdinal"
+    select: "__sp:rateNumerator"
+    select: "__sp:rateDenominator"
+    select: "__sp:outputRateNumerator"
+    select: "__sp:outputRateDenominator"
+    select: "__sp:inputs"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/__sp"
+            values: "/__sp/remote"
+          }
+        }
+      }
+    }
+  }
+  max_wait_ms: 50
+status: 4
+message: TIMEOUT
+details:
+trailers:
+  long-poll-idle: 1
+response:
+simulation: paused at 0
+
+### 3 unknown participant
+rpc: ReadWorldState
+request metadata:
+  participant_id: ghost
+  isaac-component-run-barrier: 1
+request:
+  simulation_id: "sim"
+  read {
+    select: "usd-path"
+    select: "__sp:timeZeroOrdinal"
+    select: "__sp:roleCount"
+    select: "__sp:position"
+    select: "__sp:reactive"
+    select: "__sp:latencyMinNs"
+    select: "__sp:latencyMinDivisor"
+    select: "__sp:initOrdinal"
+    select: "__sp:rateNumerator"
+    select: "__sp:rateDenominator"
+    select: "__sp:outputRateNumerator"
+    select: "__sp:outputRateDenominator"
+    select: "__sp:inputs"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/__sp"
+            values: "/__sp/remote"
+          }
+        }
+      }
+    }
+  }
+  max_wait_ms: 50
+status: 5
+message: not served
+details:
+trailers:
+  isaacsim-status-code: 1
+response:
+simulation: paused at 0
+
+### 4 two participants
+rpc: ReadWorldState
+request metadata:
+  participant_id: remote
+  participant_id: ghost
+request:
+  simulation_id: "sim"
+  read {
+    select: "usd-path"
+    select: "__sp:timeZeroOrdinal"
+    select: "__sp:roleCount"
+    select: "__sp:position"
+    select: "__sp:reactive"
+    select: "__sp:latencyMinNs"
+    select: "__sp:latencyMinDivisor"
+    select: "__sp:initOrdinal"
+    select: "__sp:rateNumerator"
+    select: "__sp:rateDenominator"
+    select: "__sp:outputRateNumerator"
+    select: "__sp:outputRateDenominator"
+    select: "__sp:inputs"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/__sp"
+            values: "/__sp/remote"
+          }
+        }
+      }
+    }
+  }
+  max_wait_ms: 50
+status: 3
+message: A request names one participant of at most 1024 bytes
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+simulation: paused at 0
+
+### 5 run barrier
+rpc: ReadWorldState
+request metadata:
+  participant_id: remote
+  isaac-component-run-barrier: 1
+request:
+  simulation_id: "sim"
+  read {
+    select: "usd-path"
+    select: "__sp:timeZeroOrdinal"
+    select: "__sp:roleCount"
+    select: "__sp:position"
+    select: "__sp:reactive"
+    select: "__sp:latencyMinNs"
+    select: "__sp:latencyMinDivisor"
+    select: "__sp:initOrdinal"
+    select: "__sp:rateNumerator"
+    select: "__sp:rateDenominator"
+    select: "__sp:outputRateNumerator"
+    select: "__sp:outputRateDenominator"
+    select: "__sp:inputs"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/__sp"
+            values: "/__sp/remote"
+          }
+        }
+      }
+    }
+  }
+  max_wait_ms: 5000
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "__sp:timeZeroOrdinal"
+    attributes: "__sp:roleCount"
+    columns {
+      packed_string {
+        values: "/__sp"
+      }
+    }
+    columns {
+      packed_int64 {
+        values: [4]
+      }
+    }
+    columns {
+      packed_int64 {
+        values: [4]
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "__sp:position"
+    attributes: "__sp:reactive"
+    attributes: "__sp:latencyMinNs"
+    attributes: "__sp:latencyMinDivisor"
+    attributes: "__sp:rateNumerator"
+    attributes: "__sp:rateDenominator"
+    columns {
+      packed_string {
+        values: "/__sp/remote"
+      }
+    }
+    columns {
+      packed_int64 {
+        values: [2]
+      }
+    }
+    columns {
+      packed_bool {
+        values: [false]
+      }
+    }
+    columns {
+      packed_int64 {
+        values: [0]
+      }
+    }
+    columns {
+      packed_int64 {
+        values: [1]
+      }
+    }
+    columns {
+      packed_int64 {
+        values: [30]
+      }
+    }
+    columns {
+      packed_int64 {
+        values: [1]
+      }
+    }
+  }
+simulation: running at 0
+
+### 6 activation read before any step write
+rpc: ReadWorldState
+request metadata:
+  participant_id: remote
+  isaac-component-activation-read: 1
+request:
+  simulation_id: "sim"
+  read {
+  }
+  max_wait_ms: 5000
+status: 9
+message: No step write waits for an activation
+details:
+trailers:
+  isaacsim-status-code: 5
+response:
+simulation: running at 0
+
+### 7 input read before the first activation
+rpc: ReadWorldState
+request metadata:
+  participant_id: remote
+request:
+  simulation_id: "sim"
+  read {
+    select: "mass"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+    simulation_time_range {
+      simulation_time_ns: -1
+    }
+  }
+status: 9
+message: Reads require an active activation
+details:
+trailers:
+  isaacsim-status-code: 5
+response:
+simulation: running at 0
+
+### 8 step write at a future time
+rpc: WriteWorldState
+request metadata:
+  participant_id: remote
+  participant-step-attempt: 1
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "command"
+        }
+        values {
+          packed_int64 {
+            values: [9]
+          }
+        }
+      }
+      simulation_time_ns: 10000000
+    }
+  }
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/__sp/remote"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "__sp:deadlineNs"
+        }
+        values {
+          packed_int64 {
+            values: [0]
+          }
+        }
+      }
+      simulation_time_ns: 10000000
+    }
+  }
+status: 9
+message: A step write ends the activation at -1 ns, not at 10000000 ns
+details:
+trailers:
+  isaacsim-status-code: 5
+response:
+simulation: running at 0
+
+### 9 step write before the first activation
+rpc: WriteWorldState
+request metadata:
+  participant_id: remote
+  participant-step-attempt: 1
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/__sp/remote"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "__sp:deadlineNs"
+        }
+        values {
+          packed_int64 {
+            values: [0]
+          }
+        }
+      }
+      simulation_time_ns: -1
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+simulation: running at 0
+
+### 10 activation read
+rpc: ReadWorldState
+request metadata:
+  participant_id: remote
+  isaac-component-activation-read: 1
+request:
+  simulation_id: "sim"
+  read {
+  }
+  max_wait_ms: 5000
+status: 0
+message:
+details:
+trailers:
+  isaac-component-activation-time-ns: 0
+response:
+simulation: running at 0
+
+### 11 input read
+rpc: ReadWorldState
+request metadata:
+  participant_id: remote
+request:
+  simulation_id: "sim"
+  read {
+    select: "ticks"
+    select: "mass"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Clock"
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+    simulation_time_range {
+      simulation_time_ns: 0
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "ticks"
+    columns {
+      packed_string {
+        values: "/World/Clock"
+      }
+    }
+    columns {
+      packed_int64 {
+        values: [1]
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "mass"
+    columns {
+      packed_string {
+        values: "/World/Box"
+      }
+    }
+    columns {
+      packed_float {
+        values: [2.5]
+      }
+    }
+  }
+simulation: running at 0
+
+### 12 input read of a missing prim
+rpc: ReadWorldState
+request metadata:
+  participant_id: remote
+request:
+  simulation_id: "sim"
+  read {
+    select: "mass"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Missing"
+          }
+        }
+      }
+    }
+    simulation_time_range {
+      simulation_time_ns: 0
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+simulation: running at 0
+
+### 13 input read without a time
+rpc: ReadWorldState
+request metadata:
+  participant_id: remote
+request:
+  simulation_id: "sim"
+  read {
+    select: "mass"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+  }
+status: 3
+message: A participant read names one simulation time
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+simulation: running at 0
+
+### 14 plain read at the initial world during the first activation
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "ticks"
+    select: "mass"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Clock"
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+    simulation_time_range {
+      simulation_time_ns: 3
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "ticks"
+    columns {
+      packed_int64 {
+        values: [1]
+      }
+    }
+  }
+  result_sets {
+    attributes: "mass"
+    columns {
+      packed_float {
+        values: [2.5]
+      }
+    }
+  }
+  read_watermark_ns: 3
+  available_watermark_ns: 3
+simulation: running at 0
+
+### 15 plain read at time zero during the first activation
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "ticks"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Clock"
+          }
+        }
+      }
+    }
+    simulation_time_range {
+      simulation_time_ns: 7
+    }
+  }
+status: 9
+message: The simulation has not progressed through 0 ns
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+simulation: running at 0
+
+### 16 untimed plain read during the first activation
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "ticks"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Clock"
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "ticks"
+    columns {
+      packed_int64 {
+        values: [1]
+      }
+    }
+  }
+  read_watermark_ns: 3
+  available_watermark_ns: 3
+simulation: running at 0
+
+### 17 simulation time during the first activation
+rpc: ReadSimulationTime
+request metadata:
+request:
+  simulation_id: "sim"
+status: 0
+message:
+details:
+trailers:
+response:
+  simulation_time_ns: 3
+simulation: running at 0
+
+### 18 simulation time with the bound participant's metadata during its activation
+rpc: ReadSimulationTime
+request metadata:
+  participant_id: remote
+request:
+  simulation_id: "sim"
+status: 0
+message:
+details:
+trailers:
+response:
+  simulation_time_ns: 3
+simulation: running at 0
+
+### 19 step write
+rpc: WriteWorldState
+request metadata:
+  participant_id: remote
+  participant-step-attempt: 1
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "command"
+        }
+        values {
+          packed_int64 {
+            values: [7]
+          }
+        }
+      }
+      simulation_time_ns: 0
+    }
+  }
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/__sp/remote"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "__sp:deadlineNs"
+        }
+        values {
+          packed_int64 {
+            values: [33333333]
+          }
+        }
+      }
+      simulation_time_ns: 0
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+simulation: paused at 25000000
+
+### 20 plain read at the initial world after the first activation
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "ticks"
+    select: "mass"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Clock"
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+    simulation_time_range {
+      simulation_time_ns: 3
+    }
+  }
+status: 11
+message: The initial world is not readable once the simulation can read time zero
+details:
+trailers:
+  isaacsim-status-code: 4
+response:
+simulation: paused at 25000000
+
+### 21 resend of the accepted step write
+rpc: WriteWorldState
+request metadata:
+  participant_id: remote
+  participant-step-attempt: 1
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "command"
+        }
+        values {
+          packed_int64 {
+            values: [7]
+          }
+        }
+      }
+      simulation_time_ns: 0
+    }
+  }
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/__sp/remote"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "__sp:deadlineNs"
+        }
+        values {
+          packed_int64 {
+            values: [33333333]
+          }
+        }
+      }
+      simulation_time_ns: 0
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+simulation: paused at 25000000
+
+### 22 another attempt after the accepted one
+rpc: WriteWorldState
+request metadata:
+  participant_id: remote
+  participant-step-attempt: 2
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "command"
+        }
+        values {
+          packed_int64 {
+            values: [8]
+          }
+        }
+      }
+      simulation_time_ns: 0
+    }
+  }
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/__sp/remote"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "__sp:deadlineNs"
+        }
+        values {
+          packed_int64 {
+            values: [33333333]
+          }
+        }
+      }
+      simulation_time_ns: 0
+    }
+  }
+status: 9
+message: Writes require an active activation
+details:
+trailers:
+  isaacsim-status-code: 5
+response:
+simulation: paused at 25000000
+
+### 23 activation read while paused
+rpc: ReadWorldState
+request metadata:
+  participant_id: remote
+  isaac-component-activation-read: 1
+request:
+  simulation_id: "sim"
+  read {
+  }
+  max_wait_ms: 50
+status: 4
+message: TIMEOUT
+details:
+trailers:
+  long-poll-idle: 1
+response:
+simulation: paused at 25000000
+
+### 24 plain read of the step write's output
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "command"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "command"
+    columns {
+      packed_int64 {
+        values: [7]
+      }
+    }
+  }
+  read_watermark_ns: 100000007
+  available_watermark_ns: 100000007
+simulation: paused at 25000000
+
+### 25 simulation time
+rpc: ReadSimulationTime
+request metadata:
+request:
+  simulation_id: "sim"
+status: 0
+message:
+details:
+trailers:
+response:
+  simulation_time_ns: 100000007
+simulation: paused at 25000000
+
+### 26 host: stop
+simulation: completed at 25000000
+
+### 27 activation read after the stop
+rpc: ReadWorldState
+request metadata:
+  participant_id: remote
+  isaac-component-activation-read: 1
+request:
+  simulation_id: "sim"
+  read {
+  }
+  max_wait_ms: 5000
+status: 0
+message:
+details:
+trailers:
+  isaac-component-run-state: stopped
+response:
+simulation: completed at 25000000
+
+### 28 step write after the stop
+rpc: WriteWorldState
+request metadata:
+  participant_id: remote
+  participant-step-attempt: 3
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "command"
+        }
+        values {
+          packed_int64 {
+            values: [9]
+          }
+        }
+      }
+      simulation_time_ns: 0
+    }
+  }
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/__sp/remote"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "__sp:deadlineNs"
+        }
+        values {
+          packed_int64 {
+            values: [33333333]
+          }
+        }
+      }
+      simulation_time_ns: 0
+    }
+  }
+status: 9
+message: the simulation run stopped
+details:
+trailers:
+  isaac-component-run-state: stopped
+  isaacsim-status-code: 15
+response:
+simulation: completed at 25000000
+
+### 29 plain read after the stop
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "command"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "command"
+    columns {
+      packed_int64 {
+        values: [7]
+      }
+    }
+  }
+  read_watermark_ns: 100000007
+  available_watermark_ns: 100000007
+simulation: completed at 25000000
+
+### 30 simulation time after the stop
+rpc: ReadSimulationTime
+request metadata:
+request:
+  simulation_id: "sim"
+status: 0
+message:
+details:
+trailers:
+response:
+  simulation_time_ns: 100000007
+simulation: completed at 25000000

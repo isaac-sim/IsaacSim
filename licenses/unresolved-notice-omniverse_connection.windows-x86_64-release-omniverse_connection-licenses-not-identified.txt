@@ -1,0 +1,36 @@
+Package: omniverse_connection.windows-x86_64-release-omniverse_connection-LICENSES.txt
+Version: Not identified
+Ecosystem: unresolved-notice
+License: NOASSERTION
+Homepage: Not provided
+
+civetweb-LICENSE.md
+cpp-httplib-LICENSE.txt
+ctre-LICENSE.txt
+hiredis-LICENSE.txt
+idl.cpp-LICENSE.txt
+idl.js-LICENSE.txt
+idl.js-NPM-LICENSES.txt
+idl.js-PIP-LICENSES.txt
+idl.py-LICENSE.txt
+idl.py-PIP-LICENSES.txt
+libcurl-LICENSE.txt
+libnghttp2-LICENSE.txt
+libprometheus-LICENSE.txt
+nasm-LICENSE.txt
+nlohmann-json-LICENSE.txt
+nng-LICENSE.md
+omni-config-cpp-LICENSE.txt
+omnitrace-LICENSE.txt
+omniverse_connection-LICENSE.txt
+openssl-LICENSE.txt
+openssl-LICENSE.txt.1
+prometheus-cpp-LICENSE.txt
+protobuf-LICENSE.txt
+pybind11-LICENSE.md
+pybind11-LICENSE.txt
+python-LICENSES.txt
+rapidjson-LICENSE.md
+strawberryperl-LICENSE.rtf
+tinytoml-LICENSE.md
+zlib-LICENSE.txt

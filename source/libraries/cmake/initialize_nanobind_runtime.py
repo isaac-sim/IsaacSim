@@ -17,6 +17,8 @@
 
 from __future__ import annotations
 
+import ctypes
+import importlib.util
 import os
 import sys
 from pathlib import Path
@@ -24,6 +26,27 @@ from pathlib import Path
 __all__ = []
 
 _DLL_DIRECTORY_HANDLES: list[object] = []
+_COLLECTOR_RUNTIME_HANDLES: list[object] = []
+
+
+def _load_collector_runtime() -> None:
+    """Preload an optional collector before bindings can cache native profiling availability."""
+    if sys.platform == "win32":
+        name = "ovperf_collector.dll"
+    elif sys.platform.startswith("linux"):
+        name = "libovperf_collector.so.0"
+    else:
+        return
+    collector_spec = importlib.util.find_spec("ovperf_collector")
+    if collector_spec is not None and collector_spec.origin is not None:
+        runtime = Path(collector_spec.origin).parent / name
+        # Loading the library does not import the Python collector, configure
+        # instrumentation, initialize collection, or require it for base bindings.
+        try:
+            library = ctypes.CDLL(str(runtime))
+        except OSError:
+            return
+        _COLLECTOR_RUNTIME_HANDLES.append(library)
 
 
 def _register_windows_dll_directories(binding_directory: Path) -> None:
@@ -34,6 +57,13 @@ def _register_windows_dll_directories(binding_directory: Path) -> None:
     """
     if sys.platform != "win32":
         return
+
+    # All bindings share the runtime supplied by the collector wheel. Finding the package
+    # does not import decorated workloads or configure the collector.
+    collector_spec = importlib.util.find_spec("ovperf_collector")
+    if collector_spec is not None and collector_spec.origin is not None:
+        collector_directory = Path(collector_spec.origin).parent
+        _DLL_DIRECTORY_HANDLES.append(os.add_dll_directory(collector_directory.resolve()))
 
     for runtime_directory in (
         binding_directory,
@@ -46,3 +76,4 @@ def _register_windows_dll_directories(binding_directory: Path) -> None:
 
 
 _register_windows_dll_directories(Path(__file__).resolve().parent)
+_load_collector_runtime()

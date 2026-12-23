@@ -2,7 +2,9 @@ Package: instant
 Version: 0.1.13
 Ecosystem: cargo
 License: BSD-3-Clause
-Homepage: https://github.com/sebcrozet/instant
+Homepage: https://crates.io/crates/instant/0.1.13
+
+[LICENSE]
 
 Copyright (c) 2019, Sébastien Crozet
 All rights reserved.

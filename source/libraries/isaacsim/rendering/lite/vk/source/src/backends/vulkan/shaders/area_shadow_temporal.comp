@@ -1,0 +1,307 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// Denoising of ray-traced rectangle visibility (OVR_AREA_SHADOW_RAY_SAMPLES with OVR_AREA_SHADOW_TEMPORAL), so few
+// rays per pixel and light suffice. The visibility pass writes each pixel and light's raw estimate with its penumbra
+// width (half2: visibility, world width; area_shadow_ray.glsl) into the lighting-table buffer, where shading reads
+// visibility. Mode 0 filters each light spatially over a disc whose radius follows that penumbra width in pixels
+// (the widest one nearby), with taps only on the receiver's plane. Mode 1 reprojects each receiver into the previous
+// frame, keeps that frame's history where its receiver lay on the same plane, clamps it to the range of the filtered
+// 3x3 neighbourhood (so a moving shadow's history cannot stray outside the values around it) and averages it with
+// the filtered value, keeping a sample count. Mode 2 writes the result back as plain visibility for shading.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, std430) buffer Visibility { uint visibility[]; };
+layout(set = 0, binding = 1) uniform sampler2D receiverPosition;
+layout(set = 0, binding = 2) uniform sampler2D receiverNormal;
+// Per parity: width*height receivers (vec4: position, w > 0 valid), then lights*width*height (mean, count) half2;
+// after both halves, lights*width*height resolved floats, then lights*width*height filtered floats.
+layout(set = 0, binding = 3, std430) buffer History { uint history[]; };
+layout(set = 0, binding = 4, std140) uniform Parameters
+{
+    mat4 current, previous; // World to clip, this frame and the previous one.
+    uvec4 extent; // width, height, lights, parity
+    uvec4 offsets; // first visibility word, words per parity half, first resolved word, first filtered word
+    vec4 control; // maximum samples, minimum position tolerance, history valid (1/0), relative tolerance
+    uvec4 frame; // frame serial, instance count whose previous transforms are valid (0: none), fresh planes (64 bits)
+    // x: the raw estimates' noise scale, 1/sqrt(rays per pixel), for the spatial filter's range weight; y: the same
+    // for specular planes, z: 1 where those interleave (odd planes; visibility.comp areaSpecularSamples), w: the
+    // environment plane, at y's scale too, or -1
+    vec4 spatial;
+} params;
+// Instance transforms (the renderer's instance buffer starts with them), this frame's and the previous frame's
+// (this pass's own copy): a receiver the prepass tagged with its instance (receiver w = 2 + index) is reprojected
+// from where its instance put it in the previous frame, so moving objects keep their history.
+layout(set = 0, binding = 5, std430) readonly buffer CurrentTransforms { mat4 currentTransforms[]; };
+layout(set = 0, binding = 6, std430) readonly buffer PreviousTransforms { mat4 previousTransforms[]; };
+layout(push_constant) uniform Pass { uint mode; } pass;
+
+const uint kTaps = 16u;
+const float kMaximumRadius = 12.0; // pixels
+const float kBroadRadius = 6.0;    // a penumbra this wide traces sparsely (visibility.comp areaRaySkip)
+
+// A plane without history (traced sphere, spot or sun): bit `light` of Parameters.frame.zw.
+bool isFresh(uint light)
+{
+    return light < 64u && ((light < 32u ? params.frame.z >> light : params.frame.w >> (light - 32u)) & 1u) != 0u;
+}
+
+float gradientNoise(vec2 p)
+{
+    return fract(52.9829189 * fract(dot(p, vec2(.06711056, .00583715))));
+}
+bool samePlane(vec4 other, vec3 receiver, vec3 normal, float tolerance)
+{
+    return other.w > 0 && abs(dot(other.xyz - receiver, normal)) <= tolerance;
+}
+
+void main()
+{
+    const uvec2 pixel = gl_GlobalInvocationID.xy;
+    const uint width = params.extent.x, height = params.extent.y, lights = params.extent.z;
+    if (pixel.x >= width || pixel.y >= height)
+        return;
+    const uint pixels = width * height, address = pixel.y * width + pixel.x;
+    if (pass.mode == 2u)
+    {
+        // A result of exactly 0 or 1 tells the next frame's visibility pass the pixel has settled (sparse tracing,
+        // visibility.comp areaRaySkip), but only inside a settled region: beside a different value it is nudged to
+        // the nearest value that is not exact, invisibly, so pixels at hard shadow edges keep tracing every frame
+        // (filling them from neighbours across the edge blurred thin contact shadows away).
+        const ivec2 lastPixel = ivec2(width - 1u, height - 1u);
+        for (uint light = 0u; light < lights; ++light)
+        {
+            const uint resolved = params.offsets.z + light * pixels;
+            float value = uintBitsToFloat(history[resolved + address]);
+            if (value == 0 || value == 1)
+                for (int dy = -1; dy <= 1; ++dy)
+                    for (int dx = -1; dx <= 1; ++dx)
+                    {
+                        const ivec2 q = clamp(ivec2(pixel) + ivec2(dx, dy), ivec2(0), lastPixel);
+                        if (uintBitsToFloat(history[resolved + uint(q.y) * width + uint(q.x)]) != value &&
+                            (value == 0 || value == 1))
+                            value = value == 0 ? 1e-30 : uintBitsToFloat(0x3f7fffffu);
+                    }
+            visibility[params.offsets.x + light * pixels + address] = floatBitsToUint(value);
+        }
+        return;
+    }
+    const vec4 receiver = texelFetch(receiverPosition, ivec2(pixel), 0);
+    const vec3 normal = texelFetch(receiverNormal, ivec2(pixel), 0).xyz;
+    const bool surface = receiver.w > 0;
+    const ivec2 last = ivec2(width - 1u, height - 1u);
+    if (pass.mode == 0u)
+    {
+        // The receiver's pixel footprint (world units) from its neighbours on the same plane.
+        float footprint = 0;
+        if (surface)
+            for (int i = 0; i < 4; ++i)
+            {
+                const ivec2 q = clamp(ivec2(pixel) + ivec2(i == 0 ? 1 : i == 1 ? -1 : 0, i == 2 ? 1 : i == 3 ? -1 : 0),
+                                      ivec2(0), last);
+                const vec4 other = texelFetch(receiverPosition, q, 0);
+                if (other.w > 0 && abs(dot(other.xyz - receiver.xyz, normal)) <= .05)
+                    footprint = max(footprint, distance(other.xyz, receiver.xyz));
+            }
+        const float tolerance = max(params.control.y, 2 * footprint);
+        const float angle =
+            6.2831853 * gradientNoise(vec2(pixel) + 5.588238 * float(params.frame.x & 63u));
+        for (uint light = 0u; light < lights; ++light)
+        {
+            const uint plane = params.offsets.x + light * pixels;
+            // A fresh plane (no history, mode 1) turns its taps the same way every frame, as its rays repeat.
+            const float turn = isFresh(light) ? 6.2831853 * gradientNoise(vec2(pixel)) : angle;
+            // ~0u: not traced this frame (sparse tracing, visibility.comp areaRaySkip). A settled pixel keeps its own
+            // history (mode 1). The lowest mantissa bit of the filtered and resolved values (invisible in shading)
+            // flags a broad penumbra, a filter radius of at least kBroadRadius pixels, which traces sparsely too: its
+            // wide filter fills it from traced neighbours, a fresh estimate each frame, so it adds no lag.
+            const bool untraced = visibility[plane + address] == ~0u;
+            const vec2 center = untraced ? vec2(0) : unpackHalf2x16(visibility[plane + address]);
+            const float lastResult = uintBitsToFloat(history[params.offsets.z + light * pixels + address]);
+            float value = untraced ? lastResult : center.x;
+            bool broad = untraced && (floatBitsToUint(lastResult) & 1u) != 0u;
+            // Untraced pixels are filled from this frame's traced neighbours too: the temporal pass holds a settled
+            // one's history only where its reprojection is valid, and otherwise takes this fill (the previous result
+            // at this pixel may belong to another camera, after a cut or between alternating render products).
+            if (surface && footprint > 0)
+            {
+                // The widest penumbra nearby: a soft shadow's few blocked pixels set the radius for its lit ones.
+                float penumbra = untraced ? 0.0 : center.y;
+                for (int dy = -3; dy <= 3; dy += 3)
+                    for (int dx = -3; dx <= 3; dx += 3)
+                    {
+                        ivec2 q = clamp(ivec2(pixel) + ivec2(dx, dy), ivec2(0), last);
+                        uint other = visibility[plane + uint(q.y) * width + uint(q.x)];
+                        // Sparse tracing leaves the odd offsets untraced where the traced pixels share a parity: look
+                        // one further, or lit pixels never saw a blocked neighbour's penumbra, kept a 1-pixel filter
+                        // and stayed lit while blocked ones were averaged with them (~3% too bright).
+                        if (other == ~0u)
+                        {
+                            q = clamp(ivec2(pixel) + ivec2(dx, dy) * 4 / 3, ivec2(0), last);
+                            other = visibility[plane + uint(q.y) * width + uint(q.x)];
+                        }
+                        if (other != ~0u &&
+                            samePlane(texelFetch(receiverPosition, q, 0), receiver.xyz, normal, tolerance * 4))
+                            penumbra = max(penumbra, unpackHalf2x16(other).y);
+                    }
+                // Where neighbours went untraced (sparse tracing), at least reach the traced ones two pixels away,
+                // so a lit pixel averages like a blocked one does.
+                const ivec2 side = clamp(ivec2(pixel) + ivec2(1, 0), ivec2(0), last),
+                            below = clamp(ivec2(pixel) + ivec2(0, 1), ivec2(0), last);
+                const bool sparse = visibility[plane + uint(side.y) * width + uint(side.x)] == ~0u ||
+                                    visibility[plane + uint(below.y) * width + uint(below.x)] == ~0u;
+                const float radius = clamp(.5 * penumbra / footprint, sparse ? 2.5 : 1., kMaximumRadius);
+                broad = radius >= kBroadRadius;
+                float sum = untraced ? 0.0 : center.x, weight = untraced ? 0.0 : 1.0, spatialWeight = weight;
+                for (uint k = 0u; k < kTaps; ++k)
+                {
+                    // A Vogel (golden-angle) disc, rotated per pixel and frame.
+                    const float r = radius * sqrt((float(k) + .5) / float(kTaps));
+                    const float theta = float(k) * 2.39996323 + turn;
+                    const ivec2 q = ivec2(round(vec2(pixel) + r * vec2(cos(theta), sin(theta))));
+                    if (any(lessThan(q, ivec2(0))) || any(greaterThan(q, last)))
+                        continue;
+                    const vec4 other = texelFetch(receiverPosition, q, 0);
+                    const uint bits = visibility[plane + uint(q.y) * width + uint(q.x)];
+                    if (bits == ~0u || !samePlane(other, receiver.xyz, normal, tolerance * (1 + r)))
+                        continue;
+                    // Range weight: a tap whose raw value differs from this pixel's by far more than the rays' noise
+                    // lies across a visibility edge the plane test cannot see, such as the floor under a pallet beside
+                    // the lit floor in front of it (the emitter-sized penumbra of a 55 m panel spans both). An
+                    // untraced pixel compares with its last result; the weights are normalized, so a stale one only
+                    // picks a side where the taps disagree, until its next traced frame.
+                    const float tap = unpackHalf2x16(bits).x,
+                                sigma = (params.spatial.z > 0 && (light & 1u) != 0u) || float(light) == params.spatial.w ?
+                                            params.spatial.y :
+                                            params.spatial.x;
+                    const float reference = untraced ? lastResult : center.x;
+                    // The environment plane's raw values are unbiased estimates of reflected sky radiance, which a
+                    // ray finding the sun lifts far above its neighbours; the range weight kept those alone and
+                    // the history clamp below cut them, darkening the robot demo's floor sheen (0.0256 against
+                    // RTX's 0.0327). It takes the plane test and the disc only.
+                    const bool environment = float(light) == params.spatial.w;
+                    const float range =
+                        environment ? 1.0 : exp(-.5 * (tap - reference) * (tap - reference) / (sigma * sigma));
+                    const float disc = 1 - .5 * (r * r) / (radius * radius), w = disc * range;
+                    sum += w * tap;
+                    weight += w;
+                    spatialWeight += disc;
+                }
+                value = weight > 0 ? sum / weight : lastResult;
+                // A penumbra the range weight cut through holds a visibility edge: it traces every frame, as a
+                // sparse pixel there would be filled from one side only (the cavities under pallets lit by the
+                // floor in front, 0.016 against RTX's 0.011).
+                broad = broad && weight >= .75 * spatialWeight;
+            }
+            history[params.offsets.w + light * pixels + address] = (floatBitsToUint(value) & ~1u) | uint(broad);
+        }
+        return;
+    }
+    // Mode 1: one thread per pixel; the receiver and its reprojection serve every light.
+    const uint half0 = params.extent.w * params.offsets.y, half1 = (1u - params.extent.w) * params.offsets.y;
+    const uint at = half0 + address * 4u;
+    history[at] = floatBitsToUint(receiver.x);
+    history[at + 1u] = floatBitsToUint(receiver.y);
+    history[at + 2u] = floatBitsToUint(receiver.z);
+    history[at + 3u] = surface ? 1u : 0u;
+    // The 3x3 neighbours on the same receiver plane: their filtered range clamps the history.
+    uint neighbours[9];
+    uint count = 0u;
+    if (surface)
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx)
+            {
+                const ivec2 q = clamp(ivec2(pixel) + ivec2(dx, dy), ivec2(0), last);
+                if (samePlane(texelFetch(receiverPosition, q, 0), receiver.xyz, normal, .05))
+                    neighbours[count++] = uint(q.y) * width + uint(q.x);
+            }
+    // The previous frame's pixel holding this receiver, if it held the same surface.
+    uint previous = ~0u;
+    // Where this receiver was in the previous frame: its instance's motion, if it moved.
+    vec3 before = receiver.xyz, beforeNormal = normal;
+    if (surface && receiver.w >= 2)
+    {
+        const uint instance = uint(receiver.w) - 2u;
+        if (instance < params.frame.y)
+        {
+            const mat4 now = currentTransforms[instance], then = previousTransforms[instance];
+            if (now != then)
+            {
+                const mat4 motion = then * inverse(now);
+                before = (motion * vec4(receiver.xyz, 1)).xyz;
+                beforeNormal = normalize(mat3(motion) * normal);
+            }
+        }
+    }
+    if (surface && params.control.z > 0)
+    {
+        const vec4 now = params.current * vec4(receiver.xyz, 1), then = params.previous * vec4(before, 1);
+        if (now.w > 0 && then.w > 0)
+        {
+            // Reproject by the difference of the two projections; the viewport flips y (pixel rows grow downward
+            // as clip y grows upward).
+            const vec2 motion = (then.xy / then.w - now.xy / now.w) * .5 * vec2(width, -float(height));
+            const ivec2 q = ivec2(floor(vec2(pixel) + .5 + motion));
+            if (all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, ivec2(width, height))))
+            {
+                const uint candidate = uint(q.y) * width + uint(q.x);
+                const uint stored = half1 + candidate * 4u;
+                const vec3 position = uintBitsToFloat(uvec3(history[stored], history[stored + 1u], history[stored + 2u]));
+                // The same surface: the previous receiver lies on this receiver's plane (nearest-pixel
+                // reprojection is up to half a pixel off along it, which on grazing surfaces spans far more than
+                // the tolerance) and within eight tolerances along it.
+                const float tolerance = max(params.control.y, params.control.w * now.w);
+                const vec3 offset = position - before;
+                if (history[stored + 3u] != 0u && abs(dot(offset, beforeNormal)) < tolerance &&
+                    dot(offset, offset) < 64 * tolerance * tolerance)
+                    previous = candidate;
+            }
+        }
+    }
+    for (uint light = 0u; light < lights; ++light)
+    {
+        const uint filteredPlane = params.offsets.w + light * pixels;
+        const float filtered = uintBitsToFloat(history[filteredPlane + address]);
+        float low = filtered, high = filtered;
+        for (uint i = 0u; i < count; ++i)
+        {
+            const float v = uintBitsToFloat(history[filteredPlane + neighbours[i]]);
+            low = min(low, v);
+            high = max(high, v);
+        }
+        float mean = filtered, samples = 1;
+        // Untraced this frame (sparse tracing): keep the history as it was.
+        // Untraced and settled this frame (sparse tracing): keep the reprojected history as it was. An untraced broad
+        // penumbra (flagged in the filtered value), or one without valid history, takes its filled estimate like a
+        // traced pixel.
+        const bool untraced = visibility[params.offsets.x + light * pixels + address] == ~0u &&
+                              (floatBitsToUint(filtered) & 1u) == 0u;
+        // A fresh plane (traced sphere, spot or sun; Parameters.frame.zw) keeps no history: with it a rotating sun and
+        // moving casters lagged, and a short history flickered more than none. Its rays use a fixed pattern instead
+        // (pointRayVisibility), so a still scene's filtered value holds still.
+        const bool fresh = isFresh(light);
+        if (fresh)
+        {
+        }
+        else if (previous != ~0u && untraced)
+        {
+            const vec2 kept = unpackHalf2x16(history[half1 + pixels * 4u + light * pixels + previous]);
+            mean = kept.x;
+            samples = kept.y;
+        }
+        else if (previous != ~0u)
+        {
+            const vec2 kept = unpackHalf2x16(history[half1 + pixels * 4u + light * pixels + previous]);
+            samples = min(kept.y + 1, params.control.x);
+            // The environment plane's history keeps a wider margin (see the range weight above).
+            const float margin = float(light) == params.spatial.w ? .1 : .01;
+            mean = mix(clamp(kept.x, low - margin, high + margin), filtered, 1 / samples);
+        }
+        history[half0 + pixels * 4u + light * pixels + address] = packHalf2x16(vec2(mean, samples));
+        // Carry the filter's broad-penumbra flag in the lowest mantissa bit (0.99999994 in place of 1; the environment
+        // plane's estimates may exceed 1).
+        const uint broad = floatBitsToUint(filtered) & 1u;
+        history[params.offsets.z + light * pixels + address] =
+            broad != 0u ? (mean >= 1 && float(light) != params.spatial.w ? 0x3f7fffffu : floatBitsToUint(mean) | 1u) : floatBitsToUint(mean) & ~1u;
+    }
+}

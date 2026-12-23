@@ -1,0 +1,38 @@
+context:
+  version: "5.3.0"
+
+package:
+  name: murmurhash3
+  version: ${{ version }}
+
+source:
+  url: https://github.com/apache/datasketches-cpp/archive/refs/tags/${{ version }}.tar.gz
+  sha256: 9b0800207dcc5cf631a098de0c2c30385235075adb91a211fb6156f353c345fb
+
+# conda-forge's Python hash packages do not provide this portable native header. It preserves size_t input lengths
+# and memcpy block loads, which both source-built renderers need for texture content hashes.
+requirements:
+  build:
+    - python ==3.12.13
+
+build:
+  number: 0
+  script:
+    - if: win
+      then: python "%RECIPE_DIR%/install.py"
+      else: python "$RECIPE_DIR/install.py"
+
+tests:
+  - package_contents:
+      include:
+        - murmurhash3/MurmurHash3.h
+      files:
+        - licenses/murmurhash3/LICENSE
+        - licenses/murmurhash3/NOTICE
+
+about:
+  homepage: https://datasketches.apache.org/
+  license: LicenseRef-Public-Domain
+  license_file: LICENSE
+  repository: https://github.com/apache/datasketches-cpp
+  summary: Portable MurmurHash3 x64_128 header from Apache DataSketches, with unaligned loads and size_t lengths.

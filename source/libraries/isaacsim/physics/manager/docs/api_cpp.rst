@@ -22,13 +22,12 @@ C++ guide
 
 .. isaacsim-libraries-api-guide-start
 
-Include the headers under ``isaacsim/physics/manager`` and link
+Include the headers under ``isaacsim/physics/manager``. Link
 ``isaacsim::physics-manager``.
 
 ``PhysicsSimulation.hpp`` contains simulation lifecycle and stepping operations.
-``PhysicsSceneQuery.hpp``, ``PhysicsInteraction.hpp``, and
-``PhysicsBenchmark.hpp`` contain their corresponding process-wide operations.
-The ``tensors`` headers define the concrete manager-side tensor views.
+``PhysicsSceneQuery.hpp`` contains the process-wide scene queries.
+``EntityView.hpp`` defines ``isaacsim::physics::manager::EntityView``, the concrete tensor view.
 
 The declarations and Doxygen comments in the public headers are the authoritative
 C++ reference.

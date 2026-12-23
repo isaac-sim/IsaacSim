@@ -1,0 +1,100 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#define OVR_SURFACE_COMPUTE 1
+#include "surface_reconstruct.glsl"
+#ifdef OVR_COMMON_MATERIAL_RECORDS
+#include "material_arena_bindings.glsl"
+#endif
+#include "../../../../include/ovr/detail/lighting_table_layout.h"
+layout(set=0,binding=12,std430) readonly buffer ShadowVisibility { vec4 lightingData[]; };
+layout(set=5,binding=1,std430) buffer QueueCounters { uint queueCounters[]; };
+layout(set=5,binding=2,std430) buffer ShadingWork { uint shadingWork[]; };
+layout(constant_id=16) const bool collectStats=false;
+layout(push_constant) uniform ClassificationParameters { uint shadowCount,forceFine; float shadowThreshold; } parameters;
+layout(local_size_x=64) in;
+shared uvec2 prefix[64];
+shared uvec2 base;
+float shadowValue(uint light,ivec2 pixel,ivec2 extent) {
+    uint index=OVR_LIGHTING_TABLE_FLOATS+light*uint(extent.x*extent.y)+uint(pixel.y*extent.x+pixel.x);
+    return lightingData[index>>2u][index&3u];
+}
+void main() {
+    uint lane=gl_LocalInvocationIndex;
+    uint quad=(gl_WorkGroupID.y*gl_NumWorkGroups.x+gl_WorkGroupID.x)*64u+lane;
+    ivec2 extent=textureSize(surfaceIds,0),halfExtent=(extent+1)/2;
+    uint quadCount=uint(halfExtent.x*halfExtent.y);
+    ivec2 p=ivec2(quad%uint(halfExtent.x),quad/uint(halfExtent.x))*2;
+    uint reject=0u,valid=0u;
+    uvec2 id[4];
+    if(quad<quadCount) {
+        for(uint i=0u;i<4u;++i) {
+            ivec2 samplePixel=p+ivec2(i&1u,i>>1u);
+            if(any(greaterThanEqual(samplePixel,extent))) {id[i]=uvec2(0xffffffffu);reject|=1u;continue;}
+            id[i]=texelFetch(surfaceIds,samplePixel,0).xy;
+            valid|=id[i].x!=0xffffffffu?1u<<i:0u;
+        }
+        if(any(notEqual(id[0],id[1])) || any(notEqual(id[0],id[2])) || any(notEqual(id[0],id[3])))reject|=1u;
+        if(reject==0u && valid!=0u) {
+            SurfaceInstance instance=surfaceInstance(surfaceInstanceIndex(id[0]));
+            float roughness=instance.surface.x,coat=instance.pbr.y,coatRoughness=instance.pbr.z;
+            bool uncertain=instance.extraTextures.z>=0;
+#ifdef OVR_MATERIAL_ARENA_BINDINGS
+            OvrCommonMaterial material=ovrCommonMaterialAt(surfaceInstanceIndex(id[0]));
+            if(material.kind!=OVR_MATERIAL_INSTANCE_FALLBACK) {
+                uint base=material.argumentBase;
+                uncertain=ovrCommonWord(base+OVR_MATERIAL_OPACITY_OFFSET)!=0u ||
+                    uintBitsToFloat(ovrCommonWord(base+3u))<1;
+                if(material.kind==OVR_MATERIAL_INSTANCE_RASTER) {
+                    uint table=base+ovrCommonWord(base+OVR_MATERIAL_SURFACE_OFFSET)/4u;
+                    uint r=table+OVR_MATERIAL_ROUGHNESS*OVR_MATERIAL_PROPERTY_WORDS;
+                    uint c=table+OVR_MATERIAL_COAT*OVR_MATERIAL_PROPERTY_WORDS;
+                    uint cr=table+OVR_MATERIAL_COAT_ROUGHNESS*OVR_MATERIAL_PROPERTY_WORDS;
+                    uncertain=uncertain || ovrCommonWord(r+OVR_MATERIAL_PROPERTY_OFFSET)!=0u ||
+                        ovrCommonWord(c+OVR_MATERIAL_PROPERTY_OFFSET)!=0u ||
+                        ovrCommonWord(cr+OVR_MATERIAL_PROPERTY_OFFSET)!=0u;
+                    roughness=sqrt(max(uintBitsToFloat(ovrCommonWord(r)),0));
+                    coat=uintBitsToFloat(ovrCommonWord(c));
+                    coatRoughness=sqrt(max(uintBitsToFloat(ovrCommonWord(cr)),0));
+                }
+            }
+#endif
+            // Preserve cutout alpha and very sharp authored highlights. The
+            // first experiment deliberately accepts reduced texture detail.
+            if(uncertain || roughness<.15 || (coat>0 && coatRoughness<.15))reject|=2u;
+            for(uint light=0u;light<parameters.shadowCount;++light) {
+                float low=1.0,high=0.0;
+                for(uint i=0u;i<4u;++i) {
+                    float value=shadowValue(light,p+ivec2(i&1u,i>>1u),extent);
+                    if(isnan(value) || isinf(value) || value<0 || value>1)reject|=4u;
+                    low=min(low,value);high=max(high,value);
+                }
+                if(high-low>parameters.shadowThreshold)reject|=4u;
+            }
+        }
+    }
+    bool coarse=quad<quadCount && valid==15u && reject==0u && parameters.forceFine==0u;
+    uvec2 count=uvec2(coarse?1u:0u,coarse?0u:uint(bitCount(valid)));
+    prefix[lane]=count;barrier();
+    // Workgroup scan keeps normal queue generation to two global atomics per
+    // 64 quads. No CPU readback participates in classification or scheduling.
+    for(uint step=1u;step<64u;step<<=1u) {
+        uvec2 add=lane>=step?prefix[lane-step]:uvec2(0u);
+        barrier();prefix[lane]+=add;barrier();
+    }
+    if(lane==63u)base=uvec2(atomicAdd(queueCounters[0],prefix[63].x),atomicAdd(queueCounters[1],prefix[63].y));
+    barrier();
+    uvec2 first=base+prefix[lane]-count;
+    if(coarse)shadingWork[first.x]=quad;
+    else for(uint i=0u;i<4u;++i)if((valid&(1u<<i))!=0u) {
+        ivec2 pixel=p+ivec2(i&1u,i>>1u);
+        shadingWork[quadCount+first.y++]=uint(pixel.y*extent.x+pixel.x);
+    }
+    if(collectStats && quad<quadCount) {
+        atomicAdd(queueCounters[2],uint(bitCount(valid)));
+        atomicAdd(queueCounters[3],coarse?4u:0u);
+        for(uint bit=0u;bit<3u;++bit)atomicAdd(queueCounters[4u+bit],(reject&(1u<<bit))!=0u?1u:0u);
+    }
+}

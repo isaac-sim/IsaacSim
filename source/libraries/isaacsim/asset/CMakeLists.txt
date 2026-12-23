@@ -20,11 +20,22 @@ isaacsim_add_group(
         isaacsim.asset.transformer
         isaacsim.asset.importer.mjcf
         isaacsim.asset.importer.urdf
+        isaacsim.asset.importer.heightmap
         isaacsim.asset.importer.utils
+)
+
+isaacsim_add_group_dependency(
+    GROUP isaacsim_asset
+    DEPENDS_ON isaacsim_common
+)
+isaacsim_add_group_dependency(
+    GROUP isaacsim_asset
+    DEPENDS_ON isaacsim_robot_schema
 )
 
 add_subdirectory(exporter/urdf)
 add_subdirectory(transformer)
 add_subdirectory(importer/mjcf)
 add_subdirectory(importer/urdf)
+add_subdirectory(importer/heightmap)
 add_subdirectory(importer/utils)

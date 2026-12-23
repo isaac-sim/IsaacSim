@@ -2,7 +2,9 @@ Package: rlimit
 Version: 0.10.1
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/Nugine/rlimit/
+Homepage: https://crates.io/crates/rlimit/0.10.1
+
+[LICENSE]
 
 MIT License
 

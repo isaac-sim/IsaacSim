@@ -19,21 +19,19 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-import _physics_setup  # noqa: F401 - initializes Carbonite framework
 import isaacsim.physics.manager as physics_manager
 import isaacsim.physics.registration as physics_registration
 import pytest
-from isaacsim.physics.manager.impl import (
+from isaacsim.physics.registration import (
     ContactData,
     ContactDataVector,
     ContactEventHeader,
     ContactEventHeaderVector,
     ContactEventType,
     Float3,
-    ForceMode,
     FrictionAnchorsDataVector,
     PhysicsStepContext,
-    Simulation,
+    SimulationBackend,
     k_invalid_simulation_id,
 )
 
@@ -90,7 +88,7 @@ class MockSimulator:
         """
         return self.attached_stage_id
 
-    def simulate_async(self, elapsed_time: float, current_time: float) -> None:
+    def simulate_asynchronously(self, elapsed_time: float, current_time: float) -> None:
         """Record one step and notify step subscribers.
 
         Args:
@@ -115,7 +113,7 @@ class MockSimulator:
             current_time: Simulation time before the step.
 
         """
-        self.simulate_async(elapsed_time, current_time)
+        self.simulate_asynchronously(elapsed_time, current_time)
         self.fetch_results()
 
     def fetch_results(self) -> None:
@@ -274,32 +272,36 @@ class MockSimulator:
         self.supported_capabilities[schema_name] = is_supported
 
 
-def _setup_simulation_fns(simulation: Simulation, mock: MockSimulator) -> None:
+def _setup_simulation_fns(simulation: SimulationBackend, mock: MockSimulator) -> None:
     """Connect every simulation callback to a mock.
 
     Args:
-        simulation: Simulation record whose callbacks are configured.
-        mock: Callback implementation used by the record.
+        simulation: Simulation backend whose callbacks are configured.
+        mock: Callback implementation used by the backend.
 
     """
-    simulation.simulation_fns.initialize = mock.initialize
-    simulation.simulation_fns.close = mock.close
-    simulation.simulation_fns.get_attached_stage = mock.get_attached_stage
-    simulation.simulation_fns.simulate_async = mock.simulate_async
-    simulation.simulation_fns.simulate = mock.simulate
-    simulation.simulation_fns.fetch_results = mock.fetch_results
-    simulation.simulation_fns.check_results = mock.check_results
-    simulation.simulation_fns.flush_changes = mock.flush_changes
-    simulation.simulation_fns.pause_change_tracking = mock.pause_change_tracking
-    simulation.simulation_fns.is_change_tracking_paused = mock.is_change_tracking_paused
-    simulation.simulation_fns.subscribe_physics_contact_report_events = mock.subscribe_physics_contact_report_events
-    simulation.simulation_fns.unsubscribe_physics_contact_report_events = mock.unsubscribe_physics_contact_report_events
-    simulation.simulation_fns.get_simulation_time_steps_per_second = mock.get_simulation_time_steps_per_second
-    simulation.simulation_fns.get_simulation_timestamp = mock.get_simulation_timestamp
-    simulation.simulation_fns.get_simulation_step_count = mock.get_simulation_step_count
-    simulation.simulation_fns.subscribe_physics_on_step_events = mock.subscribe_physics_on_step_events
-    simulation.simulation_fns.unsubscribe_physics_on_step_events = mock.unsubscribe_physics_on_step_events
-    simulation.simulation_fns.is_capable_of_simulating = mock.is_capable_of_simulating
+    simulation.simulation_functions.initialize = mock.initialize
+    simulation.simulation_functions.close = mock.close
+    simulation.simulation_functions.get_attached_stage = mock.get_attached_stage
+    simulation.simulation_functions.simulate_asynchronously = mock.simulate_asynchronously
+    simulation.simulation_functions.simulate = mock.simulate
+    simulation.simulation_functions.fetch_results = mock.fetch_results
+    simulation.simulation_functions.check_results = mock.check_results
+    simulation.simulation_functions.flush_changes = mock.flush_changes
+    simulation.simulation_functions.pause_change_tracking = mock.pause_change_tracking
+    simulation.simulation_functions.is_change_tracking_paused = mock.is_change_tracking_paused
+    simulation.simulation_functions.subscribe_physics_contact_report_events = (
+        mock.subscribe_physics_contact_report_events
+    )
+    simulation.simulation_functions.unsubscribe_physics_contact_report_events = (
+        mock.unsubscribe_physics_contact_report_events
+    )
+    simulation.simulation_functions.get_simulation_time_steps_per_second = mock.get_simulation_time_steps_per_second
+    simulation.simulation_functions.get_simulation_timestamp = mock.get_simulation_timestamp
+    simulation.simulation_functions.get_simulation_step_count = mock.get_simulation_step_count
+    simulation.simulation_functions.subscribe_physics_on_step_events = mock.subscribe_physics_on_step_events
+    simulation.simulation_functions.unsubscribe_physics_on_step_events = mock.unsubscribe_physics_on_step_events
+    simulation.simulation_functions.is_capable_of_simulating = mock.is_capable_of_simulating
 
 
 class TestSimulatorSimulation:
@@ -311,7 +313,7 @@ class TestSimulatorSimulation:
         self.physics_simulation = physics_manager
         self.mock_simulator = MockSimulator()
 
-        self.simulation = Simulation()
+        self.simulation = SimulationBackend()
         _setup_simulation_fns(self.simulation, self.mock_simulator)
 
         self.simulation_id = self.physics.register_simulation(self.simulation, "MockSimulator")
@@ -338,12 +340,12 @@ class TestSimulatorSimulation:
         assert self.physics_simulation.get_simulation_timestamp(self.simulation_id) == 0
         assert self.physics_simulation.get_simulation_step_count(self.simulation_id) == 0
 
-        self.physics_simulation.simulate_async(1.0 / 60.0, 0.0)
+        self.physics_simulation.simulate_asynchronously(1.0 / 60.0, 0.0)
         self.physics_simulation.fetch_results()
         assert self.physics_simulation.get_simulation_timestamp(self.simulation_id) == 1
 
         for i in range(5):
-            self.physics_simulation.simulate_async(1.0 / 60.0, (i + 1) * 1.0 / 60.0)
+            self.physics_simulation.simulate_asynchronously(1.0 / 60.0, (i + 1) * 1.0 / 60.0)
             self.physics_simulation.fetch_results()
         assert self.physics_simulation.get_simulation_timestamp(self.simulation_id) == 6
 
@@ -370,13 +372,13 @@ class TestSimulatorSimulation:
 
         sub = self.physics_simulation.subscribe_physics_contact_report_events(on_contact_event)
         assert sub is not None
-        self.physics_simulation.simulate_async(1.0 / 60.0, 0.0)
+        self.physics_simulation.simulate_asynchronously(1.0 / 60.0, 0.0)
         self.physics_simulation.fetch_results()
         assert contact_callback_called
 
         contact_callback_called = False
         sub = None
-        self.physics_simulation.simulate_async(1.0 / 60.0, 1.0 / 60.0)
+        self.physics_simulation.simulate_asynchronously(1.0 / 60.0, 1.0 / 60.0)
         self.physics_simulation.fetch_results()
         assert not (contact_callback_called)
 
@@ -395,7 +397,7 @@ class TestSimulatorSimulation:
         assert sub is not None
 
         elapsed_time = 1.0 / 60.0
-        self.physics_simulation.simulate_async(elapsed_time, 0.0)
+        self.physics_simulation.simulate_asynchronously(elapsed_time, 0.0)
         self.physics_simulation.fetch_results()
 
         assert step_callback_called
@@ -403,19 +405,13 @@ class TestSimulatorSimulation:
 
         step_callback_called = False
         sub = None
-        self.physics_simulation.simulate_async(1.0 / 60.0, 1.0 / 60.0)
+        self.physics_simulation.simulate_asynchronously(1.0 / 60.0, 1.0 / 60.0)
         assert not (step_callback_called)
 
     def test_contact_event_type_enum(self) -> None:
         """Verify that contact event enum members are distinct."""
         assert ContactEventType.CONTACT_FOUND != ContactEventType.CONTACT_LOST
         assert ContactEventType.CONTACT_FOUND != ContactEventType.CONTACT_PERSIST
-
-    def test_force_mode_enum(self) -> None:
-        """Verify that force mode enum members are distinct."""
-        assert ForceMode.FORCE != ForceMode.IMPULSE
-        assert ForceMode.FORCE != ForceMode.VELOCITY_CHANGE
-        assert ForceMode.FORCE != ForceMode.ACCELERATION
 
     def test_contact_event_header(self) -> None:
         """Verify contact event header field assignment and readback."""
@@ -459,11 +455,11 @@ class TestSimulatorSimulation:
             del contact_data, friction_anchors
             received_headers = event_headers
 
-        sub = self.physics_simulation.subscribe_physics_contact_report_events(on_contact_event)
-        self.physics_simulation.simulate_async(1.0 / 60.0, 0.0)
+        _sub = self.physics_simulation.subscribe_physics_contact_report_events(on_contact_event)
+        self.physics_simulation.simulate_asynchronously(1.0 / 60.0, 0.0)
         self.physics_simulation.fetch_results()
         assert isinstance(received_headers, ContactEventHeaderVector)
-        sub = None
+        _sub = None
 
 
 class TestSimulatorCapabilityCheck:
@@ -478,7 +474,7 @@ class TestSimulatorCapabilityCheck:
         self.mock_simulator.set_supported_capability("PhysicsCollisionAPI", True)
         self.mock_simulator.set_supported_capability("UnsupportedSchemaAPI", False)
 
-        self.simulation = Simulation()
+        self.simulation = SimulationBackend()
         _setup_simulation_fns(self.simulation, self.mock_simulator)
 
         self.simulation_id = self.physics.register_simulation(self.simulation, "MockCapabilitySim")
@@ -524,3 +520,105 @@ class TestSimulatorCapabilityCheck:
         success, caps = self.physics_simulation.is_capable_of_simulating(self.simulation_id, ["NewDynamicAPI"])
         assert success
         assert caps[0]
+
+
+class TestIsCapableOfSimulatingReturnValidation:
+    """Verify how a Python ``is_capable_of_simulating`` callback's return value is validated."""
+
+    def setup_method(self) -> None:
+        """Create an unregistered simulation; each test registers it after assigning its callback."""
+        self.simulation = SimulationBackend()
+        self.simulation_id = k_invalid_simulation_id
+
+    def teardown_method(self) -> None:
+        """Unregister the simulation after each test."""
+        if self.simulation_id != k_invalid_simulation_id:
+            physics_registration.unregister_simulation(self.simulation_id)
+
+    def _query(self, callback: Callable[[list[str]], object], schema_names: list[str]) -> tuple[bool, list[bool]]:
+        """Register ``callback`` and query it through the manager.
+
+        Args:
+            callback: Python ``is_capable_of_simulating`` implementation.
+            schema_names: Schema names to query.
+
+        Returns:
+            The manager's ``(success, capable)`` result.
+
+        """
+        self.simulation.simulation_functions.is_capable_of_simulating = callback
+        self.simulation_id = physics_registration.register_simulation(self.simulation, "CapabilityValidationSim")
+        assert self.simulation_id != k_invalid_simulation_id
+        return physics_manager.is_capable_of_simulating(self.simulation_id, schema_names)
+
+    def test_short_list_reports_missing_entries_as_unsupported(self, unraisable: list) -> None:
+        """Verify that names past a shorter capabilities list read as unsupported."""
+        success, caps = self._query(lambda names: (True, [True]), ["A", "B", "C"])
+        assert success
+        assert caps == [True, False, False]
+        assert unraisable == []
+
+    def test_getter_reports_missing_entries_as_unsupported(self, unraisable: list) -> None:
+        """Verify that the property getter's callable reads names past a shorter list as unsupported."""
+        self.simulation.simulation_functions.is_capable_of_simulating = lambda names: (True, [True])
+        getter = self.simulation.simulation_functions.is_capable_of_simulating
+        assert getter(["A", "B", "C"]) == (True, [True, False, False])
+        assert unraisable == []
+
+    def test_getter_reports_malformed_return_as_failure(self, unraisable: list) -> None:
+        """Verify that the getter's callable returns ``(False, [])`` when a later capability entry is malformed."""
+        self.simulation.simulation_functions.is_capable_of_simulating = lambda names: (True, [True, "yes"])
+        getter = self.simulation.simulation_functions.is_capable_of_simulating
+        assert getter(["A", "B"]) == (False, [])
+        assert len(unraisable) == 1
+        assert isinstance(unraisable[0].exc_value, TypeError)
+
+    @pytest.mark.parametrize(
+        ("malformed", "expected_message"),
+        [
+            pytest.param((True,), "", id="one_tuple"),
+            pytest.param((), "", id="empty_tuple"),
+            pytest.param((True, [True], 1), "", id="three_tuple"),
+            pytest.param([True, [True]], "", id="list_not_tuple"),
+            pytest.param(True, "", id="bare_bool"),
+            pytest.param(None, "", id="none"),
+            pytest.param(("yes", [True]), "success flag", id="non_bool_success"),
+            pytest.param((True, (True,)), "", id="tuple_capabilities"),
+            pytest.param((True, ["yes"]), "capabilities[0]", id="non_bool_capability"),
+            pytest.param((True, [True, "yes"]), "capabilities[1]", id="non_bool_later_capability"),
+        ],
+    )
+    def test_malformed_return_is_unraisable_failure(
+        self, unraisable: list, malformed: object, expected_message: str
+    ) -> None:
+        """Verify that a malformed return value fails the query and is reported as an unraisable TypeError.
+
+        Args:
+            unraisable: Captured unraisable reports.
+            malformed: Return value of the wrong shape or type.
+            expected_message: Text the report must contain, naming the malformed element, or empty for no check.
+
+        """
+        success, caps = self._query(lambda names: malformed, ["A", "B"])
+        assert not success
+        assert caps == []
+        assert len(unraisable) == 1
+        assert isinstance(unraisable[0].exc_value, TypeError)
+        assert expected_message in str(unraisable[0].exc_value)
+
+    def test_raising_callback_is_unraisable_failure(self, unraisable: list) -> None:
+        """Verify that a callback exception fails the query and is reported as unraisable."""
+
+        def _raise(names: list[str]) -> tuple[bool, list[bool]]:
+            raise ValueError("capability query failed")
+
+        success, caps = self._query(_raise, ["A"])
+        assert not success
+        assert caps == []
+        assert [str(report.exc_value) for report in unraisable] == ["capability query failed"]
+
+    def test_non_callable_assignment_raises_type_error(self) -> None:
+        """Verify that assigning a non-callable raises TypeError and leaves the slot unchanged."""
+        with pytest.raises(TypeError):
+            self.simulation.simulation_functions.is_capable_of_simulating = 42
+        assert self.simulation.simulation_functions.is_capable_of_simulating is None

@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+#extension GL_GOOGLE_include_directive : require
+#include "surface_identity.glsl"
+// Visible-surface selection. One deterministic representative pixel per instance;
+// compaction order is unspecified. No whole-viewport host readback is required.
+layout(local_size_x=64) in;
+layout(set=0,binding=0) uniform usampler2D identities;
+layout(set=0,binding=1) uniform sampler2D depths;
+layout(set=0,binding=2,std430) readonly buffer Eligibility {uint eligible[];};
+layout(set=0,binding=3,std430) buffer Representatives {uint pixels[];};
+struct Hit {uvec4 identity; vec4 position;};
+layout(set=0,binding=4,std430) buffer Results {uvec4 header; Hit hits[];};
+layout(push_constant) uniform Query {
+    mat4 inverseViewProjection;
+    uvec4 rectangle; // x, y, width, height; top-down, half-open
+    uvec4 control; // phase, instance count, result capacity, reserved
+} query;
+void main() {
+    uint group=gl_WorkGroupID.y*gl_NumWorkGroups.x+gl_WorkGroupID.x;
+    uint count=query.control.x==1u?query.rectangle.z*query.rectangle.w:max(query.control.y,1u);
+    // The final dispatch row may contain extra groups. Reject before computing
+    // a lane index, including for counts near the 32-bit index limit.
+    if(group>=count/64u+uint(count%64u!=0u))return;
+    uint lane=group*64u+gl_LocalInvocationID.x;
+    if(query.control.x==0u) {
+        if(lane<query.control.y)pixels[lane]=0xffffffffu;
+        if(lane==0u)header=uvec4(0);
+        return;
+    }
+    uvec2 size=uvec2(textureSize(identities,0));
+    if(query.control.x==1u) {
+        if(lane>=query.rectangle.z*query.rectangle.w)return;
+        uvec2 p=query.rectangle.xy+uvec2(lane%query.rectangle.z,lane/query.rectangle.z);
+        uvec2 id=texelFetch(identities,ivec2(p),0).xy;
+        uint instanceIndex=surfaceInstanceIndex(id);
+        if(id.x==0xffffffffu || instanceIndex>=query.control.y || eligible[instanceIndex]==0u)return;
+        float depth=texelFetch(depths,ivec2(p),0).r;
+        if(isnan(depth) || isinf(depth) || depth<=0 || depth>1)return;
+        atomicMin(pixels[instanceIndex],p.y*size.x+p.x);
+        return;
+    }
+    if(lane>=query.control.y || pixels[lane]==0xffffffffu)return;
+    uint pixel=pixels[lane];uvec2 p=uvec2(pixel%size.x,pixel/size.x);
+    float depth=texelFetch(depths,ivec2(p),0).r;
+    vec2 ndc=(vec2(p)+.5)/vec2(size)*vec2(2,-2)+vec2(-1,1);
+    vec4 world=query.inverseViewProjection*vec4(ndc,depth,1);
+    if(any(isnan(world)) || any(isinf(world)) || abs(world.w)<1e-20)return;
+    uint result=atomicAdd(header.x,1u);
+    if(result>=query.control.z){atomicAdd(header.y,1u);return;}
+    hits[result].identity=uvec4(lane,texelFetch(identities,ivec2(p),0).x,p);
+    hits[result].position=vec4(world.xyz/world.w,depth);
+}

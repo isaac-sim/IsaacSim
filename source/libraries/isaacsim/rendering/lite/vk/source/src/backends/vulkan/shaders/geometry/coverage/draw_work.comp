@@ -1,0 +1,96 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "source.glsl"
+layout(local_size_x=64) in;
+layout(constant_id=0) const uint phase=0;
+struct Entry {uvec4 key,meta;};
+struct Metadata {uvec4 key,meta;vec4 means;uvec4 populations;};
+layout(set=0,binding=0,std430) readonly buffer Candidates {uvec4 candidates[];};
+layout(set=0,binding=1,std430) readonly buffer Prototypes {Prototype prototypes[];};
+layout(set=0,binding=2,std430) readonly buffer Instances {float instances[];};
+layout(set=0,binding=3,std430) readonly buffer Directions {vec4 directions[];};
+layout(set=0,binding=4,std430) readonly buffer Requests {Entry requests[];};
+layout(set=0,binding=5,std430) readonly buffer Entries {Entry entries[];};
+layout(set=0,binding=6,std430) readonly buffer Payload {Metadata metadata[];};
+layout(set=0,binding=7,std430) readonly buffer Results {uvec2 results[];};
+layout(set=0,binding=8,std430) buffer Work {uvec4 records[];};
+layout(set=0,binding=9,std430) buffer Temporary {uvec4 temporary[];};
+layout(set=0,binding=10,std430) buffer Control {uvec4 draw,dispatch;};
+layout(set=0,binding=11,std430) writeonly buffer Accepted {uint accepted[];};
+layout(push_constant) uniform Parameters {mat4 matrix;uvec4 sizes,work;} pc;
+shared uvec4 tile[64];
+const uvec4 invalid=uvec4(0xffffffffu);
+bool finite4(vec4 v) {return !any(isnan(v)) && !any(isinf(v));}
+bool before(uvec4 a,uvec4 b) {return a.x<b.x || (a.x==b.x && a.y<b.y);}
+uvec4 readSorted(uint i) {return pc.work.w==0u?records[i]:temporary[i];}
+void emit(uint id) {
+    if(id>=pc.sizes.x)return;
+    accepted[id]=0u;
+    uvec4 candidate=candidates[id];Entry request=requests[id];uvec2 result=results[id];
+    if(candidate.w==0u || request.meta.y==0u || candidate.x>=pc.sizes.z || candidate.y>=pc.sizes.y ||
+       request.key.x!=candidate.y || request.key.w>=pc.sizes.w || result.x>=pc.work.x)return;
+    Entry entry=entries[result.x];Metadata payload=metadata[result.x];Prototype p=prototypes[candidate.y];
+    if(entry.meta.x!=2u || entry.meta.z!=result.y || payload.meta.x!=result.y || (payload.meta.z&1u)==0u ||
+       any(notEqual(entry.key,request.key)) || any(notEqual(payload.key,request.key)) ||
+       p.revision.z!=1u || any(notEqual(p.revision.xy,request.key.yz)))return;
+    // Reject an entire candidate; never suppress source geometry for partly
+    // usable planes. Published payloads already satisfy these properties.
+    if(!finite4(payload.means) || any(lessThan(payload.means,vec4(0))) ||
+       any(greaterThan(payload.means,vec4(1))) ||
+       payload.populations.x+payload.populations.y+payload.populations.z+payload.populations.w!=payload.meta.y)return;
+    mat4 model;uint first=candidate.x*16u;
+    for(uint c=0u;c<4u;++c)for(uint r=0u;r<4u;++r)model[c][r]=instances[first+c*4u+r];
+    if(!finite4(model[0]) || !finite4(model[1]) || !finite4(model[2]) || !finite4(model[3]) ||
+       model[0].w!=0 || model[1].w!=0 || model[2].w!=0 || model[3].w!=1)return;
+    float det=determinant(mat3(model));if(det==0 || isnan(det) || isinf(det))return;
+    vec3 center=(p.minimum.xyz+p.maximum.xyz)*.5,direction=directions[request.key.w].xyz;
+    float diagonal=length(p.maximum.xyz-p.minimum.xyz),norm=length(direction);
+    if(!(diagonal>0) || isinf(diagonal) || !(norm>0) || isinf(norm))return;
+    direction/=norm;uvec4 keys;uint count=0u;
+    for(uint k=0u;k<4u;++k) {
+        vec3 position=center+direction*((.5-payload.means[k])*2.*diagonal);
+        vec4 clip=pc.matrix*model*vec4(position,1);
+        if(!finite4(clip) || clip.w<=0 || clip.z<0 || clip.z>clip.w)return;
+        keys[k]=~floatBitsToUint(max(0.,clip.z/clip.w));
+        if(payload.populations[k]!=0u)++count;
+    }
+    uint base=atomicAdd(draw.y,count);accepted[id]=1u;
+    for(uint k=0u;k<4u;++k)if(payload.populations[k]!=0u)
+        records[base++]=uvec4(keys[k],id*4u+k,result.x,candidate.x);
+}
+void main() {
+    uint group=gl_WorkGroupID.x+gl_WorkGroupID.y*65535u,lane=gl_LocalInvocationIndex,id=group*64u+lane;
+    if(phase==0u) {if(id==0u){draw=uvec4(6,0,0,0);dispatch=uvec4(0);}return;}
+    if(phase==1u) {emit(id);return;}
+    if(phase==2u) {
+        if(id==0u) {
+            uint extent=draw.y==0u?0u:1u<<uint(findMSB(max(draw.y,64u)-1u)+1);
+            uint groups=extent/64u;dispatch=uvec4(min(groups,65535u),(groups+65534u)/65535u,1,extent);
+        }return;
+    }
+    if(group*64u>=dispatch.w)return;
+    if(phase==3u) {
+        tile[lane]=id<draw.y?records[id]:invalid;barrier();
+        for(uint k=2u;k<=64u;k*=2u)for(uint j=k/2u;j>0u;j/=2u) {
+            uvec4 a=tile[lane],b=tile[lane^j];
+            bool swap=((lane&j)==0u)==((lane&k)==0u)?before(b,a):before(a,b);
+            barrier();tile[lane]=swap?b:a;barrier();
+        }
+        records[id]=tile[lane];return;
+    }
+    // Parallel merge: each element binary-searches its unique stable key in
+    // the neighboring sorted run. Only logarithmically many GPU dispatches,
+    // each bounded by the actual ready count, independent of CPU visibility.
+    uvec4 value=readSorted(id);uint span=pc.work.z,pair=(id/(span*2u))*(span*2u);
+    bool right=(id&span)!=0u;uint start=pair+(right?0u:span),end=min(start+span,dispatch.w);
+    start=min(start,dispatch.w);uint lo=start,hi=end;
+    while(lo<hi) {
+        uint mid=lo+(hi-lo)/2u;uvec4 other=readSorted(mid);
+        bool lower=before(other,value) || (right && !before(value,other));
+        if(lower)lo=mid+1u;else hi=mid;
+    }
+    uint destination=pair+(id%span)+(lo-start);
+    if(pc.work.w==0u)temporary[destination]=value;else records[destination]=value;
+}

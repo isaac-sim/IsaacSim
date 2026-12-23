@@ -15,7 +15,6 @@
 
 include_guard(GLOBAL)
 
-include(CMakeParseArguments)
 include(CMakePackageConfigHelpers)
 include("${CMAKE_CURRENT_LIST_DIR}/IsaacSimDocumentationCatalog.cmake")
 
@@ -51,9 +50,9 @@ function(isaacsim_add_group)
             message(FATAL_ERROR "Distribution group ${ARG_NAME} has invalid module name: ${module_name}")
         endif()
         string(FIND "${module_name}" "${module_prefix}." module_prefix_position)
-        if(NOT module_prefix_position EQUAL 0)
+        if(NOT module_name STREQUAL module_prefix AND NOT module_prefix_position EQUAL 0)
             message(FATAL_ERROR
-                "Distribution ${ARG_NAME} may only declare modules below ${module_prefix}: ${module_name}"
+                "Distribution ${ARG_NAME} may only declare modules at or below ${module_prefix}: ${module_name}"
             )
         endif()
         string(FIND "${module_name}" "${module_prefix}.docs." docs_descendant_position)
@@ -62,15 +61,6 @@ function(isaacsim_add_group)
                 "Distribution ${ARG_NAME} reserves ${module_prefix}.docs and its descendants for package documentation"
             )
         endif()
-        foreach(other_module_name IN LISTS ARG_MODULES)
-            string(FIND "${other_module_name}" "${module_name}." child_module_position)
-            if(child_module_position EQUAL 0)
-                message(FATAL_ERROR
-                    "Distribution ${ARG_NAME} has overlapping module roots: ${module_name} and ${other_module_name}; "
-                    "registered module roots must be leaves"
-                )
-            endif()
-        endforeach()
     endforeach()
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/docs/index.rst")
         message(FATAL_ERROR "Distribution group ${ARG_NAME} must provide docs/index.rst")
@@ -127,14 +117,130 @@ function(isaacsim_add_group_dependency)
         )
     endif()
 
-    set(dependency_key "${ARG_DEPENDS_ON}")
     set_property(GLOBAL APPEND PROPERTY "ISAACSIM_GROUP_${ARG_GROUP}_DEPENDENCIES" "${ARG_DEPENDS_ON}")
     set_property(GLOBAL PROPERTY
-        "ISAACSIM_GROUP_${ARG_GROUP}_DEPENDENCY_${dependency_key}_VERSION" "${dependency_version}"
+        "ISAACSIM_GROUP_${ARG_GROUP}_DEPENDENCY_${ARG_DEPENDS_ON}_VERSION" "${dependency_version}"
     )
     set_property(GLOBAL PROPERTY
-        "ISAACSIM_GROUP_${ARG_GROUP}_DEPENDENCY_${dependency_key}_SPECIFIER" "==${dependency_version}"
+        "ISAACSIM_GROUP_${ARG_GROUP}_DEPENDENCY_${ARG_DEPENDS_ON}_SPECIFIER" "==${dependency_version}"
     )
+endfunction()
+
+# Declare a third-party notice that a distribution group redistributes. RUNTIME, DEVELOPMENT and PYTHON name the
+# packages that carry the noticed code: the native runtime, the native development files, and every Python package
+# of the group. Finalization installs each notice under share/licenses/<group>, and the install contract checks it.
+function(isaacsim_add_notice)
+    cmake_parse_arguments(ARG "RUNTIME;DEVELOPMENT;PYTHON" "GROUP;FILE;NAME" "" ${ARGN})
+    if(ARG_UNPARSED_ARGUMENTS)
+        message(FATAL_ERROR "isaacsim_add_notice received unknown arguments: ${ARG_UNPARSED_ARGUMENTS}")
+    endif()
+    if(NOT ARG_GROUP OR NOT ARG_FILE)
+        message(FATAL_ERROR "isaacsim_add_notice requires GROUP and FILE")
+    endif()
+    if(NOT ARG_RUNTIME AND NOT ARG_DEVELOPMENT AND NOT ARG_PYTHON)
+        message(FATAL_ERROR "isaacsim_add_notice for ${ARG_FILE} names no package; pass RUNTIME, DEVELOPMENT or PYTHON")
+    endif()
+    get_property(finalized GLOBAL PROPERTY ISAACSIM_MODULES_FINALIZED)
+    if(finalized)
+        message(FATAL_ERROR "isaacsim_add_notice for ${ARG_FILE} must precede isaacsim_finalize_modules")
+    endif()
+    get_property(group_names GLOBAL PROPERTY ISAACSIM_GROUP_NAMES)
+    if(NOT ARG_GROUP IN_LIST group_names)
+        message(FATAL_ERROR "Notice owner group is not registered: ${ARG_GROUP}")
+    endif()
+    # One spelling per file, so the same notice reached through different relative paths is one declaration.
+    cmake_path(ABSOLUTE_PATH ARG_FILE NORMALIZE)
+    if(NOT EXISTS "${ARG_FILE}" OR IS_DIRECTORY "${ARG_FILE}")
+        message(FATAL_ERROR "${ARG_GROUP} notice file does not exist: ${ARG_FILE}")
+    endif()
+    if(NOT ARG_NAME)
+        get_filename_component(ARG_NAME "${ARG_FILE}" NAME)
+    endif()
+    if(NOT ARG_NAME MATCHES "^[A-Za-z0-9._+ -]+$" OR ARG_NAME STREQUAL "." OR ARG_NAME STREQUAL "..")
+        message(FATAL_ERROR "${ARG_GROUP} notice name must be a plain file name: ${ARG_NAME}")
+    endif()
+
+    foreach(package IN ITEMS RUNTIME DEVELOPMENT PYTHON)
+        if(NOT ARG_${package})
+            continue()
+        endif()
+        get_property(names GLOBAL PROPERTY "ISAACSIM_GROUP_${ARG_GROUP}_${package}_NOTICE_NAMES")
+        get_property(files GLOBAL PROPERTY "ISAACSIM_GROUP_${ARG_GROUP}_${package}_NOTICE_FILES")
+        list(FIND names "${ARG_NAME}" index)
+        if(index GREATER_EQUAL 0)
+            # Several modules of one group may share a notice; two different files may not share a name.
+            list(GET files ${index} existing)
+            if(NOT existing STREQUAL ARG_FILE)
+                message(FATAL_ERROR
+                    "${ARG_GROUP} notice ${ARG_NAME} is declared from both ${existing} and ${ARG_FILE}")
+            endif()
+            continue()
+        endif()
+        set_property(GLOBAL APPEND PROPERTY "ISAACSIM_GROUP_${ARG_GROUP}_${package}_NOTICE_NAMES" "${ARG_NAME}")
+        set_property(GLOBAL APPEND PROPERTY "ISAACSIM_GROUP_${ARG_GROUP}_${package}_NOTICE_FILES" "${ARG_FILE}")
+    endforeach()
+endfunction()
+
+# Declare OmniClient notices for an OVStage plugin tree that bundles OmniClient. OVStage's own notices do not cover it,
+# so the repository's OmniClient package supplies them and must be the exact build the tree bundles.
+function(isaacsim_add_bundled_omniclient_notices)
+    cmake_parse_arguments(ARG "" "GROUP;PLUGINS" "" ${ARGN})
+    if(ARG_UNPARSED_ARGUMENTS)
+        message(FATAL_ERROR
+            "isaacsim_add_bundled_omniclient_notices received unknown arguments: ${ARG_UNPARSED_ARGUMENTS}"
+        )
+    endif()
+    if(NOT ARG_GROUP OR NOT ARG_PLUGINS)
+        message(FATAL_ERROR "isaacsim_add_bundled_omniclient_notices requires GROUP and PLUGINS")
+    endif()
+    file(GLOB_RECURSE bundled LIST_DIRECTORIES false "${ARG_PLUGINS}/*omniclient${CMAKE_SHARED_LIBRARY_SUFFIX}")
+    list(LENGTH bundled bundled_count)
+    if(bundled_count EQUAL 0)
+        return()
+    elseif(bundled_count GREATER 1)
+        message(FATAL_ERROR "${ARG_PLUGINS} bundles more than one OmniClient library: ${bundled}")
+    endif()
+    file(STRINGS "${bundled}" bundled_version
+        REGEX "^[0-9]+\\.[0-9]+\\.[0-9]+-release\\.[0-9]+\\+gl\\.[0-9a-f]+$" LIMIT_COUNT 1
+    )
+    set(package_root "${ISAACSIM_TARGET_DEPS_DIR}/omni_client_library")
+    file(STRINGS "${package_root}/include/OmniClientVersion.h" package_version
+        REGEX "^#define OMNICLIENT_BUILD_STRING "
+    )
+    string(REGEX REPLACE "^#define OMNICLIENT_BUILD_STRING \"(.*)\"$" "\\1" package_version "${package_version}")
+    if(NOT bundled_version OR NOT bundled_version STREQUAL package_version)
+        message(FATAL_ERROR
+            "${bundled} is OmniClient '${bundled_version}' but deps/isaacsim-libraries.packman.xml pins "
+            "'${package_version}'; pin the bundled build so its notices match."
+        )
+    endif()
+    foreach(extension IN ITEMS txt zip)
+        isaacsim_add_notice(GROUP ${ARG_GROUP} RUNTIME
+            FILE "${package_root}/PACKAGE-LICENSES/omniverse client library-LICENSES.${extension}"
+            NAME "OmniClient-LICENSES.${extension}")
+    endforeach()
+endfunction()
+
+# Install a group's declared notices for one package kind into each of its components.
+function(_isaacsim_install_notices group_name package)
+    get_property(names GLOBAL PROPERTY "ISAACSIM_GROUP_${group_name}_${package}_NOTICE_NAMES")
+    get_property(files GLOBAL PROPERTY "ISAACSIM_GROUP_${group_name}_${package}_NOTICE_FILES")
+    list(LENGTH names count)
+    if(count EQUAL 0)
+        return()
+    endif()
+    math(EXPR last "${count} - 1")
+    foreach(index RANGE ${last})
+        list(GET names ${index} name)
+        list(GET files ${index} file)
+        foreach(component IN LISTS ARGN)
+            install(FILES "${file}"
+                DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/${group_name}"
+                RENAME "${name}"
+                COMPONENT "${component}"
+            )
+        endforeach()
+    endforeach()
 endfunction()
 
 # Define the private libraries a distribution bundles but does not expose as part of its linked
@@ -150,13 +256,13 @@ function(_isaacsim_install_runtime_exports group_name package_build_dir cmake_di
     set(runtime_targets "")
     set(runtime_destinations "")
     foreach(module_name IN LISTS registered_modules)
-        _isaacsim_get_module_names("${module_name}" module_target module_alias module_path module_output_dir)
+        isaacsim_get_module_names("${module_name}" module_target module_alias module_path module_output_dir)
         if(NOT TARGET "${module_target}")
             continue()
         endif()
         get_target_property(module_targets ${module_target} ISAACSIM_EXTERNAL_RUNTIME_TARGETS)
         get_target_property(module_destinations ${module_target} ISAACSIM_EXTERNAL_RUNTIME_DESTINATIONS)
-        if(module_targets AND NOT module_targets MATCHES "-NOTFOUND$")
+        if(module_targets)
             list(APPEND runtime_targets ${module_targets})
             list(APPEND runtime_destinations ${module_destinations})
         endif()
@@ -209,23 +315,29 @@ function(_isaacsim_install_runtime_exports group_name package_build_dir cmake_di
     install(FILES "${runtime_file}" DESTINATION "${cmake_dir}" COMPONENT "${component}")
 endfunction()
 
-function(_isaacsim_make_json_array output)
-    set(result "")
-    set(separator "")
-    foreach(value IN LISTS ARGN)
-        string(REPLACE "\\" "\\\\" escaped "${value}")
-        string(REPLACE "\"" "\\\"" escaped "${escaped}")
-        string(APPEND result "${separator}\n    \"${escaped}\"")
-        set(separator ",")
-    endforeach()
-    set(${output} "${result}" PARENT_SCOPE)
+# Runtime data follows its native library into the owning wheel, including modules
+# that have no nanobind extension of their own. Read the completed registration.
+function(_isaacsim_install_python_runtime_directories module_target python_component)
+    get_target_property(runtime_directories ${module_target} ISAACSIM_RUNTIME_DIRECTORIES)
+    if(NOT runtime_directories)
+        return()
+    endif()
+    while(runtime_directories)
+        list(POP_FRONT runtime_directories runtime_source runtime_destination)
+        install(DIRECTORY "${runtime_source}/"
+            DESTINATION "${ISAACSIM_PYTHON_INSTALL_DIR}/isaacsim/lib/${runtime_destination}"
+            COMPONENT "${python_component}"
+            ${ISAACSIM_PACKAGING_EXCLUDE_ARGS}
+        )
+    endwhile()
 endfunction()
 
 # Generate package metadata and install rules after all modules are registered.
 function(isaacsim_finalize_modules)
-    if(ARGN)
+    if(ARGC GREATER 0)
         message(FATAL_ERROR "isaacsim_finalize_modules received unknown arguments: ${ARGN}")
     endif()
+    set_property(GLOBAL PROPERTY ISAACSIM_MODULES_FINALIZED TRUE)
     if(COMMAND _isaacsim_finalize_python_runtime_stage)
         _isaacsim_finalize_python_runtime_stage()
     endif()
@@ -299,6 +411,15 @@ function(isaacsim_finalize_modules)
             get_property(dependency_specifier GLOBAL PROPERTY
                 "ISAACSIM_GROUP_${group_name}_DEPENDENCY_${dependency_name}_SPECIFIER"
             )
+            string(APPEND manifest_dependencies
+                "${dependency_separator}\n    \"${dependency_name}\": \"${dependency_specifier}\""
+            )
+            set(dependency_separator ",")
+            # A Python-only distribution installs no CMake package for native consumers to find.
+            get_property(dependency_targets GLOBAL PROPERTY "ISAACSIM_GROUP_${dependency_name}_TARGETS")
+            if(NOT dependency_targets)
+                continue()
+            endif()
             string(APPEND config_find_dependencies
                 "find_dependency(${dependency_name} CONFIG)\n"
                 "if(NOT DEFINED ${dependency_name}_VERSION OR NOT ${dependency_name}_VERSION STREQUAL "
@@ -309,10 +430,6 @@ function(isaacsim_finalize_modules)
                 "    return()\n"
                 "endif()\n"
             )
-            string(APPEND manifest_dependencies
-                "${dependency_separator}\n    \"${dependency_name}\": \"${dependency_specifier}\""
-            )
-            set(dependency_separator ",")
         endforeach()
         foreach(cmake_dependency IN LISTS cmake_dependencies)
             string(APPEND config_find_dependencies "find_dependency(${cmake_dependency})\n")
@@ -341,7 +458,7 @@ function(isaacsim_finalize_modules)
                 "${package_build_dir}/${group_name}ConfigVersion.cmake"
                 @ONLY
             )
-            _isaacsim_get_group_component("${group_name}" development development_component)
+            isaacsim_get_group_component("${group_name}" development development_component)
             install(EXPORT "${group_name}Targets"
                 FILE "${group_name}Targets.cmake"
                 NAMESPACE isaacsim::
@@ -361,12 +478,12 @@ function(isaacsim_finalize_modules)
 
         get_property(python_imports GLOBAL PROPERTY "ISAACSIM_GROUP_${group_name}_PYTHON_IMPORTS")
         list(REMOVE_DUPLICATES python_imports)
-        _isaacsim_make_json_array(manifest_modules ${registered_modules})
-        _isaacsim_make_json_array(manifest_python_imports ${python_imports})
-        _isaacsim_get_group_component("${group_name}" runtime runtime_component)
-        _isaacsim_get_group_component("${group_name}" development development_component)
-        _isaacsim_get_group_component("${group_name}" python python_component)
-        _isaacsim_get_group_component("${group_name}" documentation documentation_component)
+        _isaacsim_json_array(manifest_modules ${registered_modules})
+        _isaacsim_json_array(manifest_python_imports ${python_imports})
+        isaacsim_get_group_component("${group_name}" runtime runtime_component)
+        isaacsim_get_group_component("${group_name}" development development_component)
+        isaacsim_get_group_component("${group_name}" python python_component)
+        isaacsim_get_group_component("${group_name}" documentation documentation_component)
         set(documentation_destination "${CMAKE_INSTALL_DATADIR}/isaacsim/packages/${group_name}")
 
         install(FILES "${ISAACSIM_LIBRARIES_VERSION_FILE}"
@@ -447,6 +564,11 @@ function(isaacsim_finalize_modules)
                 COMPONENT "${component}"
             )
         endforeach()
+        _isaacsim_install_notices("${group_name}" RUNTIME "${runtime_component}")
+        _isaacsim_install_notices("${group_name}" DEVELOPMENT "${development_component}")
+        if(ISAACSIM_ENABLE_PYTHON)
+            _isaacsim_install_notices("${group_name}" PYTHON "${python_component}" ${python_variant_components})
+        endif()
 
         if(ISAACSIM_ENABLE_PYTHON_BINDINGS AND NOT WIN32)
             get_property(python_runtime_targets GLOBAL PROPERTY
@@ -463,9 +585,13 @@ function(isaacsim_finalize_modules)
                             COMPONENT "${python_component}"
                             NAMELINK_SKIP
                     )
+                    set_property(GLOBAL APPEND PROPERTY ISAACSIM_INSTALLED_LOCAL_TARGETS "${python_runtime_target}")
+                    _isaacsim_install_python_runtime_directories(
+                        ${python_runtime_target} "${python_component}")
                 endforeach()
             endif()
         endif()
     endforeach()
     _isaacsim_generate_documentation_catalog()
+    _isaacsim_add_doc_snippet_tests()
 endfunction()

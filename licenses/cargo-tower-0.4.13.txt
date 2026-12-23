@@ -2,7 +2,9 @@ Package: tower
 Version: 0.4.13
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/tower-rs/tower
+Homepage: https://crates.io/crates/tower/0.4.13
+
+[LICENSE]
 
 Copyright (c) 2019 Tower Contributors
 

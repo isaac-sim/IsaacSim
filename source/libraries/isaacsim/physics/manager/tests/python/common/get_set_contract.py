@@ -53,7 +53,7 @@ from __future__ import annotations
 import os
 import sys
 
-import isaacsim.physics.manager.impl.tensors as t
+import isaacsim.physics.registration as registration
 import numpy as np
 import pytest
 import warp as wp
@@ -276,20 +276,24 @@ class _ArticulationContractBase(_ContractMixin, GridTestBase):
     Args:
         test_case: Test instance associated with the scenario.
         device_params: Simulation and tensor device selection.
+        shared_scene: Compatible scene already attached to the simulation, or None to build it.
 
     """
 
     NUM_DOFS = 8  # Ant
     NUM_LINKS = 9  # Ant: torso + 4 legs x 2 links
 
-    def __init__(self, test_case: object, device_params: DeviceParams) -> None:
+    def __init__(
+        self, test_case: object, device_params: DeviceParams, *, shared_scene: GridTestBase | None = None
+    ) -> None:
         grid_params = GridParams(num_envs=8, env_spacing=2.5)
         sim_params = SimParams()
         sim_params.gravity_mag = 0.0  # keep state still so set/get round-trips are exact
-        super().__init__(test_case, grid_params, sim_params, device_params)
-        asset_path = os.path.join(get_asset_root(), "Ant.usda")
-        actor_path = self.env_template_path.AppendChild("ant")
-        self.create_actor_from_asset(actor_path, Transform((0.0, 0.0, 1.0)), asset_path)
+        super().__init__(test_case, grid_params, sim_params, device_params, shared_scene=shared_scene)
+        if shared_scene is None:
+            asset_path = os.path.join(get_asset_root(), "Ant.usda")
+            actor_path = self.env_template_path.AppendChild("ant")
+            self.create_actor_from_asset(actor_path, Transform((0.0, 0.0, 1.0)), asset_path)
         self.is_gpu = bool(device_params.use_gpu_pipeline)
 
     def on_start(self, sim: object) -> None:
@@ -308,7 +312,7 @@ class ExtensibilityCommon(_ArticulationContractBase):
 
     def check_cell(self) -> None:
         """Check custom reads, empty patterns, ordering, and de-duplication."""
-        from isaacsim.physics.manager.impl.tensors import ImplKind
+        from isaacsim.physics.registration import ImplementationKind
 
         assert list(self.view.paths) == ["/envs/*/ant/torso"]
         empty = self.sim.create_articulation_view("/does/not/match")
@@ -334,10 +338,10 @@ class ExtensibilityCommon(_ArticulationContractBase):
         # for both articulation and rigid-body views. ovphysx previously diverged:
         # a single non-matching pattern created valid zero-sized bindings, while an
         # all-miss list sent an empty prim-path list that ovphysx 0.5.1 rejected,
-        # leaving has_impl false and get_data throwing.
+        # leaving has_implementation false and get_data throwing.
         def _behavior(view: object, impl: str) -> tuple[bool, bool, bool | None]:
-            has_get = view.has_impl(impl, ImplKind.Get)
-            has_set = view.has_impl(impl, ImplKind.Set)
+            has_get = view.has_implementation(impl, ImplementationKind.Get)
+            has_set = view.has_implementation(impl, ImplementationKind.Set)
             got_empty = (view.get_data(impl) is None) if has_get else None
             return (has_get, has_set, got_empty)
 
@@ -383,7 +387,7 @@ class ExtensibilityCommon(_ArticulationContractBase):
             del indices, out
             return payload
 
-        self.view._register_impl("contract-probe-impl", ImplKind.Get, _probe_get)
+        self.view._register_implementation("contract-probe-impl", ImplementationKind.Get, _probe_get)
         r = self.view.get_data("contract-probe-impl")
         assert r is not None, "extensibility: custom impl returned None"
         assert np.allclose(r.numpy().reshape(n, 3), sentinel), "extensibility: custom impl data mismatch"
@@ -394,7 +398,6 @@ class MetadataCommon(_ArticulationContractBase):
 
     def check_cell(self) -> None:
         """Verify articulation count, name, path, topology, and root metadata."""
-        tc = self.test_case
         num_dofs = self.view.get_metadata("num-dofs")
         assert isinstance(num_dofs, int), f"metadata num-dofs: expected int, got {type(num_dofs).__name__}"
         assert num_dofs == self.NUM_DOFS, "metadata num-dofs: wrong value"
@@ -421,9 +424,8 @@ class ReadOnlyRejectsSetCommon(_ArticulationContractBase):
 
     def check_cell(self) -> None:
         """Verify read support and rejection of writing inverse masses."""
-        tc = self.test_case
-        assert self.view.has_impl("inv-masses", t.ImplKind.Get)
-        assert not (self.view.has_impl("inv-masses", t.ImplKind.Set))
+        assert self.view.has_implementation("inv-masses", registration.ImplementationKind.Get)
+        assert not (self.view.has_implementation("inv-masses", registration.ImplementationKind.Set))
         value = self.view.get_data("inv-masses")
         assert value is not None
         data = wp.zeros(value.shape, dtype=value.dtype, device=self.wp_device)

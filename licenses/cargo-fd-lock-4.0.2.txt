@@ -1,12 +1,12 @@
 Package: fd-lock
 Version: 4.0.2
 Ecosystem: cargo
-License: Apache-2.0
-Homepage: https://github.com/yoshuawuyts/fd-lock
+License: MIT OR Apache-2.0
+Homepage: https://crates.io/crates/fd-lock/4.0.2
 
---- Exact-version artifact: fd-lock-4.0.2/LICENSE-APACHE ---
+[LICENSE-APACHE]
 
-Apache License
+                                 Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
 
@@ -197,8 +197,7 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
-
---- Exact-version artifact: fd-lock-4.0.2/LICENSE-MIT ---
+[LICENSE-MIT]
 
 The MIT License (MIT)
 
@@ -221,3 +220,5 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+The OmniClient 2.76.0 Linux Hub launcher uses the Apache-2.0 license option.

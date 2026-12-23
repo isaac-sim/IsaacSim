@@ -44,6 +44,10 @@ def _validate_simulated_time(value: Any) -> float:
     Returns:
         Validated value in seconds.
 
+    Raises:
+        TypeError: If ``value`` is a Boolean or not an ``int`` or ``float``.
+        ValueError: If ``value`` is not finite or is negative.
+
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise TypeError("simulated_time must resolve to a number")
@@ -80,6 +84,10 @@ def _parameter_defaults(target: Callable[..., Any] | type[Any]) -> dict[str, Any
     Returns:
         Declared parameter defaults keyed by parameter name.
 
+    Raises:
+        TypeError: If a parameter is positional-only, variadic, or has no default, or if the defaults are not
+            JSON-compatible.
+
     """
     defaults: dict[str, Any] = {}
     for parameter in inspect.signature(target).parameters.values():
@@ -100,6 +108,9 @@ def _validate_lifecycle(target: type[Any]) -> None:
 
     Args:
         target: Stateful benchmark class to validate.
+
+    Raises:
+        TypeError: If the class has no callable ``run`` or a lifecycle method accepts parameters other than ``self``.
 
     """
     run = getattr(target, "run", None)
@@ -123,6 +134,10 @@ def bind_parameters(definition: _BenchmarkDefinition, overrides: dict[str, Any])
 
     Returns:
         Effective benchmark parameters.
+
+    Raises:
+        ValueError: If an override names an undeclared parameter, its type does not match the declared default, or
+            the effective parameters do not bind to the target signature or are not JSON-compatible.
 
     """
     unknown = set(overrides) - set(definition.parameters)
@@ -422,7 +437,16 @@ class BenchmarkAuthoring:
             calibrated_batching: Whether to calibrate operation batches.
 
         Returns:
-            Decorator that records a benchmark definition on its target.
+            Decorator that records a benchmark definition on its target. The decorator raises ``TypeError`` for an
+            invalid lifecycle or parameter declaration and ``ValueError`` for an unknown or invalid
+            simulated-time parameter.
+
+        Raises:
+            TypeError: If a sample count or ``seed`` is not an integer, or ``simulated_time`` is neither a number nor
+                a parameter name.
+            ValueError: If ``id``, ``component``, ``duration``, ``completion``, the sample counts, ``resources``,
+                ``metrics``, or a numeric ``simulated_time`` is invalid, or the simulation profile has no
+                ``simulated_time``.
 
         """
         if not isinstance(id, str) or not _IDENTIFIER.fullmatch(id):
@@ -482,7 +506,7 @@ class BenchmarkAuthoring:
                 measured_samples=measured_samples,
                 calibrated_batching=calibrated_batching,
             )
-            setattr(target, "__benchmark_definition__", definition)
+            target.__benchmark_definition__ = definition
             return target
 
         return decorate
@@ -495,7 +519,6 @@ class BenchmarkAuthoring:
         seed: int | None = None,
         output: str | Path | None = None,
         save: bool = True,
-        resource_backend: str = "auto",
         capture_collector: bool = False,
     ) -> dict[str, Any]:
         """Execute the complete benchmark lifecycle and return its result.
@@ -506,15 +529,14 @@ class BenchmarkAuthoring:
             seed: Random seed override.
             output: Explicit result file. When omitted, use the configured or temporary output root.
             save: Whether to persist the returned result.
-            resource_backend: Resource provider: auto, ovperf, or builtin. Auto selects ovperf on Linux x86_64.
-            capture_collector: Save native observations beside the result. Requires save=True and ovperf.
+            capture_collector: Save native observations beside the result. Requires save=True.
 
         Returns:
             Structured benchmark result document.
 
         Raises:
             TypeError: If ``target`` is not decorated or a Boolean option has an invalid type.
-            ValueError: If the backend is invalid or output, capture, and persistence options conflict.
+            ValueError: If output, capture, and persistence options conflict.
             OSError: If a requested result or collector artifact cannot be written.
             RuntimeError: If called while an event loop is already running.
 
@@ -527,7 +549,7 @@ class BenchmarkAuthoring:
             'isaacsim.example.increment'
 
         """
-        definition = self._validate_run_request(target, output, save, resource_backend, capture_collector)
+        definition = self._validate_run_request(target, output, save, capture_collector)
         try:
             asyncio.get_running_loop()
         except RuntimeError:
@@ -543,7 +565,6 @@ class BenchmarkAuthoring:
                 seed=seed,
                 output=output,
                 save=save,
-                resource_backend=resource_backend,
                 capture_collector=capture_collector,
             )
         )
@@ -556,7 +577,6 @@ class BenchmarkAuthoring:
         seed: int | None = None,
         output: str | Path | None = None,
         save: bool = True,
-        resource_backend: str = "auto",
         capture_collector: bool = False,
     ) -> dict[str, Any]:
         """Execute a benchmark from an application that owns an event loop.
@@ -567,15 +587,14 @@ class BenchmarkAuthoring:
             seed: Random seed override.
             output: Explicit result file. When omitted, use the configured or temporary output root.
             save: Whether to persist the returned result.
-            resource_backend: Resource provider: auto, ovperf, or builtin. Auto selects ovperf on Linux x86_64.
-            capture_collector: Save native observations beside the result. Requires save=True and ovperf.
+            capture_collector: Save native observations beside the result. Requires save=True.
 
         Returns:
             Structured benchmark result document.
 
         Raises:
             TypeError: If ``target`` is not decorated or a Boolean option has an invalid type.
-            ValueError: If the backend is invalid or output, capture, and persistence options conflict.
+            ValueError: If output, capture, and persistence options conflict.
             OSError: If a requested result or collector artifact cannot be written.
 
         Example:
@@ -587,14 +606,13 @@ class BenchmarkAuthoring:
             True
 
         """
-        definition = self._validate_run_request(target, output, save, resource_backend, capture_collector)
+        definition = self._validate_run_request(target, output, save, capture_collector)
         return await self._run_definition(
             definition,
             parameters,
             seed=seed,
             output=output,
             save=save,
-            resource_backend=resource_backend,
             capture_collector=capture_collector,
         )
 
@@ -603,7 +621,6 @@ class BenchmarkAuthoring:
         target: _Target,
         output: str | Path | None,
         save: bool,
-        resource_backend: str,
         capture_collector: bool,
     ) -> _BenchmarkDefinition:
         """Validate public execution arguments that do not require the runner.
@@ -612,11 +629,14 @@ class BenchmarkAuthoring:
             target: Decorated benchmark target.
             output: Explicit output path, if requested.
             save: Whether to persist the result.
-            resource_backend: Requested resource provider.
             capture_collector: Whether to retain a native collector artifact.
 
         Returns:
             Benchmark definition attached to the target.
+
+        Raises:
+            TypeError: If ``target`` is not benchmark-decorated, or ``save`` or ``capture_collector`` is not a bool.
+            ValueError: If ``output`` is combined with ``save=False``, or ``capture_collector`` with ``save=False``.
 
         """
         definition = getattr(target, "__benchmark_definition__", None)
@@ -626,7 +646,7 @@ class BenchmarkAuthoring:
             raise TypeError("benchmark execution save must be a bool")
         if not save and output is not None:
             raise ValueError("benchmark execution cannot combine output with save=False")
-        _validate_resource_options(resource_backend, capture_collector)
+        _validate_resource_options(capture_collector)
         if capture_collector and not save:
             raise ValueError("capture_collector requires save=True")
         return definition
@@ -639,7 +659,6 @@ class BenchmarkAuthoring:
         seed: int | None,
         output: str | Path | None,
         save: bool,
-        resource_backend: str,
         capture_collector: bool,
     ) -> dict[str, Any]:
         """Run and report one validated benchmark request.
@@ -650,7 +669,6 @@ class BenchmarkAuthoring:
             seed: Random seed override.
             output: Explicit output path, if requested.
             save: Whether to persist the result.
-            resource_backend: Requested resource provider.
             capture_collector: Whether to retain a native collector artifact.
 
         Returns:
@@ -665,7 +683,6 @@ class BenchmarkAuthoring:
             definition,
             parameters,
             seed=seed,
-            resource_backend=resource_backend,
             capture_collector=capture_collector,
         )
         output_path = resolve_output_path(result, output) if save else None
@@ -739,7 +756,7 @@ class BenchmarkAuthoring:
 
         """
         state = _ACTIVE_MEASUREMENT.get()
-        if state is None or not state.retain or state.sample is None:
+        if state is None or not state.retain or state.phase != "measurement" or state.sample is None:
             return
         if not _MEASUREMENT_NAME.fullmatch(name):
             raise ValueError(f"Invalid benchmark metric name: {name}")

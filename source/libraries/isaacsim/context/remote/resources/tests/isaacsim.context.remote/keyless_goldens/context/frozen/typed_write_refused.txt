@@ -1,0 +1,42 @@
+
+### 1 write
+status: 9
+message: No physics engine is active
+details:
+trailers:
+  isaacsim-status-code: 5
+response:
+
+### 2 stored
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "x"
+    columns {
+      packed_int {
+        values: [2]
+      }
+    }
+  }
+  read_watermark_ns: 30000006
+  available_watermark_ns: 30000006
+
+### 3 stored at the watermark
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "x"
+    columns {
+      packed_int {
+        values: [2]
+      }
+    }
+  }
+  read_watermark_ns: 30000006
+  available_watermark_ns: 30000006

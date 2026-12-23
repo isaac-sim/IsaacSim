@@ -1,0 +1,108 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "orchestration.capture_event"
+title = "Capture on an Event"
+summary = "Render a falling cube once when it contacts the ground or reaches a chosen physics frame."
+owners = [
+    "isaacsim.client.prims",
+    "isaacsim.client.stage",
+    "isaacsim.context.local",
+    "isaacsim.simulation",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+    "isaacsim.sensors.participant",
+    "isaacsim.sensors.rendered",
+    "isaacsim.sensors.outputs",
+    "isaacsim.rendering.full.rtx",
+    "isaacsim.rendering.lite.gl",
+    "isaacsim.rendering.lite.vk",
+]
+topics = ["orchestration", "physics", "rendering", "usd"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+system = ["gpu", "python"]
+python_packages = ["numpy==2.5.3", "ovsensors==0.2.0.1794902779"]
+modules = [
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_common", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_rendering_lite_gl", surfaces = ["python"] },
+    { name = "isaacsim_sensors_outputs", surfaces = ["python"] },
+    { name = "isaacsim_sensors_participant", surfaces = ["python"] },
+    { name = "isaacsim_sensors_rendered", surfaces = ["python"] },
+    { name = "isaacsim_rendering_full_rtx", surfaces = ["python"] },
+    { name = "isaacsim_rendering_lite_vk", surfaces = ["python"] },
+]
+
+[[test]]
+name = "contact"
+path = "test.py"
+timeout_seconds = 600
+stdout_contains = ["Event capture test passed."]
+
+[[test]]
+name = "contact_lite_gl"
+path = "test.py"
+arguments = ["--backend", "lite.gl"]
+timeout_seconds = 600
+stdout_contains = ["Event capture test passed."]
+
+[[test]]
+name = "frames_lite_gl"
+path = "test.py"
+arguments = ["--backend", "lite.gl", "--after-frames", "15"]
+timeout_seconds = 600
+stdout_contains = ["Event capture test passed."]
+
+[[test]]
+name = "first_frame_lite_gl"
+path = "test.py"
+arguments = ["--backend", "lite.gl", "--after-frames", "1"]
+timeout_seconds = 600
+stdout_contains = ["Event capture test passed."]
+
+[[test]]
+name = "frames"
+path = "test.py"
+arguments = ["--after-frames", "15"]
+timeout_seconds = 600
+stdout_contains = ["Event capture test passed."]
+
+[[test]]
+name = "first_frame"
+path = "test.py"
+arguments = ["--after-frames", "1"]
+timeout_seconds = 600
+stdout_contains = ["Event capture test passed."]
+
+[[test]]
+name = "contact_lite_vk"
+path = "test.py"
+arguments = ["--backend", "lite.vk"]
+timeout_seconds = 600
+stdout_contains = ["Event capture test passed."]
+
+[[test]]
+name = "frames_lite_vk"
+path = "test.py"
+arguments = ["--backend", "lite.vk", "--after-frames", "15"]
+timeout_seconds = 600
+stdout_contains = ["Event capture test passed."]
+
+[[test]]
+name = "first_frame_lite_vk"
+path = "test.py"
+arguments = ["--backend", "lite.vk", "--after-frames", "1"]
+timeout_seconds = 600
+stdout_contains = ["Event capture test passed."]

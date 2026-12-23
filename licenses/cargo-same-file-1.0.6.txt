@@ -1,17 +1,16 @@
 Package: same-file
 Version: 1.0.6
 Ecosystem: cargo
-License: MIT
-Homepage: https://github.com/BurntSushi/same-file
+License: Unlicense/MIT
+Homepage: https://crates.io/crates/same-file/1.0.6
 
---- Exact-version artifact: same-file-1.0.6/COPYING ---
+[COPYING]
 
 This project is dual-licensed under the Unlicense and MIT licenses.
 
 You may use this code under the terms of either license.
 
-
---- Exact-version artifact: same-file-1.0.6/LICENSE-MIT ---
+[LICENSE-MIT]
 
 The MIT License (MIT)
 

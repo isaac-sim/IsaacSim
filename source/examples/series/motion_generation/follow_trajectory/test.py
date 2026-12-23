@@ -25,7 +25,7 @@ import numpy as np
 
 _COMMAND_TOLERANCE = 1.0e-4
 _MINIMUM_MEASURED_TRAVEL = 0.4
-_RETURN_TOLERANCE = 0.2
+_RETURN_TOLERANCE = 0.015
 
 
 class _Observations:
@@ -35,29 +35,46 @@ class _Observations:
         self.dof_names: list[str] = []
         self.commanded_positions: list[np.ndarray] = []
         self.measured_positions: list[np.ndarray] = []
-        self.frames: list[tuple[int, int, bytes]] = []
+        self.frames: list[tuple[int, int, int, bytes]] = []
 
 
-class _ObservedViewport:
-    """Record owned frame data while forwarding to a real viewport.
+class RecordingViewer:
+    """Forward to the example's viewer and copy each new render when the example checks ``alive``.
 
     Args:
-        viewport: Real viewport receiving forwarded calls.
-        observations: Destination for observed state.
+        viewer: Real viewer used by the example.
+        viewport: Context viewport supplying its frames.
+        frames: Destination for ``(width, height, input_ordinal, pixels)`` tuples.
     """
 
-    def __init__(self, viewport: Any, observations: _Observations) -> None:
-        self._viewport = viewport
-        self._observations = observations
+    def __init__(self, viewer: Any, viewport: Any, frames: list[tuple[int, int, int, bytes]]) -> None:
+        self.viewer = viewer
+        self.viewport = viewport
+        self.frames = frames
+        self.capture = 0
 
     def __getattr__(self, name: str) -> Any:
-        return getattr(self._viewport, name)
+        """Forward other attributes to the viewer."""
+        return getattr(self.viewer, name)
 
-    def render(self) -> Any:
-        """Render and retain the frame data needed after the viewport closes."""
-        frame = self._viewport.render()
-        self._observations.frames.append((frame.width, frame.height, bytes(frame.rgba)))
-        return frame
+    def __enter__(self) -> RecordingViewer:
+        """Start the viewer."""
+        self.viewer.start()
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        """Close the viewer."""
+        self.viewer.__exit__(*args)
+
+    @property
+    def alive(self) -> bool:
+        """Copy a newly completed render, then report window liveness."""
+        if self.viewport.read_capture_id() > self.capture:
+            self.capture = self.viewport.read_capture_id()
+            frame = self.viewer.read_frame()
+            pixels = frame.read_pixels()
+            self.frames.append((pixels.shape[1], pixels.shape[0], frame.input_ordinal, pixels.tobytes()))
+        return self.viewer.alive
 
 
 class _ObservedArticulation:
@@ -72,49 +89,33 @@ class _ObservedArticulation:
         self._articulation = articulation
         self._observations = observations
         self._observations.dof_names = list(articulation.dof_names)
+        self._targets_written = False
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._articulation, name)
 
     def set_dof_position_targets(self, values: Any, *args: Any, **kwargs: Any) -> Any:
-        """Record and forward one position-target command."""
-        self._observations.commanded_positions.append(np.asarray(values).reshape(-1).copy())
+        """Forward one position-target command; the next recording reads the targets physics applied.
+
+        Args:
+            values: Joint command or position values.
+            *args: Additional positional arguments forwarded to the articulation.
+            **kwargs: Additional keyword arguments forwarded to the articulation.
+
+        Returns:
+            Result of the forwarded articulation operation.
+        """
+        self._targets_written = True
         return self._articulation.set_dof_position_targets(values, *args, **kwargs)
 
-    def get_dof_positions(self, *args: Any, **kwargs: Any) -> Any:
-        """Record and return the measured joint positions."""
-        positions = self._articulation.get_dof_positions(*args, **kwargs)
-        self._observations.measured_positions.append(positions.numpy()[0].copy())
-        return positions
-
     def record_dof_positions(self) -> None:
-        """Record joint positions without routing a read through the example."""
+        """Record joint positions, and the position targets physics applied in the step since they were written."""
+        if self._targets_written:
+            targets = self._articulation.get_dof_position_targets().numpy()[0].copy()
+            self._observations.commanded_positions.append(targets)
+            self._targets_written = False
         positions = self._articulation.get_dof_positions()
         self._observations.measured_positions.append(positions.numpy()[0].copy())
-
-
-class _ObservedPhysicsManager:
-    """Record articulation state after each published physics step.
-
-    Args:
-        manager: Real physics manager receiving forwarded calls.
-        articulations: Articulations created by the example.
-    """
-
-    def __init__(self, manager: Any, articulations: list[_ObservedArticulation]) -> None:
-        self._manager = manager
-        self._articulations = articulations
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._manager, name)
-
-    def publish_transforms_to_stage(self) -> bool:
-        """Publish transforms and record the resulting articulation positions."""
-        published = self._manager.publish_transforms_to_stage()
-        if published:
-            for articulation in self._articulations:
-                articulation.record_dof_positions()
-        return published
 
 
 def _validate_trajectory(observations: _Observations) -> tuple[float, float]:
@@ -125,6 +126,10 @@ def _validate_trajectory(observations: _Observations) -> tuple[float, float]:
 
     Returns:
         Maximum measured travel from pose A and final return error.
+
+    Raises:
+        RuntimeError: No observations exist, both poses were not commanded, the robot moved too little, or it did
+            not return to pose A.
     """
     if not observations.commanded_positions or not observations.measured_positions:
         raise RuntimeError("The Franka trajectory produced no articulation observations.")
@@ -134,6 +139,10 @@ def _validate_trajectory(observations: _Observations) -> tuple[float, float]:
     pose_b = np.asarray(example._POSE_B)
     commanded = np.asarray(observations.commanded_positions)[:, arm_indices]
     measured = np.asarray(observations.measured_positions)[:, arm_indices]
+    finger_indices = [observations.dof_names.index(name) for name in example._FINGER_JOINTS]
+    finger_targets = np.asarray(observations.commanded_positions)[:, finger_indices]
+    if not np.allclose(finger_targets, example._FINGER_POSITION, atol=_COMMAND_TOLERANCE):
+        raise RuntimeError("The Franka trajectory changed the open-finger position targets.")
 
     pose_a_command_error = float(np.min(np.linalg.norm(commanded - pose_a, axis=1)))
     pose_b_command_error = float(np.min(np.linalg.norm(commanded - pose_b, axis=1)))
@@ -151,38 +160,34 @@ def _validate_trajectory(observations: _Observations) -> tuple[float, float]:
 
 
 def _validate_rendering(observations: _Observations) -> int:
-    """Validate that OVGL rendered visible motion during the round trip.
+    """Validate that OpenGL rendered visible motion during the round trip.
 
     Args:
         observations: State collected during the example run.
 
     Returns:
         Largest number of pixels changed from the initial frame.
+
+    Raises:
+        RuntimeError: Too few frames were rendered, the output layout changed, or too few pixels changed.
     """
     if len(observations.frames) < 3:
-        raise RuntimeError("OVGL did not render the start, opposite pose, and end of the Franka trajectory.")
-    initial_width, initial_height, initial_rgba = observations.frames[0]
+        raise RuntimeError("OpenGL did not render the start, opposite pose, and end of the Franka trajectory.")
+    initial_width, initial_height, _, initial_rgba = observations.frames[0]
     initial_pixels = np.frombuffer(initial_rgba, dtype=np.uint8).reshape(-1, 4)
     changed_pixel_counts = []
-    for width, height, rgba in observations.frames[1:]:
+    for width, height, _, rgba in observations.frames[1:]:
         if (width, height) != (initial_width, initial_height):
-            raise RuntimeError("OVGL changed the output layout during the Franka trajectory.")
+            raise RuntimeError("OpenGL changed the output layout during the Franka trajectory.")
         pixels = np.frombuffer(rgba, dtype=np.uint8).reshape(-1, 4)
         changed_pixel_counts.append(
-            int(
-                np.count_nonzero(
-                    np.any(
-                        np.abs(pixels.astype(np.int16) - initial_pixels.astype(np.int16)) > 4,
-                        axis=1,
-                    )
-                )
-            )
+            int(np.count_nonzero(np.any(np.abs(pixels.astype(np.int16) - initial_pixels.astype(np.int16)) > 4, axis=1)))
         )
     changed_pixels = max(changed_pixel_counts)
     minimum_changed_pixels = initial_width * initial_height // 200
     if changed_pixels < minimum_changed_pixels:
         raise RuntimeError(
-            f"OVGL changed only {changed_pixels} pixels during the Franka trajectory; "
+            f"OpenGL changed only {changed_pixels} pixels during the Franka trajectory; "
             f"expected at least {minimum_changed_pixels}."
         )
     return changed_pixels
@@ -190,37 +195,38 @@ def _validate_rendering(observations: _Observations) -> int:
 
 def main() -> None:
     """Run one trajectory cycle headlessly and validate its observable behavior."""
-    import isaacsim.ovgl_viewport.debug as viewport_api
-    import isaacsim.physics.entities as physics_entities
-    import isaacsim.physics.manager as physics_manager_api
-
     observations = _Observations()
-    real_viewport = viewport_api.Viewport
-    real_articulation = physics_entities.ArticulationEntity
-    real_physics_manager = physics_manager_api.PhysicsManager
+    real_viewer = example.Viewer
+    real_articulation = example.Articulation
     observed_articulations: list[_ObservedArticulation] = []
 
-    def observed_viewport(*args: Any, **kwargs: Any) -> _ObservedViewport:
-        return _ObservedViewport(real_viewport(*args, **kwargs), observations)
+    def recording_viewer(*args: Any, **kwargs: Any) -> RecordingViewer:
+        return RecordingViewer(real_viewer(*args, **kwargs), args[0], observations.frames)
 
     def observed_articulation(*args: Any, **kwargs: Any) -> _ObservedArticulation:
         articulation = _ObservedArticulation(real_articulation(*args, **kwargs), observations)
         observed_articulations.append(articulation)
         return articulation
 
-    observed_manager = _ObservedPhysicsManager(real_physics_manager.get_instance(), observed_articulations)
+    def observe_step() -> None:
+        for articulation in observed_articulations:
+            articulation.record_dof_positions()
 
-    class ObservedPhysicsManager:
-        """Provide the observed singleton through the example's normal API."""
+    real_run = example._run
 
-        @staticmethod
-        def get_instance() -> _ObservedPhysicsManager:
-            return observed_manager
+    def observed_run(context: Any, *, visible: bool) -> Any:
+        program = real_run(context, visible=visible)
+        try:
+            for value in program:
+                yield value
+                observe_step()
+        finally:
+            program.close()
 
     with (
-        patch.object(viewport_api, "Viewport", observed_viewport),
-        patch.object(example, "ArticulationEntity", observed_articulation),
-        patch.object(example, "PhysicsManager", ObservedPhysicsManager),
+        patch.object(example, "Viewer", recording_viewer),
+        patch.object(example, "Articulation", observed_articulation),
+        patch.object(example, "_run", observed_run),
     ):
         example.main(visible=False)
 

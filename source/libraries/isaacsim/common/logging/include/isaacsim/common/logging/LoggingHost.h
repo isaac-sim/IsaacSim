@@ -29,7 +29,10 @@ extern "C"
     {
         /** @brief The host integration change completed successfully. */
         ISAACSIM_COMMON_LOGGING_HOST_SUCCESS = 0,
-        /** @brief A required pointer or token was invalid. */
+        /**
+         * @brief A required pointer or token was NULL or zero, or the call was made reentrantly from a
+         *        backend log callback on the same thread.
+         */
         ISAACSIM_COMMON_LOGGING_HOST_INVALID_ARGUMENT = 1,
         /** @brief Logging had already selected a backend. */
         ISAACSIM_COMMON_LOGGING_HOST_ALREADY_INITIALIZED = 2,
@@ -47,11 +50,18 @@ extern "C"
      * admission query, or global configuration operation selects the standalone backend. Logger and
      * channel construction do not select a backend and may occur before host attachment. The pointed-to
      * Carbonite interface remains owned by the host. The logging library does not acquire, release, or
-     * configure the host framework during registration.
+     * configure the host framework during registration. Attachment is possible at most once per
+     * process: after a backend is selected, including after a host is detached, later calls fail.
+     * Do not call this function from a backend log callback.
      *
      * @param[in] carboniteLogging Borrowed `carb::logging::ILogging*` represented as an opaque pointer.
-     * @param[out] token Token required to detach this registration.
-     * @return Host integration result.
+     *            Must not be NULL. The library keeps the pointer until the registration is detached.
+     * @param[out] token Receives the token required to detach this registration. Must not be NULL. It is
+     *             written only on success.
+     * @return `ISAACSIM_COMMON_LOGGING_HOST_SUCCESS` when the interface is attached;
+     *         `ISAACSIM_COMMON_LOGGING_HOST_INVALID_ARGUMENT` when `carboniteLogging` or `token` is NULL, or
+     *         when called reentrantly from a backend log callback on the same thread;
+     *         `ISAACSIM_COMMON_LOGGING_HOST_ALREADY_INITIALIZED` when logging already selected a backend.
      */
     ISAACSIM_COMMON_LOGGING_API IsaacSimCommonLoggingHostResult
     isaacsimCommonLoggingAttachCarboniteHost(void* carboniteLogging, IsaacSimCommonLoggingHostToken* token);
@@ -60,10 +70,15 @@ extern "C"
      * @brief Detach the borrowed Carbonite interface owned by `token`.
      *
      * Detaching waits for active submissions, removes channels registered by this library, and
-     * disables subsequent submissions. It never releases the Carbonite framework.
+     * disables subsequent submissions. It never releases the Carbonite framework. Do not call this
+     * function from a backend log callback.
      *
      * @param[in] token Token returned by `isaacsimCommonLoggingAttachCarboniteHost`.
-     * @return Host integration result.
+     * @return `ISAACSIM_COMMON_LOGGING_HOST_SUCCESS` when the interface is detached;
+     *         `ISAACSIM_COMMON_LOGGING_HOST_INVALID_ARGUMENT` when `token` is zero, or when called
+     *         reentrantly from a backend log callback on the same thread;
+     *         `ISAACSIM_COMMON_LOGGING_HOST_NOT_OWNER` when `token` does not identify the current host
+     *         registration, including when no host is attached.
      */
     ISAACSIM_COMMON_LOGGING_API IsaacSimCommonLoggingHostResult
     isaacsimCommonLoggingDetachCarboniteHost(IsaacSimCommonLoggingHostToken token);

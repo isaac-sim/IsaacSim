@@ -2,7 +2,9 @@ Package: mio
 Version: 1.0.1
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/tokio-rs/mio
+Homepage: https://crates.io/crates/mio/1.0.1
+
+[LICENSE]
 
 Copyright (c) 2014 Carl Lerche and other MIO contributors
 

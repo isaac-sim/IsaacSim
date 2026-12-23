@@ -21,6 +21,7 @@
 
 #include <isaacsim/common/array/Dtype.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cuda_runtime_api.h>
@@ -33,18 +34,23 @@ namespace
 {
 
 constexpr int g_kThreadsPerBlock = 256;
+// Rows at most this long are reduced by one thread each; longer rows get a block each.
+constexpr size_t g_kRowLengthPerThread = 32;
+// Grid-stride loops cover any number of rows, so the grid never needs to exceed this many blocks.
+constexpr size_t g_kMaxBlocks = 65535;
 
-// Every kernel below reduces the whole array from a single block: every thread walks the input
-// with a block-wide stride and folds its share through `Op::combine`, then the per-thread results
-// are combined through shared memory, so the result is produced by one launch with no cross-block
-// atomics and no scratch allocation. Each sibling pair (all/any, min/max, sum/prod) shares one
-// kernel body, templated on a compile-time bool that picks the operation within the pair, so the
-// per-element loop carries no runtime branch on `operation`.
+// Every kernel below reduces `rows` contiguous rows of `rowLength` elements each into one element
+// per row, so the host lays out the operand with the reduced axes last. A row is reduced either by
+// one thread, folding it sequentially, or by one block, whose threads each fold a share before the
+// per-thread results are combined through shared memory. Neither path needs cross-block atomics or
+// scratch memory. Each operation is an `Op` type that seeds, loads, combines, and stores; the
+// sibling pairs (all/any, min/max, sum/prod) share one type templated on a compile-time bool that
+// picks the operation within the pair, so the per-element loop carries no runtime branch.
 
-// Shared block-wide tree reduction, common to every kernel below: fold `value` into `shared`,
-// synchronize, then halve the active range until a single combined result remains in `shared[0]`.
-template <typename T, typename Op>
-__device__ __forceinline__ T blockReduce(T value, T* shared)
+// Shared block-wide tree reduction: fold `value` into `shared`, synchronize, then halve the active
+// range until a single combined result remains in `shared[0]`.
+template <typename Op>
+__device__ __forceinline__ typename Op::Acc blockReduce(typename Op::Acc value, typename Op::Acc* shared)
 {
     const int threadId = static_cast<int>(threadIdx.x);
     shared[threadId] = value;
@@ -64,14 +70,22 @@ __device__ __forceinline__ T blockReduce(T value, T* shared)
 // eAll and eAny: the result is a boolean for every operand kind. Folds as int rather than bool:
 // shared arrays of bool are not guaranteed to be free of bank-conflict padding surprises, and the
 // tree reduction only needs a 0/1 flag.
-template <bool IsAll>
+template <typename T, bool IsAll>
 struct AllAnyOp
 {
-    static __device__ __forceinline__ int identity()
+    using In = T;
+    using Acc = int;
+    using Out = bool;
+
+    static __device__ __forceinline__ Acc identity(const In*)
     {
         return IsAll ? 1 : 0;
     }
-    static __device__ __forceinline__ int combine(int a, int b)
+    static __device__ __forceinline__ Acc load(In value)
+    {
+        return static_cast<bool>(value) ? 1 : 0;
+    }
+    static __device__ __forceinline__ Acc combine(Acc a, Acc b)
     {
         if constexpr (IsAll)
         {
@@ -82,21 +96,33 @@ struct AllAnyOp
             return a || b;
         }
     }
+    static __device__ __forceinline__ Out store(Acc value)
+    {
+        return value != 0;
+    }
 };
 
-// eMin and eMax: the result is an element of T, seeded from element 0 since the extremum
-// reductions have no representable identity. The host rejects an empty operand, so element 0
-// always exists, and folding in an element the array already contains cannot change the result.
-// This is the only pair booleans reach: sum and product promote a boolean operand to an integer
-// accumulator on the host side, as in NumPy, so `T` is never `bool` for the other two kernels.
+// eMin and eMax: the result is an element of T, seeded from the row's first element since the
+// extremum reductions have no representable identity. The host rejects an empty row, so the first
+// element always exists, and folding in an element the row already contains cannot change the
+// result. This is the only pair booleans reach: sum and product promote a boolean operand to an
+// integer accumulator on the host side, as in NumPy, so `T` is never `bool` for SumProdOp.
 template <typename T, bool IsMin>
 struct MinMaxOp
 {
-    static __device__ __forceinline__ T identity(const T* source)
+    using In = T;
+    using Acc = T;
+    using Out = T;
+
+    static __device__ __forceinline__ Acc identity(const In* row)
     {
-        return source[0];
+        return row[0];
     }
-    static __device__ __forceinline__ T combine(T a, T b)
+    static __device__ __forceinline__ Acc load(In value)
+    {
+        return value;
+    }
+    static __device__ __forceinline__ Acc combine(Acc a, Acc b)
     {
         // NumPy propagates NaN through the extremum reductions. Every comparison against NaN is
         // false, so it would otherwise be silently skipped, and it has to be tested for explicitly.
@@ -120,6 +146,10 @@ struct MinMaxOp
             return a < b ? b : a;
         }
     }
+    static __device__ __forceinline__ Out store(Acc value)
+    {
+        return value;
+    }
 };
 
 // eSum and eProd: the result is an element of T, which the host has already promoted to the
@@ -127,7 +157,11 @@ struct MinMaxOp
 template <typename T, bool IsSum>
 struct SumProdOp
 {
-    static __device__ __forceinline__ T identity()
+    using In = T;
+    using Acc = T;
+    using Out = T;
+
+    static __device__ __forceinline__ Acc identity(const In*)
     {
         if constexpr (IsSum)
         {
@@ -138,7 +172,11 @@ struct SumProdOp
             return static_cast<T>(1);
         }
     }
-    static __device__ __forceinline__ T combine(T a, T b)
+    static __device__ __forceinline__ Acc load(In value)
+    {
+        return value;
+    }
+    static __device__ __forceinline__ Acc combine(Acc a, Acc b)
     {
         if constexpr (IsSum)
         {
@@ -149,106 +187,126 @@ struct SumProdOp
             return static_cast<T>(a * b);
         }
     }
+    static __device__ __forceinline__ Out store(Acc value)
+    {
+        return value;
+    }
 };
 
-template <typename T, bool IsAll>
-__global__ void allAnyReduceKernel(const T* source, bool* destination, size_t count)
+// One thread per row: suits short rows, where a block per row would leave most threads idle.
+template <typename Op>
+__global__ void reduceRowsPerThreadKernel(const typename Op::In* source,
+                                          typename Op::Out* destination,
+                                          size_t rows,
+                                          size_t rowLength)
 {
-    using Op = AllAnyOp<IsAll>;
-    __shared__ int sharedFlags[g_kThreadsPerBlock];
-
-    const int threadId = static_cast<int>(threadIdx.x);
-    int result = Op::identity();
-    for (size_t i = threadId; i < count; i += blockDim.x)
+    const size_t step = static_cast<size_t>(blockDim.x) * gridDim.x;
+    for (size_t row = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x; row < rows; row += step)
     {
-        result = Op::combine(result, static_cast<bool>(source[i]) ? 1 : 0);
-    }
-    result = blockReduce<int, Op>(result, sharedFlags);
-
-    if (threadId == 0)
-    {
-        *destination = result != 0;
+        const typename Op::In* rowSource = source + row * rowLength;
+        typename Op::Acc result = Op::identity(rowSource);
+        for (size_t i = 0; i < rowLength; ++i)
+        {
+            result = Op::combine(result, Op::load(rowSource[i]));
+        }
+        destination[row] = Op::store(result);
     }
 }
 
-template <typename T, bool IsMin>
-__global__ void minMaxReduceKernel(const T* source, T* destination, size_t count)
+// One block per row: suits long rows, which the block's threads split before combining.
+template <typename Op>
+__global__ void reduceRowsPerBlockKernel(const typename Op::In* source,
+                                         typename Op::Out* destination,
+                                         size_t rows,
+                                         size_t rowLength)
 {
-    using Op = MinMaxOp<T, IsMin>;
-    __shared__ T sharedValues[g_kThreadsPerBlock];
+    __shared__ typename Op::Acc sharedValues[g_kThreadsPerBlock];
 
-    const int threadId = static_cast<int>(threadIdx.x);
-    T result = Op::identity(source);
-    for (size_t i = threadId; i < count; i += blockDim.x)
+    // `row` depends only on the block index, so every thread of a block runs the same iterations
+    // and reaches the same barriers.
+    for (size_t row = blockIdx.x; row < rows; row += gridDim.x)
     {
-        result = Op::combine(result, source[i]);
-    }
-    result = blockReduce<T, Op>(result, sharedValues);
+        const typename Op::In* rowSource = source + row * rowLength;
+        typename Op::Acc result = Op::identity(rowSource);
+        for (size_t i = threadIdx.x; i < rowLength; i += blockDim.x)
+        {
+            result = Op::combine(result, Op::load(rowSource[i]));
+        }
+        result = blockReduce<Op>(result, sharedValues);
 
-    if (threadId == 0)
-    {
-        *destination = result;
+        if (threadIdx.x == 0)
+        {
+            destination[row] = Op::store(result);
+        }
+        // Every thread has read sharedValues[0] in blockReduce; wait before the next row overwrites it.
+        __syncthreads();
     }
 }
 
-template <typename T, bool IsSum>
-__global__ void sumProdReduceKernel(const T* source, T* destination, size_t count)
+template <typename Op>
+void launchRows(const void* source, void* destination, size_t rows, size_t rowLength, cudaStream_t stream)
 {
-    using Op = SumProdOp<T, IsSum>;
-    __shared__ T sharedValues[g_kThreadsPerBlock];
-
-    const int threadId = static_cast<int>(threadIdx.x);
-    T result = Op::identity();
-    for (size_t i = threadId; i < count; i += blockDim.x)
+    const auto* typedSource = static_cast<const typename Op::In*>(source);
+    auto* typedDestination = static_cast<typename Op::Out*>(destination);
+    if (rowLength <= g_kRowLengthPerThread)
     {
-        result = Op::combine(result, source[i]);
+        const size_t blocks = std::min((rows + g_kThreadsPerBlock - 1) / g_kThreadsPerBlock, g_kMaxBlocks);
+        reduceRowsPerThreadKernel<Op><<<static_cast<unsigned int>(blocks), g_kThreadsPerBlock, 0, stream>>>(
+            typedSource, typedDestination, rows, rowLength);
     }
-    result = blockReduce<T, Op>(result, sharedValues);
-
-    if (threadId == 0)
+    else
     {
-        *destination = result;
+        const size_t blocks = std::min(rows, g_kMaxBlocks);
+        reduceRowsPerBlockKernel<Op><<<static_cast<unsigned int>(blocks), g_kThreadsPerBlock, 0, stream>>>(
+            typedSource, typedDestination, rows, rowLength);
     }
 }
 
 template <typename T>
-cudaError_t launchKernel(const void* source, void* destination, size_t count, ReduceOp operation, cudaStream_t stream)
+cudaError_t launchKernel(
+    const void* source, void* destination, size_t rows, size_t rowLength, ReduceOp operation, cudaStream_t stream)
 {
-    const T* typedSource = static_cast<const T*>(source);
-    // Launched even for an empty array, unlike the element-wise kernels: the destination always
-    // holds one element, which the kernel seeds with the reduction's identity.
     switch (operation)
     {
     case ReduceOp::eAll:
-        allAnyReduceKernel<T, true>
-            <<<1, g_kThreadsPerBlock, 0, stream>>>(typedSource, static_cast<bool*>(destination), count);
-        break;
     case ReduceOp::eAny:
-        allAnyReduceKernel<T, false>
-            <<<1, g_kThreadsPerBlock, 0, stream>>>(typedSource, static_cast<bool*>(destination), count);
-        break;
     case ReduceOp::eMin:
-        minMaxReduceKernel<T, true>
-            <<<1, g_kThreadsPerBlock, 0, stream>>>(typedSource, static_cast<T*>(destination), count);
-        break;
     case ReduceOp::eMax:
-        minMaxReduceKernel<T, false>
-            <<<1, g_kThreadsPerBlock, 0, stream>>>(typedSource, static_cast<T*>(destination), count);
-        break;
     case ReduceOp::eSum:
-        sumProdReduceKernel<T, true>
-            <<<1, g_kThreadsPerBlock, 0, stream>>>(typedSource, static_cast<T*>(destination), count);
-        break;
     case ReduceOp::eProd:
-        sumProdReduceKernel<T, false>
-            <<<1, g_kThreadsPerBlock, 0, stream>>>(typedSource, static_cast<T*>(destination), count);
         break;
     default:
         // operation crosses the shared-library boundary as an int32_t (see reduceOpFunction below), so an
         // out-of-range value is representable. Report it rather than leaving destination
-        // uninitialized: no kernel below would otherwise run, and cudaGetLastError() would report
-        // success.
+        // uninitialized: no kernel would otherwise run, and cudaGetLastError() would report success.
         return cudaErrorInvalidValue;
+    }
+    // A launch needs at least one block, and there is nothing to write without a row. An empty row
+    // still launches: each of its results is the reduction's identity.
+    if (rows == 0)
+    {
+        return cudaSuccess;
+    }
+    switch (operation)
+    {
+    case ReduceOp::eAll:
+        launchRows<AllAnyOp<T, true>>(source, destination, rows, rowLength, stream);
+        break;
+    case ReduceOp::eAny:
+        launchRows<AllAnyOp<T, false>>(source, destination, rows, rowLength, stream);
+        break;
+    case ReduceOp::eMin:
+        launchRows<MinMaxOp<T, true>>(source, destination, rows, rowLength, stream);
+        break;
+    case ReduceOp::eMax:
+        launchRows<MinMaxOp<T, false>>(source, destination, rows, rowLength, stream);
+        break;
+    case ReduceOp::eSum:
+        launchRows<SumProdOp<T, true>>(source, destination, rows, rowLength, stream);
+        break;
+    case ReduceOp::eProd:
+        launchRows<SumProdOp<T, false>>(source, destination, rows, rowLength, stream);
+        break;
     }
     return cudaGetLastError();
 }
@@ -256,14 +314,19 @@ cudaError_t launchKernel(const void* source, void* destination, size_t count, Re
 } // namespace
 
 
-ISAACSIM_COMMON_ARRAY_KERNEL_EXPORT cudaError_t reduceOpFunction(
-    const void* source, void* destination, size_t count, int32_t kind, int32_t operation, cudaStream_t stream)
+ISAACSIM_COMMON_ARRAY_KERNEL_EXPORT cudaError_t reduceOpFunction(const void* source,
+                                                                 void* destination,
+                                                                 size_t rows,
+                                                                 size_t rowLength,
+                                                                 int32_t kind,
+                                                                 int32_t operation,
+                                                                 cudaStream_t stream)
 {
-    return Dtype::dispatchByKind(static_cast<Dtype::Kind>(kind),
-                                 [&](auto sample) -> cudaError_t
-                                 {
-                                     using T = decltype(sample);
-                                     return launchKernel<T>(
-                                         source, destination, count, static_cast<ReduceOp>(operation), stream);
-                                 });
+    return Dtype::dispatchByKind(
+        static_cast<Dtype::Kind>(kind),
+        [&](auto sample) -> cudaError_t
+        {
+            using T = decltype(sample);
+            return launchKernel<T>(source, destination, rows, rowLength, static_cast<ReduceOp>(operation), stream);
+        });
 }

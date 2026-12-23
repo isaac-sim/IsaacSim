@@ -1,0 +1,16 @@
+Package: V8 fork of fdlibm
+Version: c512d6173f33c6b8301d3fba9384edc9fc1f9e45
+Ecosystem: chromium-component
+License: NOASSERTION
+Homepage: https://source.chromium.org/chromium/chromium/src/+/master:v8/src/base/ieee754.cc
+Source license statement: SunPro
+Source license declaration: https://chromium.googlesource.com/chromium/src/+/92a6f15143569cf59b340472d0b5030465d95722/third_party/fdlibm/README.chromium?format=TEXT
+
+Copyright (C) 1993-2004 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunSoft, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+
+Component source declaration: https://chromium.googlesource.com/chromium/src/+/92a6f15143569cf59b340472d0b5030465d95722/third_party/fdlibm/README.chromium?format=TEXT

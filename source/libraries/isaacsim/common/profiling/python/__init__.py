@@ -1,17 +1,42 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-# http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
-from .impl import *
-from .impl import __all__ as __all__
+"""Provide optional collector annotations through ``ovpc``.
+
+When installed, ``ovpc`` is the unchanged ``ovperf_collector`` module. Without the collector, only
+``ovpc.profile`` and the ``NVTX`` and ``RECORD`` instrumentation modes are available; annotations return the original
+callable.
+Applications that require collector initialization or collection must import ``ovperf_collector`` directly.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from types import SimpleNamespace
+from typing import ParamSpec, TypeVar
+
+__all__ = ["ovpc"]
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _identity(function: Callable[_P, _R]) -> Callable[_P, _R]:
+    """Return the original function without a profiling wrapper."""
+    return function
+
+
+def _disabled_profile(*, name: str, category: str, modes: int) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
+    """Accept the libraries' profiling annotations without wrapping their functions."""
+    return _identity
+
+
+try:
+    import ovperf_collector as ovpc
+except ModuleNotFoundError as error:
+    if error.name != "ovperf_collector":
+        raise
+    # Keep the libraries' annotation API available without loading a collector runtime.
+    ovpc = SimpleNamespace(  # type: ignore[assignment]
+        profile=_disabled_profile, InstrumentationMode=SimpleNamespace(NVTX=4, RECORD=2)
+    )

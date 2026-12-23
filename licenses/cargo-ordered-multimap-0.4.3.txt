@@ -2,7 +2,9 @@ Package: ordered-multimap
 Version: 0.4.3
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/sgodwincs/ordered-multimap-rs
+Homepage: https://crates.io/crates/ordered-multimap/0.4.3
+
+[LICENSE]
 
 MIT License
 

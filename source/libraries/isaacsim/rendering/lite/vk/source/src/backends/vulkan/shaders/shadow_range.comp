@@ -1,0 +1,53 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// Farthest blocker of one local light's shadow view (guide H54). Every texel
+// of a view tile stores the nearest caster along its ray; the largest such
+// distance, over all of a light's views, bounds where the light can reach:
+// beyond it the light's own shadow maps report occlusion in every direction.
+// A cleared texel (no caster before the far plane) leaves the view unbounded.
+// The result is the view's word in the light buffer's range region, reset to
+// zero by the host before this dispatch; clusters.comp narrows the light's
+// cluster assignment to it. Shading keeps the authored range and falloff.
+layout(local_size_x=16,local_size_y=16) in;
+layout(set=0,binding=0) uniform sampler2D atlas;
+layout(set=0,binding=1,std430) buffer LightWords { uint words[]; };
+// tile: atlas texel origin, tile size, output word. depth: stored depth is
+// A + B / w (w: distance along the view axis) and the far plane w. x, y: the
+// view's lateral axes over its projection scale; z: its axis; emission: a
+// rectangle's emitting normal (w = 1), whose back half-space receives no light.
+// grid.x: first word of the view's 16x16 blocker grid (H56).
+layout(push_constant) uniform Parameters { uvec4 tile; vec4 depth,x,y,z,emission; uvec4 grid; } view;
+shared uint groupMax;
+void main() {
+    if(gl_LocalInvocationIndex==0u)groupMax=0u;
+    barrier();
+    uvec2 texel=gl_GlobalInvocationID.xy;
+    if(all(lessThan(texel,uvec2(view.tile.z)))) {
+        float stored=texelFetch(atlas,ivec2(view.tile.xy+texel),0).r;
+        float w=view.depth.y/(stored-view.depth.x);
+        vec2 ndc=(vec2(texel)+.5)/float(view.tile.z)*2-1;
+        vec3 ray=view.x.xyz*ndc.x+view.y.xyz*ndc.y+view.z.xyz;
+        // Texels behind a rectangle's emitting plane bound nothing.
+        if(view.emission.w==0 || dot(ray,view.emission.xyz)>0) {
+            float distance=uintBitsToFloat(0x7f800000u);
+            if(w>0 && w<view.depth.z*.999)distance=w*length(ray);
+            atomicMax(groupMax,floatBitsToUint(distance));
+            // Tiles of 256+ texels: a 16x16 group lies in one grid block and
+            // writes it once below; smaller tiles write per texel.
+            if(view.tile.z<256u) {
+                uvec2 cell=min(texel*16u/view.tile.z,uvec2(15u));
+                atomicMax(words[view.grid.x+cell.y*16u+cell.x],floatBitsToUint(distance));
+            }
+        }
+    }
+    barrier();
+    if(gl_LocalInvocationIndex==0u) {
+        atomicMax(words[view.tile.w],groupMax);
+        if(view.tile.z>=256u) {
+            uvec2 cell=min(gl_WorkGroupID.xy*16u*16u/view.tile.z,uvec2(15u));
+            atomicMax(words[view.grid.x+cell.y*16u+cell.x],groupMax);
+        }
+    }
+}

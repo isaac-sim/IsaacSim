@@ -13,11 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Constructor arguments that place a prim, which the foundation classes no longer accept.
+"""Constructor arguments that place a prim, which the client classes no longer accept.
 
 The deprecated ``isaacsim.core.experimental`` wrappers took ``positions``, ``translations``, ``orientations`` and
 ``scales`` on construction and applied them to the newly wrapped prims. The
-``isaacsim.foundation`` classes that replace them construct only, leaving placement to the pose setters, so
+``isaacsim.client`` classes that replace them construct only, leaving placement to the pose setters, so
 this module puts the arguments back.
 
 They are applied through ``self``, so a wrapper that also carries the scalar-first pose overrides reads
@@ -68,7 +68,7 @@ def preserve_transform_arguments(cls: _T) -> _T:
     """Add the deprecated placement arguments to a wrapper's constructor.
 
     The wrapped constructor keeps its own arguments and their defaults; they are forwarded unchanged. Apply this
-    to a class that derives, directly or indirectly, from :class:`isaacsim.foundation.objects.Xform`.
+    to a class that derives, directly or indirectly, from :class:`isaacsim.client.prims.Xform`.
 
     Args:
         cls: Deprecated wrapper class to modify in place.
@@ -94,13 +94,14 @@ def preserve_transform_arguments(cls: _T) -> _T:
             paths: Prim path or paths to wrap.
             positions: Positions in the world frame. Mutually exclusive with ``translations``.
             translations: Translations in the local frame. Mutually exclusive with ``positions``.
-            orientations: Orientations (shape ``(N, 4)``, quaternion ``wxyz``).
+            orientations: Orientations in the local frame (shape ``(N, 4)``, quaternion ``wxyz``); they are applied
+                after any ``positions``.
             scales: Scales to apply to the prims.
             **kwargs: Arguments accepted by the wrapped class.
 
         Raises:
             ValueError: If both ``positions`` and ``translations`` are specified.
-        """  # noqa: DOC101, DOC103
+        """
         if positions is not None and translations is not None:
             raise ValueError("Both 'positions' and 'translations' are specified. Specify only one of them")
         original(self, paths, **kwargs)

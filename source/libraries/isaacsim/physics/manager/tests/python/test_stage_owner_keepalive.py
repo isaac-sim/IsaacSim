@@ -32,13 +32,9 @@ from __future__ import annotations
 import gc
 import weakref
 
-import _physics_setup  # noqa: F401  -- registers the ovphysx backend
 import isaacsim.physics.manager as physics_manager
 import isaacsim.physics.registration as physics_registration
-from isaacsim.physics.manager.impl import (
-    Simulation,
-    k_invalid_simulation_id,
-)
+from isaacsim.physics.registration import SimulationBackend, k_invalid_simulation_id
 
 
 class _ControllableBackend:
@@ -100,8 +96,8 @@ class TestStageOwnerKeepalive:
         """Register a controllable backend before each test."""
         self.physics = physics_registration
         self.backend = _ControllableBackend()
-        sim = Simulation()
-        s = sim.simulation_fns
+        sim = SimulationBackend()
+        s = sim.simulation_functions
         s.initialize = self.backend.initialize
         s.close = self.backend.close
         s.get_attached_stage = self.backend.get_attached_stage
@@ -186,8 +182,8 @@ class TestStageOwnerKeepalive:
             Registered simulation identifier.
 
         """
-        sim = Simulation()
-        s = sim.simulation_fns
+        sim = SimulationBackend()
+        s = sim.simulation_functions
         s.initialize = backend.initialize
         s.close = backend.close
         s.get_attached_stage = backend.get_attached_stage

@@ -1,0 +1,48 @@
+
+### 1 host: step 5 ms
+simulation: paused at 5000000
+
+### 2 simulation time before the shutdown
+rpc: ReadSimulationTime
+request metadata:
+request:
+  simulation_id: "sim"
+status: 0
+message:
+details:
+trailers:
+response:
+  simulation_time_ns: 15000006
+simulation: paused at 5000000
+
+### 3 read waiting for progress when the server shuts down
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "ticks"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Clock"
+          }
+        }
+      }
+    }
+    simulation_time_range {
+      simulation_time_ns: 270000006
+    }
+  }
+  max_wait_ms: 5000
+status: 9
+message: The simulation is not running
+details: \x0a\x1disaac.world_state.termination\x10\x01\x18\x01 \x01
+trailers:
+  grpc-status-details-bin: \x0a\x1disaac.world_state.termination\x10\x01\x18\x01 \x01
+  isaacsim-status-code: 15
+response:
+simulation: paused at 5000000

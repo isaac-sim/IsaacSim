@@ -1,162 +1,156 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-// http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
 
 // Python.h must precede headers that can include the C or C++ standard library.
 // clang-format off
 #include <Python.h>
 // clang-format on
 
+#include <isaacsim/client/prims/composites/GroundPlane.hpp>
+#include <isaacsim/client/prims/lights/DistantLight.hpp>
+#include <isaacsim/client/prims/physics/ColliderBody.hpp>
+#include <isaacsim/client/prims/physics/RigidBody.hpp>
+#include <isaacsim/client/prims/physics_scenes/PhysxScene.hpp>
+#include <isaacsim/client/prims/sensors/rendered/Sensors.hpp>
+#include <isaacsim/client/prims/shapes/Cube.hpp>
+#include <isaacsim/client/stage/Stage.hpp>
 #include <isaacsim/common/array/Array.hpp>
-#include <isaacsim/foundation/objects/Camera.hpp>
-#include <isaacsim/foundation/objects/Prim.hpp>
-#include <isaacsim/foundation/objects/Stage.hpp>
-#include <isaacsim/foundation/objects/lights/DistantLight.hpp>
-#include <isaacsim/foundation/objects/physics_scenes/PhysicsScene.hpp>
-#include <isaacsim/foundation/objects/shapes/Cube.hpp>
-#include <isaacsim/foundation/prims/physics/ColliderBody.hpp>
-#include <isaacsim/foundation/prims/physics/GroundPlane.hpp>
-#include <isaacsim/foundation/prims/physics/RigidBody.hpp>
-#include <isaacsim/physics/entities/RigidBodyEntity.hpp>
-#include <isaacsim/physics/manager/PhysicsManager.hpp>
-#include <ovrtx/ovrtx.h>
+#include <isaacsim/common/array/Device.hpp>
+#include <isaacsim/common/interfaces/Cadence.hpp>
+#include <isaacsim/common/interfaces/IParticipant.hpp>
+#include <isaacsim/common/interfaces/ISimulationView.hpp>
+#include <isaacsim/common/interfaces/Period.hpp>
+#include <isaacsim/common/interfaces/Query.hpp>
+#include <isaacsim/common/interfaces/Types.hpp>
+#include <isaacsim/context/local/LocalContext.hpp>
+#include <isaacsim/physics/manager/PhysicsParticipant.hpp>
+#include <isaacsim/rendering/full/rtx/RtxConfig.hpp>
+#include <isaacsim/sensors/outputs/OutputFrames.hpp>
+#include <isaacsim/sensors/participant/SensorParticipant.hpp>
+#include <isaacsim/sensors/rendered/RenderProvider.hpp>
+#include <isaacsim/simulation/Simulation.hpp>
 
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <fstream>
-#include <functional>
+#include <ios>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <string_view>
-#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace
 {
 
 namespace array = isaacsim::common::array;
-namespace objects = isaacsim::foundation::objects;
-namespace prims = isaacsim::foundation::prims::physics;
-namespace entities = isaacsim::physics::entities;
+namespace interfaces = isaacsim::common::interfaces;
+namespace prims = isaacsim::client::prims;
 namespace manager = isaacsim::physics::manager;
+namespace runtime = isaacsim::simulation;
+namespace local = isaacsim::context::local;
+namespace outputs = isaacsim::sensors::outputs;
+namespace participant = isaacsim::sensors::participant;
+namespace rendered = isaacsim::sensors::rendered;
+using isaacsim::client::stage::Stage;
 
 constexpr const char* g_kCameraPath = "/Environment/Camera";
 constexpr const char* g_kLightPath = "/Environment/Light";
+constexpr const char* g_kCapturePath = "/World/Capture";
+constexpr const char* g_kCaptureAttribute = "step";
 constexpr const char* g_kRenderProductPath = "/Render/Product";
 constexpr const char* g_kRenderVarPath = "/Render/Product/LdrColor";
 constexpr const char* g_kRenderVarName = "LdrColor";
 constexpr const char* g_kCubePath = "/World/Cube";
-constexpr float g_kTimeStep = 1.0f / 60.0f;
+constexpr interfaces::RationalRate g_kRate{ 60, 1 };
 constexpr int g_kCaptureInterval = 15;
-// The cube has reached the ground once it stops descending. The step budget only bounds
-// the run if it never settles.
+// Stop after the height stays nearly constant. The step budget bounds the run if it never settles.
 constexpr int g_kMaxSimulationSteps = 300;
 constexpr float g_kRestTravel = 1.0e-3f;
 constexpr int g_kRestSteps = 3;
-// Population writes the imported scene at ordinal 1, and every published pose commits a
-// new revision of that ordinal, which the next render observes.
-constexpr ovstage_ordinal_t g_kPopulationOrdinal = 1;
 
-void checkOvrtx(ovrtx_api_status_t status, const char* context)
+/**
+ * @brief Throws when a stage or simulation operation fails.
+ */
+void checkResult(const interfaces::Result<void>& result, const char* context)
 {
-    if (status != OVRTX_API_SUCCESS)
+    if (!result)
     {
-        const ovx_string_t error = ovrtx_get_last_error();
-        throw std::runtime_error(std::string(context) + ": " +
-                                 std::string(error.ptr != nullptr ? error.ptr : "", error.length));
+        throw std::runtime_error(std::string(context) + ": " + result.getError().message);
     }
 }
 
 /**
- * @brief Adds the render-product relationships that the object API does not yet expose.
+ * @brief Returns the value of a successful result, or throws its error.
  */
-void insertRenderProductRelationships(std::string& stageText)
+template <class T>
+T checkResult(interfaces::Result<T> result, const char* context)
 {
-    const std::string declaration =
-        "def RenderProduct \"" + std::filesystem::path(g_kRenderProductPath).filename().string() + "\"";
-    const size_t primStart = stageText.find(declaration);
-    const size_t primBody = primStart == std::string::npos ? std::string::npos : stageText.find("{\n", primStart);
-    if (primBody == std::string::npos)
+    if (!result)
     {
-        throw std::runtime_error("The authored stage does not contain the render product.");
+        throw std::runtime_error(std::string(context) + ": " + result.getError().message);
     }
-    const std::string relationships = "    rel camera = <" + std::string(g_kCameraPath) + ">\n" +
-                                      "    rel orderedVars = [<" + std::string(g_kRenderVarPath) + ">]\n";
-    stageText.insert(primBody + 2, relationships);
+    return std::move(result).getValue();
 }
 
 /**
- * @brief Authors the simulated and rendered scene and returns its USDA representation.
+ * @brief Runs the body of one activation, and reports an exception it throws as the failure that ends the run.
  */
-std::string authorStage()
+template <class Body>
+interfaces::Result<bool> runActivation(const char* participantName, Body&& body)
 {
-    objects::Stage stage("openusd");
-    stage.createStage();
     try
     {
-        stage.definePrim("/World");
-        const prims::GroundPlane ground("/World/Ground", array::Array(10.0f));
-        objects::shapes::Cube cube(g_kCubePath, array::Array(1.0f));
-        cube.setLocalPoses(array::Array(std::vector<float>{ 0.0f, 0.0f, 2.0f }));
-
-        objects::physics_scenes::PhysicsScene physicsScene("/World/PhysicsScene");
-        physicsScene.setGravities(array::Array(std::vector<float>{ 0.0f, 0.0f, -9.81f }));
-        const prims::ColliderBody cubeCollider(g_kCubePath);
-        const prims::RigidBody cubeRigidBody(g_kCubePath);
-
-        objects::lights::DistantLight light(g_kLightPath);
-        light.setAngles(array::Array(1.0f));
-        light.setIntensities(array::Array(4000.0f));
-        light.setLocalPoses(std::nullopt, array::Array(std::vector<float>{ 0.4545f, 0.0801f, 0.1540f, 0.8733f }));
-
-        objects::Camera camera(g_kCameraPath);
-        // Camera lengths use scene units; 2.4 authors the USD focalLength value 24.
-        camera.setFocalLengths(array::Array(2.4));
-        camera.setLocalPoses(array::Array(std::vector<double>{ 7.0, -7.0, 5.0 }),
-                             array::Array(std::vector<double>{ 0.5166, 0.2140, 0.3171, 0.7658 }));
-
-        stage.definePrim(g_kRenderProductPath, "RenderProduct");
-        objects::Prim renderProduct(g_kRenderProductPath);
-        renderProduct.createAttribute("resolution", "int2");
-        renderProduct.setAttributeValues("resolution", array::Array(std::vector<int32_t>{ 480, 320 }));
-
-        stage.definePrim(g_kRenderVarPath, "RenderVar");
-        objects::Prim renderVar(g_kRenderVarPath);
-        renderVar.createAttribute("dataType", "token");
-        renderVar.createAttribute("sourceName", "string");
-        renderVar.setAttributeValues("dataType", std::string("color4f"));
-        renderVar.setAttributeValues("sourceName", std::string(g_kRenderVarName));
-
-        std::string stageText = stage.exportStageToString();
-        insertRenderProductRelationships(stageText);
-        stage.closeStage();
-        return stageText;
+        return body();
     }
-    catch (...)
+    catch (const std::exception& exception)
     {
-        if (stage.isValid())
-        {
-            stage.closeStage();
-        }
-        throw;
+        return interfaces::Unexpected(interfaces::Status{
+            interfaces::StatusCode::eInternalError, std::string(participantName) + ": " + exception.what(), {} });
     }
+}
+
+/**
+ * @brief Authors the simulated and rendered scene.
+ */
+void authorStage(const std::shared_ptr<local::LocalContext>& context)
+{
+    checkResult(context->create(), "Cannot create the stage");
+    Stage stage(context);
+    stage.definePrim("/World");
+    stage.definePrim(g_kCapturePath);
+    prims::composites::GroundPlane::define(context, "/World/Ground", array::Array(10.0f));
+    auto cube = prims::shapes::Cube::define(context, g_kCubePath, array::Array(1.0f));
+    cube.setLocalPoses(array::Array(std::vector<float>{ 0.0f, 0.0f, 2.0f }));
+
+    auto physicsScene = prims::physics_scenes::PhysxScene::define(context, "/World/PhysicsScene");
+    physicsScene.setEnabledGpuDynamics(array::Array(false));
+    physicsScene.setBroadphaseTypes(std::string("MBP"));
+    prims::physics::ColliderBody::apply(context, g_kCubePath);
+    prims::physics::RigidBody::apply(context, g_kCubePath);
+
+    auto light = prims::lights::DistantLight::define(context, g_kLightPath);
+    light.setAngles(array::Array(1.0f));
+    light.setIntensities(array::Array(4000.0f));
+    light.setLocalPoses(std::nullopt, array::Array(std::vector<float>{ 0.4545f, 0.0801f, 0.1540f, 0.8733f }));
+
+    auto sensor = prims::sensors::rendered::CameraSensor::define(
+        context, g_kCameraPath, { g_kRenderProductPath }, "OmniSensorAPI", std::vector<std::string>{ g_kRenderVarName });
+    // The camera samples at the physics rate, so every captured step is a sample time.
+    sensor.setFrameRates(g_kRate);
+    auto camera = sensor.getCameras();
+    // Camera lengths use scene units; 2.4 authors the USD focalLength value 24.
+    camera.setFocalLengths(array::Array(2.4));
+    camera.setLocalPoses(array::Array(std::vector<double>{ 7.0, -7.0, 5.0 }),
+                         array::Array(std::vector<double>{ 0.5166, 0.2140, 0.3171, 0.7658 }));
+
+    sensor.getRenderProducts().setResolutions(array::Array(std::vector<int32_t>{ 480, 320 }));
 }
 
 /**
@@ -177,31 +171,229 @@ void writePpm(const std::filesystem::path& path, const uint8_t* pixels, int64_t 
 }
 
 /**
- * @brief Owns the renderer, the simulation, and the stage the two share.
+ * @brief Scene state at the end of a sampled rendering run.
+ */
+struct RenderResult
+{
+    float initialHeight = 0.0f; //!< Cube height before physics advances.
+    float finalHeight = 0.0f; //!< Cube height after the last physics step.
+    int steps = 0; //!< Number of completed physics steps.
+    bool settled = false; //!< Whether the cube stopped moving within the step budget.
+    std::vector<int> capturedSteps; //!< Physics steps whose frames were requested.
+};
+
+/**
+ * @brief Follows the cube until it settles, and requests a frame at each sampled step.
  *
- * The stage owns the OVStage instance that both consumers read, so it must outlive them.
- * The teardown order is expressed here rather than left to process shutdown.
+ * Physics runs first at each time and publishes the cube pose. A request is a write, which triggers the camera at the
+ * same time, so each frame shows the state of the step that just completed. The camera cannot render time zero, where
+ * no simulation time has elapsed, so the first frame is that of the first sampled step.
+ */
+class Control final : public interfaces::IViewParticipant
+{
+public:
+    explicit Control(std::shared_ptr<local::LocalContext> context)
+        : m_context(std::move(context)), m_cadence(checkResult(interfaces::Cadence::create(g_kRate), "Invalid rate"))
+    {
+    }
+
+    interfaces::Result<void> initialize(std::shared_ptr<interfaces::ISimulationView> view) override
+    {
+        m_view = std::move(view);
+        return {};
+    }
+
+    interfaces::Result<interfaces::Timestamp> getNextActivationTime() const override
+    {
+        return m_cadence.getNextTime();
+    }
+
+    interfaces::Result<bool> execute(const interfaces::ParticipantActivation& activation) override
+    {
+        return runActivation("control", [&]() -> interfaces::Result<bool> { return _execute(activation); });
+    }
+
+    interfaces::Result<void> close() override
+    {
+        m_cube.reset();
+        m_view.reset();
+        return {};
+    }
+
+    /** @brief Whether the cube settled or the step budget ran out. */
+    bool done() const noexcept
+    {
+        return m_done.load(std::memory_order_acquire);
+    }
+
+    /** @brief The result of the run, complete once done() is true. */
+    const RenderResult& result() const noexcept
+    {
+        return m_result;
+    }
+
+private:
+    bool _execute(const interfaces::ParticipantActivation& activation)
+    {
+        checkResult(m_cadence.accept(activation.time), "Cannot schedule the control");
+        if (!m_cube)
+        {
+            // Time zero reads the initial state, which physics publishes without integrating.
+            m_cube.emplace(m_context, g_kCubePath);
+            m_result.initialHeight = _cubeHeight();
+            m_height = m_result.initialHeight;
+            return false;
+        }
+        if (done())
+        {
+            return false;
+        }
+        ++m_result.steps;
+        const float previousHeight = m_height;
+        m_height = _cubeHeight();
+        m_restingSteps = std::abs(m_height - previousHeight) < g_kRestTravel ? m_restingSteps + 1 : 0;
+        const bool finished = m_restingSteps >= g_kRestSteps || m_result.steps >= g_kMaxSimulationSteps;
+        // Save the final pose even when the last step is between scheduled captures.
+        if (m_result.steps % g_kCaptureInterval == 0 || finished)
+        {
+            const array::Array step(std::vector<int64_t>{ m_result.steps });
+            checkResult(m_view->write(interfaces::Query(g_kCapturePath), g_kCaptureAttribute, interfaces::Values(step)),
+                        "Cannot request a frame");
+            m_result.capturedSteps.push_back(m_result.steps);
+        }
+        if (finished)
+        {
+            m_result.finalHeight = m_height;
+            m_result.settled = m_restingSteps >= g_kRestSteps;
+            m_done.store(true, std::memory_order_release);
+        }
+        return true;
+    }
+
+    float _cubeHeight()
+    {
+        const array::Array positions = std::get<0>(m_cube->getWorldPoses());
+        return static_cast<const float*>(positions.data())[2];
+    }
+
+    std::shared_ptr<local::LocalContext> m_context;
+    std::shared_ptr<interfaces::ISimulationView> m_view;
+    interfaces::Cadence m_cadence;
+    std::optional<prims::physics::RigidBody> m_cube;
+    RenderResult m_result;
+    float m_height = 0.0f;
+    int m_restingSteps = 0;
+    std::atomic<bool> m_done{ false };
+};
+
+/**
+ * @brief Saves each frame the camera publishes, named by the step that requested it.
+ */
+class Save final : public interfaces::IViewParticipant
+{
+public:
+    explicit Save(std::filesystem::path outputDirectory) : m_outputDirectory(std::move(outputDirectory))
+    {
+    }
+
+    interfaces::Result<void> initialize(std::shared_ptr<interfaces::ISimulationView> view) override
+    {
+        m_view = std::move(view);
+        return {};
+    }
+
+    interfaces::Result<interfaces::Timestamp> getNextActivationTime() const override
+    {
+        // The host never queries a reactive attachment's schedule.
+        return interfaces::Unexpected(interfaces::Status{
+            interfaces::StatusCode::eNotSupported, "The save participant activates only when the camera publishes", {} });
+    }
+
+    interfaces::Result<bool> execute(const interfaces::ParticipantActivation& activation) override
+    {
+        return runActivation("save", [&]() -> interfaces::Result<bool> { return _execute(activation); });
+    }
+
+    interfaces::Result<void> close() override
+    {
+        m_view.reset();
+        return {};
+    }
+
+    /** @brief Steps whose frames were saved, in order. Read it once the simulation has closed. */
+    const std::vector<int>& saved() const noexcept
+    {
+        return m_saved;
+    }
+
+private:
+    bool _execute(const interfaces::ParticipantActivation& activation)
+    {
+        // Reactive participants start at time zero, before any frame is requested.
+        if (activation.time == 0)
+        {
+            return false;
+        }
+        const interfaces::Values request = checkResult(
+            m_view->read(interfaces::Query(g_kCapturePath), g_kCaptureAttribute), "Cannot read the frame request");
+        const int step = static_cast<int>(std::get<array::Array>(request.getStorage()).item<int64_t>());
+
+        // One read takes the frame's validity, time and pixels from the same state.
+        const outputs::OutputFrames frames = checkResult(
+            outputs::readOutputFrames(*m_view, interfaces::Query(g_kRenderVarPath)), "Cannot read the color frame");
+        const outputs::OutputFrame& frame = frames.frames.at(0);
+        if (!frame.valid())
+        {
+            throw std::runtime_error("Rendering failed: the color frame is not valid.");
+        }
+        if (frame.endTime != activation.time)
+        {
+            throw std::runtime_error("Expected a frame at " + std::to_string(activation.time) +
+                                     " ns, received one at " + std::to_string(frame.endTime) + " ns.");
+        }
+        const array::Array* values = frame.field();
+        if (values == nullptr)
+        {
+            throw std::runtime_error("The color frame has no pixels.");
+        }
+        const array::Array pixels = values->toDevice(array::Device::Cpu()).contiguous();
+        if (pixels.dtype() != array::Dtype::UInt8() || pixels.ndim() != 3 || pixels.shape()[2] != 4)
+        {
+            throw std::runtime_error("The color frame is not an RGBA8 image.");
+        }
+        char name[64];
+        std::snprintf(name, sizeof(name), "frame_%04d.ppm", step);
+        writePpm(
+            m_outputDirectory / name, static_cast<const uint8_t*>(pixels.data()), pixels.shape()[1], pixels.shape()[0]);
+        m_saved.push_back(step);
+        return false;
+    }
+
+    std::filesystem::path m_outputDirectory;
+    std::shared_ptr<interfaces::ISimulationView> m_view;
+    std::vector<int> m_saved;
+};
+
+/**
+ * @brief Owns the simulation and the stage it runs on.
+ *
+ * The stage owns the OVStage instance that physics and the camera's renderer share, so it must outlive the
+ * simulation. The teardown order is expressed here rather than left to process shutdown.
  */
 class Workflow
 {
 public:
     ~Workflow()
     {
-        if (m_simulationInitialized)
+        if (m_simulation != nullptr)
         {
-            manager::PhysicsManager::getInstance().invalidate();
+            // Closing stops execution and closes the participants: the camera releases its renderer, and physics
+            // detaches the engine.
+            static_cast<void>(m_simulation->close());
         }
-        if (m_rendererAttached)
+        if (m_context != nullptr && m_context->getStageId() != -1)
         {
-            ovrtx_detach_ovstage(m_renderer);
-        }
-        if (m_renderer != nullptr)
-        {
-            ovrtx_destroy_renderer(m_renderer);
-        }
-        if (m_stage != nullptr)
-        {
-            m_stage->closeStage();
+            static_cast<void>(m_context->close());
         }
     }
 
@@ -210,228 +402,133 @@ public:
     Workflow& operator=(const Workflow&) = delete;
 
     /**
-     * @brief Simulates the falling cube and renders every captured frame.
+     * @brief Simulates the falling cube and saves sampled frames.
+     * @param[in] outputDirectory Directory for the captured PPM files.
+     * @param[in] rendererLibrary Absolute path of the OVRTX renderer library.
+     * @return Initial height, final height, completed steps, whether the cube stopped moving, and the saved steps.
      */
-    void run(const std::filesystem::path& outputDirectory)
+    RenderResult run(const std::filesystem::path& outputDirectory, const std::string& rendererLibrary)
     {
-        const std::string stageText = authorStage();
+        m_context = local::makeLocalContext();
+        authorStage(m_context);
 
-        // The renderer and the physics engine share one OVStage: the engine reads the
-        // scene it simulates from the stage, and the renderer reads the poses this
-        // example publishes back onto it.
-        const ovrtx_config_t rendererConfig{ nullptr, 0 };
-        checkOvrtx(ovrtx_create_renderer(&rendererConfig, &m_renderer).status, "ovrtx_create_renderer");
+        // The physics engine and the camera's renderer share the OVStage stage that finalize() moves the scene to:
+        // the engine reads the scene it simulates from the stage, and publishes the poses the renderer reads.
+        checkResult(m_context->finalize(), "Cannot move the stage to OVStage");
 
-        m_stage = std::make_unique<objects::Stage>("ovstage");
-        m_stage->importStageFromString(stageText, /*makeDefault=*/false);
-        checkOvrtx(ovrtx_attach_ovstage(m_renderer, static_cast<ovstage_instance_t*>(m_stage->getStagePtr())).status,
-                   "ovrtx_attach_ovstage");
-        m_rendererAttached = true;
+        // The sensor participant finds the camera's render product on the stage, renders it through a renderer of its
+        // own, with the OVRTX library, and publishes the image as the camera's LdrColor sensor output.
+        participant::SensorParticipant::Providers providers;
+        providers.emplace(
+            isaacsim::rendering::full::rtx::g_kRendererId,
+            checkResult(rendered::makeRenderProvider(rendererLibrary), "Cannot create the render provider"));
+        auto camera = checkResult(
+            participant::SensorParticipant::create(m_context, g_kRate, "render_cube.camera", std::move(providers)),
+            "Cannot create the camera");
 
-        manager::PhysicsManager& physicsManager = manager::PhysicsManager::getInstance();
-        if (!physicsManager.switchPhysicsEngine("ovphysx"))
-        {
-            throw std::runtime_error("The OvPhysX physics engine is unavailable.");
-        }
-        physicsManager.configure(g_kTimeStep);
-        if (!physicsManager.initialize(m_stage->getStagePtr(), m_stage->getStageId()))
-        {
-            throw std::runtime_error("Physics initialization failed.");
-        }
-        m_simulationInitialized = true;
+        // The first render compiles the renderer's shaders inside an activation, which takes minutes against a cold
+        // cache, so both startup and activations get the longer limit.
+        m_simulation = std::make_shared<runtime::Simulation>(
+            m_context->getStageId(), std::chrono::minutes(7), std::chrono::minutes(7));
+        checkResult(m_simulation->create(), "Cannot create the simulation");
+        manager::PhysicsConfig physicsConfig;
+        physicsConfig.rate = g_kRate;
+        auto control = std::make_shared<Control>(m_context);
+        auto save = std::make_shared<Save>(outputDirectory);
+        checkResult(m_simulation->attachParticipant(
+                        "physics", checkResult(manager::makePhysics(physicsConfig), "Cannot create physics"), 1),
+                    "Cannot attach physics");
+        checkResult(m_simulation->attachParticipant("control", control, 2), "Cannot attach the control");
+        // Only the control's requests write, so the camera renders the sampled steps alone.
+        checkResult(
+            m_simulation->attachParticipant("camera", camera, 3, true, { "control" }), "Cannot attach the camera");
+        checkResult(m_simulation->attachParticipant("save", save, 4, true, { "camera" }), "Cannot attach the saver");
 
-        entities::RigidBodyEntity simulatedCube("ovphysx", g_kCubePath);
+        // Each step ends just past one physics time, so every participant at that time has run when it returns. The
+        // first step, of one nanosecond, runs time zero.
+        const auto period = checkResult(interfaces::Period::create(g_kRate), "Invalid rate");
+        for (uint64_t frame = 0; !control->done(); ++frame)
+        {
+            const interfaces::Timestamp interval = frame == 0 ?
+                                                       1 :
+                                                       checkResult(period.getTimeAt(frame), "Invalid time") -
+                                                           checkResult(period.getTimeAt(frame - 1), "Invalid time");
+            checkResult(m_simulation->step(interfaces::Duration(interval)), "The simulation failed");
+        }
+        // Closing joins the participants' workers, so their results can be read afterwards.
+        checkResult(m_simulation->close(), "Cannot close the simulation");
+        m_simulation.reset();
 
-        const auto cubeHeight = [&simulatedCube]() -> float
+        RenderResult result = control->result();
+        if (save->saved() != result.capturedSteps)
         {
-            const array::Array positions = std::get<0>(simulatedCube.getWorldPoses());
-            return static_cast<const float*>(positions.data())[2];
-        };
-
-        if (!physicsManager.publishTransformsToStage())
-        {
-            throw std::runtime_error("Physics transform publication failed.");
+            throw std::runtime_error("The saved frames are not the requested ones.");
         }
-        const float initialHeight = cubeHeight();
-        const size_t firstChecksum = captureFrame(outputDirectory, 0);
-        size_t lastChecksum = firstChecksum;
-        int capturedFrames = 1;
-        float height = initialHeight;
-        int restingSteps = 0;
-        int step = 0;
-        while (restingSteps < g_kRestSteps && step < g_kMaxSimulationSteps)
-        {
-            ++step;
-            physicsManager.step();
-            if (!physicsManager.publishTransformsToStage())
-            {
-                throw std::runtime_error("Physics transform publication failed.");
-            }
-            const float previousHeight = height;
-            height = cubeHeight();
-            restingSteps = std::abs(height - previousHeight) < g_kRestTravel ? restingSteps + 1 : 0;
-            if (step % g_kCaptureInterval == 0)
-            {
-                lastChecksum = captureFrame(outputDirectory, step);
-                ++capturedFrames;
-            }
-        }
-        // Capture where the cube settled, so the last frame always shows it landed.
-        if (step % g_kCaptureInterval != 0)
-        {
-            lastChecksum = captureFrame(outputDirectory, step);
-            ++capturedFrames;
-        }
-
-        std::printf("Cube height: %.3f -> %.3f over %d steps.\n", initialHeight, height, step);
-        std::printf("Captured %d frames in %s.\n", capturedFrames, outputDirectory.string().c_str());
-        if (restingSteps < g_kRestSteps)
-        {
-            throw std::runtime_error("The cube did not reach the ground.");
-        }
-        if (height >= initialHeight)
-        {
-            throw std::runtime_error("The cube did not fall.");
-        }
-        std::printf("The cube fell.\n");
-        if (firstChecksum == lastChecksum)
-        {
-            throw std::runtime_error("The render did not follow the simulation.");
-        }
-        std::printf("The render followed the simulation.\n");
+        std::printf("Cube height: %.3f -> %.3f over %d steps.\n", result.initialHeight, result.finalHeight, result.steps);
+        std::printf("Rendered %zu frames to %s.\n", save->saved().size(), outputDirectory.string().c_str());
         std::fflush(stdout);
+        return result;
     }
 
 private:
-    /**
-     * @brief Renders one frame from the attached stage and writes it to the output directory.
-     *
-     * @return Checksum of the rendered pixels.
-     */
-    size_t captureFrame(const std::filesystem::path& outputDirectory, int step)
-    {
-        const ovx_string_t productPath{ g_kRenderProductPath, std::strlen(g_kRenderProductPath) };
-        const ovrtx_render_product_set_t productSet{ &productPath, 1 };
-
-        ovrtx_step_result_handle_t resultHandle = 0;
-        const ovrtx_enqueue_result_t enqueued =
-            ovrtx_step_with_stage(m_renderer, productSet, g_kTimeStep, g_kPopulationOrdinal, &resultHandle);
-        checkOvrtx(enqueued.status, "ovrtx_step_with_stage");
-
-        ovrtx_op_wait_result_t waitResult{};
-        checkOvrtx(
-            ovrtx_wait_op(m_renderer, enqueued.op_index, ovrtx_timeout_infinite, &waitResult).status, "ovrtx_wait_op");
-
-        ovrtx_render_product_set_outputs_t outputs{};
-        checkOvrtx(ovrtx_fetch_results(m_renderer, resultHandle, ovrtx_timeout_infinite, &outputs).status,
-                   "ovrtx_fetch_results");
-
-        std::optional<size_t> checksum;
-        for (size_t productIndex = 0; productIndex < outputs.output_count && !checksum.has_value(); ++productIndex)
-        {
-            const ovrtx_render_product_output_t& product = outputs.outputs[productIndex];
-            for (size_t frameIndex = 0; frameIndex < product.output_frame_count && !checksum.has_value(); ++frameIndex)
-            {
-                const ovrtx_render_product_frame_output_t& producedFrame = product.output_frames[frameIndex];
-                for (size_t varIndex = 0; varIndex < producedFrame.render_var_count; ++varIndex)
-                {
-                    const ovrtx_render_product_render_var_output_t& renderVar =
-                        producedFrame.output_render_vars[varIndex];
-                    if (std::string(renderVar.render_var_path.ptr, renderVar.render_var_path.length) != g_kRenderVarPath)
-                    {
-                        continue;
-                    }
-                    checksum = readRenderVar(renderVar, outputDirectory, step);
-                    break;
-                }
-            }
-        }
-        checkOvrtx(ovrtx_destroy_results(m_renderer, resultHandle).status, "ovrtx_destroy_results");
-
-        if (!checksum.has_value())
-        {
-            throw std::runtime_error("The renderer produced no frame.");
-        }
-        return *checksum;
-    }
-
-    /**
-     * @brief Maps one render variable output, writes it out, and checksums its pixels.
-     *
-     * @return Checksum of the written pixels, or no value when the output carried none.
-     */
-    std::optional<size_t> readRenderVar(const ovrtx_render_product_render_var_output_t& renderVar,
-                                        const std::filesystem::path& outputDirectory,
-                                        int step)
-    {
-        const ovrtx_map_output_description_t mapDescription{ OVRTX_MAP_DEVICE_TYPE_CPU, 0 };
-        ovrtx_render_var_output_t mapped{};
-        checkOvrtx(ovrtx_map_render_var_output(
-                       m_renderer, renderVar.output_handle, &mapDescription, ovrtx_timeout_infinite, &mapped)
-                       .status,
-                   "ovrtx_map_render_var_output");
-
-        const ovrtx_cuda_sync_t sync{ 0, 0 };
-        std::optional<size_t> checksum;
-        try
-        {
-            if (mapped.num_tensors > 0 && mapped.tensors[0].dl != nullptr)
-            {
-                const DLTensor& tensor = *mapped.tensors[0].dl;
-                const int64_t height = tensor.shape[0];
-                const int64_t width = tensor.shape[1];
-                const auto* pixels = static_cast<const uint8_t*>(tensor.data);
-                char name[64];
-                std::snprintf(name, sizeof(name), "frame_%04d.ppm", step);
-                writePpm(outputDirectory / name, pixels, width, height);
-                checksum = std::hash<std::string_view>{}(
-                    std::string_view(reinterpret_cast<const char*>(pixels), static_cast<size_t>(width * height * 4)));
-            }
-        }
-        catch (...)
-        {
-            ovrtx_unmap_render_var_output(m_renderer, mapped.map_handle, sync);
-            throw;
-        }
-        checkOvrtx(
-            ovrtx_unmap_render_var_output(m_renderer, mapped.map_handle, sync).status, "ovrtx_unmap_render_var_output");
-        return checksum;
-    }
-
-    ovrtx_renderer_t* m_renderer{ nullptr };
-    std::unique_ptr<objects::Stage> m_stage;
-    bool m_rendererAttached{ false };
-    bool m_simulationInitialized{ false };
+    std::shared_ptr<local::LocalContext> m_context;
+    std::shared_ptr<runtime::Simulation> m_simulation;
 };
 
 PyObject* renderCube(PyObject*, PyObject* args)
 {
     const char* outputDirectory = nullptr;
-    if (PyArg_ParseTuple(args, "s", &outputDirectory) == 0)
+    const char* rendererLibrary = nullptr;
+    if (PyArg_ParseTuple(args, "ss", &outputDirectory, &rendererLibrary) == 0)
     {
         return nullptr;
     }
+    std::optional<std::string> error;
+    RenderResult result;
+    // The simulation runs its participants on its own workers, so the GIL is released while it runs.
+    Py_BEGIN_ALLOW_THREADS;
     try
     {
         Workflow workflow;
-        workflow.run(std::filesystem::path(outputDirectory));
-        Py_RETURN_NONE;
+        result = workflow.run(std::filesystem::path(outputDirectory), rendererLibrary);
     }
-    catch (const std::exception& error)
+    catch (const std::exception& exception)
     {
-        PyErr_SetString(PyExc_RuntimeError, error.what());
-        return nullptr;
+        error = exception.what();
     }
     catch (...)
     {
-        PyErr_SetString(PyExc_RuntimeError, "The Isaac Sim C++ API reported an unknown error.");
+        error = "The Isaac Sim C++ API reported an unknown error.";
+    }
+    Py_END_ALLOW_THREADS;
+    if (error.has_value())
+    {
+        PyErr_SetString(PyExc_RuntimeError, error->c_str());
         return nullptr;
     }
+    PyObject* capturedSteps = PyTuple_New(static_cast<Py_ssize_t>(result.capturedSteps.size()));
+    if (capturedSteps == nullptr)
+    {
+        return nullptr;
+    }
+    for (size_t index = 0; index < result.capturedSteps.size(); ++index)
+    {
+        PyObject* step = PyLong_FromLong(result.capturedSteps[index]);
+        if (step == nullptr)
+        {
+            Py_DECREF(capturedSteps);
+            return nullptr;
+        }
+        PyTuple_SET_ITEM(capturedSteps, static_cast<Py_ssize_t>(index), step);
+    }
+    // N passes the reference to the tuple of captured steps to the result.
+    return Py_BuildValue("(ddiON)", result.initialHeight, result.finalHeight, result.steps,
+                         result.settled ? Py_True : Py_False, capturedSteps);
 }
 
 PyMethodDef g_methods[] = {
     { "render_cube", renderCube, METH_VARARGS,
-      "Simulate a falling cube and render every captured frame into the given directory." },
+      "Save sampled frames and return initial height, final height, completed steps, settled state, and saved steps." },
     { nullptr, nullptr, 0, nullptr },
 };
 

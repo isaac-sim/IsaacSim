@@ -15,7 +15,12 @@
 
 #include <doctest/doctest.h>
 #include <isaacsim/physics/registration/Physics.hpp>
+#include <isaacsim/physics/registration/Types.hpp>
+#include <isaacsim/physics/registration/simulator/SceneQuery.hpp>
+#include <isaacsim/physics/registration/simulator/Simulation.hpp>
+#include <isaacsim/physics/registration/simulator/Simulator.hpp>
 
+#include <cstdint>
 #include <vector>
 
 
@@ -29,7 +34,7 @@ TEST_CASE("Scene Query Functions")
 
     SUBCASE("Raycast functions")
     {
-        Simulation simulationDefinition;
+        SimulationBackend simulationDefinition;
 
         bool raycastCalled = false;
         simulationDefinition.sceneQueryFunctions.raycastClosest =
@@ -49,7 +54,7 @@ TEST_CASE("Scene Query Functions")
                bool /*bothSides*/) -> bool { return true; };
 
         SimulationId simulationId = registerSimulation(simulationDefinition, "RaycastTest");
-        const Simulation* registeredSimulation = getSimulation(simulationId);
+        const SimulationBackend* registeredSimulation = getSimulation(simulationId);
 
         // Test raycastClosest
         RaycastHit hit;
@@ -71,7 +76,7 @@ TEST_CASE("Scene Query Functions")
 
     SUBCASE("Overlap functions")
     {
-        Simulation simulationDefinition;
+        SimulationBackend simulationDefinition;
 
         simulationDefinition.sceneQueryFunctions.overlapSphere =
             [](float /*radius*/, const isaacsim::physics::registration::Float3& /*position*/,
@@ -93,7 +98,7 @@ TEST_CASE("Scene Query Functions")
             [](float /*radius*/, const isaacsim::physics::registration::Float3& /*position*/) -> bool { return true; };
 
         SimulationId simulationId = registerSimulation(simulationDefinition, "OverlapTest");
-        const Simulation* registeredSimulation = getSimulation(simulationId);
+        const SimulationBackend* registeredSimulation = getSimulation(simulationId);
 
         // Test overlapSphere
         std::vector<OverlapHit> hits;

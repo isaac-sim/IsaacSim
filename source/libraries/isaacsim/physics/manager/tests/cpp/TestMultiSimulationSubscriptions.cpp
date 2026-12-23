@@ -14,15 +14,16 @@
 // limitations under the License.
 
 #include <doctest/doctest.h>
-#include <isaacsim/physics/manager/PhysicsBenchmark.hpp>
 #include <isaacsim/physics/manager/PhysicsSimulation.hpp>
 #include <isaacsim/physics/registration/Physics.hpp>
+#include <isaacsim/physics/registration/simulator/ContactEvent.hpp>
+#include <isaacsim/physics/registration/simulator/Simulation.hpp>
+#include <isaacsim/physics/registration/simulator/Simulator.hpp>
 
 #include <atomic>
-#include <mutex>
+#include <cstdint>
 #include <string>
 #include <unordered_map>
-#include <vector>
 
 
 using namespace isaacsim::physics::registration;
@@ -48,7 +49,7 @@ public:
         SimulationFunctions functions;
         functions.initialize = [](void*, const char*) -> bool { return true; };
         functions.close = []() { return true; };
-        functions.getAttachedStage = []() -> long { return 0; };
+        functions.getAttachedStage = []() -> int64_t { return 0; };
         functions.simulateAsynchronously = [this](float elapsedTime, float)
         {
             PhysicsStepContext context;
@@ -83,7 +84,7 @@ public:
         functions.flushChanges = []() {};
         functions.pauseChangeTracking = [](bool) {};
         functions.isChangeTrackingPaused = []() -> bool { return false; };
-        functions.getSimulationTimeStepsPerSecond = [](long, PathToken) -> uint32_t { return 60; };
+        functions.getSimulationTimeStepsPerSecond = [](int64_t, PathToken) -> uint32_t { return 60; };
         functions.getSimulationTimestamp = []() -> uint64_t { return 0; };
         functions.getSimulationStepCount = []() -> uint64_t { return 0; };
 
@@ -171,76 +172,20 @@ private:
     std::atomic<int> m_publishCount;
 };
 
-// ---------------------------------------------------------------------------
-// Mock benchmark that tracks subscription callbacks
-// ---------------------------------------------------------------------------
-class MultiSimulationMockBenchmark
-{
-public:
-    MultiSimulationMockBenchmark() : m_nextSubscriptionId(0), m_profileStatisticsCallbackCount(0)
-    {
-    }
-
-    BenchmarkFunctions getBenchmarkFunctions()
-    {
-        BenchmarkFunctions functions;
-        functions.subscribeProfileStatisticsEvents = [this](ProfileStatisticsNotificationFunction onEvent) -> SubscriptionId
-        {
-            m_nextSubscriptionId = SubscriptionId(m_nextSubscriptionId.id + 1);
-            SubscriptionId id = m_nextSubscriptionId;
-            m_profileStatisticsCallbacks[id] = onEvent;
-            m_profileStatisticsCallbackCount++;
-            return id;
-        };
-        functions.unsubscribeProfileStatisticsEvents = [this](SubscriptionId subscriptionId)
-        {
-            auto callbackIterator = m_profileStatisticsCallbacks.find(subscriptionId);
-            if (callbackIterator != m_profileStatisticsCallbacks.end())
-            {
-                m_profileStatisticsCallbacks.erase(callbackIterator);
-                m_profileStatisticsCallbackCount--;
-            }
-        };
-        return functions;
-    }
-
-    void fireProfileStatistics(const std::string& prefix)
-    {
-        std::vector<PhysicsProfileStatistics> statistics = { { prefix + "_Zone1", 10.0f }, { prefix + "_Zone2", 5.0f } };
-        for (const auto& pair : m_profileStatisticsCallbacks)
-        {
-            pair.second(statistics);
-        }
-    }
-
-    int getProfileStatisticsCallbackCount() const
-    {
-        return m_profileStatisticsCallbackCount;
-    }
-
-private:
-    SubscriptionId m_nextSubscriptionId;
-    std::unordered_map<SubscriptionId, ProfileStatisticsNotificationFunction, SubscriptionIdHash> m_profileStatisticsCallbacks;
-    std::atomic<int> m_profileStatisticsCallbackCount;
-};
-
 //=============================================================================
 // TEST: Multi-Simulation Subscription Fan-Out
 //=============================================================================
 TEST_CASE("Multi-Simulation Subscription Tests")
 {
 
-    // Two mock simulators + benchmarks
+    // Two mock simulators
     MultiSimulationMockSimulator mockSimulation1, mockSimulation2;
-    MultiSimulationMockBenchmark mockBenchmark1, mockBenchmark2;
 
-    Simulation simulation1;
+    SimulationBackend simulation1;
     simulation1.simulationFunctions = mockSimulation1.getSimulationFunctions();
-    simulation1.benchmarkFunctions = mockBenchmark1.getBenchmarkFunctions();
 
-    Simulation simulation2;
+    SimulationBackend simulation2;
     simulation2.simulationFunctions = mockSimulation2.getSimulationFunctions();
-    simulation2.benchmarkFunctions = mockBenchmark2.getBenchmarkFunctions();
 
     SimulationId simulationId1 = registerSimulation(simulation1, "MockSimulator1");
     REQUIRE(simulationId1 != g_kInvalidSimulationId);
@@ -301,59 +246,6 @@ TEST_CASE("Multi-Simulation Subscription Tests")
         callbackCount = 0;
         mockSimulation1.fireContactCallbacks();
         mockSimulation2.fireContactCallbacks();
-        REQUIRE(callbackCount == 0);
-    }
-
-    SUBCASE("Profile statistics events subscription across multiple simulations")
-    {
-        std::atomic<int> callbackCount{ 0 };
-        std::vector<std::string> receivedZones;
-
-        ProfileStatisticsNotificationFunction statisticsCallback =
-            [&](const std::vector<PhysicsProfileStatistics>& statistics)
-        {
-            callbackCount++;
-            for (const auto& statistic : statistics)
-            {
-                receivedZones.push_back(statistic.zoneName);
-            }
-        };
-
-        const SubscriptionId subscriptionId = manager::subscribeProfileStatisticsEvents(statisticsCallback);
-        REQUIRE(subscriptionId != g_kInvalidSubscriptionId);
-        REQUIRE(mockBenchmark1.getProfileStatisticsCallbackCount() == 1);
-        REQUIRE(mockBenchmark2.getProfileStatisticsCallbackCount() == 1);
-
-        callbackCount = 0;
-        receivedZones.clear();
-        mockBenchmark1.fireProfileStatistics("Benchmark1");
-        mockBenchmark2.fireProfileStatistics("Benchmark2");
-        REQUIRE(callbackCount == 2);
-
-        // Verify we received zones from both benchmarks
-        bool foundBenchmark1Zone = false;
-        bool foundBenchmark2Zone = false;
-        for (const auto& zone : receivedZones)
-        {
-            if (zone.find("Benchmark1") != std::string::npos)
-            {
-                foundBenchmark1Zone = true;
-            }
-            if (zone.find("Benchmark2") != std::string::npos)
-            {
-                foundBenchmark2Zone = true;
-            }
-        }
-        REQUIRE(foundBenchmark1Zone);
-        REQUIRE(foundBenchmark2Zone);
-
-        manager::unsubscribeProfileStatisticsEvents(subscriptionId);
-        REQUIRE(mockBenchmark1.getProfileStatisticsCallbackCount() == 0);
-        REQUIRE(mockBenchmark2.getProfileStatisticsCallbackCount() == 0);
-
-        callbackCount = 0;
-        mockBenchmark1.fireProfileStatistics("Benchmark1");
-        mockBenchmark2.fireProfileStatistics("Benchmark2");
         REQUIRE(callbackCount == 0);
     }
 
@@ -449,7 +341,7 @@ TEST_CASE("Multi-Simulation Subscription Tests")
 
 TEST_CASE("Transform publication reports unsupported backends")
 {
-    Simulation simulation;
+    SimulationBackend simulation;
     const SimulationId simulationId = registerSimulation(simulation, "NoTransformPublisher");
     REQUIRE(simulationId != g_kInvalidSimulationId);
     REQUIRE_FALSE(manager::publishTransformsToStage());

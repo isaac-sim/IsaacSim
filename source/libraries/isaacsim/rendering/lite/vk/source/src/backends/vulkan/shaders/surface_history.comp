@@ -1,0 +1,102 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=4,binding=0) uniform usampler2D surfaceIds;
+#include "surface_material.glsl"
+#include "surface_visibility_work.glsl"
+#include "surface_history.glsl"
+layout(set=5,binding=0) uniform sampler2D historyFreshDiffuse;
+layout(set=5,binding=1) uniform sampler2D historyFreshSpecular;
+layout(set=5,binding=2) uniform sampler2D historyFreshCoat;
+layout(set=5,binding=4,std430) buffer HistoryProfile { uint historyProfile[]; };
+layout(constant_id=9) const bool profileHistory=false;
+layout(constant_id=10) const uint historyStride=1u;
+// Stage the immutable coarse neighborhood once per workgroup. At stride 1
+// this is 12x12 samples for 8x8 output pixels; stride 2 needs only 8x8.
+// Do not stage resolved RGB: adjacent workgroups overwrite those values.
+shared uvec2 tileIdentity[144];
+shared vec4 tileBase[144],tileNormal[144],tilePbr[144];
+shared vec4 tileDiffuse[144],tileSpecular[144],tileCoat[144];
+void loadFreshTile() {
+    uint side=8u/historyStride+4u;
+    ivec2 origin=ivec2(gl_WorkGroupID.xy*8u/historyStride)-2;
+    ivec2 extent=textureSize(historyFreshDiffuse,0);
+    for(uint i=gl_LocalInvocationIndex;i<side*side;i+=64u) {
+        ivec2 q=origin+ivec2(i%side,i/side);
+        tileIdentity[i]=uvec2(0xffffffffu);
+        if(any(lessThan(q,ivec2(0))) || any(greaterThanEqual(q,extent))) continue;
+        ivec2 position=q*int(historyStride);
+        uvec2 identity=texelFetch(surfaceIds,position,0).xy;
+        tileIdentity[i]=identity;
+        if(identity.x==0xffffffffu) continue;
+        uint at=uint(position.y)*historyExtentSamples.x+uint(position.x);
+        SurfaceMaterial material=preparedMaterials[at];
+        tileBase[i]=material.baseAlpha;
+        tileNormal[i]=material.normalRoughness;
+        tilePbr[i]=material.pbrMetallic;
+        tileDiffuse[i]=texelFetch(historyFreshDiffuse,q,0);
+        tileSpecular[i]=texelFetch(historyFreshSpecular,q,0);
+        tileCoat[i]=texelFetch(historyFreshCoat,q,0);
+    }
+}
+void main() {
+    // Every invocation, including the partial output edge, reaches the barrier.
+    loadFreshTile();
+    barrier();
+    uvec2 pixel=gl_GlobalInvocationID.xy;
+    if(any(greaterThanEqual(pixel,historyExtentSamples.xy))) return;
+    uint at=pixel.y*historyExtentSamples.x+pixel.x;
+    currentAges[at]=0u;
+    uvec2 identity=texelFetch(surfaceIds,ivec2(pixel),0).xy;
+    if(identity.x==0xffffffffu) return;
+    SurfaceMaterial material=preparedMaterials[at];
+    if(material.normalRoughness.w<0 || texelFetch(currentSurfaceDepth,ivec2(pixel),0).r>=1) return;
+    uint oldPixel;
+    bvec3 accepted=historyCorrespondence(ivec2(pixel),oldPixel);
+    bvec3 needed=bvec3(material.pbrMetallic.w<1,
+        material.pbrMetallic.x>0 || (material.pbrMetallic.w>0 && any(greaterThan(material.baseAlpha.xyz,vec3(0)))),
+        material.pbrMetallic.y>0);
+    uint ages=0u,profile=0u;
+    for(uint lobe=0u;lobe<3u;++lobe) {
+        if(!needed[lobe]) continue;
+        vec3 current=loadVisibilityLobe(at,lobe),value=current;
+        uint age=1u;
+        if(accepted[lobe]) {
+            vec3 sum=vec3(0),squared=vec3(0);float total=0;
+            ivec2 center=ivec2(gl_LocalInvocationID.xy/historyStride)+2;
+            uint side=8u/historyStride+4u;
+            for(int y=-2;y<=2;++y) for(int x=-2;x<=2;++x) {
+                ivec2 q=center+ivec2(x,y);
+                uint other=uint(q.y)*side+uint(q.x);
+                if(any(notEqual(tileIdentity[other],identity))) continue;
+                SurfaceMaterial guide=SurfaceMaterial(tileBase[other],tileNormal[other],tilePbr[other],vec4(0));
+                if(!historyMaterialCompatible(material,guide)[lobe]) continue;
+                vec4 sampleValue=lobe==0u?tileDiffuse[other]:lobe==1u?tileSpecular[other]:tileCoat[other];
+                if(sampleValue.w<0) continue;
+                vec3 difference=sampleValue.rgb-current;
+                float distance=max(abs(difference.x),max(abs(difference.y),abs(difference.z)));
+                float weight=exp(-float(x*x+y*y)/4.5)*exp(-distance*distance/.125);
+                sum+=weight*sampleValue.rgb;squared+=weight*sampleValue.rgb*sampleValue.rgb;total+=weight;
+            }
+            vec3 mean=total>0?sum/total:current;
+            vec3 sigma=total>0?sqrt(max(squared/total-mean*mean,vec3(0))):vec3(0);
+            current=mean;value=current;
+            uint offset=oldPixel*9u+lobe*3u;
+            vec3 history=vec3(previousVisibilityWords[offset],previousVisibilityWords[offset+1u],previousVisibilityWords[offset+2u]);
+            // Fresh disagreement drops history and requests the normal sample
+            // count next frame, even on a stationary receiver.
+            if(any(greaterThan(abs(history-current),max(vec3(.2),sigma)))) age=0u;
+            else {
+                history=clamp(history,mean-1.25*sigma-.02,mean+1.25*sigma+.02);
+                age=min(((previousAges[oldPixel]>>(lobe*8u))&255u)+1u,historySequence.y);
+                value=mix(history,current,1/float(age));profile|=256u<<lobe;
+            }
+        }
+        storeVisibilityLobe(at,lobe,value);ages|=age<<(lobe*8u);
+    }
+    currentAges[at]=ages;
+    if(profileHistory) historyProfile[at]|=profile;
+}

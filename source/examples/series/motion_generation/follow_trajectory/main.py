@@ -17,67 +17,74 @@
 
 from __future__ import annotations
 
+import argparse
 import math
-import os
-import time
+import posixpath
+from collections.abc import Iterator
+from contextlib import ExitStack
+from itertools import count
 
-import isaacsim.physics_engines.ovphysx  # noqa: F401
-import isaacsim.robot_motion.experimental.motion_generation as mg
+import isaacsim.physics_engines.physx  # noqa: F401
+import isaacsim.robot_motion.motion_generation as mg
 import numpy as np
 import warp as wp
-from isaacsim.foundation.objects import Stage
-from isaacsim.physics.entities import ArticulationEntity
-from isaacsim.physics.manager import PhysicsManager
+from isaacsim.client.prims.composites import GroundPlane
+from isaacsim.client.prims.lights import DistantLight
+from isaacsim.client.prims.physics import Articulation
+from isaacsim.client.prims.physics_scenes import PhysxScene
+from isaacsim.client.prims.sensors.rendered import CameraSensor
+from isaacsim.client.stage import Stage
+from isaacsim.context.local import LocalContext, make_local_context
+from isaacsim.physics.manager import PhysicsConfig, make_physics
+from isaacsim.rendering.lite.gl import RENDERER_ID, GlConfig
+from isaacsim.rendering.manager import RendererConfig, make_renderer
+from isaacsim.simulation import FrameClock, PythonParticipant, RationalRate, make_simulation
+from isaacsim.storage.native import get_asset_root_path
+from isaacsim.viewer import Viewer, ViewerConfig
+from isaacsim.viewports import CameraNavigation, RenderProductSource, Viewport
 
+RATE = RationalRate(60)
+_CAMERA_PATH = "/Viewer/Camera"
+_PRODUCT_PATH = f"{_CAMERA_PATH}/RenderProduct"
+
+_TRAJECTORY_COMPLETED = mg.SignalKey("trajectory_completed", wp.bool)
 _ROBOT_PATH = "/World/Franka"
-_DEFAULT_ASSET_ROOT = "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.1"
-_ASSET_ROOT = (os.environ.get("ISAACSIM_ASSET_ROOT") or _DEFAULT_ASSET_ROOT).rstrip("/\\")
-_FRANKA_USD = f"{_ASSET_ROOT}/Isaac/Robots_Multiphysics/FrankaRobotics/FrankaPanda/franka/franka.usda"
+_ASSET_ROOT = get_asset_root_path()
+_FRANKA_USD = posixpath.join(_ASSET_ROOT, "Isaac/Robots_Multiphysics/FrankaRobotics/FrankaPanda/franka/franka.usda")
 _ARM_JOINTS = tuple(f"panda_joint{index}" for index in range(1, 8))
 _FINGER_JOINTS = ("panda_finger_joint1", "panda_finger_joint2")
 _POSE_A = (0.012, -0.568, 0.0, -2.811, 0.0, 3.037, 0.741)
 _POSE_B = (0.330, 0.114, 0.314, -2.291, -0.168, 3.022, 0.741)
 _FINGER_POSITION = 0.04
-_PHYSICS_DT = 1.0 / 60.0
+_PHYSICS_DT = 1.0 / RATE.hz
 
 
-def _author_stage() -> str:
-    """Author the Franka scene and return its unresolved root layer as USDA.
+def _author_stage(context: LocalContext) -> None:
+    """Author the Franka scene.
 
-    Returns:
-        Serialized USDA text for the unresolved root layer.
+    Args:
+        context: Local context in its authoring phase.
     """
-    from isaacsim.foundation.objects import DistantLight, PhysicsScene
-    from isaacsim.foundation.prims import GroundPlane
-    from isaacsim.ovgl_viewport.debug import author_viewport
-    from pxr import Sdf
+    stage = Stage(context)
+    stage.define_prim("/World")
+    ground = GroundPlane.define(context, "/World/Ground", sizes=2.2, colors=[[0.22, 0.24, 0.28]])
+    ground.set_local_poses(translations=[0.25, 0.15, 0.0])
+    scene = PhysxScene.define(context, "/World/PhysicsScene")
+    scene.set_enabled_gpu_dynamics(False)
+    scene.set_broadphase_types("MBP")
 
-    stage = Stage("openusd").create_stage()
-    try:
-        stage.define_prim("/World")
-        ground = GroundPlane("/World/Ground", sizes=2.2, colors=[[0.22, 0.24, 0.28]])
-        ground.set_local_poses(translations=[0.25, 0.15, 0.0])
-        PhysicsScene("/World/PhysicsScene").set_gravities([0.0, 0.0, -9.81])
-
-        light = DistantLight("/World/KeyLight")
-        light.set_intensities([[3500.0]])
-        light.set_colors([[1.0, 0.93, 0.82]])
-        author_viewport(stage)
-        authored_stage_text = stage.export_stage_to_string()
-    finally:
-        stage.close_stage()
-
-    # `Stage.add_reference()` resolves assets before authoring, so Sdf is required for this unresolved remote URI.
-    detached_layer = Sdf.Layer.CreateAnonymous("follow_trajectory.usda")
-    if not detached_layer.ImportFromString(authored_stage_text):
-        raise RuntimeError("OpenUSD could not reconstruct the authored stage layer.")
-    robot_spec = Sdf.CreatePrimInLayer(detached_layer, _ROBOT_PATH)
-    robot_spec.specifier = Sdf.SpecifierDef
-    robot_spec.typeName = "Xform"
-    robot_spec.referenceList.prependedItems = [Sdf.Reference(_FRANKA_USD)]
-    return detached_layer.ExportToString()
+    light = DistantLight.define(context, "/World/KeyLight")
+    light.set_intensities([[3500.0]])
+    light.set_colors([[1.0, 0.93, 0.82]])
+    # `CameraSensor.define` also defines the camera's RenderProduct, with an LdrColor output, at _PRODUCT_PATH.
+    camera = CameraSensor.define(context, _CAMERA_PATH, provider=RENDERER_ID)
+    camera.get_render_products().set_resolutions([1280, 720])
+    # A wide field of view, so the scene fits in view from the navigation eye.
+    camera.get_cameras().set_fields_of_view([60.0])
+    stage.add_reference(_FRANKA_USD, _ROBOT_PATH)
 
 
+# <start-joint-pose-snippet>
 def _make_joint_pose(dof_names: list[str], arm_positions: tuple[float, ...]) -> np.ndarray:
     """Build one named Franka pose in articulation order.
 
@@ -87,6 +94,9 @@ def _make_joint_pose(dof_names: list[str], arm_positions: tuple[float, ...]) -> 
 
     Returns:
         Joint positions in articulation order.
+
+    Raises:
+        RuntimeError: The articulation lacks any of the arm joints.
     """
     expected_names = (*_ARM_JOINTS, *_FINGER_JOINTS)
     missing = [name for name in expected_names if name not in dof_names]
@@ -97,6 +107,10 @@ def _make_joint_pose(dof_names: list[str], arm_positions: tuple[float, ...]) -> 
     return np.asarray([positions_by_name[name] for name in dof_names], dtype=np.float32)
 
 
+# <end-joint-pose-snippet>
+
+
+# <start-plan-trajectory-snippet>
 def _make_trajectory(pose_a: np.ndarray, pose_b: np.ndarray, dof_names: list[str]) -> mg.Trajectory:
     """Time-parameterize a two-pose Franka round trip.
 
@@ -116,168 +130,140 @@ def _make_trajectory(pose_a: np.ndarray, pose_b: np.ndarray, dof_names: list[str
     return path.to_minimal_time_joint_trajectory(
         max_velocities=maximum_velocities,
         max_accelerations=maximum_accelerations,
-        robot_joint_space=dof_names,
+        robot_spec=mg.RobotSpec(joint_space=dof_names, signals=[_TRAJECTORY_COMPLETED]),
         active_joints=dof_names,
     )
 
 
-def _full_command(values: wp.array, indices: wp.array, dof_count: int) -> np.ndarray:
-    """Expand a named joint command into articulation order."""
-    command = np.zeros((1, dof_count), dtype=np.float32)
-    command[0, indices.numpy()] = values.numpy()
-    return command
+# <end-plan-trajectory-snippet>
+
+
+def _run(context: LocalContext, *, visible: bool) -> Iterator[None]:
+    """Yield after each trajectory command so physics can advance before the next sample.
+
+    Args:
+        context: Finalized scene context used by the physics clients.
+        visible: Whether to continue the interactive task until the viewer closes.
+
+    Yields:
+        Control to the next physics and rendering activation.
+
+    Raises:
+        RuntimeError: The articulation is not found, or the follower rejects, restarts without, or returns no joint
+            command for the trajectory.
+    """
+    articulation = Articulation(context, _ROBOT_PATH)
+    if len(articulation.paths) != 1:
+        raise RuntimeError(f"The Franka articulation was not found at {_ROBOT_PATH}.")
+
+    dof_names = list(articulation.dof_names)
+    pose_a = _make_joint_pose(dof_names, _POSE_A)
+    pose_b = _make_joint_pose(dof_names, _POSE_B)
+    trajectory = _make_trajectory(pose_a, pose_b, dof_names)
+
+    articulation.set_dof_positions(pose_a.reshape(1, -1))
+    articulation.set_dof_position_targets(pose_a.reshape(1, -1))
+    # Time zero publishes the initialized state; integration starts on the next activation.
+    yield
+
+    follower = mg.TrajectoryFollower(trajectory.robot_spec, completion_signal=_TRAJECTORY_COMPLETED)
+    completed_cycles = 0
+    print(f"Following a {trajectory.duration:.2f} second Franka round-trip trajectory.")
+    # <start-follow-trajectory-snippet>
+    endpoint_step = math.ceil(trajectory.duration / _PHYSICS_DT)
+    while True:
+        follower.set_trajectory(trajectory)
+        if not follower.reset(t=0.0):
+            raise RuntimeError("TrajectoryFollower rejected the Franka trajectory.")
+        for trajectory_step in count():
+            simulation_time = trajectory.duration if trajectory_step == endpoint_step else trajectory_step * _PHYSICS_DT
+            desired = follower.forward(t=simulation_time)
+            if desired is None:
+                raise RuntimeError("TrajectoryFollower failed to sample the Franka trajectory.")
+            if desired.signals[_TRAJECTORY_COMPLETED].numpy()[0]:
+                break
+            if desired.joints is None or desired.joints.positions is None:
+                raise RuntimeError("TrajectoryFollower returned no Franka joint command.")
+            joints = desired.joints
+            articulation.set_dof_position_targets(joints.positions, dof_indices=joints.position_indices)
+            articulation.set_dof_velocity_targets(joints.velocities, dof_indices=joints.velocity_indices)
+            # The arm drives' gains alone let gravity hold the arm below the trajectory, so the commanded joints
+            # also apply the efforts that cancel gravity in the measured configuration.
+            gravity_efforts = articulation.get_dof_gravity_compensation_forces(dof_indices=joints.position_indices)
+            articulation.set_dof_efforts(gravity_efforts, dof_indices=joints.position_indices)
+            yield
+        completed_cycles += 1
+        print(f"Completed Franka trajectory cycle {completed_cycles}.")
+        if not visible:
+            return
+    # <end-follow-trajectory-snippet>
 
 
 def main(*, visible: bool = True) -> None:
-    """Run a Franka joint trajectory, repeating while the interactive viewport remains open.
+    """Run the example with explicitly scheduled control, physics and rendering.
 
     Args:
-        visible: Whether to present an interactive viewport.
+        visible: Whether to open Electron; headless runs finish after the task completes.
     """
-    os.environ.setdefault("OVGL_SS", "1")
-    ovstage_stage = None
-    physics_manager = None
-    viewport = None
+    physics_config = PhysicsConfig()
+    physics_config.rate = RATE
+    # Headless checks need sampled images, not a desktop stream.
+    render_rate = RATE if visible else RationalRate(2)
+    render_config = RendererConfig()
+    render_config.provider_config = GlConfig()
+    render_config.render_products = [_PRODUCT_PATH]
+    render_config.rate = render_rate
+    render_config.gpu_presentation = visible
+    render_config.cpu_readback = not visible
 
-    try:
-        from isaacsim.ovgl_viewport.debug import Camera, Viewport
+    with ExitStack() as cleanup:
+        context = make_local_context()
+        context.create()
+        cleanup.callback(context.close)
+        _author_stage(context)
+        context.finalize()
 
-        ovstage_stage = Stage("ovstage").import_stage_from_string(_author_stage())
-        physics_manager = PhysicsManager.get_instance()
-        if not physics_manager.switch_physics_engine("ovphysx"):
-            raise RuntimeError("OvPhysX physics engine is unavailable.")
-        physics_manager.setup(dt=_PHYSICS_DT)
-        if not physics_manager.initialize(ovstage_stage.get_stage_ptr(), ovstage_stage.get_stage_id()):
-            raise RuntimeError("Physics initialization failed.")
-
-        articulation = ArticulationEntity("ovphysx", _ROBOT_PATH)
-        if articulation.num_prims != 1:
-            raise RuntimeError(f"The Franka articulation was not found at {_ROBOT_PATH}.")
-
-        dof_names = list(articulation.dof_names)
-        pose_a = _make_joint_pose(dof_names, _POSE_A)
-        pose_b = _make_joint_pose(dof_names, _POSE_B)
-        trajectory = _make_trajectory(pose_a, pose_b, dof_names)
-
-        articulation.set_dof_positions(pose_a.reshape(1, -1))
-        articulation.set_dof_position_targets(pose_a.reshape(1, -1))
-        physics_manager.step()
-        if not physics_manager.publish_transforms_to_stage():
-            raise RuntimeError("Physics transform publication failed.")
-
-        follower = mg.TrajectoryFollower()
-        follower.set_trajectory(trajectory)
-
-        def make_robot_state(values: np.ndarray) -> mg.RobotState:
-            return mg.RobotState(
-                joints=mg.JointState.from_name(
-                    robot_joint_space=dof_names,
-                    positions=(
-                        dof_names,
-                        wp.array(values, dtype=wp.float32, device="cpu"),
-                    ),
-                )
-            )
-
-        cycle_start_state = make_robot_state(pose_a)
-        if not follower.reset(cycle_start_state, None, 0.0):
-            raise RuntimeError("TrajectoryFollower rejected the Franka trajectory.")
-
-        trajectory_step = 0
-        trajectory_step_count = math.ceil(trajectory.duration / _PHYSICS_DT) + 1
-        completed_cycles = 0
-        simulation_complete = False
-        print(f"Following a {trajectory.duration:.2f} second Franka round-trip trajectory.")
-
-        def advance_simulation() -> None:
-            nonlocal completed_cycles
-            nonlocal cycle_start_state
-            nonlocal simulation_complete
-            nonlocal trajectory_step
-
-            simulation_time = min(trajectory_step * _PHYSICS_DT, trajectory.duration)
-            # `TrajectoryFollower` samples an open-loop trajectory, so the state is refreshed only when a cycle resets.
-            desired = follower.forward(cycle_start_state, None, simulation_time)
-            if desired is None or desired.joints is None or desired.joints.positions is None:
-                raise RuntimeError("TrajectoryFollower returned no Franka joint command.")
-            joints = desired.joints
-            for values, indices, setter in (
-                (joints.positions, joints.position_indices, articulation.set_dof_position_targets),
-                (joints.velocities, joints.velocity_indices, articulation.set_dof_velocity_targets),
-                (joints.efforts, joints.effort_indices, articulation.set_dof_efforts),
-            ):
-                if values is not None:
-                    setter(_full_command(values, indices, len(dof_names)))
-            physics_manager.step()
-            if not physics_manager.publish_transforms_to_stage():
-                raise RuntimeError("Physics transform publication failed.")
-            trajectory_step += 1
-
-            if trajectory_step >= trajectory_step_count:
-                completed_cycles += 1
-                print(f"Completed Franka trajectory cycle {completed_cycles}.")
-                if not visible:
-                    simulation_complete = True
-                    return
-                trajectory_step = 0
-                measured_positions = articulation.get_dof_positions().numpy()[0].copy()
-                cycle_start_state = make_robot_state(measured_positions)
-                if not follower.reset(cycle_start_state, None, 0.0):
-                    raise RuntimeError("TrajectoryFollower could not restart the Franka trajectory.")
+        renderer = make_renderer(render_config)
+        cleanup.callback(renderer.close)
+        simulation = make_simulation(context.stage_id, startup_timeout_ns=420_000_000_000)
+        cleanup.enter_context(simulation)
+        simulation.create()
+        control = PythonParticipant(lambda _: _run(context, visible=visible), rate=RATE)
 
         viewport = Viewport(
-            ovstage_stage,
-            title="Franka Motion Generation Trajectory",
-            visible=visible,
-            camera=Camera(
-                target=(0.30, 0.15, 0.45),
-                yaw_radians=0.80,
-                pitch_radians=0.30,
-                distance=2.6,
+            RenderProductSource(context, _PRODUCT_PATH),
+            navigation=CameraNavigation(path=_CAMERA_PATH, eye=(2.0, -1.6, 1.25), target=(0.3, 0.15, 0.45)),
+        )
+        cleanup.enter_context(viewport)
+        viewer = Viewer(
+            viewport,
+            ViewerConfig(
+                title="Franka Motion Generation Trajectory",
+                desktop=visible,
+                rate=render_rate,
+                clicks=False,
+                layout_editing=False,
             ),
         )
-        if not viewport.poll_events():
-            raise RuntimeError("OVGL viewport closed before its initial render.")
-        frame = viewport.render()
+        cleanup.enter_context(viewer)
 
-        if not visible:
-            midpoint_step = trajectory_step_count // 2
-            while not simulation_complete:
-                advance_simulation()
-                if trajectory_step == midpoint_step:
-                    frame = viewport.render()
-            frame = viewport.render()
-        else:
-            last_frame_time = time.monotonic()
-            accumulated_simulation_time = 0.0
-            print(
-                "Controls: drag with the left mouse button to look, use WASD to move, use Q/E for down/up, use the "
-                "wheel to dolly, press R to reset, and press Escape to quit."
-            )
-            while viewport.poll_events():
-                current_time = time.monotonic()
-                accumulated_simulation_time += min(current_time - last_frame_time, 0.25)
-                last_frame_time = current_time
-                steps_this_frame = 0
-                while accumulated_simulation_time >= _PHYSICS_DT and steps_this_frame < 15:
-                    advance_simulation()
-                    accumulated_simulation_time -= _PHYSICS_DT
-                    steps_this_frame += 1
-                frame = viewport.render()
-        print(f"Viewport rendered {frame.frame_number} frame(s).")
-    finally:
-        if viewport is not None:
-            viewport.close()
-        try:
-            if physics_manager is not None and physics_manager.is_initialized():
-                physics_manager.invalidate()
-        finally:
-            if ovstage_stage is not None:
-                ovstage_stage.close_stage()
+        simulation.attach_participant("viewer_control", viewer.control, position=1)
+        simulation.attach_participant("control", control, position=2)
+        simulation.attach_participant("physics", make_physics(physics_config), position=3)
+        simulation.attach_participant("renderer", renderer, position=4)
+
+        # Keep the initial scene still while Electron opens.
+        if visible:
+            viewer.wait_until_ready(simulation, suspend=("control", "physics"))
+
+        clock = FrameClock(RATE, realtime=visible)
+        while viewer.alive and not control.done:
+            simulation.step(clock.next_interval_ns())
 
 
 if __name__ == "__main__":
     try:
+        argparse.ArgumentParser(description=__doc__).parse_args()
         main()
     except KeyboardInterrupt:
         pass

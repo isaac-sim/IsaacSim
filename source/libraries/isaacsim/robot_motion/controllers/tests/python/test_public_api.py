@@ -21,6 +21,7 @@ Carbonite or Omniverse Kit modules. Behavioral and simulation tests remain in th
 
 from __future__ import annotations
 
+import inspect
 import subprocess
 import sys
 
@@ -59,6 +60,22 @@ def test_import_is_kit_free() -> None:
     assert result.returncode == 0, (
         "Kit-free import check failed.\n" f"stdout:\n{result.stdout}\n" f"stderr:\n{result.stderr}"
     )
+
+
+@pytest.mark.parametrize("controller_name", _FROZEN_PUBLIC_API)
+@pytest.mark.parametrize("method_name", ["forward", "reset"])
+def test_controller_keyword_contract(controller_name: str, method_name: str) -> None:
+    """Require the shared keyword-only state and time contract on each existing controller."""
+    import isaacsim.robot_motion.controllers as controllers
+
+    signature = inspect.signature(getattr(getattr(controllers, controller_name), method_name))
+    for name in ("estimated_state", "setpoint_state", "t"):
+        assert signature.parameters[name].kind is inspect.Parameter.KEYWORD_ONLY
+    for name in ("estimated_state", "setpoint_state"):
+        assert signature.parameters[name].default is None
+    assert signature.parameters["t"].default is inspect.Parameter.empty
+    with pytest.raises(TypeError):
+        signature.bind(object(), None, None, 0.0)
 
 
 if __name__ == "__main__":

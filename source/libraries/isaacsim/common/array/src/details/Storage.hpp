@@ -20,6 +20,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -35,6 +36,7 @@ namespace details
 {
 
 class CudaEvent;
+class HostReadiness;
 
 /**
  * @class Storage
@@ -61,10 +63,10 @@ public:
     Storage(std::shared_ptr<std::byte[]> data, size_t capacity, Device device);
 
     /**
-     * @brief Releases the allocation, deferring it behind any outstanding CUDA event.
-     * @details The allocation is freed inline only when no producer or consumer event is pending;
-     *          otherwise it is handed to the retirement worker and freed once the device work
-     *          completes.
+     * @brief Releases the allocation, deferring it behind unfinished producer or consumer work.
+     * @details Successful, completed host futures and CUDA events do not defer cleanup. Pending completion
+     *          signals keep the allocation on the retirement worker until work completes.
+     *          Failed completion quarantines ownership instead of reclaiming possibly active memory.
      */
     ~Storage() noexcept;
 
@@ -125,6 +127,12 @@ public:
     void recordExternalWrite(std::uintptr_t stream);
 
     /**
+     * @brief Sets immutable host readiness before this allocation is exposed to any consumer.
+     * @param[in] ready Future that becomes ready when the producer has finished writing.
+     */
+    void setHostReadiness(std::shared_future<void> ready);
+
+    /**
      * @brief Blocks the calling thread until the recorded producer work has completed.
      * @throws std::runtime_error if the CUDA synchronization fails.
      */
@@ -139,11 +147,12 @@ private:
     void _requireWaitCanFinish(bool wouldBlock, const char* callerName) const;
     void _addHolder();
     void _removeHolder(std::thread::id owner);
-    void cancelRead();
-    void cancelWrite();
-    bool synchronizeStream(std::uintptr_t stream) const noexcept;
-    bool synchronizeEvent(const std::shared_ptr<CudaEvent>& event) const noexcept;
-    void quarantine() noexcept;
+    void _cancelRead();
+    void _cancelWrite();
+    bool _synchronizeStream(std::uintptr_t stream) const noexcept;
+    bool _synchronizeEvent(const std::shared_ptr<CudaEvent>& event) const noexcept;
+    void _quarantine() noexcept;
+    void _waitForHostReadiness() const;
 
     std::shared_ptr<std::byte[]> m_data;
     std::byte* m_pointer;
@@ -157,6 +166,7 @@ private:
     // Open access scopes per acquiring thread, used only to reject a wait that could never finish.
     std::unordered_map<std::thread::id, size_t> m_holders;
     std::shared_ptr<CudaEvent> m_ready;
+    std::shared_ptr<HostReadiness> m_hostReady;
     std::unordered_map<std::uintptr_t, std::shared_ptr<CudaEvent>> m_readerCompletions;
     std::unique_ptr<Quarantine> m_quarantineAnchor;
 };

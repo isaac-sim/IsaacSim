@@ -1,8 +1,8 @@
 Package: pywin32_ctypes
 Version: 0.2.2
 Ecosystem: pypi
-License: BSD-3-Clause
-Homepage: https://github.com/enthought/pywin32-ctypes
+License: NOASSERTION
+Homepage: Not provided
 
 This software is OSI Certified Open Source Software.
 OSI Certified is a certification mark of the Open Source Initiative.

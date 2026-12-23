@@ -1,0 +1,40 @@
+context:
+  version: "1.3"
+  commit: 9e1f07b159d3cb777f1c67ed31fc11fd117986f4
+
+package:
+  name: meshoptimizer-clusterlod
+  version: ${{ version }}
+
+source:
+  url: https://github.com/zeux/meshoptimizer/archive/${{ commit }}.tar.gz
+  sha256: e753b45fbc410031bd69cb278180ae31fa0d5430d0c3e662e3a3b100467ce0b3
+
+# conda-forge's meshoptimizer ships the library, but not the cluster LOD builder from its demo directory, which a
+# consumer compiles against the same meshoptimizer release.
+requirements:
+  build:
+    - python ==3.12.13
+  run:
+    - meshoptimizer ==${{ version }}
+
+build:
+  number: 0
+  script:
+    - if: win
+      then: python "%RECIPE_DIR%/install.py"
+      else: python "$RECIPE_DIR/install.py"
+
+tests:
+  - package_contents:
+      include:
+        - meshoptimizer-clusterlod/clusterlod.h
+      files:
+        - licenses/meshoptimizer-clusterlod/LICENSE.md
+
+about:
+  homepage: https://github.com/zeux/meshoptimizer
+  license: MIT
+  license_file: LICENSE.md
+  repository: https://github.com/zeux/meshoptimizer
+  summary: The header-only cluster LOD builder from meshoptimizer's demo directory.

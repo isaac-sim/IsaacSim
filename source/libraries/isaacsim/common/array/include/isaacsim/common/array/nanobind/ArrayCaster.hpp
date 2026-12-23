@@ -16,14 +16,18 @@
 #pragma once
 
 #include "isaacsim/common/array/Array.hpp"
+#include "isaacsim/common/array/ManagedAccess.hpp"
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 
+#include <atomic>
 #include <cstddef>
 #include <exception>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <vector>
 
 // A nanobind type caster that exchanges isaacsim::common::array::Array with Python as a wp.array.
@@ -32,15 +36,14 @@
 //   - C++ -> Python (from_cpp): zero-copy, via DLPack and warp.from_dlpack().
 //   - Python -> C++ (from_python): zero-copy alias of a strided array-like source on either a
 //     CPU or a CUDA device (shared memory); a bare Python scalar built directly as a 0-dim Array; or
-//     a Python list/tuple copied via numpy.ascontiguousarray(). Meaningful negative-stride, non-numeric, and
+//     a Python list/tuple copied via numpy.ascontiguousarray(). Negative-stride, non-numeric, and
 //     unsupported-dtype inputs are rejected (the conversion fails, surfacing as nanobind's standard
 //     incompatible-arguments error). Because that error names only the expected signature, a
 //     conversion that was attempted and failed also reports its specific cause through
 //     sys.unraisablehook; see reportConversionFailure().
 //
-// This library has no Python bindings of its own, so the caster is covered from the nearest module
-// that exposes it: isaacsim/physics/manager/tests/python/test_array_caster.py. Keep that file in
-// mind when changing the conversion or reporting behavior here.
+// Deferred export waits are covered by common/array/tests/python/test_array_caster.py using a test-only binding.
+// Conversion and reporting behavior is also covered by physics/manager/tests/python/test_array_caster.py.
 
 namespace isaacsim
 {
@@ -67,6 +70,149 @@ inline bool isPySequence(nanobind::handle object)
 inline bool isPyScalar(nanobind::handle object)
 {
     return PyBool_Check(object.ptr()) || PyLong_Check(object.ptr()) || PyFloat_Check(object.ptr());
+}
+
+// --- Releasing a Python-backed import ----------------------------------------------------------
+// The Python references an imported Array keeps alive: the converted argument and nanobind's ndarray.
+struct PythonImportOwner
+{
+    PyObject* source;
+    nanobind::ndarray<> imported;
+
+    // Drops the references and this owner, allocated with new. The calling thread must hold the GIL.
+    void release() noexcept
+    {
+        PyObject* releasedSource = source;
+        delete this;
+        Py_DECREF(releasedSource);
+    }
+
+    // The owners the array library's retirement worker released in its current batch, on this thread.
+    static std::vector<PythonImportOwner*>& batch() noexcept
+    {
+        thread_local std::vector<PythonImportOwner*> s_batch;
+        return s_batch;
+    }
+};
+
+// Keeps threads with no Python thread state from taking the GIL once interpreter exit has begun. One per binding
+// module; never destroyed, because native threads can release imported Arrays during static destruction.
+struct PythonReleaseFence
+{
+    std::atomic<bool> registered{ false }; // closeAtExit() is registered with atexit
+    std::shared_mutex mutex; // held shared from a native thread's check to its last Python call; exclusively to close
+    std::atomic<bool> closed{ false }; // set under an exclusive lock; then threads without a thread state release
+                                       // nothing
+
+    static PythonReleaseFence& instance()
+    {
+        static auto* s_fence = new PythonReleaseFence();
+        return *s_fence;
+    }
+
+    // atexit handler. Interpreter finalization runs atexit handlers before it marks the runtime as finalizing and
+    // before Py_IsInitialized() turns false, so a native thread that passed its check under the shared lock still
+    // finishes with the GIL first: the GIL is released while waiting for it. The fence stays closed if the
+    // interpreter is initialized again.
+    static void closeAtExit()
+    {
+        PythonReleaseFence& fence = instance();
+        nanobind::gil_scoped_release unlocked;
+        std::unique_lock<std::shared_mutex> lock(fence.mutex);
+        fence.closed.store(true);
+    }
+
+    // Registers closeAtExit() once per module. The calling thread must hold the GIL. Until it succeeds, threads
+    // with no thread state release as any thread does.
+    static void registerOnce() noexcept
+    {
+        PythonReleaseFence& fence = instance();
+        if (fence.registered.load())
+        {
+            return;
+        }
+        try
+        {
+            nanobind::module_::import_("atexit").attr("register")(nanobind::cpp_function(&closeAtExit));
+            fence.registered.store(true);
+        }
+        catch (...)
+        {
+            PyErr_Clear();
+        }
+    }
+
+    // Releases the owners in [first, last) with the GIL on a thread with no thread state, unless interpreter exit has
+    // begun: then they are leaked. The check and the GIL acquisition happen under one shared lock, so closeAtExit()
+    // cannot pass between them.
+    static void releaseOnNativeThread(PythonImportOwner* const* first, PythonImportOwner* const* last) noexcept
+    {
+        PythonReleaseFence& fence = instance();
+        std::shared_lock<std::shared_mutex> lock(fence.mutex);
+        if (fence.closed.load() || !Py_IsInitialized())
+        {
+            return;
+        }
+        nanobind::gil_scoped_acquire gil;
+        for (; first != last; ++first)
+        {
+            (*first)->release();
+        }
+    }
+};
+
+// Runs at the end of a retirement batch: takes the GIL once and drops every import the batch released.
+inline void releasePythonImportBatch(void*) noexcept
+{
+    std::vector<PythonImportOwner*> owners;
+    owners.swap(PythonImportOwner::batch());
+    PythonReleaseFence::releaseOnNativeThread(owners.data(), owners.data() + owners.size());
+}
+
+// Drops an imported Array's Python references, a PythonImportOwner allocated with new, from any thread, taking the
+// GIL. It takes void* so the generated API reference does not need PythonImportOwner.
+//
+// When CUDA work that read imported Arrays completes, the array library's retirement worker releases them one after
+// another. Taking the GIL for each makes the worker and the running Python thread hand it back and forth once per
+// release, so there the references are collected and dropped once for the batch, when it ends. They are still dropped
+// on the worker, never on another thread, so a finalizer that needs a lock the main thread holds simply waits for it.
+//
+// A thread with a Python thread state releases as before, including the main thread in an atexit handler. A thread
+// without one, such as the worker, never takes the GIL once interpreter exit has begun (see PythonReleaseFence): from
+// then on its references are leaked. So finalizers of imported Python objects must not wait, during interpreter
+// exit, for an atexit handler or for a lock the main thread holds: the exit would wait for them.
+inline void releasePythonImport(void* releasedOwner) noexcept
+{
+    auto* owner = static_cast<PythonImportOwner*>(releasedOwner);
+    if (!Py_IsInitialized())
+    {
+        return;
+    }
+    PythonReleaseFence& fence = PythonReleaseFence::instance();
+    if (!fence.registered.load() || PyGILState_GetThisThreadState() != nullptr)
+    {
+        nanobind::gil_scoped_acquire gil;
+        owner->release();
+        return;
+    }
+    if (fence.closed.load())
+    {
+        return;
+    }
+    std::vector<PythonImportOwner*>& batch = PythonImportOwner::batch();
+    try
+    {
+        if (!batch.empty() || deferUntilReleaseBatchEnds(&releasePythonImportBatch, nullptr))
+        {
+            batch.push_back(owner);
+            return;
+        }
+    }
+    catch (...)
+    {
+        // No room to collect it: release it now.
+    }
+    PythonReleaseFence::releaseOnNativeThread(&owner, &owner + 1);
 }
 
 // Reports the in-flight exception as the cause of a conversion that was attempted and genuinely
@@ -236,7 +382,7 @@ struct type_caster<isaacsim::common::array::Array>
                 // or heterogeneous input (e.g. ["a", "b"] or [1, "b"]), and can also produce
                 // complex/datetime kinds; accept only boolean ('b'), signed ('i'), unsigned ('u')
                 // and floating ('f') kinds. The exact bit width is still validated downstream by
-                // fromNdarray() -> fromDLPackBorrowed() (which rejects e.g. float16), so this guard only
+                // fromNdarray() -> fromDLPackBorrowed() (which rejects e.g. float128), so this guard only
                 // needs to screen out non-numeric kinds that could otherwise slip through.
                 object kindObject = array.attr("dtype").attr("kind");
                 Py_ssize_t kindLength = 0;
@@ -266,9 +412,9 @@ struct type_caster<isaacsim::common::array::Array>
 
     // Import an array-like source (warp.array or any DLPack/buffer-protocol array) and alias its
     // buffer zero-copy into an Array, on the device the source already lives on (CPU or CUDA).
-    // Non-negative strides are preserved; irrelevant negative singleton/empty strides are canonicalized.
-    // Meaningful negative strides fail conversion. The resulting Array shares memory with the Python
-    // array (writes on either side are visible to the other, until copy() or clone() is called).
+    // Non-negative strides are preserved, surfacing unsupported negative strides as a clean conversion
+    // failure. The resulting Array shares memory with the Python array (writes on either side are
+    // visible to the other, until copy() or clone() is called).
     bool fromNdarray(handle src, uint8_t flags, cleanup_list* cleanup) noexcept
     {
         namespace ica = isaacsim::common::array;
@@ -296,12 +442,7 @@ struct type_caster<isaacsim::common::array::Array>
             tensor.strides = const_cast<int64_t*>(array.stride_ptr());
             tensor.byte_offset = 0;
 
-            bool hasNegativeStride = false;
-            for (int32_t axis = 0; tensor.strides && axis < tensor.ndim; ++axis)
-            {
-                hasNegativeStride = hasNegativeStride || tensor.strides[axis] < 0;
-            }
-            const ica::Array borrowed = hasNegativeStride ? ica::fromDLPack(tensor) : ica::fromDLPackBorrowed(tensor);
+            const ica::Array borrowed = ica::fromDLPackBorrowed(tensor);
 
             // Zero-copy alias of the source buffer (a device pointer for a CUDA source, which
             // fromBuffer() adopts as device storage). Keep both the original argument and nanobind's
@@ -317,25 +458,25 @@ struct type_caster<isaacsim::common::array::Array>
             // boundary and never unwinds into the catch below. Verified: re-exporting a consumed
             // capsule terminates with std::bad_cast via __cxa_call_terminate.
             //
-            // A raw PyObject* is captured for the source (rather than an nb::object) so the decref
-            // happens exactly once, inside the deleter, under the GIL — capturing an nb::object
-            // would make the lambda's own destructor decref without the GIL held. The deleter may
-            // run on any thread, at any time, so it re-acquires the GIL; the Py_IsInitialized()
-            // guard covers the case where an Array outlives interpreter finalization.
+            // A raw PyObject* is kept for the source (rather than an nb::object) so the decref happens
+            // exactly once, under the GIL, in releasePythonImport() -- an nb::object would decref in the
+            // deleter's own destructor without the GIL held. The deleter may run on any thread, at any time,
+            // so the references are dropped with the GIL taken there, or once for a retirement batch; an Array
+            // that outlives interpreter exit leaks them (PythonReleaseFence, registered here with the GIL held).
+            //
+            // Because it waits for the GIL, the last reference to such an Array must never be dropped
+            // while holding a lock that a thread holding the GIL can wait for: that deadlocks. Code that
+            // releases values under a lock moves them out and destroys them after unlocking, as
+            // usd::ovstage::WorldState::releaseArrays() and closeStageReleasingArrays() let callers
+            // do. This deleter alone cannot close the class: nanobind's own deleters wait for the GIL
+            // the same way (the std::shared_ptr py_deleter, std::function's pyfunc_wrapper, a retained
+            // nb::ndarray).
+            ica::details::PythonReleaseFence::registerOnce();
             PyObject* keepSource = src.ptr();
             Py_INCREF(keepSource);
-            auto* keepImported = new ndarray<>(array);
-            std::shared_ptr<std::byte[]> aliased(static_cast<std::byte*>(array.data()),
-                                                 [keepSource, keepImported](std::byte*) noexcept
-                                                 {
-                                                     if (!Py_IsInitialized())
-                                                     {
-                                                         return;
-                                                     }
-                                                     gil_scoped_acquire gil;
-                                                     delete keepImported;
-                                                     Py_DECREF(keepSource);
-                                                 });
+            auto* owner = new ica::details::PythonImportOwner{ keepSource, array };
+            std::shared_ptr<std::byte[]> aliased(static_cast<std::byte*>(array.data()), [owner](std::byte*) noexcept
+                                                 { ica::details::releasePythonImport(owner); });
 
             value = ica::Array::fromBuffer(std::move(aliased), borrowed.capacity(), borrowed.shape(), borrowed.dtype(),
                                            borrowed.device(), 0, borrowed.strides());
@@ -374,28 +515,43 @@ struct type_caster<isaacsim::common::array::Array>
     // the losing thread's `object` leaks once.
     static const object& getWarpFromDLPack()
     {
-        static object* cached = nullptr;
-        if (!cached)
+        static object* s_cached = nullptr;
+        if (!s_cached)
         {
             object warp = module_::import_("warp");
             warp.attr("init")();
-            cached = new object(warp.attr("from_dlpack"));
+            s_cached = new object(warp.attr("from_dlpack"));
         }
-        return *cached;
+        return *s_cached;
     }
 
-    // Retain ownership in Python; the temporary read scope orders CUDA readiness for the export.
+    // C++ -> Python: wrap the Array in a managed DLPack tensor and hand a zero-copy ndarray to
+    // warp.from_dlpack(). The managed tensor retains scoped read access until Python releases it.
     static handle from_cpp(const Array& value, rv_policy /*policy*/, cleanup_list* /*cleanup*/) noexcept
     {
         namespace ica = isaacsim::common::array;
 
         try
         {
-            auto access = ica::acquireRead(value);
+            std::unique_ptr<DLManagedTensorVersioned, void (*)(DLManagedTensorVersioned*)> managed(
+                [retained = value]
+                {
+                    // Managed export can wait for a deferred producer. Other Python threads
+                    // (including the simulation loop or the producer itself) must remain runnable.
+                    gil_scoped_release guard;
+                    return ica::toDLPackVersioned(retained);
+                }(),
+                [](DLManagedTensorVersioned* tensor) noexcept
+                {
+                    if (tensor)
+                    {
+                        tensor->deleter(tensor);
+                    }
+                });
             // `tensor.data` already addresses element 0: every export in this library resolves the
             // Array's view offset rather than publishing a base pointer plus byte_offset, which
             // nanobind's ndarray has no field for and warp would ignore.
-            const DLTensor tensor = ica::toDLPackBorrowed(value);
+            const DLTensor& tensor = managed->dl_tensor;
             std::vector<size_t> shape(static_cast<size_t>(tensor.ndim));
             for (size_t axis = 0; axis < shape.size(); ++axis)
             {
@@ -404,9 +560,13 @@ struct type_caster<isaacsim::common::array::Array>
 
             nanobind::dlpack::dtype dtype{ tensor.dtype.code, tensor.dtype.bits, tensor.dtype.lanes };
 
-            auto retained = std::make_unique<Array>(value);
-            capsule owner(retained.get(), [](void* pointer) noexcept { delete static_cast<Array*>(pointer); });
-            retained.release();
+            capsule owner(managed.get(),
+                          [](void* pointer) noexcept
+                          {
+                              auto* tensor = static_cast<DLManagedTensorVersioned*>(pointer);
+                              tensor->deleter(tensor);
+                          });
+            managed.release();
 
             ndarray<> array(tensor.data, shape.size(), shape.data(), owner, tensor.strides, dtype,
                             static_cast<int>(tensor.device.device_type), tensor.device.device_id);

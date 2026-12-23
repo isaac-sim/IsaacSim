@@ -13,12 +13,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# The pinned Pinocchio wheels used by Pink support Linux x86_64.
+set(pink_modules)
+if(LINUX AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+    list(APPEND pink_modules isaacsim.robot_motion.pink)
+endif()
+
 isaacsim_add_group(
     NAME isaacsim_robot_motion
     MODULES
-        isaacsim.robot_motion.experimental.motion_generation
+        isaacsim.robot_motion.motion_generation
+        isaacsim.robot_motion.policy
         isaacsim.robot_motion.controllers
         isaacsim.robot_motion.cumotion
+        ${pink_modules}
 )
 
 isaacsim_add_group_dependency(
@@ -28,7 +36,17 @@ isaacsim_add_group_dependency(
 
 isaacsim_add_group_dependency(
     GROUP isaacsim_robot_motion
-    DEPENDS_ON isaacsim_deprecated
+    DEPENDS_ON isaacsim_client
+)
+
+isaacsim_add_group_dependency(
+    GROUP isaacsim_robot_motion
+    DEPENDS_ON isaacsim_usd
+)
+
+isaacsim_add_group_dependency(
+    GROUP isaacsim_robot_motion
+    DEPENDS_ON isaacsim_context
 )
 
 isaacsim_add_group_dependency(
@@ -36,6 +54,11 @@ isaacsim_add_group_dependency(
     DEPENDS_ON isaacsim_robot_motion_schema
 )
 
-add_subdirectory(experimental/motion_generation)
+add_subdirectory(motion_generation)
 add_subdirectory(controllers)
 add_subdirectory(cumotion)
+
+add_subdirectory(policy)
+if(pink_modules)
+    add_subdirectory(pink)
+endif()

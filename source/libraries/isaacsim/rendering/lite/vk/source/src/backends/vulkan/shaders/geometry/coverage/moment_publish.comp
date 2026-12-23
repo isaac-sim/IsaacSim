@@ -1,0 +1,77 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+#extension GL_GOOGLE_include_directive:require
+#include "moment_record.glsl"
+#include "moment_address.glsl"
+layout(local_size_x=64) in;
+struct Job {uvec4 key,meta;};
+layout(set=0,binding=0,std430) readonly buffer Ranges {uvec4 ranges[];};
+layout(set=0,binding=1,std430) readonly buffer Jobs {Job jobs[];};
+layout(set=0,binding=2,std430) readonly buffer Entries {Job entries[];};
+layout(set=0,binding=3,std430) readonly buffer Prepared {CoverageMomentRecord prepared[];};
+layout(set=0,binding=4,std430) buffer Resident {CoverageMomentRecord resident[];};
+layout(set=0,binding=5,std430) writeonly buffer Completions {uint completions[];};
+layout(set=0,binding=6,std430) buffer Usage {uint epochs[];};
+layout(push_constant) uniform Parameters {uint budget,slots,nodes,records,ways,epoch;} pc;
+uint publishedRows[8];
+uint publishedCount;
+bool publishedHere(uint row) {
+    for(uint i=0u;i<publishedCount;++i)if(publishedRows[i]==row)return true;
+    return false;
+}
+void publish(uint jobIndex) {
+    completions[jobIndex]=2u;
+    Job job=jobs[jobIndex];
+    if(job.meta.w==0u || job.meta.x>=pc.slots || job.key.x>=pc.nodes)return;
+    Job entry=entries[job.meta.x];
+    if(entry.meta.x!=1u || entry.meta.z!=job.meta.y || any(notEqual(entry.key,job.key)))return;
+    uvec4 range=ranges[job.key.x];
+    if(any(notEqual(range.xy,job.key.yz)) || job.key.w>=range.w)return;
+    if(pc.ways==0u && (range.z>pc.records || range.w>pc.records-range.z))return;
+    if(pc.ways!=0u && (range.z!=0u || range.w>4096u))return;
+    CoverageMomentRecord record=prepared[jobIndex];
+    if(record.meta.x!=job.meta.y || record.meta.y!=1u || record.meta.z>512u*512u ||
+       any(notEqual(record.key,job.key)))return;
+    for(uint k=0u;k<7u;++k)
+        if(any(isnan(record.values[k])) || any(isinf(record.values[k])))return;
+    if(record.values[0].w<0 || (record.meta.z==0u && record.values[0].w!=0))return;
+    uint target=range.z+job.key.w;
+    if(pc.ways!=0u) {
+        uint first=coverageMomentBucket(job.key.x,job.key.w,pc.records,pc.ways);
+        target=0xffffffffu;uint bestClass=3u,oldest=0xffffffffu;
+        for(uint at=first;at<first+pc.ways;++at) {
+            CoverageMomentRecord old=resident[at];
+            if(old.meta.y==1u && old.key.x==job.key.x && old.key.w==job.key.w) {
+                // An already current row is immutable for its complete key.
+                if(all(equal(old.key,job.key))){completions[jobIndex]=1u;return;}
+                if(publishedHere(at))return;
+                target=at;break;
+            }
+            if(publishedHere(at))continue;
+            uint category=2u;
+            if(old.meta.y!=1u)category=0u;
+            else if(old.key.x>=pc.nodes)category=1u;
+            else if(any(notEqual(old.key.yz,ranges[old.key.x].xy)) || old.key.w>=ranges[old.key.x].w)category=1u;
+            if(category<bestClass || (category==bestClass && epochs[at]<oldest)) {
+                target=at;bestClass=category;oldest=epochs[at];
+            }
+        }
+        if(target==0xffffffffu)return;
+        // A later job cannot evict an earlier publication from this batch.
+        publishedRows[publishedCount++]=target;
+        epochs[target]=pc.epoch;
+    }
+    resident[target]=record;
+    completions[jobIndex]=1u;
+}
+void main() {
+    if(gl_LocalInvocationIndex!=0u)return;
+    if(pc.ways==0u) {if(gl_WorkGroupID.y<pc.budget)publish(gl_WorkGroupID.y);}
+    else {
+        // At most eight scheduler jobs. Serial publication avoids hash-bucket
+        // write races and GPU spinlocks; capture and reduction stay parallel.
+        publishedCount=0u;
+        for(uint job=0u;job<pc.budget;++job)publish(job);
+    }
+}

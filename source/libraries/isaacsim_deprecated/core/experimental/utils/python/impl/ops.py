@@ -37,6 +37,9 @@ def _broadcastable_shape(src: tuple[int], dst: tuple[int]) -> tuple[tuple[int] |
     Returns:
         A tuple containing the supporting shape and boolean flags for each axis indicating
         whether broadcasting is needed.
+
+    Raises:
+        ValueError: The source shape cannot be broadcast to the destination shape.
     """
     shape = [1] * len(dst)
     axes = [True] * len(dst)
@@ -111,7 +114,7 @@ def parse_device(device: str | wp.Device | None, *, raise_on_invalid: bool = Fal
             return wp.get_device(device)
         except ValueError as e:
             if raise_on_invalid:
-                raise ValueError(f"Invalid device specification ({device}): {e}")
+                raise ValueError(f"Invalid device specification ({device}): {e}") from e
             _default_device = wp.get_device()
             _log.warning(f"Invalid device specification ({device}): {e}. Using default device ({_default_device})")
             return _default_device

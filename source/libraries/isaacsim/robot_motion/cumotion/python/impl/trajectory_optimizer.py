@@ -20,8 +20,10 @@ from __future__ import annotations
 import pathlib
 
 import cumotion
+import isaacsim.robot_motion.motion_generation as mg
 import numpy as np
 import warp as wp
+from isaacsim.common.profiling import ovpc
 
 from ._logging import get_logger
 from .configuration_loader import CumotionRobot
@@ -38,7 +40,7 @@ class TrajectoryOptimizer:
 
     Args:
         cumotion_robot: Robot configuration containing kinematics and joint information.
-        robot_joint_space: List of joint names defining the robot's joint space.
+        robot_spec: Shared joint and site interface for states and controllers.
         cumotion_world_interface: World interface providing collision geometry.
         tool_frame: Name of the tool frame for task space planning. Defaults to None,
             which uses the first tool frame defined in the robot description.
@@ -53,7 +55,7 @@ class TrajectoryOptimizer:
 
             optimizer = TrajectoryOptimizer(
                 cumotion_robot=robot_config,
-                robot_joint_space=joint_names,
+                robot_spec=spec,
                 cumotion_world_interface=world_interface,
             )
             # See cuMotion documentation for creating target specifications
@@ -63,7 +65,7 @@ class TrajectoryOptimizer:
     def __init__(
         self,
         cumotion_robot: CumotionRobot,
-        robot_joint_space: list[str],
+        robot_spec: mg.RobotSpec,
         cumotion_world_interface: CumotionWorldInterface,
         tool_frame: str | None = None,
         trajectory_optimizer_config_filename: pathlib.Path | str | None = None,
@@ -75,6 +77,8 @@ class TrajectoryOptimizer:
                 raise RuntimeError("No tool frames available in robot description and no tool_frame was provided.")
             tool_frame = tool_frame_names[0]
 
+        self._robot_spec = robot_spec
+        robot_joint_space = robot_spec.joint_space
         if not set(cumotion_robot.controlled_joint_names).issubset(set(robot_joint_space)):
             raise ValueError(
                 f"Cumotion controlled joints {cumotion_robot.controlled_joint_names} are not a subset of the "
@@ -133,6 +137,11 @@ class TrajectoryOptimizer:
         """
         return self._trajectory_optimizer_config
 
+    @ovpc.profile(
+        name="TrajectoryOptimizer.plan_to_goal",
+        category="isaacsim.robot_motion.cumotion",
+        modes=ovpc.InstrumentationMode.NVTX,
+    )
     def plan_to_goal(
         self,
         initial_cspace_position: wp.array | np.ndarray | list[float],
@@ -211,5 +220,5 @@ class TrajectoryOptimizer:
         return CumotionTrajectory(
             trajectory=result.trajectory(),
             cumotion_robot=self._cumotion_robot,
-            robot_joint_space=self._robot_joint_space,
+            robot_spec=self._robot_spec,
         )

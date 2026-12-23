@@ -1,0 +1,633 @@
+
+### 1 physics:velocity, untimed
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: simulation_running
+response:
+  result_sets {
+    attributes: "usd-path"
+    columns {
+      packed_string {
+        values: "/R/A"
+        values: "/R/B"
+      }
+    }
+  }
+  read_watermark_ns: 120000004
+  available_watermark_ns: 120000004
+
+### 2 physics:velocity, one prim
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: simulation_running
+response:
+  read_watermark_ns: 120000004
+  available_watermark_ns: 120000004
+
+### 3 physics:velocity, predicate
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: simulation_running
+response:
+  result_sets {
+    attributes: "usd-path"
+    columns {
+      packed_string {
+        values: "/R/A"
+        values: "/R/B"
+      }
+    }
+  }
+  read_watermark_ns: 120000004
+  available_watermark_ns: 120000004
+
+### 4 physics:velocity, latest timestamped
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: simulation_running
+response:
+  read_watermark_ns: 120000004
+  available_watermark_ns: 120000004
+
+### 5 physics:velocity, end ordinal
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: unpublished
+response:
+  result_sets {
+    attributes: "usd-path"
+    columns {
+      packed_string {
+        values: "/R/A"
+        values: "/R/B"
+      }
+    }
+  }
+  read_watermark_ns: 80000008
+  available_watermark_ns: 120000004
+
+### 6 physics:velocity, start ordinal
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: simulation_running
+response:
+  read_watermark_ns: 120000004
+  available_watermark_ns: 120000004
+
+### 7 physics:velocity, timestamped to an end
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: unpublished
+response:
+  read_watermark_ns: 80000008
+  available_watermark_ns: 120000004
+
+### 8 rigid-body:transforms, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "rigid-body:transforms"
+    columns {
+      packed_string {
+        values: "/R/A"
+        values: "/R/B"
+      }
+    }
+    columns {
+      packed_float_array {
+        values {
+          values: [1, 2, 3, 0, 0, 0, 1]
+        }
+        values {
+          values: [4, 5, 6, 0, 0, 0, 1]
+        }
+      }
+    }
+  }
+  read_watermark_ns: 120000004
+  available_watermark_ns: 120000004
+
+### 9 rigid-body:transforms, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "rigid-body:transforms"
+    columns {
+      packed_float_array {
+        values {
+          values: [4, 5, 6, 0, 0, 0, 1]
+        }
+      }
+    }
+  }
+  read_watermark_ns: 120000004
+  available_watermark_ns: 120000004
+
+### 10 rigid-body:transforms, predicate
+status: 12
+message: A query on 'rigid-body:transforms', which the stage resolves itself, cannot select from the state a simulation published; select the prims by path
+details:
+trailers:
+  isaacsim-status-code: 7
+response:
+
+### 11 rigid-body:transforms, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: 8
+    attributes: "usd-path"
+    attributes: "rigid-body:transforms"
+    columns {
+      packed_string {
+        values: "/R/A"
+        values: "/R/B"
+      }
+    }
+    columns {
+      packed_float_array {
+        values {
+          values: [1, 2, 3, 0, 0, 0, 1]
+        }
+        values {
+          values: [4, 5, 6, 0, 0, 0, 1]
+        }
+      }
+    }
+  }
+  read_watermark_ns: 120000004
+  available_watermark_ns: 120000004
+
+### 12 rigid-body:transforms, end ordinal
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "rigid-body:transforms"
+    columns {
+      packed_string {
+        values: "/R/A"
+        values: "/R/B"
+      }
+    }
+    columns {
+      packed_float_array {
+        values {
+          values: [1, 2, 3, 0, 0, 0, 1]
+        }
+        values {
+          values: [4, 5, 6, 0, 0, 0, 1]
+        }
+      }
+    }
+  }
+  read_watermark_ns: 80000008
+  available_watermark_ns: 120000004
+
+### 13 rigid-body:transforms, start ordinal
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: 8
+    attributes: "usd-path"
+    attributes: "rigid-body:transforms"
+    columns {
+      packed_string {
+        values: "/R/A"
+        values: "/R/B"
+      }
+    }
+    columns {
+      packed_float_array {
+        values {
+          values: [1, 2, 3, 0, 0, 0, 1]
+        }
+        values {
+          values: [4, 5, 6, 0, 0, 0, 1]
+        }
+      }
+    }
+  }
+  read_watermark_ns: 120000004
+  available_watermark_ns: 120000004
+
+### 14 rigid-body:transforms, timestamped to an end
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: 8
+    attributes: "rigid-body:transforms"
+    columns {
+      packed_float_array {
+        values {
+          values: [1, 2, 3, 0, 0, 0, 1]
+        }
+        values {
+          values: [4, 5, 6, 0, 0, 0, 1]
+        }
+      }
+    }
+  }
+  read_watermark_ns: 80000008
+  available_watermark_ns: 120000004
+
+### 15 xform:world:position, untimed
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: unpublished
+response:
+  result_sets {
+    attributes: "usd-path"
+    columns {
+      packed_string {
+        values: "/R/A"
+        values: "/R/B"
+      }
+    }
+  }
+  read_watermark_ns: 120000004
+  available_watermark_ns: 120000004
+
+### 16 xform:world:position, one prim
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: unpublished
+response:
+  read_watermark_ns: 120000004
+  available_watermark_ns: 120000004
+
+### 17 xform:world:position, predicate
+status: 12
+message: A query on 'xform:world:position', which the stage resolves itself, cannot select from the state a simulation published; select the prims by path
+details:
+trailers:
+  isaacsim-status-code: 7
+response:
+
+### 18 xform:world:position, latest timestamped
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: unpublished
+response:
+  read_watermark_ns: 120000004
+  available_watermark_ns: 120000004
+
+### 19 xform:world:position, end ordinal
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: unpublished
+response:
+  result_sets {
+    attributes: "usd-path"
+    columns {
+      packed_string {
+        values: "/R/A"
+        values: "/R/B"
+      }
+    }
+  }
+  read_watermark_ns: 80000008
+  available_watermark_ns: 120000004
+
+### 20 xform:world:position, start ordinal
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: unpublished
+response:
+  read_watermark_ns: 120000004
+  available_watermark_ns: 120000004
+
+### 21 xform:world:position, timestamped to an end
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: unpublished
+response:
+  read_watermark_ns: 80000008
+  available_watermark_ns: 120000004
+
+### 22 xform:world:orientation, untimed
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: unpublished
+response:
+  result_sets {
+    attributes: "usd-path"
+    columns {
+      packed_string {
+        values: "/R/A"
+        values: "/R/B"
+      }
+    }
+  }
+  read_watermark_ns: 120000004
+  available_watermark_ns: 120000004
+
+### 23 xform:world:orientation, one prim
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: unpublished
+response:
+  read_watermark_ns: 120000004
+  available_watermark_ns: 120000004
+
+### 24 xform:world:orientation, predicate
+status: 12
+message: A query on 'xform:world:orientation', which the stage resolves itself, cannot select from the state a simulation published; select the prims by path
+details:
+trailers:
+  isaacsim-status-code: 7
+response:
+
+### 25 xform:world:orientation, latest timestamped
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: unpublished
+response:
+  read_watermark_ns: 120000004
+  available_watermark_ns: 120000004
+
+### 26 xform:world:orientation, end ordinal
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: unpublished
+response:
+  result_sets {
+    attributes: "usd-path"
+    columns {
+      packed_string {
+        values: "/R/A"
+        values: "/R/B"
+      }
+    }
+  }
+  read_watermark_ns: 80000008
+  available_watermark_ns: 120000004
+
+### 27 xform:world:orientation, start ordinal
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: unpublished
+response:
+  read_watermark_ns: 120000004
+  available_watermark_ns: 120000004
+
+### 28 xform:world:orientation, timestamped to an end
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: unpublished
+response:
+  read_watermark_ns: 80000008
+  available_watermark_ns: 120000004
+
+### 29 n, untimed
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "n"
+    columns {
+      packed_string {
+        values: "/R/A"
+        values: "/R/B"
+      }
+    }
+    columns {
+      packed_float3 {
+        values {
+          z: 1
+        }
+        values {
+          x: 1
+        }
+      }
+      type_name: "normal3f"
+    }
+  }
+  read_watermark_ns: 120000004
+  available_watermark_ns: 120000004
+
+### 30 n, one prim
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "n"
+    columns {
+      packed_float3 {
+        values {
+          x: 1
+        }
+      }
+      type_name: "normal3f"
+    }
+  }
+  read_watermark_ns: 120000004
+  available_watermark_ns: 120000004
+
+### 31 n, predicate
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "n"
+    columns {
+      packed_string {
+        values: "/R/A"
+        values: "/R/B"
+      }
+    }
+    columns {
+      packed_float3 {
+        values {
+          z: 1
+        }
+        values {
+          x: 1
+        }
+      }
+      type_name: "normal3f"
+    }
+  }
+  read_watermark_ns: 120000004
+  available_watermark_ns: 120000004
+
+### 32 n, latest timestamped
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: 8
+    attributes: "usd-path"
+    attributes: "n"
+    columns {
+      packed_string {
+        values: "/R/A"
+        values: "/R/B"
+      }
+    }
+    columns {
+      packed_float3 {
+        values {
+          z: 1
+        }
+        values {
+          x: 1
+        }
+      }
+      type_name: "normal3f"
+    }
+  }
+  read_watermark_ns: 120000004
+  available_watermark_ns: 120000004
+
+### 33 n, end ordinal
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "n"
+    columns {
+      packed_string {
+        values: "/R/A"
+        values: "/R/B"
+      }
+    }
+    columns {
+      packed_float3 {
+        values {
+          z: 1
+        }
+        values {
+          x: 1
+        }
+      }
+      type_name: "normal3f"
+    }
+  }
+  read_watermark_ns: 80000008
+  available_watermark_ns: 120000004
+
+### 34 n, start ordinal
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: 8
+    attributes: "usd-path"
+    attributes: "n"
+    columns {
+      packed_string {
+        values: "/R/A"
+        values: "/R/B"
+      }
+    }
+    columns {
+      packed_float3 {
+        values {
+          z: 1
+        }
+        values {
+          x: 1
+        }
+      }
+      type_name: "normal3f"
+    }
+  }
+  read_watermark_ns: 120000004
+  available_watermark_ns: 120000004
+
+### 35 n, timestamped to an end
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: 8
+    attributes: "n"
+    columns {
+      packed_float3 {
+        values {
+          z: 1
+        }
+        values {
+          x: 1
+        }
+      }
+      type_name: "normal3f"
+    }
+  }
+  read_watermark_ns: 80000008
+  available_watermark_ns: 120000004

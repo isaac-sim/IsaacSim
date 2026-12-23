@@ -23,7 +23,7 @@ from pxr import Usd, UsdGeom, UsdPhysics, UsdShade
 
 from .geometry_reader import GeometryData, read_geometry
 from .inertia_utils import InertiaData, read_inertial_from_prim
-from .transform_utils import get_prim_name, matrix4_to_origin
+from .transform_utils import get_prim_name
 
 _GEOM_TYPES = {"Mesh", "Cube", "Sphere", "Capsule", "Cylinder", "Cone"}
 
@@ -155,14 +155,17 @@ def _iter_geometry_children(prim: Usd.Prim) -> Generator[Usd.Prim, None, None]:
         Descendant geometry prims.
     """
     instance_pred = Usd.TraverseInstanceProxies()
+    iterator = iter(Usd.PrimRange(prim, instance_pred))
 
-    for desc in Usd.PrimRange(prim, instance_pred):
+    for desc in iterator:
         if desc == prim:
             continue
         source = _resolve_prototype(desc)
         if source.HasAPI(UsdPhysics.RigidBodyAPI):
+            iterator.PruneChildren()
             continue
         if source.IsA(UsdPhysics.Joint):
+            iterator.PruneChildren()
             continue
         if desc.GetTypeName() in _GEOM_TYPES:
             yield desc
@@ -243,28 +246,6 @@ def _is_visual_prim(prim: Usd.Prim) -> bool:
     if purpose == UsdGeom.Tokens.guide:
         return False
     return purpose in (UsdGeom.Tokens.default_, UsdGeom.Tokens.render, None, "")
-
-
-def _get_child_origin(
-    child: Usd.Prim, parent: Usd.Prim
-) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
-    """Compute the origin of a child geometry prim relative to its link prim.
-
-    Args:
-        child: Child prim to evaluate.
-        parent: Parent XML element.
-
-    Returns:
-        Origin translation and rotation relative to the parent.
-    """
-    from pxr import Gf, UsdGeom
-
-    xfc = UsdGeom.XformCache()
-    child_world = Gf.Matrix4d(xfc.GetLocalToWorldTransform(child))
-    parent_world = Gf.Matrix4d(xfc.GetLocalToWorldTransform(parent))
-
-    relative = child_world * parent_world.GetInverse()
-    return matrix4_to_origin(relative)
 
 
 def _get_bound_material_name(prim: Usd.Prim) -> str | None:

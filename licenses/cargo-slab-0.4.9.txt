@@ -2,7 +2,9 @@ Package: slab
 Version: 0.4.9
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/tokio-rs/slab
+Homepage: https://crates.io/crates/slab/0.4.9
+
+[LICENSE]
 
 Copyright (c) 2019 Carl Lerche
 

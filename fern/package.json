@@ -1,0 +1,19 @@
+{
+  "name": "isaac-sim-docs",
+  "private": true,
+  "version": "0.0.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "fern-api": "5.186.0",
+    "@playwright/test": "1.56.1"
+  },
+  "scripts": {
+    "build": "cd .. && ./tools/pixi.sh run --locked -e docs -- python -m tools.isaacsim_libraries.docs.build_fern",
+    "check": "fern check && fern docs md check",
+    "dev": "fern docs dev --port 3005",
+    "test": "(cd .. && ./tools/pixi.sh run --locked -e docs -- python -m pytest tools/isaacsim_libraries/docs/tests/test_fern_renderer.py tools/isaacsim_libraries/docs/tests/test_fern_builder.py -q) && node --test scripts/tests/browser_routes.test.mjs",
+    "check:browser": "node scripts/browser_check.mjs"
+  }
+}

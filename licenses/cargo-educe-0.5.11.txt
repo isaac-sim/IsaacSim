@@ -2,7 +2,9 @@ Package: educe
 Version: 0.5.11
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/magiclen/educe
+Homepage: https://crates.io/crates/educe/0.5.11
+
+[LICENSE]
 
 MIT License
 

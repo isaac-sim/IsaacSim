@@ -1,0 +1,53 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#include "ao_common.glsl"
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=5,r32f) uniform writeonly image2D outputAO;
+void main() {
+    ivec2 pixel=ivec2(gl_GlobalInvocationID.xy), size=imageSize(outputAO);
+    if(any(greaterThanEqual(pixel,size))) return;
+    vec2 uv=(vec2(pixel)+.5)/vec2(size);
+    float z=texture(cameraDepth,uv).r;
+    float ao=1;
+    vec3 N=texture(cameraNormal,uv).xyz;
+    if(lighting.ssao.x>0 && z>0 && dot(N,N)>1e-8) {
+        N=normalize(N);
+        vec3 P=depthPosition(uv,z);
+        // Rotate in the camera's XY plane, expressed in world coordinates.
+        vec3 right=normalize(relativePosition(vec2(.75,.5),.5)-relativePosition(vec2(.25,.5),.5));
+        vec3 up=normalize(cross(right,cameraForward()));
+        ivec2 tile=pixel&3;
+        float angle=float(tile.x+tile.y*4)*(6.28318530718/16);
+        vec3 rv=right*cos(angle)+up*sin(angle);
+        vec3 T=rv-N*dot(rv,N);
+        if(dot(T,T)<1e-8) T=abs(N.z)<.9 ? vec3(0,0,1) : vec3(1,0,0);
+        T=normalize(T-N*dot(T,N));
+        mat3 basis=mat3(T,cross(N,T),N);
+        float occ=0;
+        for(int i=0;i<16;++i) {
+            float u1=fract(float(i)*.7548776662+.5);
+            float u2=fract(float(i)*.5698402909+.5);
+            float phi=6.28318530718*u2;
+            float t=(float(i)+.5)/16;
+            vec3 kernel=vec3(cos(phi)*sqrt(u1),sin(phi)*sqrt(u1),sqrt(1-u1))*(.3+.7*t*t);
+            vec3 samplePosition=P+(basis*kernel)*lighting.ssao.x;
+            vec4 clip=lighting.viewProjection*vec4(samplePosition,1);
+            if(clip.w<=0) continue;
+            vec2 suv=clip.xy/clip.w*vec2(.5,-.5)+.5;
+            if(any(lessThan(suv,vec2(0))) || any(greaterThan(suv,vec2(1)))) continue;
+            float sz=texture(cameraDepth,suv).r;
+            if(sz<=0) continue;
+            vec3 d=depthPosition(suv,sz)-P;
+            float len=length(d);
+            if(len<1e-5) continue;
+            float cosine=dot(N,d/len);
+            if(cosine<=lighting.ssao.y) continue;
+            occ+=cosine*clamp(1-len*len/(lighting.ssao.x*lighting.ssao.x),0,1);
+        }
+        ao=clamp(1-occ/16*lighting.ssao.z,0,1);
+    }
+    imageStore(outputAO,pixel,vec4(ao));
+}

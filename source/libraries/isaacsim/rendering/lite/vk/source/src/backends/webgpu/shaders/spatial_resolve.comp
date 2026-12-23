@@ -1,0 +1,54 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// Readback and render-scale resolve. Vulkan copies images to host buffers and
+// uses spatial_resolve.comp only for scaled output. WebGPU buffer copies need
+// 256-byte rows, so every readback packs tightly here instead. At 100% scale
+// the bilinear weights are zero and this is an exact copy of each pixel.
+// With 4x MSAA, color arrives already averaged by the render pass resolve.
+// WebGPU has no depth resolve, so the multisampled variant takes the maximum
+// of the samples: Vulkan's VK_RESOLVE_MODE_MAX_BIT on reverse-Z depth.
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0) uniform texture2D sourceColor;
+#ifdef OVR_MULTISAMPLE_DEPTH
+layout(set=0,binding=1) uniform texture2DMS sourceDepth;
+#else
+layout(set=0,binding=1) uniform texture2D sourceDepth;
+#endif
+layout(set=0,binding=2) uniform sampler unusedSampler;
+layout(set=0,binding=3,std430) buffer HostColor {uint hostColor[];};
+layout(set=0,binding=4,std430) buffer DeviceColor {uint deviceColor[];};
+layout(set=0,binding=5,std430) buffer HostDepth {float hostDepth[];};
+layout(set=0,binding=6,std140) uniform Resolve {uvec2 sourceExtent,outputExtent;uint flags;} resolve;
+vec4 fetchColor(ivec2 pixel) {
+    ivec2 limit=ivec2(resolve.sourceExtent)-1;
+    return texelFetch(sampler2D(sourceColor,unusedSampler),clamp(pixel,ivec2(0),limit),0);
+}
+void main() {
+    uvec2 pixel=gl_GlobalInvocationID.xy;
+    if(any(greaterThanEqual(pixel,resolve.outputExtent))) return;
+    uint at=pixel.y*resolve.outputExtent.x+pixel.x;
+    vec2 position=(vec2(pixel)+.5)*vec2(resolve.sourceExtent)/vec2(resolve.outputExtent);
+    if((resolve.flags&3u)!=0u) {
+        vec2 samplePosition=position-.5,weight=fract(samplePosition);
+        ivec2 low=ivec2(floor(samplePosition));
+        vec4 value=mix(mix(fetchColor(low),fetchColor(low+ivec2(1,0)),weight.x),
+                       mix(fetchColor(low+ivec2(0,1)),fetchColor(low+ivec2(1,1)),weight.x),weight.y);
+        uint packed=packUnorm4x8(clamp(value,0,1));
+        if((resolve.flags&1u)!=0u) hostColor[at]=packed;
+        if((resolve.flags&2u)!=0u) deviceColor[at]=packed;
+    }
+    if((resolve.flags&4u)!=0u) {
+        uvec2 source=min(uvec2(position),resolve.sourceExtent-1u);
+#ifdef OVR_MULTISAMPLE_DEPTH
+        float depth=0;
+        for(int i=0;i<4;++i)
+            depth=max(depth,texelFetch(sourceDepth,ivec2(source),i).r);
+        hostDepth[at]=depth;
+#else
+        hostDepth[at]=texelFetch(sampler2D(sourceDepth,unusedSampler),ivec2(source),0).r;
+#endif
+    }
+}

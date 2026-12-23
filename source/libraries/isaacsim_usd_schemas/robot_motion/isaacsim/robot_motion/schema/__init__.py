@@ -64,22 +64,7 @@ def _register_plugin_path(path: str) -> None:
     Plug.Registry().RegisterPlugins(path)
 
 
-def _register_plugins(ext_path: str) -> None:
-    """Register robot motion schema USD plugins from extension paths.
-
-    Registers USD plugins from the standard schema locations within the extension directory structure.
-    Attempts to register from both the main schema path and a fallback location.
-
-    Args:
-        ext_path: Root path of the extension directory.
-    """
-    _register_plugin_path(os.path.join(os.path.dirname(__file__), "robot_motion_schema"))
-    _register_plugin_path(os.path.join(ext_path, "usd", "schema", "isaac", "robot_motion_schema"))
-    _register_plugin_path(os.path.join(ext_path, "robot_motion_schema"))
-
-
-ext_path = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-_register_plugins(ext_path)
+_register_plugin_path(os.path.join(os.path.dirname(__file__), "robot_motion_schema"))
 
 __all__ = [
     "MOTION_PLANNING_API_NAME",

@@ -20,6 +20,6 @@ isaacsim_add_python_module(
 
 isaacsim_add_python_tests(
     MODULE isaacsim.asset.transformer
-    LABELS
-        unit
+    # Built-in rules use the standalone common logging binding.
+    REQUIRES_BINDINGS
 )

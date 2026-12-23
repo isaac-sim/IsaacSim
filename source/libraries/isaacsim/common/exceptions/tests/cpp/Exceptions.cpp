@@ -16,6 +16,10 @@
 #include <doctest/doctest.h>
 #include <isaacsim/common/exceptions/Exceptions.hpp>
 
+#include <exception>
+#include <optional>
+#include <vector>
+
 using namespace isaacsim::common::exceptions;
 
 TEST_SUITE("Exceptions")

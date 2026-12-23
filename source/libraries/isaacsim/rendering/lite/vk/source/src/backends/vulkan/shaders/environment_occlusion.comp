@@ -1,0 +1,61 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// Conservative capture rejection. A hole or uncertain bound keeps the draw.
+layout(local_size_x=64) in;
+layout(binding=0) uniform sampler2DArray staticDepth;
+// lower.w: framebuffer subpixel guard, or zero to disable sample-grid rejection.
+struct Bounds { vec4 lower; vec4 upper; uvec4 info; };
+layout(binding=1,std430) readonly buffer Metadata { Bounds bounds[]; };
+layout(binding=2,std430) buffer Commands { uint words[]; };
+layout(binding=3,std140) uniform Parameters {
+    vec4 origin,spacing,clips,captureMinimum,captureMaximum;
+    mat4 matrices[96];
+} field;
+void main() {
+    uint index=gl_GlobalInvocationID.x;
+    if(index>=bounds.length()) return;
+    Bounds b=bounds[index];
+    if(b.info.y==0u) return;
+    vec3 lo=vec3(1e30),hi=vec3(-1e30);
+    vec2 rounding=vec2(0);
+    for(uint corner=0u;corner<8u;++corner) {
+        vec3 p=vec3((corner&1u)!=0u?b.upper.x:b.lower.x,
+                    (corner&2u)!=0u?b.upper.y:b.lower.y,
+                    (corner&4u)!=0u?b.upper.z:b.lower.z);
+        vec4 q=field.matrices[b.info.x]*vec4(p,1);
+        if(any(isnan(q)) || any(isinf(q)) || q.w!=1) return;
+        lo=min(lo,q.xyz);hi=max(hi,q.xyz);
+        if(b.lower.w>0) {
+            mat4 m=field.matrices[b.info.x];
+            vec4 magnitude=abs(m[0])*abs(p.x)+abs(m[1])*abs(p.y)+abs(m[2])*abs(p.z)+abs(m[3]);
+            if(any(isnan(magnitude)) || any(isinf(magnitude))) return;
+            rounding=max(rounding,2e-5*max(vec2(1),magnitude.xy));
+        }
+    }
+    if(lo.z<=0 || hi.z>=1) return;
+    ivec2 extent=textureSize(staticDepth,0).xy;
+    vec2 a=vec2(lo.x,-hi.y)*.5+.5,c=vec2(hi.x,-lo.y)*.5+.5;
+    if(b.lower.w>0) {
+        // Capture pipelines use ordinary triangle fill and a single sample at
+        // pixel center. Include projection error and four device subpixel steps;
+        // retain bounds touching any possible sample, including exact edges.
+        vec2 guard=rounding*vec2(extent)*.5+vec2(b.lower.w);
+        vec2 first=ceil(a*vec2(extent)-guard-.5);
+        vec2 last=floor(c*vec2(extent)+guard-.5);
+        if(any(greaterThan(first,last))) {
+            words[index*5u+1u]=0u;
+            return;
+        }
+    }
+    // Include a full extra pixel for rasterization and bound-rounding guards.
+    ivec2 lower=max(ivec2(floor(a*vec2(extent)))-1,ivec2(0));
+    ivec2 upper=min(ivec2(ceil(c*vec2(extent)))+1,extent-1);
+    ivec2 span=upper-lower+1;
+    if(any(lessThanEqual(span,ivec2(0))) || span.x*span.y>256) return;
+    float nearest=lo.z-2e-5;
+    for(int y=lower.y;y<=upper.y;++y) for(int x=lower.x;x<=upper.x;++x)
+        if(texelFetch(staticDepth,ivec3(x,y,int(b.info.x)),0).r>=nearest) return;
+    words[index*5u+1u]=0u; // VkDrawIndexedIndirectCommand::instanceCount
+}

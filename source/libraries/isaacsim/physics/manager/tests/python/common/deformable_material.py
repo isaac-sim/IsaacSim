@@ -20,7 +20,7 @@ from __future__ import annotations
 import os
 import sys
 
-import isaacsim.physics.manager.impl.tensors as tensors
+import isaacsim.physics.registration as registration
 import numpy as np
 import warp as wp
 
@@ -37,7 +37,7 @@ from _scenario import (  # noqa: E402
     Transform,
     get_asset_root,
 )
-from isaacsim.physics.manager.impl.tensors import EntityView  # noqa: E402
+from isaacsim.physics.manager import EntityView  # noqa: E402
 
 
 class DeformableMaterialPropertiesCommon(GridTestBase):
@@ -97,8 +97,8 @@ class DeformableMaterialPropertiesCommon(GridTestBase):
         for property_name, expected in self.EXPECTED_PROPERTIES.items():
             self._assert_property_round_trip(property_name, expected)
 
-        assert not self.view.has_impl(
-            "density", tensors.ImplKind.Get
+        assert not self.view.has_implementation(
+            "density", registration.ImplementationKind.Get
         ), "density is not part of the PhysX deformable-material tensor API"
         self.finish()
 
@@ -110,8 +110,12 @@ class DeformableMaterialPropertiesCommon(GridTestBase):
             expected: Authored scalar value.
 
         """
-        assert self.view.has_impl(property_name, tensors.ImplKind.Get), f"missing GET impl {property_name!r}"
-        assert self.view.has_impl(property_name, tensors.ImplKind.Set), f"missing SET impl {property_name!r}"
+        assert self.view.has_implementation(
+            property_name, registration.ImplementationKind.Get
+        ), f"missing GET impl {property_name!r}"
+        assert self.view.has_implementation(
+            property_name, registration.ImplementationKind.Set
+        ), f"missing SET impl {property_name!r}"
 
         value = self.view.get_data(property_name)
         assert value is not None, f"{property_name} returned no data"

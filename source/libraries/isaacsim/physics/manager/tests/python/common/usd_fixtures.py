@@ -71,45 +71,44 @@ class StageHandle:
                 pass
 
 
-def populate_ovstage_from_usd_path(usd_path: str, *, name: str = "umbrella-physics-test") -> tuple[Any, int]:
-    """Create and populate a caller-owned ovstage from an on-disk USD file.
+def populate_ovstage_from_usd_path(usd_path: str) -> tuple[Any, int]:
+    """Import an on-disk USD file into a caller-owned ovstage, as a simulation's stage is imported.
+
+    The import populates rendering data and the population description of every registered engine, sealed at
+    ordinal 1.
 
     Args:
         usd_path: Absolute path to a USD stage file.
-        name: Optional ovstage instance name.
 
     Returns:
-        ``(ovstage, native_handle)`` ready for ``physics_manager.initialize``.
+        ``(ovstage, native_handle)`` ready for ``physics_manager.initialize``: an ``ovstage.Stage`` view of the imported
+        stage, whose ``destroy()`` also closes the stage.
 
     """
-    from isaacsim.physics_engines.ovstage import get_native_handle, setup
+    from pathlib import Path
 
-    setup()
-    import ovstage
+    from isaacsim.context.usd import Backend, make_usd_context
+    from isaacsim.usd.ovstage import borrow_stage
 
-    ov = ovstage.Stage(name)
-    description = ovstage.population.Desc(
-        domains=ovstage.PopulationDomain.RENDERING | ovstage.PopulationDomain.PHYSICS,
-        stage_metadata_paths=("metersPerUnit", "upAxis"),
-    )
-    ovstage.population.open_usd_with_desc(
-        ov,
-        usd_path,
-        ordinal=1,
-        time_code=0.0,
-        descs=description,
-    )
-    # Seal population payloads before ovnewton.attach_ovstage reads ordinal 1.
-    ov.advance_write_floor(1).wait()
-    return ov, get_native_handle(ov)
+    context = make_usd_context(Backend.OVSTAGE)
+    context.create_from_string(Path(usd_path).read_text(encoding="utf-8"))
+    stage = borrow_stage(context.stage_pointer)
+    detach = stage.destroy
+
+    def destroy() -> None:
+        detach()
+        context.close()
+
+    # The view only detaches on destroy(); closing the context it borrows from ends the stage.
+    stage.destroy = destroy
+    return stage, context.stage_pointer
 
 
-def populate_ovstage(stage_handle: StageHandle, *, name: str = "umbrella-physics-test") -> StageHandle:
+def populate_ovstage(stage_handle: StageHandle) -> StageHandle:
     """Populate a caller-owned ovstage from a StageHandle's on-disk USD file.
 
     Args:
         stage_handle: Handle whose ``file_path`` supplies the USD scene.
-        name: Optional ovstage instance name.
 
     Returns:
         The same handle with ``ovstage`` / ``ovstage_handle`` filled in.
@@ -132,9 +131,7 @@ def populate_ovstage(stage_handle: StageHandle, *, name: str = "umbrella-physics
     stage_handle.ovstage = None
     stage_handle.ovstage_handle = 0
 
-    stage_handle.ovstage, stage_handle.ovstage_handle = populate_ovstage_from_usd_path(
-        stage_handle.file_path, name=name
-    )
+    stage_handle.ovstage, stage_handle.ovstage_handle = populate_ovstage_from_usd_path(stage_handle.file_path)
     return stage_handle
 
 
@@ -176,17 +173,17 @@ def _publish(stage: Usd.Stage, save_to_file: bool = True) -> StageHandle:
     )
 
 
-def _add_physics_scene(stage: Usd.Stage, gravity_y: float = -9.81) -> None:
-    """Add a physics scene with gravity along the Y axis.
+def _add_physics_scene(stage: Usd.Stage, gravity_z: float = -9.81) -> None:
+    """Add a physics scene with gravity along the Z axis, the up axis of every simulation stage.
 
     Args:
         stage: Stage that receives the physics scene.
-        gravity_y: Signed Y-axis gravitational acceleration.
+        gravity_z: Signed Z-axis gravitational acceleration.
 
     """
     scene = UsdPhysics.Scene.Define(stage, "/PhysicsScene")
-    scene.CreateGravityDirectionAttr(Gf.Vec3f(0.0, gravity_y / abs(gravity_y) if gravity_y else -1.0, 0.0))
-    scene.CreateGravityMagnitudeAttr(abs(gravity_y))
+    scene.CreateGravityDirectionAttr(Gf.Vec3f(0.0, 0.0, gravity_z / abs(gravity_z) if gravity_z else -1.0))
+    scene.CreateGravityMagnitudeAttr(abs(gravity_z))
 
 
 def _add_dynamic_cube(
@@ -238,8 +235,8 @@ def _add_static_ground(
     """
     ground = UsdGeom.Cube.Define(stage, path)
     ground.CreateSizeAttr(extent)
-    # Translate down by half the extent so the top sits at y=0.
-    ground.AddTranslateOp().Set(Gf.Vec3d(0.0, -extent * 0.5, 0.0))
+    # Translate down by half the extent so the top sits at z=0.
+    ground.AddTranslateOp().Set(Gf.Vec3d(0.0, 0.0, -extent * 0.5))
     UsdPhysics.CollisionAPI.Apply(ground.GetPrim())
     return ground
 
@@ -253,19 +250,19 @@ def freefall_stage(initial_height: float = 10.0) -> StageHandle:
     """Create a freefall stage with one dynamic cube.
 
     Args:
-        initial_height: Initial Y coordinate of the cube.
+        initial_height: Initial Z coordinate of the cube.
 
     Returns:
-        Cached stage handle for a ground-free negative-Y gravity scene.
+        Cached stage handle for a ground-free negative-Z gravity scene.
 
     """
     stage = Usd.Stage.CreateInMemory("freefall.usda")
-    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
     UsdGeom.SetStageMetersPerUnit(stage, 1.0)
 
     UsdGeom.Xform.Define(stage, "/World")
     _add_physics_scene(stage)
-    _add_dynamic_cube(stage, "/World/Cube", (0.0, initial_height, 0.0))
+    _add_dynamic_cube(stage, "/World/Cube", (0.0, 0.0, initial_height))
     return _publish(stage)
 
 
@@ -273,32 +270,32 @@ def cube_on_ground_stage(initial_height: float = 5.0) -> StageHandle:
     """Create a stage with a dynamic cube above static ground.
 
     Args:
-        initial_height: Initial Y coordinate of the cube.
+        initial_height: Initial Z coordinate of the cube.
 
     Returns:
         Cached stage handle for the cube-and-ground scene.
 
     """
     stage = Usd.Stage.CreateInMemory("cube_on_ground.usda")
-    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
     UsdGeom.SetStageMetersPerUnit(stage, 1.0)
 
     UsdGeom.Xform.Define(stage, "/World")
     _add_physics_scene(stage)
     _add_static_ground(stage)
-    _add_dynamic_cube(stage, "/World/Cube", (0.0, initial_height, 0.0))
+    _add_dynamic_cube(stage, "/World/Cube", (0.0, 0.0, initial_height))
     return _publish(stage)
 
 
-def get_cube_world_y(stage: Usd.Stage, cube_path: str = "/World/Cube") -> float | None:
-    """Get a cube's world-space Y coordinate.
+def get_cube_world_z(stage: Usd.Stage, cube_path: str = "/World/Cube") -> float | None:
+    """Get a cube's world-space Z coordinate, its height.
 
     Args:
         stage: Stage containing the cube.
         cube_path: Prim path of the cube.
 
     Returns:
-        World-space Y coordinate, or None when the prim is missing.
+        World-space Z coordinate, or None when the prim is missing.
 
     """
     prim = stage.GetPrimAtPath(cube_path)
@@ -306,4 +303,4 @@ def get_cube_world_y(stage: Usd.Stage, cube_path: str = "/World/Cube") -> float 
         return None
     xform = UsdGeom.Xformable(prim)
     matrix = xform.ComputeLocalToWorldTransform(Usd.TimeCode.Default())
-    return float(matrix.ExtractTranslation()[1])
+    return float(matrix.ExtractTranslation()[2])

@@ -1,0 +1,41 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// Stable batch prefixes, independent of subgroup width. Each lane scans a
+// contiguous range of source blocks; only 64 lane totals need a shared scan.
+layout(local_size_x=64) in;
+layout(binding=2,std430) buffer Counts { uint counts[]; };
+layout(binding=3,std430) readonly buffer Groups { uint metadata[]; };
+layout(push_constant) uniform Settings {
+    uint runs, groupOffset, prefixOffset, firstBlock;
+} settings;
+shared uint totals[64];
+void main() {
+    uint lane=gl_LocalInvocationID.x;
+    uint group=settings.groupOffset+gl_WorkGroupID.x*4u;
+    uint first=metadata[group],blocks=metadata[group+1u];
+    uint capacity=64u*settings.runs,base=first*capacity;
+    if(blocks==1u) {
+        if(lane==0u)counts[settings.prefixOffset+first]=base;
+        return;
+    }
+    uint perLane=(blocks+63u)/64u;
+    uint begin=min(lane*perLane,blocks),end=min(begin+perLane,blocks);
+    uint total=0u;
+    for(uint i=begin;i<end;++i)total+=counts[first+i];
+    totals[lane]=total;
+    barrier();
+    for(uint stride=1u;stride<64u;stride*=2u) {
+        uint previous=lane>=stride?totals[lane-stride]:0u;
+        barrier();
+        totals[lane]+=previous;
+        barrier();
+    }
+    uint prefix=lane==0u?0u:totals[lane-1u];
+    for(uint i=begin;i<end;++i) {
+        counts[settings.prefixOffset+first+i]=base+prefix;
+        prefix+=counts[first+i];
+    }
+    if(lane==63u)counts[metadata[group+2u]]=totals[63];
+}

@@ -17,9 +17,15 @@
 
 #include "SimulationRegistry.hpp"
 
-#include <algorithm>
+#include <isaacsim/physics/registration/simulator/Simulation.hpp>
+#include <isaacsim/physics/registration/simulator/Simulator.hpp>
+
+#include <cstddef>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace isaacsim
 {
@@ -28,7 +34,7 @@ namespace physics
 namespace registration
 {
 
-SimulationId registerSimulation(const Simulation& simulation, const std::string& simulationName)
+SimulationId registerSimulation(const SimulationBackend& simulation, const std::string& simulationName)
 {
     return getSimulationRegistry().registerSimulation(simulation, simulationName);
 }
@@ -38,7 +44,7 @@ void unregisterSimulation(const SimulationId& simulationId)
     getSimulationRegistry().unregisterSimulation(simulationId);
 }
 
-const Simulation* getSimulation(const SimulationId& simulationId)
+const SimulationBackend* getSimulation(const SimulationId& simulationId)
 {
     return getSimulationRegistry().getSimulation(simulationId);
 }
@@ -53,25 +59,24 @@ size_t getSimulationCount()
     return getSimulationRegistry().getSimulationCount();
 }
 
-size_t getSimulationIds(SimulationId* simulationIds, size_t bufferSize)
+std::vector<SimulationId> getSimulationIds()
 {
-    const SimulationMap& simulations = getSimulationRegistry().getSimulations();
-    const size_t simulationCount = std::min(simulations.size(), bufferSize);
-    if (simulationCount == 0 || simulationIds == nullptr)
-    {
-        return 0;
-    }
+    return getSimulationRegistry().getSimulationIds();
+}
 
-    size_t simulationIndex = 0;
-    for (const SimulationMap::value_type& simulation : simulations)
-    {
-        simulationIds[simulationIndex++] = simulation.first;
-        if (simulationIndex == simulationCount)
-        {
-            break;
-        }
-    }
-    return simulationCount;
+std::vector<SimulationEntry> getSimulationEntries()
+{
+    return getSimulationRegistry().getSimulationEntries();
+}
+
+std::vector<SimulationInfo> getSimulationInfos()
+{
+    return getSimulationRegistry().getSimulationInfos();
+}
+
+std::optional<SimulationEntry> getSimulationEntry(const SimulationId& simulationId)
+{
+    return getSimulationRegistry().getSimulationEntry(simulationId);
 }
 
 void activateSimulation(const SimulationId& simulationId)
@@ -91,31 +96,29 @@ bool isSimulationActive(const SimulationId& simulationId)
 
 SimulationId getActiveSimulationId(const std::string& simulationName)
 {
-    const SimulationMap& simulations = getSimulationRegistry().getSimulations();
-    SimulationId matchedSimulationId = g_kInvalidSimulationId;
-    size_t matchCount = 0;
     // Every match is counted rather than returning the first: activation is not exclusive, so several
     // simulations can carry one name, and the registry is unordered. Returning whichever the map happened to
     // yield first would bind callers to a different simulation between runs.
-    for (const SimulationMap::value_type& simulation : simulations)
+    std::vector<SimulationId> matches;
+    for (const SimulationInfo& info : getSimulationRegistry().getSimulationInfos())
     {
-        if (simulation.second.isActive && simulation.second.simulationName == simulationName)
+        if (info.isActive && info.simulationName == simulationName)
         {
-            matchedSimulationId = simulation.first;
-            ++matchCount;
+            matches.push_back(info.id);
         }
     }
-    if (matchCount > 1)
+    if (matches.size() > 1)
     {
-        throw std::runtime_error("getActiveSimulationId: " + std::to_string(matchCount) + " active simulations named '" +
-                                 simulationName + "'; the caller must identify one rather than this choosing");
+        throw std::runtime_error("getActiveSimulationId: " + std::to_string(matches.size()) +
+                                 " active simulations named '" + simulationName +
+                                 "'; the caller must identify one rather than this choosing");
     }
-    return matchedSimulationId;
+    return matches.empty() ? g_kInvalidSimulationId : matches.front();
 }
 
-SubscriptionId subscribeSimulationRegistryEvents(OnSimulationRegistryEventFunction onEvent, void* userData)
+SubscriptionId subscribeSimulationRegistryEvents(OnSimulationRegistryEventFunction onEvent)
 {
-    return getSimulationRegistry().subscribeSimulationRegistryEvents(onEvent, userData);
+    return getSimulationRegistry().subscribeSimulationRegistryEvents(std::move(onEvent));
 }
 
 void unsubscribeSimulationRegistryEvents(SubscriptionId subscriptionId)

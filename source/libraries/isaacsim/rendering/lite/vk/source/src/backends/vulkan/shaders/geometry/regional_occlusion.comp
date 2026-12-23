@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+#extension GL_GOOGLE_include_directive : require
+#include "../camera_depth_test.glsl"
+layout(local_size_x=64) in;
+struct Cluster { vec4 sphere; uvec4 geometry; uvec4 ancestry; };
+struct Request { uvec4 roots; uvec4 counts; };
+layout(binding=0,std430) readonly buffer Clusters { Cluster clusters[]; };
+layout(binding=1,std430) readonly buffer Requests { Request requests[]; };
+layout(binding=2,std430) readonly buffer Instances { float instances[]; };
+layout(binding=3,std430) buffer Control { uint control[]; };
+layout(binding=4,std430) readonly buffer Specifications { uvec4 specs[]; };
+layout(set=1,binding=0) uniform sampler2D cameraDepth;
+layout(push_constant) uniform Parameters {
+    mat4 viewProjection;
+    uvec4 limits; // requests, mask words, specifications base, mask first word
+    uvec4 viewport; // width, height, GPU request count enabled, reserved
+} p;
+uint requestCount() { return p.viewport.z!=0u ? min(control[14],p.limits.x) : p.limits.x; }
+shared uvec2 selectedCounts[64];
+shared uint selectedBits[64];
+shared uint selectedPrefix[65];
+bool validRange(uint first,uint count,uint length) {
+    return first<=length && count<=length-first;
+}
+bool finiteMatrix(mat4 m) {
+    return cameraDepthFinite4(m[0]) && cameraDepthFinite4(m[1]) &&
+           cameraDepthFinite4(m[2]) && cameraDepthFinite4(m[3]);
+}
+void main() {
+    uint lane=gl_LocalInvocationIndex;
+    for(uint request=gl_WorkGroupID.x;request<requestCount();request+=gl_NumWorkGroups.x) {
+        uvec2 count=uvec2(0);
+        Request r=requests[request];
+        uvec4 m=specs[p.limits.z+request];
+        uint words=m.y/32u+uint(m.y%32u!=0u);
+        // Failed requests never recover through visibility filtering.
+        // Invalid metadata fails open, preserving both selection and status.
+        bool valid=control[16u+request]==0u && m.x==r.roots.w && m.y==r.counts.w &&
+            validRange(m.x,m.y,uint(clusters.length())) &&
+            validRange(m.z,words,p.limits.y) &&
+            validRange(p.limits.w,p.limits.y,uint(control.length())) &&
+            r.counts.x<uint(instances.length())/52u;
+        if(valid) {
+            mat4 model;
+            uint base=r.counts.x*16u;
+            for(uint c=0u;c<4u;++c)for(uint row=0u;row<4u;++row)
+                model[c][row]=instances[base+4u*c+row];
+            bool affine=finiteMatrix(model) && model[0].w==0. && model[1].w==0. &&
+                model[2].w==0. && model[3].w==1.;
+            for(uint firstWord=0u;firstWord<words;firstWord+=64u) {
+                uint wordCount=min(64u,words-firstWord);
+                uint bits=lane<wordCount ? control[p.limits.w+m.z+firstWord+lane] : 0u;
+                selectedBits[lane]=bits;
+                count.x+=uint(bitCount(bits));
+                barrier();
+                if(lane==0u) {
+                    selectedPrefix[0]=0u;
+                    for(uint i=0u;i<wordCount;++i)
+                        selectedPrefix[i+1u]=selectedPrefix[i]+uint(bitCount(selectedBits[i]));
+                }
+                barrier();
+                // Share selected clusters across lanes instead of serializing
+                // up to 32 depth queries in each mask-word owner. The snapshot
+                // stays immutable until every lane has finished this batch.
+                for(uint ordinal=lane;affine && ordinal<selectedPrefix[wordCount];ordinal+=64u) {
+                    uint lo=0u,hi=wordCount;
+                    while(lo+1u<hi) {
+                        uint mid=(lo+hi)/2u;
+                        if(selectedPrefix[mid]<=ordinal)lo=mid;else hi=mid;
+                    }
+                    uint selected=selectedBits[lo], skip=ordinal-selectedPrefix[lo];
+                    while(skip!=0u) { selected&=selected-1u; --skip; }
+                    uint bit=uint(findLSB(selected)), relative=(firstWord+lo)*32u+bit;
+                    if(relative>=m.y)continue;
+                    vec4 sphere=clusters[m.x+relative].sphere;
+                    if(!cameraDepthFinite4(sphere) || sphere.w<0.)continue;
+                    bool inFront;
+                    // A sphere-enclosing object-space box stays conservative
+                    // under affine shear/reflection. Coarser query footprints
+                    // only reduce rejection; they never discard visible work.
+                    uint reason=cameraDepthOcclusionReason(
+                        vec4(sphere.xyz-vec3(sphere.w),0),
+                        vec4(sphere.xyz+vec3(sphere.w),0), model,
+                        p.viewProjection,p.viewport.xy,cameraDepth,16,inFront);
+                    if(reason==6u) {
+                        // Several lanes can clear different bits in this word.
+                        // All original reads preceded the snapshot barrier;
+                        // request ranges and successive batches are disjoint.
+                        atomicAnd(control[p.limits.w+m.z+firstWord+lo],~(1u<<bit));
+                        ++count.y;
+                    }
+                }
+                barrier();
+            }
+        }
+        selectedCounts[lane]=count;
+        barrier();
+        if(lane==0u) {
+            uvec2 sum=uvec2(0);
+            for(uint i=0u;i<64u;++i)sum+=selectedCounts[i];
+            atomicAdd(control[11],sum.x);
+            atomicAdd(control[12],sum.y);
+        }
+        barrier();
+    }
+}

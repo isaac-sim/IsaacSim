@@ -1,0 +1,58 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "physics_sensors.imu_sensor"
+title = "Measure Rigid-Body Motion with the IMU Model"
+summary = "Measure orientation, angular velocity, and specific force of a falling body with the ideal IMU model."
+owners = [
+    "isaacsim.sensors.models",
+    "isaacsim.common.logging",
+    "isaacsim.client.prims",
+    "isaacsim.client.stage",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+    "isaacsim.context.local",
+]
+topics = ["physics", "sensors", "imu", "usd"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+python_packages = ["numpy==2.5.3", "warp-lang==1.18.0"]
+system = ["python"]
+modules = [
+    { name = "isaacsim_common", surfaces = ["python"] },
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_sensors_models", surfaces = ["python"] },
+]
+
+[[test]]
+name = "default"
+stdout_contains = [
+    "Ideal IMU at the origin of /World/Body, with the axes of the body.",
+    "Reporting specific force, the proper acceleration.",
+    "Free fall at t =",
+    "At rest at t =",
+    "sensor specific force",
+]
+
+[[test]]
+name = "values"
+path = "test.py"
+stdout_contains = ["The IMU read no specific force in free fall and 9.81 m/s^2 upward at rest."]
+
+[[test]]
+name = "unknown_option"
+arguments = ["--definitely-invalid-option"]
+expected_exit_code = 2
+stderr_contains = ["--definitely-invalid-option"]
+timeout_seconds = 60

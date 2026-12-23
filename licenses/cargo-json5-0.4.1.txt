@@ -2,7 +2,9 @@ Package: json5
 Version: 0.4.1
 Ecosystem: cargo
 License: ISC
-Homepage: https://github.com/callum-oakley/json5-rs
+Homepage: https://crates.io/crates/json5/0.4.1
+
+[LICENCE]
 
 Copyright 2018 Callum Oakley
 

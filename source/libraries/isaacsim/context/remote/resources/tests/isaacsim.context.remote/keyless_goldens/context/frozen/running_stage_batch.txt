@@ -1,0 +1,84 @@
+
+### 1 stage columns
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 2 with engine data
+status: 9
+message: 'physics:velocity' is unavailable outside a participant while the simulation runs; use it in a participant, or once the simulation is paused (after pause(), wait_until_paused())
+details:
+trailers:
+  isaacsim-status-code: 5
+  isaacsim-status-details: simulation_running
+response:
+
+### 3 stored
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "n"
+    columns {
+      packed_float3 {
+        values {
+          y: 1
+        }
+      }
+      type_name: "normal3f"
+    }
+  }
+  result_sets {
+    attributes: "r"
+    columns {
+      packed_float {
+        values: [1]
+      }
+    }
+  }
+  read_watermark_ns: 180000008
+  available_watermark_ns: 180000008
+
+### 4 converted
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "drive:linear:physics:stiffness"
+    columns {
+      packed_float {
+        values: [7]
+      }
+    }
+  }
+  read_watermark_ns: 180000008
+  available_watermark_ns: 180000008
+
+### 5 bodies unchanged
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "n"
+    columns {
+      packed_float3 {
+        values {
+          z: 1
+        }
+        values {
+          x: 1
+        }
+      }
+      type_name: "normal3f"
+    }
+  }
+  read_watermark_ns: 180000008
+  available_watermark_ns: 180000008

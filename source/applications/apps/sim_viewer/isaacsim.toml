@@ -1,0 +1,71 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "applications.sim_viewer"
+title = "Isaac Sim Viewer"
+summary = "Open a USD scene in an OVStage simulation and serve it to the Electron or browser viewer client."
+owners = [
+    "isaacsim.application.host",
+    "isaacsim.application.client",
+    "isaacsim.simulation",
+    "isaacsim.rendering.manager",
+    "isaacsim.rendering.full.rtx",
+    "isaacsim.rendering.lite.gl",
+    "isaacsim.viewports.manager",
+    "isaacsim.viewports.visualizers",
+    "isaacsim.context.usd",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+    "isaacsim.client.prims",
+]
+topics = ["python", "rendering", "ui", "usd", "viewport"]
+references = ["viewer.attached_viewer", "application.scene_inspector", "application.custom_panel"]
+
+[build]
+adapter = "npm"
+path = "client"
+
+[run]
+adapter = "python"
+path = "host/host.py"
+arguments = ["--serve"]
+
+[requirements]
+depends = ["applications.sim_viewer.host"]
+python_packages = ["pytest==9.1.1"]
+npm_packages = ["typescript==5.9.3", "@types/node==24.19.2"]
+pixi_packages = ["nodejs==26.12.1"]
+system = ["gpu", "python"]
+modules = [
+    { name = "isaacsim_application", surfaces = ["npm", "python"] },
+]
+
+# Opens the sample scene headless, reads a rendered frame and a pick answer over HTTP, then exits.
+[[test]]
+name = "self_test"
+arguments = ["--self-test"]
+timeout_seconds = 300
+stdout_contains = ["SIM_VIEWER_SELF_TEST_PASSED"]
+
+# Serves the browser client for a few seconds on a port away from the default 8214.
+[[test]]
+name = "headless"
+arguments = ["--serve", "--seconds", "5", "--ui-backend", "web", "--port", "8271"]
+timeout_seconds = 300
+stdout_contains = ["SERVICE_READY", "client   http://"]
+
+# The viewer's pytest suite, including its end-to-end host tests. Framework tests run through the library build.
+[[test]]
+name = "suites"
+path = "host/run_suites.py"
+arguments = []
+# Allow a cold RTX activation (up to 600 seconds) in addition to the rest of the suite.
+timeout_seconds = 1200
+stdout_contains = ["SIM_VIEWER_SUITES_PASSED"]
+
+# The same host frame path using the OpenGL participant.
+[[test]]
+name = "self_test_lite_gl"
+arguments = ["--self-test", "--renderer", "lite.gl"]
+timeout_seconds = 300
+stdout_contains = ["SIM_VIEWER_SELF_TEST_PASSED"]

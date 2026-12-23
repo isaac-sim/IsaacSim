@@ -1,0 +1,7 @@
+{
+  "extends": "../../../../../tools/typescript/build.json",
+  "include": [
+    "renderer/**/*",
+    "electron/**/*"
+  ]
+}

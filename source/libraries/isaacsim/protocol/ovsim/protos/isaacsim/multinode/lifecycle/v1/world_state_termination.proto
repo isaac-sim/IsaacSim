@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+// Purpose: Carry authenticated epoch retirement, the retained-window boundary, and the exact outcome of a partly applied
+// write on the existing World State RPC status.
+syntax = "proto3";
+
+package isaacsim.multinode.lifecycle.v1;
+
+// An exact FAILED_PRECONDITION result; no credential, identity or free-text field is permitted.
+message WorldStateTermination {
+  string domain = 1; // Exactly "isaac.world_state.termination".
+  uint32 version = 2; // Exactly 1.
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    SIMULATION_NOT_RUNNING = 1;
+  }
+  Reason reason = 3;
+  enum Application {
+    APPLICATION_UNSPECIFIED = 0;
+    NOT_APPLICABLE = 1;
+    DEFINITELY_NOT_APPLIED = 2;
+    MAY_HAVE_APPLIED = 3;
+  }
+  Application mutation_application = 4;
+}
+
+// An exact OUT_OF_RANGE result of a read below the retained window; no free-text field is permitted.
+message WorldStateRetentionBoundary {
+  string domain = 1; // Exactly "isaac.world_state.retention".
+  uint32 version = 2; // Exactly 1.
+  int64 available_start = 3; // The oldest readable ordinal.
+  int64 requested_ns = 4; // The point or range start that the read asked for.
+}
+
+// The exact outcome of a write request whose write k failed definitely after writes 0..k-1 applied. It rides on the
+// epoch's terminal status, because a write request applies atomically. It names the failed write, not a count. No free
+// text.
+message WorldStateWriteOutcome {
+  string domain = 1; // Exactly "isaac.world_state.write_outcome".
+  uint32 version = 2; // Exactly 1.
+  uint64 failed_write = 3; // k, at least 1: the first write that failed. Writes 0..k-1 applied; k and later did not.
+}

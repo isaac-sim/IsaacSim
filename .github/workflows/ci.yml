@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
 name: CI
@@ -9,28 +9,19 @@ on:
       - develop
       - 'dev/**'
       - 'release/**'
-      - "pull-request/[0-9]+"
+      - 'pull-request/[0-9]+'
       - main
-      - 'public-main'
-      - develop
-      - 'public-develop'
+      - public-main
+      - public-develop
       - staging
   workflow_dispatch:
     inputs:
-      run_optional_tests:
-        description: "Run optional (non-blocking) test suites"
-        type: boolean
-        default: false
       run_libraries_linux:
         description: "Run Linux libraries build + test"
         type: boolean
         default: true
-      run_windows_build:
-        description: "Run Windows build"
-        type: boolean
-        default: true
-      run_windows_tests:
-        description: "Run Windows tests (requires Windows build)"
+      run_optional_tests:
+        description: "Run the extra build checks (application clients, CLI) and wheelhouse validation"
         type: boolean
         default: true
 
@@ -44,16 +35,12 @@ permissions:
   packages: read
 
 jobs:
-  # ===========================================================================
-  # Checks
-  # ===========================================================================
+  # Checks run in parallel with the build; a failed check does not cancel the build.
   checks:
     uses: ./.github/workflows/checks.yml
 
-  # ===========================================================================
-  # Build Matrix (Release)
-  # ===========================================================================
   build:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_libraries_linux }}
     strategy:
       fail-fast: false
       matrix:
@@ -65,129 +52,8 @@ jobs:
       platform: ${{ matrix.platform }}
       config: ${{ matrix.config }}
 
-  # ===========================================================================
-  # Build Matrix (Coverage)
-  # ===========================================================================
-  build-cov:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: linux-x86_64
-            config: release
-    uses: ./.github/workflows/build-cov.yml
-    with:
-      platform: ${{ matrix.platform }}
-      config: ${{ matrix.config }}
-
-  # ===========================================================================
-  # Test Matrix - Blocking (uses coverage build)
-  # ===========================================================================
-  test-blocking:
-    needs: build-cov
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: linux-x86_64
-            config: release
-            suite: startuptests
-            bucket: ""
-          - platform: linux-x86_64
-            config: release
-            suite: warmuptests
-            bucket: ""
-          - platform: linux-x86_64
-            config: release
-            suite: postinstalltests
-            bucket: ""
-          - platform: linux-x86_64
-            config: release
-            suite: pythontests
-            bucket: asset
-          - platform: linux-x86_64
-            config: release
-            suite: pythontests
-            bucket: deprecated
-    uses: ./.github/workflows/test.yml
-    with:
-      platform: ${{ matrix.platform }}
-      config: ${{ matrix.config }}
-      suite: ${{ matrix.suite }}
-      bucket: ${{ matrix.bucket }}
-      coverage: true
-
-  # ===========================================================================
-  # Test Matrix - Optional (workflow_dispatch only)
-  # ===========================================================================
-  test-optional:
-    needs: build-cov
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_optional_tests }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: linux-x86_64
-            config: release
-            suite: pythontests
-            bucket: core
-          - platform: linux-x86_64
-            config: release
-            suite: pythontests
-            bucket: examples_tests
-          - platform: linux-x86_64
-            config: release
-            suite: pythontests
-            bucket: replicator
-          - platform: linux-x86_64
-            config: release
-            suite: pythontests
-            bucket: ros
-          - platform: linux-x86_64
-            config: release
-            suite: pythontests
-            bucket: sensors
-          - platform: linux-x86_64
-            config: release
-            suite: pythontests
-            bucket: robot
-          - platform: linux-x86_64
-            config: release
-            suite: pythontests
-            bucket: other
-          - platform: linux-x86_64
-            config: release
-            suite: nativepythontests
-            bucket: api
-          - platform: linux-x86_64
-            config: release
-            suite: nativepythontests
-            bucket: deprecated
-          - platform: linux-x86_64
-            config: release
-            suite: nativepythontests
-            bucket: testing
-          # TEMPORARILY MOVED TO OPTIONAL
-          - platform: linux-x86_64
-            config: release
-            suite: pythontests
-            bucket: utils_gui
-          - platform: linux-x86_64
-            config: release
-            suite: nativepythontests
-            bucket: replicator
-    uses: ./.github/workflows/test.yml
-    with:
-      platform: ${{ matrix.platform }}
-      config: ${{ matrix.config }}
-      suite: ${{ matrix.suite }}
-      bucket: ${{ matrix.bucket }}
-      coverage: true
-
-  # ===========================================================================
-  # Build Libraries (standalone CMake/Pixi graph, no Kit dependency)
-  # ===========================================================================
-  build-libraries:
+  # Independent of the library build: builds the cpp-tests profile itself and runs its CTest suites.
+  test-cpp:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_libraries_linux }}
     strategy:
       fail-fast: false
@@ -195,17 +61,19 @@ jobs:
         include:
           - platform: linux-x86_64
             config: release
-    uses: ./.github/workflows/build-libraries.yml
+    uses: ./.github/workflows/test-cpp.yml
     with:
       platform: ${{ matrix.platform }}
       config: ${{ matrix.config }}
 
-  # ===========================================================================
-  # Test Libraries - Linux (uses libraries build, needs GPU)
-  # ===========================================================================
+  # Independent of the library build: pixi/CLI build checks.
+  build-extras:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_optional_tests }}
+    uses: ./.github/workflows/build-extras.yml
+
   test-libraries:
-    needs: build-libraries
-    if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.run_libraries_linux) && needs.build-libraries.result == 'success' }}
+    needs: build
+    if: ${{ always() && needs.build.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -217,11 +85,22 @@ jobs:
       platform: ${{ matrix.platform }}
       config: ${{ matrix.config }}
 
-  # ===========================================================================
-  # Build Matrix (Windows)
-  # ===========================================================================
+  validate-wheels:
+    needs: build
+    if: ${{ always() && needs.build.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.run_optional_tests) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            config: release
+    uses: ./.github/workflows/validate-wheels.yml
+    with:
+      platform: ${{ matrix.platform }}
+      config: ${{ matrix.config }}
+
+  # Windows runs in parallel with Linux; independent of the Linux build.
   build-windows:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_windows_build }}
     strategy:
       fail-fast: false
       matrix:
@@ -229,44 +108,32 @@ jobs:
           - platform: windows-x86_64
             config: release
     uses: ./.github/workflows/build-windows.yml
-    secrets: inherit
     with:
       platform: ${{ matrix.platform }}
       config: ${{ matrix.config }}
 
-  # ===========================================================================
-  # Test Matrix - Blocking Windows (uses Windows build)
-  # ===========================================================================
-  test-windows-blocking:
+  test-windows:
     needs: build-windows
-    if: ${{ always() && (github.event_name != 'workflow_dispatch' || (inputs.run_windows_build && inputs.run_windows_tests)) && needs.build-windows.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: windows-x86_64
             config: release
-            suite: startuptests
-            bucket: ""
-          - platform: windows-x86_64
-            config: release
-            suite: postinstalltests
-            bucket: ""
     uses: ./.github/workflows/test-windows.yml
-    secrets: inherit
     with:
       platform: ${{ matrix.platform }}
       config: ${{ matrix.config }}
-      suite: ${{ matrix.suite }}
-      bucket: ${{ matrix.bucket }}
 
-  # ===========================================================================
-  # Combine Coverage (runs after all tests, even if some fail)
-  # ===========================================================================
-  combine-coverage:
-    needs: [build-cov, test-blocking, test-optional]
-    if: always() && needs.build-cov.result == 'success'
-    uses: ./.github/workflows/combine-coverage.yml
+  # Independent of the Windows build: builds the cpp-tests profile itself and runs its CTest suites.
+  test-cpp-windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x86_64
+            config: release
+    uses: ./.github/workflows/test-cpp-windows.yml
     with:
-      platform: linux-x86_64
-      config: release
+      platform: ${{ matrix.platform }}
+      config: ${{ matrix.config }}

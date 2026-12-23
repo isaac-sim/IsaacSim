@@ -1,12 +1,12 @@
 Package: windows-core
 Version: 0.52.0
 Ecosystem: cargo
-License: Apache-2.0
-Homepage: https://github.com/microsoft/windows-rs
+License: MIT OR Apache-2.0
+Homepage: https://crates.io/crates/windows-core/0.52.0
 
---- Exact-version artifact: windows-core-0.52.0/license-apache-2.0 ---
+[license-apache-2.0]
 
-Apache License
+                                 Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
 
@@ -208,10 +208,9 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
+[license-mit]
 
---- Exact-version artifact: windows-core-0.52.0/license-mit ---
-
-MIT License
+    MIT License
 
     Copyright (c) Microsoft Corporation.
 

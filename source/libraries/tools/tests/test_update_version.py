@@ -42,8 +42,8 @@ class VersionSynchronizationTests(unittest.TestCase):
         self.root.joinpath("VERSION").write_text("6.1.0\n", encoding="utf-8")
         self._write_project("isaacsim/common", "isaacsim_common", [])
         self.consumer = self._write_project(
-            "isaacsim/foundation",
-            "isaacsim-foundation",
+            "isaacsim/simulation",
+            "isaacsim-simulation",
             ["usd-exchange==2.3.0"],
             ["isaacsim_common"],
         )
@@ -91,8 +91,8 @@ class VersionSynchronizationTests(unittest.TestCase):
     def test_check_version_sync_rejects_a_static_internal_pin(self) -> None:
         """Reject internal requirements declared in the static dependency list."""
         self._write_project(
-            "isaacsim/foundation",
-            "isaacsim-foundation",
+            "isaacsim/simulation",
+            "isaacsim-simulation",
             ["isaacsim_common==6.1.0", "usd-exchange==2.3.0"],
         )
 
@@ -102,8 +102,8 @@ class VersionSynchronizationTests(unittest.TestCase):
     def test_check_version_sync_rejects_an_unknown_internal_dependency(self) -> None:
         """Reject dynamic internal requirements that name no library distribution."""
         self._write_project(
-            "isaacsim/foundation",
-            "isaacsim-foundation",
+            "isaacsim/simulation",
+            "isaacsim-simulation",
             ["usd-exchange==2.3.0"],
             ["isaacsim-missing"],
         )
@@ -115,6 +115,68 @@ class VersionSynchronizationTests(unittest.TestCase):
         """Test update version rejects a noncanonical version."""
         with self.assertRaisesRegex(update_version.VersionError, "Invalid canonical PEP 440"):
             update_version.update_version(self.root, "7.0-pre-alpha")
+
+    def test_shared_version_optional_dependencies(self) -> None:
+        """Optional runtime wheels follow the same version and discovery checks."""
+        text = self.consumer.read_text().replace('"dependencies"', '"optional-dependencies"')
+        text += 'extra = "runtime"\n'
+        self.consumer.write_text(text)
+        self.assertEqual(update_version.check_version_sync(self.root), "6.1.0")
+        self.consumer.write_text(text.replace('dynamic = ["optional-dependencies"]', "dynamic = []"))
+        with self.assertRaisesRegex(update_version.VersionError, "listed as dynamic"):
+            update_version.check_version_sync(self.root)
+
+    def test_required_dependencies_cannot_declare_an_extra(self) -> None:
+        """Reject a feature label on an unconditional dependency entry."""
+        self.consumer.write_text(self.consumer.read_text() + 'extra = "runtime"\n')
+        with self.assertRaisesRegex(update_version.VersionError, "Only optional dependencies may declare an extra"):
+            update_version.check_version_sync(self.root)
+
+    def _add_forwarded_extras(self) -> None:
+        """Declare two independently forwarded features on the fixture consumer."""
+        target = self.root / "isaacsim/common/pyproject.toml"
+        target.write_text(target.read_text() + "\n[project.optional-dependencies]\nlite-gl = []\nfull-rtx = []\n")
+        text = self.consumer.read_text().replace(
+            'dynamic = ["dependencies"]', 'dynamic = ["dependencies", "optional-dependencies"]'
+        )
+        for extra in ("lite-gl", "full-rtx"):
+            text += (
+                "\n[[tool.dynamic-metadata]]\n"
+                'provider = { path = "../../packaging", module = "isaacsim_libraries_metadata" }\n'
+                'field = "optional-dependencies"\n'
+                f'extra = "{extra}"\n'
+                f'names = ["isaacsim_common[{extra}]"]\n'
+            )
+        self.consumer.write_text(text)
+
+    def test_multiple_extras_can_forward_the_same_dependency(self) -> None:
+        """Base and optional scopes can require the same shared-version package."""
+        self._add_forwarded_extras()
+        self.assertEqual(update_version.check_version_sync(self.root), "6.1.0")
+
+    def test_unknown_forwarded_extra_is_rejected(self) -> None:
+        """Catch feature spelling mistakes before producing a wheel."""
+        self._add_forwarded_extras()
+        self.consumer.write_text(
+            self.consumer.read_text().replace("isaacsim_common[full-rtx]", "isaacsim_common[missing]")
+        )
+        with self.assertRaisesRegex(update_version.VersionError, "Unknown extras missing"):
+            update_version.check_version_sync(self.root)
+
+    def test_duplicate_dependency_in_one_extra_is_rejected(self) -> None:
+        """Separate provider entries cannot duplicate one feature's dependency."""
+        self._add_forwarded_extras()
+        self.consumer.write_text(self.consumer.read_text().replace('extra = "full-rtx"', 'extra = "lite-gl"'))
+        with self.assertRaisesRegex(update_version.VersionError, "Duplicate shared-version"):
+            update_version.check_version_sync(self.root)
+
+    def test_static_optional_internal_pin_is_rejected(self) -> None:
+        """Optional internal dependencies must also follow the shared version."""
+        self.consumer.write_text(
+            self.consumer.read_text() + '\n[project.optional-dependencies]\nrendering = ["isaacsim_common==6.1.0"]\n'
+        )
+        with self.assertRaisesRegex(update_version.VersionError, "must use the shared-version metadata provider"):
+            update_version.check_version_sync(self.root)
 
 
 if __name__ == "__main__":

@@ -15,35 +15,59 @@
 
 """Provide the backend-neutral physics simulation manager.
 
-Nanobind bindings provide simulation lifecycle, stepping, scene queries,
-interaction, benchmarking, and tensor-view creation. Shared data types and the
-engine registration API live in ``isaacsim.physics.registration``.
+Nanobind bindings provide simulation lifecycle, stepping and scene queries,
+and load with the package. Shared data types and
+the engine registration API live in ``isaacsim.physics.registration``.
 
-The ``create_entity`` exposed here is the raw binding: it returns a view whose
-reads hand back DLPack arrays. Applications working in Warp should use
-``isaacsim.physics.manager.impl.tensors.create_entity`` instead, which wraps the
-same factory with Warp dispatch, device handling, and path validation.
+The Warp entity-view data plane (``create_entity``, ``EntityView`` and the native
+tensor adapter API) loads from :mod:`.entity_views` on first access, because it
+installs Warp dispatch on the ``EntityView`` binding class.
 """
 
+from __future__ import annotations
+
+# isort: off
+# Load the OVStage runtime the native module resolves at import, before anything imports the bindings.
+import isaacsim.usd.ovstage  # noqa: F401
 from isaacsim.physics.manager.bindings._bindings import *  # noqa: F401,F403
 
-# Re-export the registration API and shared vocabulary into this namespace, but
-# not into `__all__`, so `isaacsim.physics.manager.impl.<name>` remains
-# import-compatible. Their canonical public home is
-# `isaacsim.physics.registration`; the public `isaacsim.physics.manager` facade
-# exposes only application-facing operations.
-from isaacsim.physics.registration.impl import *  # noqa: F401,F403,E402
+# isort: on
+
+import sys
+from importlib import import_module
+from typing import Any
 
 from .physics_event import PhysicsEvent
 from .physics_manager import PhysicsManager
 
+# Resolve EntityView through __getattr__ so every lookup installs the Warp data plane first.
+del EntityView  # noqa: F821
+
+_PUBLIC_PACKAGE = __name__.rpartition(".")[0]
+
+# Names served by the Warp data plane, loaded on first access.
+_ENTITY_VIEW_NAMES = frozenset(
+    {
+        "EntityView",
+        "NativeTensorAdapter",
+        "attach_warp_dispatch",
+        "create_entity",
+        "invalid_fill_value",
+        "register_native_tensor_adapter",
+        "unregister_native_tensor_adapter",
+    }
+)
+
 __all__ = [
+    "PhysicsParticipant",
+    "PhysicsConfig",
     "PhysicsManager",
     "PhysicsEvent",
+    "make_physics",
     "initialize",
     "close",
     "get_attached_stage",
-    "simulate_async",
+    "simulate_asynchronously",
     "simulate",
     "fetch_results",
     "check_results",
@@ -67,18 +91,49 @@ __all__ = [
     "overlap_sphere_any",
     "overlap_box",
     "overlap_box_any",
-    "overlap_shape",
-    "overlap_shape_any",
     "sweep_box_closest",
-    "sweep_shape_closest",
     "sweep_box_any",
-    "sweep_shape_any",
     "sweep_box_all",
-    "sweep_shape_all",
-    "handle_raycast",
-    "get_prim_debug_data",
-    "subscribe_profile_stats_events",
-    "PhysicsProfileStats",
-    "DebugDataItemType",
+    "EntityView",
+    "NativeTensorAdapter",
+    "attach_warp_dispatch",
     "create_entity",
+    "invalid_fill_value",
+    "register_native_tensor_adapter",
+    "unregister_native_tensor_adapter",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    """Load a public manager API name on first access.
+
+    Args:
+        name: Public API name.
+
+    Returns:
+        The requested API.
+
+    Raises:
+        AttributeError: If the name is not a public API.
+    """
+    if name in _ENTITY_VIEW_NAMES:
+        value = getattr(import_module(".entity_views", __name__), name)
+        globals()[name] = value
+    elif name in __all__:
+        value = globals()[name]
+    else:
+        raise AttributeError(f"module {_PUBLIC_PACKAGE!r} has no attribute {name!r}")
+    # Cache on the public package, which forwards to this function, so later lookups skip it.
+    package = sys.modules.get(_PUBLIC_PACKAGE)
+    if package is not None:
+        setattr(package, name, value)
+    return value
+
+
+def __dir__() -> list[str]:
+    """List public API names without loading their implementations.
+
+    Returns:
+        Public API names.
+    """
+    return sorted(__all__)

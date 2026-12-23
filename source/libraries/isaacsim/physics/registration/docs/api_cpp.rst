@@ -22,13 +22,20 @@ C++ guide
 
 .. isaacsim-libraries-api-guide-start
 
-Include the headers under ``isaacsim/physics/registration`` and link
+Include the headers under ``isaacsim/physics/registration``. Link
 ``isaacsim::physics-registration``.
 
-The free functions in ``Physics.hpp`` register, inspect, activate, and remove
-simulation implementations. The interfaces under ``simulator`` define the callback
-contracts implemented by an engine. The headers under ``tensors`` define tensor
-metadata and tensor factory registration.
+The free functions in ``Physics.hpp`` register, inspect, activate, and remove simulation
+implementations. ``EngineExecution.hpp`` defines the execution that an engine supplies through
+``SimulationBackend::executionFactory`` to run as a ``PhysicsParticipant``. It attaches to a borrowed
+OVStage stage and runs one step per activation. It publishes at the ordinals that the simulation
+assigns, but does not seal them. The interfaces under ``simulator`` define the callback contracts
+implemented by an engine. ``TensorRegistry.hpp``, ``IEntityView.hpp`` and their companion headers
+define tensor metadata and tensor factory registration.
 
-The declarations and Doxygen comments in the public headers are the authoritative
-C++ reference.
+``EngineConfig`` creates an execution from backend settings. Pass it through
+``PhysicsConfig::engineConfig`` to create a participant-owned backend. The execution releases its
+backend resources on ``close()``, including if initialization never ran. Without configuration,
+``makePhysics()`` selects an existing registration and leaves registration ownership with its caller.
+
+The declarations and Doxygen comments in the public headers are the authoritative C++ reference.

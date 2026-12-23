@@ -1,0 +1,75 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Run the example's command line and validate its persisted dataset."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from PIL import Image
+
+ARGUMENTS = ["--num-frames", "2"]
+
+
+def main() -> None:
+    """Run the normal entry point and check its generated images and annotations."""
+    with tempfile.TemporaryDirectory(prefix="sdg_test_") as directory:
+        output = Path(directory) / "dataset"
+        subprocess.run(
+            [sys.executable, str(Path(__file__).with_name("main.py")), "--output", str(output), *ARGUMENTS],
+            check=True,
+            timeout=550,
+        )
+        files = [path for path in output.rglob("*") if path.is_file()]
+        assert files and all(path.stat().st_size for path in files), "Dataset files must not be empty."
+        for path in files:
+            if path.suffix in (".png", ".jpg"):
+                with Image.open(path) as image:
+                    image.verify()
+            elif path.suffix == ".json":
+                json.loads(path.read_text())
+        assert sorted(path.name for path in output.iterdir()) == [
+            ".isaacsim-output",
+            "camera_0",
+            "camera_1",
+            "camera_2",
+        ]
+        views = []
+        for camera in sorted(output.glob("camera_*")):
+            assert sorted(path.name for path in camera.iterdir()) == ["0000", "0001"]
+            for frame in sorted(camera.iterdir()):
+                with Image.open(frame / "ldr_color.png") as image:
+                    assert image.size == (640, 480)
+                    if frame.name == "0000":
+                        views.append(image.tobytes())
+                boxes = json.loads((frame / "bbox_2d_tight.json").read_text())
+                assert {box["label"] for box in boxes} == {"cube", "sphere"}
+        assert len(set(views)) == 3, "Every camera must render its own view."
+
+        subprocess.run(
+            [
+                sys.executable,
+                str(Path(__file__).with_name("main.py")),
+                "--output",
+                str(output),
+                "--num-cameras",
+                "1",
+                "--num-frames",
+                "1",
+                "--overwrite",
+            ],
+            check=True,
+            timeout=270,
+        )
+        assert sorted(path.name for path in output.iterdir()) == [".isaacsim-output", "camera_0"]
+        assert sorted(path.name for path in (output / "camera_0").iterdir()) == ["0000"]
+    print("SDG output validation passed.")
+
+
+if __name__ == "__main__":
+    main()

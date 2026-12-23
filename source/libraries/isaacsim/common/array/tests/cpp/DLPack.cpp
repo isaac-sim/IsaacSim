@@ -13,18 +13,35 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <dlpack/dlpack.h>
 #include <doctest/doctest.h>
 #include <isaacsim/common/array/Array.hpp>
+#include <isaacsim/common/array/DLPack.hpp>
+#include <isaacsim/common/array/Device.hpp>
+#include <isaacsim/common/array/Dtype.hpp>
+#include <isaacsim/common/array/ManagedAccess.hpp>
+#include <isaacsim/common/array/Shape.hpp>
+#include <isaacsim/common/cuda/CudaRuntime.hpp>
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <cuda.h>
+#include <exception>
 #include <future>
+#include <memory>
 #include <stdexcept>
+// doctest prints std::thread::id values with operator<<.
+#include <ostream> // IWYU pragma: keep
+#include <thread>
 #include <utility>
 #include <vector>
 
 using namespace isaacsim::common::array;
+using isaacsim::common::cuda::CudaRuntime;
 
 #define SKIP_IF_CUDA_UNAVAILABLE(device)                                                                               \
     do                                                                                                                 \
@@ -46,22 +63,410 @@ struct DtypeMapping
     uint8_t bits;
 };
 
+struct DeferredTensor
+{
+    explicit DeferredTensor(const Device& device,
+                            std::shared_ptr<std::atomic<bool>> released,
+                            bool empty = false,
+                            std::shared_ptr<std::promise<std::thread::id>> releasedOn = {})
+        : values(empty ? std::vector<int32_t>{} : std::vector<int32_t>{ 7, 11 }, Dtype::Int32(), device),
+          released(std::move(released)),
+          releasedOn(std::move(releasedOn))
+    {
+        tensor.version = { DLPACK_MAJOR_VERSION, DLPACK_MINOR_VERSION };
+        tensor.manager_ctx = this;
+        tensor.dl_tensor = toDLPackBorrowed(values);
+        if (empty)
+        {
+            tensor.dl_tensor.data = nullptr;
+        }
+        tensor.deleter = [](DLManagedTensorVersioned* tensor)
+        {
+            auto* owner = static_cast<DeferredTensor*>(tensor->manager_ctx);
+            if (owner->releasedOn)
+            {
+                owner->releasedOn->set_value(std::this_thread::get_id());
+            }
+            if (owner->releaseGate.valid())
+            {
+                owner->releaseGate.wait();
+            }
+            owner->released->store(true);
+            delete owner;
+        };
+    }
+
+    Array values;
+    std::shared_ptr<std::atomic<bool>> released;
+    std::shared_ptr<std::promise<std::thread::id>> releasedOn;
+    std::shared_future<void> releaseGate;
+    DLManagedTensorVersioned tensor{};
+};
+
+void CUDA_CB waitForConsumer(void* userData)
+{
+    std::unique_ptr<std::shared_future<void>> ready(static_cast<std::shared_future<void>*>(userData));
+    ready->wait();
+}
+
 } // namespace
 
 TEST_SUITE("DLPack")
 {
+    TEST_CASE("fromDLPackDtype maps each supported element type, ignores lanes, and refuses the rest")
+    {
+        CHECK(fromDLPackDtype({ kDLBool, 8, 1 }) == Dtype::Bool());
+        CHECK(fromDLPackDtype({ kDLInt, 8, 1 }) == Dtype::Int8());
+        CHECK(fromDLPackDtype({ kDLInt, 64, 1 }) == Dtype::Int64());
+        CHECK(fromDLPackDtype({ kDLUInt, 16, 1 }) == Dtype::UInt16());
+        CHECK(fromDLPackDtype({ kDLFloat, 16, 1 }) == Dtype::Float16());
+        CHECK(fromDLPackDtype({ kDLFloat, 64, 1 }) == Dtype::Float64());
+        // A vectorized type maps to the type of one lane.
+        CHECK(fromDLPackDtype({ kDLFloat, 32, 3 }) == Dtype::Float32());
+        CHECK_FALSE(fromDLPackDtype({ kDLBool, 1, 1 }));
+        CHECK_FALSE(fromDLPackDtype({ kDLFloat, 8, 1 }));
+        CHECK_FALSE(fromDLPackDtype({ kDLBfloat, 16, 1 }));
+        CHECK_FALSE(fromDLPackDtype({ kDLComplex, 64, 1 }));
+        CHECK(toString(DLDataType{ kDLBfloat, 16, 1 }) == "code=4 bits=16 lanes=1");
+    }
+
+    TEST_CASE("Deferred import gates pixel access while metadata and views remain available")
+    {
+        auto device = GENERATE(Device::Cpu(), Device::Cuda());
+        SKIP_IF_CUDA_UNAVAILABLE(device);
+        auto released = std::make_shared<std::atomic<bool>>(false);
+        auto* provider = new DeferredTensor(device, released);
+        std::promise<void> ready;
+        Array imported = fromDLPackVersionedDeferred(&provider->tensor, ready.get_future().share());
+        Array view = imported.reshape(Shape({ 1, 2 }));
+        CHECK_EQ(view.shape(), Shape({ 1, 2 }));
+        CHECK_EQ(std::as_const(view).data(), std::as_const(provider->values).data());
+        CHECK_FALSE(tryAcquireWrite(view).has_value());
+        std::promise<void> readerStarted;
+        auto read = std::async(std::launch::async,
+                               [&]
+                               {
+                                   readerStarted.set_value();
+                                   return view.flatten().get<std::vector<int32_t>>();
+                               });
+        readerStarted.get_future().wait();
+        CHECK_EQ(read.wait_for(std::chrono::milliseconds(20)), std::future_status::timeout);
+        CHECK_FALSE(released->load());
+        // The host signal must follow GPU production, even though import itself never queues a GPU wait.
+        CHECK_EQ(provider->values.get<std::vector<int32_t>>(), std::vector<int32_t>{ 7, 11 });
+        ready.set_value();
+        CHECK_EQ(read.get(), std::vector<int32_t>{ 7, 11 });
+        CHECK(tryAcquireWrite(view).has_value());
+    }
+
+    TEST_CASE("Deferred owned DLPack export waits for producer completion")
+    {
+        auto released = std::make_shared<std::atomic<bool>>(false);
+        auto* provider = new DeferredTensor(Device::Cpu(), released);
+        provider->tensor.flags = DLPACK_FLAG_BITMASK_READ_ONLY;
+        std::promise<void> ready;
+        Array imported = fromDLPackVersionedDeferred(&provider->tensor, ready.get_future().share());
+        auto exported = std::async(std::launch::async, [&] { return toDLPackVersioned(imported); });
+        CHECK_EQ(exported.wait_for(std::chrono::milliseconds(20)), std::future_status::timeout);
+        CHECK_FALSE(imported.isWriteable());
+        ready.set_value();
+        auto* tensor = exported.get();
+        CHECK((tensor->flags & DLPACK_FLAG_BITMASK_READ_ONLY) != 0);
+        CHECK_EQ(*static_cast<const int32_t*>(tensor->dl_tensor.data), 7);
+        tensor->deleter(tensor);
+    }
+
+    TEST_CASE("Deferred imports block managed writes until producer completion")
+    {
+        auto released = std::make_shared<std::atomic<bool>>(false);
+        auto* provider = new DeferredTensor(Device::Cpu(), released);
+        std::promise<void> ready;
+        Array imported = fromDLPackVersionedDeferred(&provider->tensor, ready.get_future().share());
+        auto write = std::async(std::launch::async,
+                                [&]
+                                {
+                                    auto access = acquireWrite(imported);
+                                    *static_cast<int32_t*>(access.data()) = 42;
+                                });
+        CHECK_EQ(write.wait_for(std::chrono::milliseconds(20)), std::future_status::timeout);
+        ready.set_value();
+        write.get();
+        CHECK_EQ(imported.get<std::vector<int32_t>>(), std::vector<int32_t>{ 42, 11 });
+    }
+
+    TEST_CASE("Dropping a completed deferred import releases its owner on the dropping thread")
+    {
+        const bool empty = GENERATE(false, true);
+        auto released = std::make_shared<std::atomic<bool>>(false);
+        auto releasedOn = std::make_shared<std::promise<std::thread::id>>();
+        auto releasedThread = releasedOn->get_future();
+        auto* provider = new DeferredTensor(Device::Cpu(), released, empty, releasedOn);
+        std::promise<void> ready;
+        Array imported = fromDLPackVersionedDeferred(&provider->tensor, ready.get_future().share());
+        ready.set_value();
+
+        imported = Array(std::vector<uint8_t>{});
+
+        CHECK(released->load());
+        REQUIRE_EQ(releasedThread.wait_for(std::chrono::seconds(0)), std::future_status::ready);
+        CHECK_EQ(releasedThread.get(), std::this_thread::get_id());
+    }
+
+    TEST_CASE("Completed CUDA imports release on the dropping thread while retirement is occupied")
+    {
+        const bool consumed = GENERATE(false, true);
+        INFO("completed consumer: " << consumed);
+        const Device device = Device::Cuda();
+        SKIP_IF_CUDA_UNAVAILABLE(device);
+
+        // Occupy the retirement worker with an unrelated provider. The promise also unblocks the
+        // deleter if an assertion unwinds this scope, so a regression cannot strand the worker.
+        std::promise<void> allowCleanup;
+        auto entered = std::make_shared<std::promise<std::thread::id>>();
+        auto enteredThread = entered->get_future();
+        auto* blocked = new DeferredTensor(Device::Cpu(), std::make_shared<std::atomic<bool>>(false), false, entered);
+        blocked->releaseGate = allowCleanup.get_future().share();
+        std::promise<void> ready;
+        Array pending = fromDLPackVersionedDeferred(&blocked->tensor, ready.get_future().share());
+        pending = Array(std::vector<uint8_t>{});
+        ready.set_value();
+        REQUIRE_EQ(enteredThread.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        CHECK_NE(enteredThread.get(), std::this_thread::get_id());
+
+        auto released = std::make_shared<std::atomic<bool>>(false);
+        auto releasedOn = std::make_shared<std::promise<std::thread::id>>();
+        auto releasedThread = releasedOn->get_future();
+        auto* provider = new DeferredTensor(device, released, false, releasedOn);
+        Array imported = fromDLPackVersioned(&provider->tensor, 0);
+        {
+            DeviceGuard guard(device);
+            CudaRuntime::getInstance().synchronizeStream(nullptr);
+        }
+        if (consumed)
+        {
+            DeviceGuard guard(device);
+            auto& cuda = CudaRuntime::getInstance();
+            isaacsim::common::cuda::Stream stream = nullptr;
+            cuda.createStream(&stream, CU_STREAM_NON_BLOCKING);
+            const std::shared_ptr<void> streamOwner(
+                stream, [](void* value) { CudaRuntime::getInstance(false).destroyStream(value, false); });
+            // Declared after streamOwner so unwinding opens the gate before destroying the stream.
+            std::promise<void> allowConsumer;
+            auto consumerReady = std::make_unique<std::shared_future<void>>(allowConsumer.get_future().share());
+            auto read = acquireRead(imported, reinterpret_cast<std::uintptr_t>(stream));
+            cuda.launchHostFunction(stream, waitForConsumer, consumerReady.get());
+            consumerReady.release();
+            // The event recorded by release() cannot finish until the callback is allowed through.
+            read.release();
+            CHECK_FALSE(released->load());
+            allowConsumer.set_value();
+            cuda.synchronizeStream(stream);
+        }
+
+        imported = Array(std::vector<uint8_t>{});
+
+        CHECK(released->load());
+        REQUIRE_EQ(releasedThread.wait_for(std::chrono::seconds(0)), std::future_status::ready);
+        CHECK_EQ(releasedThread.get(), std::this_thread::get_id());
+        allowCleanup.set_value();
+    }
+
+    TEST_CASE("Dropping an unread deferred import retains its owner without blocking")
+    {
+        const bool empty = GENERATE(false, true);
+        auto released = std::make_shared<std::atomic<bool>>(false);
+        auto* provider = new DeferredTensor(Device::Cpu(), released, empty);
+        std::promise<void> ready;
+        Array imported = fromDLPackVersionedDeferred(&provider->tensor, ready.get_future().share());
+        auto dropped = std::async(
+            std::launch::async, [value = std::move(imported)]() mutable { value = Array(std::vector<uint8_t>{}); });
+        const auto droppedStatus = dropped.wait_for(std::chrono::milliseconds(500));
+        CHECK_EQ(droppedStatus, std::future_status::ready);
+        CHECK_FALSE(released->load());
+        ready.set_value();
+        dropped.get();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!released->load() && std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::yield();
+        }
+        CHECK(released->load());
+    }
+
+    TEST_CASE("Release-batch callbacks run while deferred imports keep completing")
+    {
+        using namespace std::chrono_literals;
+
+        // Each release schedules a callback for the end of its retirement batch, as the Python caster does.
+        struct Counters
+        {
+            std::atomic<size_t> imported{ 0 };
+            std::atomic<size_t> released{ 0 };
+            std::atomic<size_t> callbacks{ 0 };
+            // Only the worker touches these: releases between two batch ends, at most.
+            size_t releasedAtLastCallback = 0;
+            size_t largestBatch = 0;
+        };
+        struct StreamedTensor
+        {
+            explicit StreamedTensor(std::shared_ptr<Counters> selectedCounters)
+                : values(std::vector<int32_t>{ 7 }, Dtype::Int32(), Device::Cpu()), counters(std::move(selectedCounters))
+            {
+                tensor.version = { DLPACK_MAJOR_VERSION, DLPACK_MINOR_VERSION };
+                tensor.manager_ctx = this;
+                tensor.dl_tensor = toDLPackBorrowed(values);
+                tensor.deleter = [](DLManagedTensorVersioned* released)
+                {
+                    auto* owner = static_cast<StreamedTensor*>(released->manager_ctx);
+                    ++owner->counters->released;
+                    // A release takes a while, as dropping a Python object does, so new imports arrive meanwhile.
+                    std::this_thread::sleep_for(std::chrono::microseconds(50));
+                    // The callback keeps the counters alive until it runs.
+                    auto* kept = new std::shared_ptr<Counters>(owner->counters);
+                    if (!details::deferUntilReleaseBatchEnds(
+                            [](void* context)
+                            {
+                                std::unique_ptr<std::shared_ptr<Counters>> counters(
+                                    static_cast<std::shared_ptr<Counters>*>(context));
+                                Counters& state = **counters;
+                                const size_t released = state.released.load();
+                                state.largestBatch =
+                                    std::max(state.largestBatch, released - state.releasedAtLastCallback);
+                                state.releasedAtLastCallback = released;
+                                ++state.callbacks;
+                            },
+                            kept))
+                    {
+                        delete kept;
+                    }
+                    delete owner;
+                };
+            }
+
+            Array values;
+            std::shared_ptr<Counters> counters;
+            DLManagedTensorVersioned tensor{};
+        };
+
+        auto counters = std::make_shared<Counters>();
+        constexpr size_t kProducers = 4;
+        std::atomic<size_t> producing{ kProducers };
+        // Imports that become ready right after they are dropped, from several threads, for a while: faster than the
+        // worker releases them, so its queue never empties.
+        std::vector<std::thread> producers;
+        for (size_t index = 0; index < kProducers; ++index)
+        {
+            producers.emplace_back(
+                [&]
+                {
+                    const auto end = std::chrono::steady_clock::now() + 200ms;
+                    while (std::chrono::steady_clock::now() < end)
+                    {
+                        // About twice the rate the worker releases at, with four producers.
+                        std::this_thread::sleep_for(std::chrono::microseconds(100));
+                        ++counters->imported;
+                        auto* provider = new StreamedTensor(counters);
+                        std::promise<void> ready;
+                        Array imported = fromDLPackVersionedDeferred(&provider->tensor, ready.get_future().share());
+                        imported = Array(std::vector<uint8_t>{});
+                        ready.set_value();
+                    }
+                    --producing;
+                });
+        }
+        // The callbacks of finished batches run while the producer keeps the worker busy.
+        size_t callbacksWhileProducing = 0;
+        while (producing.load() > 0)
+        {
+            callbacksWhileProducing = counters->callbacks.load();
+            std::this_thread::sleep_for(1ms);
+        }
+        for (std::thread& producer : producers)
+        {
+            producer.join();
+        }
+        CHECK_GT(callbacksWhileProducing, 0);
+        // Let the worker finish, so later tests do not wait behind these releases.
+        const auto deadline = std::chrono::steady_clock::now() + 30s;
+        while (counters->released.load() < counters->imported.load() && std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::sleep_for(1ms);
+        }
+        CHECK_EQ(counters->released.load(), counters->imported.load());
+        // The worker ends a batch after at most 64 releases even while its queue keeps growing.
+        CHECK_LE(counters->largestBatch, 64);
+    }
+
+    TEST_CASE("A deferred import whose producer fails after the drop is quarantined, not released")
+    {
+        auto released = std::make_shared<std::atomic<bool>>(false);
+        auto* provider = new DeferredTensor(Device::Cpu(), released);
+        std::promise<void> ready;
+        Array imported = fromDLPackVersionedDeferred(&provider->tensor, ready.get_future().share());
+        // Dropped while readiness is pending, so the retirement worker owns the release.
+        imported = Array(std::vector<uint8_t>{});
+        CHECK_FALSE(released->load());
+        ready.set_exception(std::make_exception_ptr(std::runtime_error("producer failed")));
+
+        // A later deferred import that succeeds. The worker checks queued jobs in order, so once it releases this
+        // one it has also processed the failed one.
+        auto laterReleased = std::make_shared<std::atomic<bool>>(false);
+        auto* laterProvider = new DeferredTensor(Device::Cpu(), laterReleased);
+        std::promise<void> laterReady;
+        Array later = fromDLPackVersionedDeferred(&laterProvider->tensor, laterReady.get_future().share());
+        later = Array(std::vector<uint8_t>{});
+        laterReady.set_value();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!laterReleased->load() && std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        REQUIRE(laterReleased->load());
+        // The failed producer did not certify safe reclamation, so the worker quarantined it instead of releasing.
+        CHECK_FALSE(released->load());
+    }
+
+    TEST_CASE("Exceptional deferred readiness fails accesses and quarantines ownership")
+    {
+        auto released = std::make_shared<std::atomic<bool>>(false);
+        auto* provider = new DeferredTensor(Device::Cpu(), released);
+        std::promise<void> ready;
+        Array imported = fromDLPackVersionedDeferred(&provider->tensor, ready.get_future().share());
+        ready.set_exception(std::make_exception_ptr(std::runtime_error("producer failed")));
+        CHECK_THROWS_WITH(acquireRead(imported), "producer failed");
+        CHECK_THROWS_WITH(acquireWrite(imported), "producer failed");
+        CHECK_THROWS_WITH(tryAcquireWrite(imported), "producer failed");
+        CHECK_THROWS_WITH(toDLPackVersioned(imported), "producer failed");
+        imported = Array(std::vector<uint8_t>{});
+        // The failed producer did not certify safe reclamation. Quarantine intentionally retains it.
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        CHECK_FALSE(released->load());
+    }
+
+    TEST_CASE("Deferred import rejects invalid futures without consuming the tensor")
+    {
+        auto released = std::make_shared<std::atomic<bool>>(false);
+        auto* provider = new DeferredTensor(Device::Cpu(), released);
+        CHECK_THROWS_AS(fromDLPackVersionedDeferred(&provider->tensor, {}), std::invalid_argument);
+        auto deferred = std::async(std::launch::deferred, [] {}).share();
+        CHECK_THROWS_AS(fromDLPackVersionedDeferred(&provider->tensor, deferred), std::invalid_argument);
+        CHECK_FALSE(released->load());
+        provider->tensor.deleter(&provider->tensor);
+        CHECK(released->load());
+    }
+
     TEST_CASE("Dtype conversion round-trips every Array dtype")
     {
         auto device = GENERATE(Device::Cpu(), Device::Cuda());
         SKIP_IF_CUDA_UNAVAILABLE(device);
 
-        const std::array<DtypeMapping, 11> mappings{
+        const std::array<DtypeMapping, 12> mappings{
             DtypeMapping{ Dtype::Bool(), kDLBool, 8 },      DtypeMapping{ Dtype::Int8(), kDLInt, 8 },
             DtypeMapping{ Dtype::Int16(), kDLInt, 16 },     DtypeMapping{ Dtype::Int32(), kDLInt, 32 },
             DtypeMapping{ Dtype::Int64(), kDLInt, 64 },     DtypeMapping{ Dtype::UInt8(), kDLUInt, 8 },
             DtypeMapping{ Dtype::UInt16(), kDLUInt, 16 },   DtypeMapping{ Dtype::UInt32(), kDLUInt, 32 },
             DtypeMapping{ Dtype::UInt64(), kDLUInt, 64 },   DtypeMapping{ Dtype::Float32(), kDLFloat, 32 },
-            DtypeMapping{ Dtype::Float64(), kDLFloat, 64 },
+            DtypeMapping{ Dtype::Float64(), kDLFloat, 64 }, DtypeMapping{ Dtype::Float16(), kDLFloat, 16 },
         };
 
         for (const DtypeMapping& mapping : mappings)
@@ -80,13 +485,13 @@ TEST_SUITE("DLPack")
         }
     }
 
-    TEST_CASE("toDLPack() exports borrowed metadata and data")
+    TEST_CASE("toDLPackBorrowed() exports borrowed metadata and data")
     {
         auto device = GENERATE(Device::Cpu(), Device::Cuda());
         SKIP_IF_CUDA_UNAVAILABLE(device);
 
         Array array = Array(std::vector<float>{ 1.f, 2.f, 3.f, 4.f }, Dtype::Float32(), device).reshape(Shape({ 2, 2 }));
-        DLTensor tensor = toDLPack(array);
+        DLTensor tensor = toDLPackBorrowed(array);
 
         CHECK_EQ(tensor.data, array.data());
         CHECK_EQ(tensor.device.device_type, device.isCpu() ? kDLCPU : kDLCUDA);
@@ -98,7 +503,7 @@ TEST_SUITE("DLPack")
         CHECK_EQ(tensor.strides, nullptr);
         CHECK_EQ(tensor.byte_offset, 0);
 
-        Array view = fromDLPack(tensor);
+        Array view = fromDLPackBorrowed(tensor);
         view.set(std::vector<std::vector<float>>{ { 1.f, 2.f }, { 30.f, 4.f } });
         CHECK_EQ(array.get<std::vector<std::vector<float>>>(),
                  (std::vector<std::vector<float>>{ { 1.f, 2.f }, { 30.f, 4.f } }));
@@ -182,7 +587,7 @@ TEST_SUITE("DLPack")
         SKIP_IF_CUDA_UNAVAILABLE(device);
 
         Array source = Array(std::vector<int32_t>{ 1, 2, 3, 4, 5, 6 }, Dtype::Int32(), device).reshape(Shape({ 2, 3 }));
-        Array transposed = transposeView(source);
+        Array transposed = transpose(source);
         DLTensor tensor = toDLPackBorrowed(transposed);
 
         REQUIRE_NE(tensor.strides, nullptr);
@@ -205,7 +610,7 @@ TEST_SUITE("DLPack")
         {
             Array source =
                 Array(std::vector<int32_t>{ 1, 2, 3, 4, 5, 6 }, Dtype::Int32(), device).reshape(Shape({ 2, 3 }));
-            managed = toDLPackManaged(transposeView(source));
+            managed = toDLPackManaged(transpose(source));
         }
 
         REQUIRE_NE(managed, nullptr);
@@ -231,7 +636,7 @@ TEST_SUITE("DLPack")
         {
             Array source =
                 Array(std::vector<int32_t>{ 1, 2, 3, 4, 5, 6 }, Dtype::Int32(), device).reshape(Shape({ 2, 3 }));
-            managed = toDLPackVersioned(transposeView(source));
+            managed = toDLPackVersioned(transpose(source));
         }
 
         REQUIRE_NE(managed, nullptr);
@@ -355,7 +760,6 @@ TEST_SUITE("DLPack")
             tensor.shape = shape.data();
             tensor.strides = strides.data();
             CHECK_NOTHROW(fromDLPackBorrowed(tensor));
-            CHECK_NOTHROW(fromDLPack(tensor));
         }
 
         SUBCASE("Non-contiguous strides")
@@ -368,31 +772,6 @@ TEST_SUITE("DLPack")
             Array result = fromDLPackBorrowed(tensor);
             CHECK_EQ(result.strides(), strides);
             CHECK_FALSE(result.isContiguous());
-            CHECK_THROWS_AS(fromDLPack(tensor), std::invalid_argument);
-        }
-
-        SUBCASE("Irrelevant negative strides")
-        {
-            std::vector<int64_t> strides{ -99, 1 };
-            shape = { 1, 3 };
-            DLTensor tensor = toDLPack(source);
-            tensor.ndim = 2;
-            tensor.shape = shape.data();
-            tensor.strides = strides.data();
-            CHECK_EQ(fromDLPack(tensor).strides(), std::vector<int64_t>{ 3, 1 });
-            shape[0] = 0;
-            strides[1] = -1;
-            CHECK_EQ(fromDLPack(tensor).size(), 0);
-        }
-
-        SUBCASE("Extreme empty shape")
-        {
-            shape = { 0, std::numeric_limits<int64_t>::max(), 3 };
-            Array empty = Array::fromBuffer({}, Shape(shape), Dtype::Float32());
-            CHECK_EQ(empty.size(), 0);
-            CHECK(empty.isContiguous());
-            CHECK_EQ(fromDLPack(toDLPack(empty)).shape(), Shape(shape));
-            CHECK_EQ(fromDLPackBorrowed(toDLPack(empty)).size(), 0);
         }
 
         SUBCASE("Negative strides")
@@ -403,13 +782,12 @@ TEST_SUITE("DLPack")
             tensor.shape = shape.data();
             tensor.strides = strides.data();
             CHECK_THROWS_AS(fromDLPackBorrowed(tensor), std::invalid_argument);
-            CHECK_THROWS_AS(fromDLPack(tensor), std::invalid_argument);
         }
 
         SUBCASE("Unsupported dtype")
         {
             DLTensor tensor = toDLPackBorrowed(source);
-            tensor.dtype = { static_cast<uint8_t>(kDLFloat), 16, 1 };
+            tensor.dtype = { static_cast<uint8_t>(kDLBfloat), 16, 1 };
             CHECK_THROWS_AS(fromDLPackBorrowed(tensor), std::invalid_argument);
             tensor.dtype = { static_cast<uint8_t>(kDLFloat), 32, 2 };
             CHECK_THROWS_AS(fromDLPackBorrowed(tensor), std::invalid_argument);

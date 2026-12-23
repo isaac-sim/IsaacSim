@@ -1,5 +1,17 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
 
 include_guard(GLOBAL)
 
@@ -9,9 +21,9 @@ include("${CMAKE_CURRENT_LIST_DIR}/IsaacSimPackagingFilters.cmake")
 # the CMake build tree. PYTHON_IMPORTS are both the source-relative package
 # roots and the public import roots recorded in the package manifest.
 function(isaacsim_add_usd_schema_module)
-    set(one_value_args NAME)
-    set(multi_value_args PYTHON_IMPORTS SCHEMAS PUBLIC_CPP_HEADERS)
-    cmake_parse_arguments(ARG "" "${one_value_args}" "${multi_value_args}" ${ARGN})
+    set(one_value_args NAME OUTPUT_RESOURCE_DIRECTORIES OUTPUT_STAGE_TARGET)
+    set(multi_value_args PYTHON_IMPORTS SCHEMAS PUBLIC_CPP_HEADERS PLUGIN_DEPENDENCIES)
+    cmake_parse_arguments(ARG "NATIVE_RESOURCES" "${one_value_args}" "${multi_value_args}" ${ARGN})
     if(ARG_UNPARSED_ARGUMENTS)
         message(FATAL_ERROR
             "isaacsim_add_usd_schema_module received unknown arguments: ${ARG_UNPARSED_ARGUMENTS}"
@@ -23,7 +35,7 @@ function(isaacsim_add_usd_schema_module)
         )
     endif()
 
-    _isaacsim_get_current_group(group_name group_version)
+    _isaacsim_get_current_group(group_name)
     _isaacsim_register_group_module("${ARG_NAME}" "${group_name}")
     _isaacsim_enforce_module_boundary("${CMAKE_CURRENT_SOURCE_DIR}")
     if(ARG_PUBLIC_CPP_HEADERS)
@@ -83,14 +95,26 @@ function(isaacsim_add_usd_schema_module)
         list(APPEND schema_sources "${schema_source}")
     endforeach()
 
-    if(NOT ISAACSIM_ENABLE_PYTHON)
+    if(NOT ISAACSIM_ENABLE_PYTHON AND NOT ARG_NATIVE_RESOURCES)
         return()
     endif()
+    if(ARG_NATIVE_RESOURCES)
+        if(NOT ISAACSIM_ENABLE_PYTHON)
+            # The generator imports OpenUSD native modules even in C++-only builds, through the pinned interpreter.
+            if(NOT ISAACSIM_PYTHON_SCHEMA_BUILD_DEPS_DIR)
+                set(ISAACSIM_PYTHON_SCHEMA_BUILD_DEPS_DIR "$ENV{ISAACSIM_PIXI_SCHEMA_BUILD_DEPS}"
+                    CACHE PATH "Pixi USD schema generator Python dependency root" FORCE)
+            endif()
+        endif()
+        if(NOT IS_DIRECTORY "${ISAACSIM_PYTHON_SCHEMA_BUILD_DEPS_DIR}")
+            message(FATAL_ERROR "Native schema generation requires the schema-build Pixi environment")
+        endif()
+    endif()
 
-    _isaacsim_get_module_names(
+    isaacsim_get_module_names(
         "${ARG_NAME}" module_target module_alias module_path module_output_dir
     )
-    _isaacsim_get_python_stage_dir(python_stage_dir)
+    isaacsim_get_python_stage_dir(python_stage_dir)
     set(package_sources)
     foreach(import_name IN LISTS ARG_PYTHON_IMPORTS)
         string(REPLACE "." "/" import_path "${import_name}")
@@ -100,15 +124,10 @@ function(isaacsim_add_usd_schema_module)
         list(APPEND package_sources ${import_sources})
     endforeach()
 
-    _isaacsim_get_group_component("${group_name}" python python_component)
-    set(schema_variants usd2505)
-    set(usd2505_root "${ISAACSIM_TARGET_DEPS_DIR}/openusd")
-    set(usd2505_version "0.25.5")
-    if(ISAACSIM_EXTENSION_USD_ROOT)
-        list(APPEND schema_variants usd2511)
-        set(usd2511_root "${ISAACSIM_EXTENSION_USD_ROOT}")
-        set(usd2511_version "0.25.11")
-    endif()
+    isaacsim_get_group_component("${group_name}" python python_component)
+    set(schema_variants usd2608)
+    set(usd2608_root "${ISAACSIM_TARGET_DEPS_DIR}/openusd")
+    set(usd2608_version "0.26.8")
 
     foreach(schema_variant IN LISTS schema_variants)
         set(usd_root "${${schema_variant}_root}")
@@ -123,9 +142,10 @@ function(isaacsim_add_usd_schema_module)
                 COMMAND ${CMAKE_COMMAND}
                     "-DSOURCE=${import_source_dir}"
                     "-DDESTINATION=${package_output_dir}/${import_path}"
-                    -P "${_ISAACSIM_CMAKE_HELPER_DIR}/CopyPythonPackage.cmake"
+                    -DEXCLUDE_GENERATED_SCHEMAS=ON
+                    -P "${_ISAACSIM_CMAKE_HELPER_DIR}/CopyRuntimeDirectory.cmake"
             )
-            if(schema_variant STREQUAL "usd2505")
+            if(ISAACSIM_ENABLE_PYTHON AND schema_variant STREQUAL "usd2608")
                 list(APPEND stage_commands
                     COMMAND ${CMAKE_COMMAND}
                         "-DSOURCE=${package_output_dir}/${import_path}"
@@ -137,24 +157,73 @@ function(isaacsim_add_usd_schema_module)
 
         set(schema_commands)
         set(schema_outputs)
+        set(schema_python_command ${Python_EXECUTABLE} -s)
+        set(schema_library_arguments)
+        foreach(plugin IN LISTS ARG_PLUGIN_DEPENDENCIES)
+            list(APPEND schema_library_arguments "--schema-plugin=${plugin}")
+        endforeach()
+        if(schema_variant STREQUAL "usd2608")
+            foreach(dependency_root "${ISAACSIM_PUBLIC_DEPS_NATIVE_ROOT}" "${ISAACSIM_TARGET_DEPS_DIR}/materialx")
+                list(APPEND schema_library_arguments
+                    "--library-dir=${dependency_root}/bin"
+                    "--library-dir=${dependency_root}/lib"
+                )
+            endforeach()
+            if(LINUX)
+                set(schema_python_command ${CMAKE_COMMAND} -E env
+                    --modify "LD_LIBRARY_PATH=path_list_prepend:${usd_root}/lib"
+                    --modify "LD_LIBRARY_PATH=path_list_prepend:${ISAACSIM_PUBLIC_DEPS_NATIVE_ROOT}/lib"
+                    --modify "LD_LIBRARY_PATH=path_list_prepend:${ISAACSIM_TARGET_DEPS_DIR}/materialx/lib"
+                    ${Python_EXECUTABLE} -s
+                )
+            endif()
+        endif()
         foreach(schema IN LISTS ARG_SCHEMAS)
             set(schema_source "${CMAKE_CURRENT_SOURCE_DIR}/${schema}")
             cmake_path(GET schema PARENT_PATH schema_directory)
             set(schema_output_dir "${package_output_dir}/${schema_directory}")
             list(APPEND schema_commands
-                COMMAND ${Python_EXECUTABLE} -s
+                COMMAND ${schema_python_command}
                     "${_ISAACSIM_CMAKE_HELPER_DIR}/run_usd_gen_schema.py"
                     "--build-deps=${ISAACSIM_PYTHON_SCHEMA_BUILD_DEPS_DIR}"
                     "--usd-root=${usd_root}"
                     "--expected-usd-version=${usd_version}"
                     "--schema=${schema_source}"
                     "--output=${schema_output_dir}"
+                    ${schema_library_arguments}
             )
             list(APPEND schema_outputs
                 "${schema_output_dir}/generatedSchema.usda"
                 "${schema_output_dir}/plugInfo.json"
             )
         endforeach()
+
+        # Dependencies are codeless upstream plugin resources, packaged without runtime binaries.
+        set(plugin_commands)
+        set(plugin_files)
+        list(GET import_paths 0 primary_import_path)
+        foreach(plugin IN LISTS ARG_PLUGIN_DEPENDENCIES)
+            cmake_path(GET plugin FILENAME plugin_name)
+            foreach(resource plugInfo.json generatedSchema.usda)
+                if(NOT EXISTS "${plugin}/${resource}")
+                    message(FATAL_ERROR "${ARG_NAME} schema dependency is missing ${plugin}/${resource}")
+                endif()
+                list(APPEND plugin_files "${plugin}/${resource}")
+                list(APPEND plugin_commands
+                    COMMAND ${CMAKE_COMMAND} -E make_directory
+                        "${package_output_dir}/${primary_import_path}/dependencies/${plugin_name}"
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${plugin}/${resource}"
+                        "${package_output_dir}/${primary_import_path}/dependencies/${plugin_name}/${resource}"
+                )
+            endforeach()
+        endforeach()
+        if(ARG_NATIVE_RESOURCES)
+            # Runtime consumers can configure their staging rules before generation runs.
+            foreach(schema IN LISTS ARG_SCHEMAS)
+                cmake_path(GET schema PARENT_PATH schema_directory)
+                file(MAKE_DIRECTORY "${package_output_dir}/${schema_directory}")
+            endforeach()
+        endif()
 
         set(stage_stamp "${module_output_dir}/python-package-${schema_variant}-stage.stamp")
         add_custom_command(
@@ -163,19 +232,21 @@ function(isaacsim_add_usd_schema_module)
             COMMAND ${CMAKE_COMMAND} -E make_directory "${package_output_dir}"
             ${copy_commands}
             ${schema_commands}
+            ${plugin_commands}
             ${stage_commands}
             COMMAND ${CMAKE_COMMAND} -E touch "${stage_stamp}"
             DEPENDS
                 ${package_sources}
                 ${schema_sources}
-                "${_ISAACSIM_CMAKE_HELPER_DIR}/CopyPythonPackage.cmake"
+                ${plugin_files}
+                "${_ISAACSIM_CMAKE_HELPER_DIR}/CopyRuntimeDirectory.cmake"
                 "${_ISAACSIM_CMAKE_HELPER_DIR}/IsaacSimPackagingFilters.cmake"
                 "${_ISAACSIM_CMAKE_HELPER_DIR}/run_usd_gen_schema.py"
                 "${_ISAACSIM_CMAKE_HELPER_DIR}/StageEditableDirectory.cmake"
                 "${usd_root}/lib/python/pxr/Usd/usdGenSchema.py"
             VERBATIM
         )
-        if(schema_variant STREQUAL "usd2505")
+        if(schema_variant STREQUAL "usd2608")
             set(stage_target "stage-${module_target}-python-package")
         else()
             set(stage_target "stage-${module_target}-python-package-${schema_variant}")
@@ -184,10 +255,34 @@ function(isaacsim_add_usd_schema_module)
         set_target_properties(${stage_target} PROPERTIES
             ISAACSIM_PYTHON_STAGE_STAMP "${stage_stamp}"
             ISAACSIM_GROUP_NAME "${group_name}"
-            ISAACSIM_PACKAGE_VERSION "${group_version}"
         )
         add_dependencies("${group_name}-python-build" ${stage_target})
 
+        if(schema_variant STREQUAL "usd2608")
+            if(ARG_OUTPUT_RESOURCE_DIRECTORIES)
+                set(resource_directories)
+                foreach(schema IN LISTS ARG_SCHEMAS)
+                    cmake_path(GET schema PARENT_PATH schema_directory)
+                    list(APPEND resource_directories "${package_output_dir}/${schema_directory}")
+                endforeach()
+                set(${ARG_OUTPUT_RESOURCE_DIRECTORIES} "${resource_directories}" PARENT_SCOPE)
+            endif()
+            if(ARG_OUTPUT_STAGE_TARGET)
+                set(${ARG_OUTPUT_STAGE_TARGET} "${stage_target}" PARENT_SCOPE)
+            endif()
+        endif()
+
+        if(ARG_NATIVE_RESOURCES AND schema_variant STREQUAL "usd2608")
+            isaacsim_get_group_component("${group_name}" runtime runtime_component)
+            install(DIRECTORY "${package_output_dir}/${primary_import_path}/"
+                DESTINATION "${CMAKE_INSTALL_DATADIR}/isaacsim/schemas/${group_name}"
+                COMPONENT "${runtime_component}"
+                FILES_MATCHING PATTERN "plugInfo.json" PATTERN "generatedSchema.usda"
+            )
+        endif()
+        if(NOT ISAACSIM_ENABLE_PYTHON)
+            continue()
+        endif()
         set(variant_component "${python_component}-${schema_variant}")
         set_property(GLOBAL APPEND PROPERTY
             "ISAACSIM_GROUP_${group_name}_PYTHON_VARIANT_COMPONENTS" "${variant_component}"
@@ -203,7 +298,7 @@ function(isaacsim_add_usd_schema_module)
             DESTINATION "${CMAKE_INSTALL_DATADIR}/isaacsim/packages/${group_name}"
             COMPONENT "${variant_component}"
         )
-        if(schema_variant STREQUAL "usd2505")
+        if(schema_variant STREQUAL "usd2608")
             install(DIRECTORY "${package_output_dir}/"
                 DESTINATION "${ISAACSIM_PYTHON_INSTALL_DIR}"
                 COMPONENT "${python_component}"
@@ -212,9 +307,9 @@ function(isaacsim_add_usd_schema_module)
         endif()
     endforeach()
 
+    if(NOT ISAACSIM_ENABLE_PYTHON)
+        return()
+    endif()
     set_property(GLOBAL APPEND PROPERTY ISAACSIM_PYTHON_MODULE_NAMES "${ARG_NAME}")
-    set_property(GLOBAL APPEND PROPERTY ISAACSIM_PYTHON_IMPORTS ${ARG_PYTHON_IMPORTS})
-    set_property(GLOBAL APPEND PROPERTY
-        "ISAACSIM_GROUP_${group_name}_PYTHON_IMPORTS" ${ARG_PYTHON_IMPORTS}
-    )
+    _isaacsim_register_schema_python_imports("${ARG_NAME}" "${group_name}" ${ARG_PYTHON_IMPORTS})
 endfunction()

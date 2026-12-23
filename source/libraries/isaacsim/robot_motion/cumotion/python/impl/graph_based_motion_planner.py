@@ -22,7 +22,8 @@ import pathlib
 import cumotion
 import numpy as np
 import warp as wp
-from isaacsim.robot_motion.experimental.motion_generation import Path
+from isaacsim.common.profiling import ovpc
+from isaacsim.robot_motion.motion_generation import Path
 
 from .configuration_loader import CumotionRobot
 from .cumotion_world_interface import CumotionWorldInterface
@@ -47,18 +48,21 @@ class GraphBasedMotionPlanner:
             cumotion_robot.directory. If an absolute path is provided,
             it is used as-is. Defaults to None, which uses default planner parameters.
 
+    Raises:
+        RuntimeError: If tool_frame is not given and the robot description defines no tool frames.
+
     Example:
 
         .. code-block:: python
 
             from isaacsim.robot_motion.cumotion import (
-                CumotionRobot,
                 CumotionWorldInterface,
                 GraphBasedMotionPlanner,
+                load_cumotion_supported_robot,
             )
 
-            robot_config = CumotionRobot(franka_directory)
-            world_interface = CumotionWorldInterface(robot_config)
+            robot_config = load_cumotion_supported_robot("franka")
+            world_interface = CumotionWorldInterface()
             planner = GraphBasedMotionPlanner(robot_config, world_interface)
 
             # Plan to a joint configuration target
@@ -129,6 +133,11 @@ class GraphBasedMotionPlanner:
         """
         return self._motion_planner_config
 
+    @ovpc.profile(
+        name="GraphBasedMotionPlanner.plan_to_cspace_target",
+        category="isaacsim.robot_motion.cumotion",
+        modes=ovpc.InstrumentationMode.NVTX,
+    )
     def plan_to_cspace_target(
         self,
         q_initial: wp.array | np.ndarray | list[float],
@@ -146,15 +155,26 @@ class GraphBasedMotionPlanner:
         Returns:
             Path object if a path was found, None otherwise.
 
+        Raises:
+            RuntimeError: If q_initial or q_final does not have one value per controlled joint.
+
         Example:
 
             .. code-block:: python
+
+                from isaacsim.robot_motion.motion_generation import RobotSpec
 
                 q_initial = [0.0, -0.5, 0.0, -2.0, 0.0, 1.5, 0.75]
                 q_target = [1.0, -0.3, 0.2, -1.8, 0.1, 1.2, 0.5]
                 path = planner.plan_to_cspace_target(q_initial, q_target)
                 if path is not None:
-                    trajectory = path.to_minimal_time_joint_trajectory()
+                    joint_names = planner.get_cumotion_robot().controlled_joint_names
+                    trajectory = path.to_minimal_time_joint_trajectory(
+                        max_velocities=[1.0] * len(joint_names),
+                        max_accelerations=[2.0] * len(joint_names),
+                        robot_spec=RobotSpec(joint_space=joint_names),
+                        active_joints=joint_names,
+                    )
         """
         wp.synchronize()
         # make sure we have the correct types:
@@ -187,6 +207,11 @@ class GraphBasedMotionPlanner:
         # return Path type, such that user can directly convert to a trajectory.
         return Path(planning_result.path)
 
+    @ovpc.profile(
+        name="GraphBasedMotionPlanner.plan_to_pose_target",
+        category="isaacsim.robot_motion.cumotion",
+        modes=ovpc.InstrumentationMode.NVTX,
+    )
     def plan_to_pose_target(
         self,
         q_initial: wp.array | np.ndarray | list[float],
@@ -201,13 +226,14 @@ class GraphBasedMotionPlanner:
         Args:
             q_initial: Initial joint configuration.
             position: Target position as [x, y, z] relative to world origin.
-            orientation: Target orientation as quaternion [w, x, y, z] or 3x3 rotation matrix relative to world frame.
+            orientation: Target orientation as quaternion [x, y, z, w] relative to world frame.
 
         Returns:
             Path object if a path was found, None otherwise.
 
         Raises:
-            ValueError: If orientation is not a valid quaternion (4 elements) or 3x3 rotation matrix.
+            RuntimeError: If q_initial does not have one value per controlled joint.
+            ValueError: If position does not have 3 elements or orientation does not have 4 elements.
 
         Example:
 
@@ -215,7 +241,7 @@ class GraphBasedMotionPlanner:
 
                 q_initial = [0.0, -0.5, 0.0, -2.0, 0.0, 1.5, 0.75]
                 position = [0.5, 0.2, 0.4]
-                orientation = [1.0, 0.0, 0.0, 0.0]  # wxyz quaternion (identity)
+                orientation = [0.0, 0.0, 0.0, 1.0]  # xyzw quaternion (identity)
                 path = planner.plan_to_pose_target(q_initial, position, orientation)
         """
         wp.synchronize()
@@ -253,6 +279,11 @@ class GraphBasedMotionPlanner:
         # return Path type, such that user can directly convert to a trajectory.
         return Path(planning_result.path)
 
+    @ovpc.profile(
+        name="GraphBasedMotionPlanner.plan_to_translation_target",
+        category="isaacsim.robot_motion.cumotion",
+        modes=ovpc.InstrumentationMode.NVTX,
+    )
     def plan_to_translation_target(
         self,
         q_initial: wp.array | np.ndarray | list[float],
@@ -270,6 +301,10 @@ class GraphBasedMotionPlanner:
 
         Returns:
             Path object if a path was found, None otherwise.
+
+        Raises:
+            RuntimeError: If q_initial does not have one value per controlled joint.
+            ValueError: If translation_target does not have 3 elements.
 
         Example:
 

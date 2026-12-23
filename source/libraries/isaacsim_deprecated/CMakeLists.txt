@@ -29,7 +29,17 @@ isaacsim_add_group_dependency(
 
 isaacsim_add_group_dependency(
     GROUP isaacsim_deprecated
-    DEPENDS_ON isaacsim_foundation
+    DEPENDS_ON isaacsim_usd
+)
+
+isaacsim_add_group_dependency(
+    GROUP isaacsim_deprecated
+    DEPENDS_ON isaacsim_client
+)
+
+isaacsim_add_group_dependency(
+    GROUP isaacsim_deprecated
+    DEPENDS_ON isaacsim_context
 )
 
 add_subdirectory(core/experimental/objects)

@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+layout(local_size_x=64) in;
+layout(constant_id=0) const uint phase=0u;
+struct WorkRequest { uvec4 roots, counts; };
+struct DrawRequest { uvec4 region, original; };
+struct Prototype { WorkRequest work; DrawRequest draw; vec4 lower, upper; };
+layout(binding=0,std430) readonly buffer Prototypes { Prototype prototypes[]; };
+layout(binding=1,std430) readonly buffer Candidates { uvec4 candidates[]; };
+layout(binding=2,std430) readonly buffer Instances { float instances[]; };
+layout(binding=3,std430) buffer Scratch { uint scratch[]; };
+layout(binding=4,std430) writeonly buffer Requests { WorkRequest requests[]; };
+layout(binding=5,std430) writeonly buffer DrawRequests { DrawRequest drawRequests[]; };
+layout(binding=6,std430) buffer Control { uint control[]; };
+layout(binding=7,std430) buffer Specifications { uvec4 specifications[]; };
+layout(push_constant) uniform Parameters {
+    mat4 viewProjection;
+    uvec4 limits; // source count, prototype count, request capacity, mask word capacity
+    uvec4 offsets; // source flags, reverse map, visibility bits, block totals/prefixes
+    uvec4 options; // bins, transform classes, maximum X groups, preserve failures
+} p;
+shared uvec2 weights[64];
+shared uvec4 diagnostics[64];
+shared uint visibleBits[2];
+
+uint blockCount() { return (p.limits.x+63u)/64u; }
+uint maskFirst() { return 16u+p.limits.z*(p.options.y!=0u?2u:1u); }
+uint wordsFor(uint clusters) { return clusters/32u+uint(clusters%32u!=0u); }
+bool validRange(uint first,uint count) { return count<=0xffffffffu-first; }
+bool finite4(vec4 v) { return !any(isnan(v))&&!any(isinf(v)); }
+bool finiteMatrix(mat4 m) { return finite4(m[0])&&finite4(m[1])&&finite4(m[2])&&finite4(m[3]); }
+uvec2 boundedAdd(uvec2 a,uvec2 b) {
+    uvec2 ceiling=p.limits.zw+uvec2(1);
+    // Operands are already saturated, keeping addition bounded even when the
+    // source count and every geometry's mask size are simultaneously large.
+    return a+min(b,ceiling-a);
+}
+void inclusivePrefix(uint lane) {
+    barrier();
+    for(uint step=1u;step<64u;step*=2u) {
+        uvec2 previous=lane>=step?weights[lane-step]:uvec2(0);
+        barrier();
+        weights[lane]=boundedAdd(weights[lane],previous);
+        barrier();
+    }
+}
+// Homogeneous half-space support is conservative across eye-plane crossings,
+// shear and reflections; there is no perspective divide or sphere-scale guess.
+// Invalid arithmetic leaves the original draw available instead of culling it.
+int frustum(Prototype prototype,mat4 clip) {
+    mat4 t=transpose(clip);
+    vec4 planes[6]=vec4[6](t[3]+t[0],t[3]-t[0],t[3]+t[1],t[3]-t[1],t[2],t[3]-t[2]);
+    bool outside=false;
+    for(uint i=0u;i<6u;++i) {
+        vec4 plane=planes[i];
+        vec3 point=mix(prototype.lower.xyz,prototype.upper.xyz,greaterThanEqual(plane.xyz,vec3(0)));
+        vec4 terms=vec4(plane.xyz*point,plane.w);
+        float support=(terms.x+terms.y)+(terms.z+terms.w);
+        float magnitude=dot(abs(terms),vec4(1));
+        if(!finite4(plane)||!finite4(terms)||isnan(support)||isinf(support)||isinf(magnitude))
+            return -1;
+        outside=outside || support < -2e-5*max(1.,magnitude);
+    }
+    return outside?1:0;
+}
+// 0 invalid, 1 outside, 2 visible but individually oversized, 3 eligible,
+// 4 replaced by a compatible external consumer for this frame/camera.
+uint classify(uint source,out uint maskWords) {
+    maskWords=0u;
+    uvec4 candidate=candidates[source];
+    // Matches RegionalAdmission::externalReplacement. Never OR this bit into
+    // ordinary variants: only an explicit replacement can remove source work.
+    if(candidate.w==0x80000000u) {
+        scratch[p.offsets.x+source]=0u;
+        return 4u;
+    }
+    if(candidate.x>=uint(instances.length())/52u || candidate.y>=p.limits.y ||
+       (candidate.w!=1u && candidate.w!=3u) || candidate.z>=p.options.x ||
+       candidate.w>p.options.x-candidate.z)return 0u;
+    Prototype prototype=prototypes[candidate.y];
+    WorkRequest w=prototype.work;
+    DrawRequest d=prototype.draw;
+    if(w.roots.y==0u || w.roots.y>128u || w.roots.y>w.counts.y ||
+       w.counts.z==0u || w.counts.w==0u ||
+       !validRange(w.roots.x,w.counts.y) || !validRange(w.roots.z,w.counts.z) ||
+       !validRange(w.roots.w,w.counts.w) || d.region.z==0u ||
+       d.original.y==0u || d.original.w==0u ||
+       !validRange(d.region.y,d.region.z) || !validRange(d.region.w,d.original.w) ||
+       !validRange(d.original.x,d.original.y) ||
+       !finite4(prototype.lower) || !finite4(prototype.upper) ||
+       any(greaterThan(prototype.lower.xyz,prototype.upper.xyz)))return 0u;
+    uint first=candidate.x*16u;
+    mat4 model;
+    for(uint c=0u;c<4u;++c)for(uint r=0u;r<4u;++r)model[c][r]=instances[first+c*4u+r];
+    if(!finiteMatrix(model) || model[0].w!=0. || model[1].w!=0. ||
+       model[2].w!=0. || model[3].w!=1.)return 0u;
+    mat4 clip=p.viewProjection*model;
+    if(!finiteMatrix(clip))return 0u;
+    int visibility=frustum(prototype,clip);
+    if(visibility<0)return 0u;
+    if(visibility>0)return 1u;
+    maskWords=wordsFor(w.counts.w);
+    return maskWords>p.limits.w?2u:3u;
+}
+void classifyBlocks(uint lane) {
+    for(uint block=gl_WorkGroupID.x;block<blockCount();block+=gl_NumWorkGroups.x) {
+        if(lane<2u)visibleBits[lane]=0u;
+        barrier();
+        uint source=block*64u+lane,words=0u;
+        uint result=source<p.limits.x?classify(source,words):4u;
+        bool eligible=result==3u;
+        if(eligible)atomicOr(visibleBits[lane/32u],1u<<(lane%32u));
+        weights[lane]=eligible?uvec2(1,words):uvec2(0);
+        diagnostics[lane]=uvec4(uint(result==2u || eligible),uint(result==2u),
+                                 uint(result==0u),uint(result==1u));
+        barrier();
+        for(uint step=32u;step>0u;step/=2u) {
+            if(lane<step) {
+                weights[lane]=boundedAdd(weights[lane],weights[lane+step]);
+                diagnostics[lane]+=diagnostics[lane+step];
+            }
+            barrier();
+        }
+        if(lane==0u) {
+            uint at=p.offsets.w+block*4u;
+            scratch[at]=weights[0].x;scratch[at+1u]=weights[0].y;
+            scratch[p.offsets.z+block*2u]=visibleBits[0];
+            if(block*2u+1u<(p.limits.x+31u)/32u)
+                scratch[p.offsets.z+block*2u+1u]=visibleBits[1];
+            atomicAdd(scratch[0],diagnostics[0].x);
+            atomicAdd(scratch[4],diagnostics[0].y);
+            atomicAdd(scratch[5],diagnostics[0].z);
+            atomicAdd(scratch[6],diagnostics[0].w);
+        }
+        barrier();
+    }
+}
+void prefixBlocks(uint lane) {
+    // Each lane owns one contiguous chunk, preserving source order. Only 64
+    // chunk totals require a workgroup-wide scan; no serial whole-scene scan.
+    uint chunk=(blockCount()+63u)/64u;
+    uint first=lane*chunk,last=min(first+chunk,blockCount());
+    uvec2 total=uvec2(0);
+    for(uint block=first;block<last;++block) {
+        uint at=p.offsets.w+block*4u;
+        scratch[at+2u]=total.x;scratch[at+3u]=total.y;
+        total=boundedAdd(total,uvec2(scratch[at],scratch[at+1u]));
+    }
+    weights[lane]=total;
+    inclusivePrefix(lane);
+    uvec2 before=lane>0u?weights[lane-1u]:uvec2(0);
+    for(uint block=first;block<last;++block) {
+        uint at=p.offsets.w+block*4u;
+        uvec2 prefix=boundedAdd(before,uvec2(scratch[at+2u],scratch[at+3u]));
+        scratch[at+2u]=prefix.x;scratch[at+3u]=prefix.y;
+    }
+}
+void scatterBlocks(uint lane) {
+    for(uint block=gl_WorkGroupID.x;block<blockCount();block+=gl_NumWorkGroups.x) {
+        uint source=block*64u+lane;
+        bool visible=source<p.limits.x &&
+            (scratch[p.offsets.z+source/32u]&(1u<<(source%32u)))!=0u;
+        uvec4 candidate=uvec4(0);
+        uint words=0u;
+        if(visible) {
+            candidate=candidates[source];
+            words=wordsFor(prototypes[candidate.y].work.counts.w);
+        }
+        weights[lane]=visible?uvec2(1,words):uvec2(0);
+        inclusivePrefix(lane);
+        uint at=p.offsets.w+block*4u;
+        uvec2 prefix=boundedAdd(uvec2(scratch[at+2u],scratch[at+3u]),
+                               lane>0u?weights[lane-1u]:uvec2(0));
+        bool requestOverflow=visible && prefix.x>=p.limits.z;
+        bool maskOverflow=visible && !requestOverflow && prefix.y>p.limits.w-words;
+        bool accepted=visible && !requestOverflow && !maskOverflow;
+        if(accepted) {
+            Prototype prototype=prototypes[candidate.y];
+            prototype.work.counts.x=candidate.x;
+            prototype.draw.region.x=candidate.z;
+            prototype.draw.original.z=candidate.x;
+            requests[prefix.x]=prototype.work;
+            drawRequests[prefix.x]=prototype.draw;
+            specifications[p.options.x+prefix.x]=uvec4(prototype.work.roots.w,
+                prototype.work.counts.w,prefix.y,candidate.w);
+            scratch[p.offsets.y+prefix.x]=source;
+        }
+        diagnostics[lane]=uvec4(accepted?prefix.x+1u:0u,accepted?prefix.y+words:0u,
+                                 uint(requestOverflow),uint(maskOverflow));
+        barrier();
+        for(uint step=32u;step>0u;step/=2u) {
+            if(lane<step) {
+                diagnostics[lane].xy=max(diagnostics[lane].xy,diagnostics[lane+step].xy);
+                diagnostics[lane].zw+=diagnostics[lane+step].zw;
+            }
+            barrier();
+        }
+        if(lane==0u) {
+            atomicMax(scratch[1],diagnostics[0].x);
+            atomicMax(scratch[2],diagnostics[0].y);
+            atomicAdd(scratch[3],diagnostics[0].z);
+            atomicAdd(scratch[4],diagnostics[0].w);
+        }
+        barrier();
+    }
+}
+void main() {
+    uint lane=gl_LocalInvocationIndex;
+    if(phase==0u)classifyBlocks(lane);
+    else if(phase==1u)prefixBlocks(lane);
+    else if(phase==2u)scatterBlocks(lane);
+    else if(phase==3u && lane==0u) {
+        control[14]=scratch[1];
+        control[8]=min(scratch[1],p.options.z);control[9]=1u;control[10]=1u;
+        scratch[8]=min((scratch[2]+63u)/64u,p.options.z);scratch[9]=1u;scratch[10]=1u;
+        scratch[11]=min((scratch[1]+63u)/64u,p.options.z);scratch[12]=1u;scratch[13]=1u;
+    } else if(phase==4u) {
+        for(uint word=gl_GlobalInvocationID.x;word<scratch[2];word+=gl_NumWorkGroups.x*64u)
+            control[maskFirst()+word]=0u;
+    } else if(phase==5u) {
+        for(uint request=gl_GlobalInvocationID.x;request<control[14];request+=gl_NumWorkGroups.x*64u) {
+            uint source=scratch[p.offsets.y+request],flags=control[16u+request];
+            if(p.options.w!=0u)scratch[p.offsets.x+source]|=flags;
+            else scratch[p.offsets.x+source]=flags;
+        }
+    }
+}

@@ -1,0 +1,42 @@
+id = "benchmarks.robot_motion.controllers.differential_drive"
+title = "Differential Drive Controller"
+summary = "Drive a two-wheeled differential-drive robot using forward speed and yaw rate."
+owners = [
+    "isaacsim.robot_motion.motion_generation",
+    "isaacsim.performance.benchmarking",
+    "isaacsim.client.prims",
+    "isaacsim.client.stage",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+    "isaacsim.robot_motion.controllers",
+    "isaacsim.context.local",
+]
+topics = ["controllers", "differential_drive", "motion_generation", "physics", "robotics"]
+references = ["motion_generation.differential_drive"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+python_packages = ["numpy==2.5.3", "warp-lang==1.18.0", "usd-exchange==3.1.0"]
+system = ["python"]
+modules = [
+    { name = "isaacsim_storage", surfaces = ["python"] },
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_robot_motion", surfaces = ["python"] },
+    { name = "isaacsim_performance", surfaces = ["python"] },
+]
+
+[[test]]
+name = "smoke"
+path = "test.py"
+timeout_seconds = 300
+stdout_contains = ["Benchmark smoke test passed."]

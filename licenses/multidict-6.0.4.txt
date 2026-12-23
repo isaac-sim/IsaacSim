@@ -1,8 +1,8 @@
 Package: multidict
 Version: 6.0.4
 Ecosystem: pypi
-License: Apache-2.0
-Homepage: https://github.com/aio-libs/multidict
+License: NOASSERTION
+Homepage: Not provided
 
 Copyright 2016-2021 Andrew Svetlov and aio-libs team
 

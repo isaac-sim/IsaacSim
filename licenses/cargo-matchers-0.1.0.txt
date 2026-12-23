@@ -2,7 +2,9 @@ Package: matchers
 Version: 0.1.0
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/hawkw/matchers
+Homepage: https://crates.io/crates/matchers/0.1.0
+
+[LICENSE]
 
 Copyright (c) 2019 Eliza Weisman
 

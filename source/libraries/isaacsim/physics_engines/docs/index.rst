@@ -20,14 +20,34 @@
 isaacsim-physics-engines
 ========================
 
-``isaacsim-physics-engines`` supplies engine implementations for the
-backend-neutral registration and manager APIs:
+The ``isaacsim-physics-engines`` distribution (CMake group ``isaacsim_physics_engines``)
+provides setup code that physics engines share. Its ``isaacsim.physics_engines.runtime``
+module prepares the installed engine runtimes and USD schemas without modifying ``pxr``.
+For general OVStage loading, use ``isaacsim.usd.ovstage``.
 
-* ``isaacsim.physics_engines.ovphysx`` uses the OvPhysX runtime.
-* ``isaacsim.physics_engines.ovnewton`` uses Newton and Warp.
-* ``isaacsim.physics_engines.ovstage`` prepares OVStage's private runtime without modifying ``pxr``.
+Each engine implements the registration and manager APIs and has its own distribution.
 
-Activate or register an engine before selecting it through
-``isaacsim.physics.manager``.
+* ``isaacsim-physics-engines-physx`` provides ``isaacsim.physics_engines.physx``, which uses the
+  OvPhysX runtime.
+* ``isaacsim-physics-engines-newton`` provides ``isaacsim.physics_engines.newton``, which uses
+  Newton and Warp.
 
-The corresponding CMake package group is named ``isaacsim_physics_engines``.
+Before you select an engine through ``isaacsim.physics.manager``, activate or register it.
+
+Install the engines
+-------------------
+
+Install an engine with an extra of the base distribution or with its separate distribution:
+
+.. code-block:: console
+
+   pip install "isaacsim-physics-engines[physx]"
+   pip install "isaacsim-physics-engines[newton]"
+   pip install "isaacsim-physics-engines[physx,newton]"
+   pip install isaacsim-physics-engines-physx
+   pip install isaacsim-physics-engines-newton
+
+A bare ``isaacsim-physics-engines`` installation contains neither engine. Each engine wheel
+contains only its own integration code and requires only its own runtime: OvPhysX for PhysX, and
+Newton, OVNewton, MuJoCo Warp, and Warp for Newton. ``isaacsim.physics_engines.runtime`` loads the
+runtimes of all installed engines, regardless of which engine the application selects.

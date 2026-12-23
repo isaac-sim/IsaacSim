@@ -15,15 +15,15 @@ one allowed suffix. Paths and suffixes are case-sensitive.
 
 | Language | Allowed repository-relative pattern |
 | --- | --- |
-| Python | `source/extensions/**/*.py` |
-| C source | `source/extensions/**/*.c` |
-| C header | `source/extensions/**/*.h` |
-| C++ source | `source/extensions/**/*.cpp` |
-| C++ header | `source/extensions/**/*.hpp` |
-| CUDA source | `source/extensions/**/*.cu` |
-| CUDA header | `source/extensions/**/*.cuh` |
-| Markdown | `source/extensions/**/*.md` |
-| reStructuredText | `source/extensions/**/*.rst` |
+| Python | `source/libraries/**/*.py` |
+| C source | `source/libraries/**/*.c` |
+| C header | `source/libraries/**/*.h` |
+| C++ source | `source/libraries/**/*.cpp` |
+| C++ header | `source/libraries/**/*.hpp` |
+| CUDA source | `source/libraries/**/*.cu` |
+| CUDA header | `source/libraries/**/*.cuh` |
+| Markdown | `source/libraries/**/*.md` |
+| reStructuredText | `source/libraries/**/*.rst` |
 
 The policy applies to added, modified, and deleted files. For a rename, both
 the old path and the new path must match. An allowed path must contain ordinary
@@ -32,11 +32,11 @@ allowed.
 
 ## Everything else is denied
 
-Files outside `source/extensions/` and files with any other suffix are not
+Files outside `source/libraries/` and files with any other suffix are not
 open to external modification. This includes:
 
-- Extension manifests and build files such as `.toml` and `.lua`.
-- OmniGraph, configuration, and schema files such as `.ogn`, `.json`, `.yaml`,
+- Package manifests and build files such as `.toml` and `CMakeLists.txt`.
+- Configuration and schema files such as `.json`, `.yaml`,
   `.yml`, `.xml`, and `.proto`.
 - Assets, datasets, archives, executables, and other binary files.
 - Python bytecode and generated source or documentation.

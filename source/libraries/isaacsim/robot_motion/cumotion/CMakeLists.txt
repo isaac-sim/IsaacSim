@@ -15,55 +15,41 @@
 
 isaacsim_add_python_module(
     NAME isaacsim.robot_motion.cumotion
+    PRESERVE_PACKAGE_LAYOUT
     REQUIRES_BINDINGS
 )
 
 if(ISAACSIM_ENABLE_PYTHON)
-    set(cumotion_dependency_root "${ISAACSIM_TARGET_DEPS_DIR}/cumotion")
-    file(GLOB cumotion_wheels "${cumotion_dependency_root}/python_wheels/cumotion-*.whl")
-    list(LENGTH cumotion_wheels cumotion_wheel_count)
-    if(NOT cumotion_wheel_count EQUAL 1)
-        message(FATAL_ERROR
-            "Expected exactly one platform-specific cuMotion wheel in "
-            "${cumotion_dependency_root}/python_wheels, found ${cumotion_wheel_count}"
-        )
-    endif()
-    list(GET cumotion_wheels 0 cumotion_wheel)
+    # Pixi installs the unpacked cuMotion package from the pinned release; see deps/recipes/cumotion.
+    set(cumotion_root "${ISAACSIM_PUBLIC_DEPS_ROOT}/cumotion")
+    isaacsim_get_python_stage_dir(python_stage_dir)
 
-    set(cumotion_runtime_stage "${CMAKE_CURRENT_BINARY_DIR}/cumotion-runtime")
-    set(cumotion_runtime_stamp "${CMAKE_CURRENT_BINARY_DIR}/cumotion-runtime.stamp")
+    # A multi-config generator stages each configuration into its own Python directory, so the stamp lives in the
+    # module's per-configuration output directory.
+    isaacsim_get_module_names(isaacsim.robot_motion.cumotion
+        cumotion_target cumotion_alias cumotion_path cumotion_output_dir)
+    set(cumotion_runtime_stamp "${cumotion_output_dir}/cumotion-runtime.stamp")
     add_custom_command(
         OUTPUT "${cumotion_runtime_stamp}"
-        COMMAND ${CMAKE_COMMAND} -E remove_directory "${cumotion_runtime_stage}"
-        COMMAND
-            "${Python_EXECUTABLE}" -s -m pip install
-            --disable-pip-version-check
-            --no-compile
-            --no-deps
-            --no-index
-            --target "${cumotion_runtime_stage}"
-            "${cumotion_wheel}"
-        COMMAND ${CMAKE_COMMAND} -E remove_directory "${cumotion_runtime_stage}/cumotion-1.1.0a2.dist-info"
-        COMMAND ${CMAKE_COMMAND} -E copy_directory "${cumotion_runtime_stage}" "${ISAACSIM_PYTHON_STAGE_DIR}"
+        COMMAND ${CMAKE_COMMAND} -E remove_directory "${python_stage_dir}/cumotion"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${cumotion_root}/python/cumotion" "${python_stage_dir}/cumotion"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${cumotion_output_dir}"
         COMMAND ${CMAKE_COMMAND} -E touch "${cumotion_runtime_stamp}"
-        DEPENDS "${cumotion_wheel}"
+        DEPENDS "${cumotion_root}/python/cumotion/__init__.py"
         VERBATIM
     )
     add_custom_target(stage-isaacsim-robot-motion-cumotion-runtime ALL DEPENDS "${cumotion_runtime_stamp}")
     add_dependencies(isaacsim_robot_motion-python-build stage-isaacsim-robot-motion-cumotion-runtime)
 
-    _isaacsim_get_group_component(isaacsim_robot_motion python python_component)
+    isaacsim_get_group_component(isaacsim_robot_motion python python_component)
     install(
-        DIRECTORY "${cumotion_runtime_stage}/"
+        DIRECTORY "${cumotion_root}/python/cumotion"
         DESTINATION "${ISAACSIM_PYTHON_INSTALL_DIR}"
         COMPONENT "${python_component}"
-        PATTERN "__pycache__" EXCLUDE
-        PATTERN "*.pyc" EXCLUDE
-        PATTERN "*.pyo" EXCLUDE
-        PATTERN "*.dist-info" EXCLUDE
+        ${ISAACSIM_PACKAGING_EXCLUDE_ARGS}
     )
     install(
-        DIRECTORY "${cumotion_dependency_root}/PACKAGE-LICENSES/"
+        FILES "${cumotion_root}/LICENSE" "${cumotion_root}/NOTICE"
         DESTINATION "${ISAACSIM_PYTHON_INSTALL_DIR}/isaacsim/robot_motion/cumotion/_licenses"
         COMPONENT "${python_component}"
     )
@@ -72,4 +58,13 @@ endif()
 isaacsim_add_python_tests(
     MODULE isaacsim.robot_motion.cumotion
     REQUIRES_BINDINGS
+    TEST_SUPPORT isaacsim.robot_motion.motion_generation
+    TEST_DEPENDENCIES
+        stage-isaacsim-client-prims-python
+        stage-isaacsim-common-interfaces-python
+        stage-isaacsim-common-math-python-package
+        stage-isaacsim-context-usd-python
+        stage-isaacsim-robot-motion-cumotion-runtime
+        stage-isaacsim-robot_motion-motion_generation-python-package
+        stage-isaacsim-robot_motion-schema-python-package
 )

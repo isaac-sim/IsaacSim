@@ -1,17 +1,16 @@
 Package: byteorder
 Version: 1.5.0
 Ecosystem: cargo
-License: MIT
-Homepage: https://github.com/BurntSushi/byteorder
+License: Unlicense OR MIT
+Homepage: https://crates.io/crates/byteorder/1.5.0
 
---- Exact-version artifact: byteorder-1.5.0/COPYING ---
+[COPYING]
 
 This project is dual-licensed under the Unlicense and MIT licenses.
 
 You may use this code under the terms of either license.
 
-
---- Exact-version artifact: byteorder-1.5.0/LICENSE-MIT ---
+[LICENSE-MIT]
 
 The MIT License (MIT)
 

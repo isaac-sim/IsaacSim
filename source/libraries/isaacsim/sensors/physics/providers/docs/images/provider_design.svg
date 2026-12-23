@@ -1,0 +1,40 @@
+<svg xmlns='http://www.w3.org/2000/svg' class='sd' viewBox='0 0 760 424' width='760' height='424' role='img' aria-label='A physics provider serves sensors from the simulation&#x27;s data'><title>A physics provider serves sensors from the simulation&#x27;s data</title><style>.sd{--sd-ink:#1b2430;--sd-muted:#5b6778;--sd-rule:#c9d0da;--sd-surface:#ffffff;--sd-tint:#f3f5f8;--sd-accent:#2c5d8f;--sd-new:#5a4a9c;--sd-ok:#2f7a4f;--sd-bad:#a33a2f;--sd-warn:#9a6200;font-family:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+@media (prefers-color-scheme: dark){:root:not([data-theme=light]) .sd,.sd:root{--sd-ink:#e3e8ef;--sd-muted:#9aa6b6;--sd-rule:#3a4452;--sd-surface:#1a2029;--sd-tint:#202733;--sd-accent:#7fb0e3;--sd-new:#b3a6ee;--sd-ok:#74c69a;--sd-bad:#ec8a7f;--sd-warn:#e2b15a}}
+:root[data-theme=dark] .sd,html.dark .sd,.sd.dark{--sd-ink:#e3e8ef;--sd-muted:#9aa6b6;--sd-rule:#3a4452;--sd-surface:#1a2029;--sd-tint:#202733;--sd-accent:#7fb0e3;--sd-new:#b3a6ee;--sd-ok:#74c69a;--sd-bad:#ec8a7f;--sd-warn:#e2b15a}
+.sd .bg{fill:var(--sd-surface)}
+.sd .grp rect{fill:var(--sd-tint);stroke:var(--sd-rule);stroke-width:1.2}
+.sd .grp.inner rect{fill:none;stroke-dasharray:4 4}
+.sd .gl{font-size:10.5px;font-weight:600;letter-spacing:.08em;fill:var(--sd-muted)}
+.sd .n rect,.sd .lane rect{fill:var(--sd-surface);stroke:var(--sd-ink);stroke-width:1.25}
+.sd .hi rect{fill:color-mix(in srgb,var(--sd-accent) 12%,var(--sd-surface));stroke:var(--sd-accent);stroke-width:1.75}
+.sd .new rect{fill:color-mix(in srgb,var(--sd-new) 12%,var(--sd-surface));stroke:var(--sd-new);stroke-width:1.75}
+.sd .ok rect{fill:color-mix(in srgb,var(--sd-ok) 14%,var(--sd-surface));stroke:var(--sd-ok);stroke-width:1.6}
+.sd .bad rect{fill:color-mix(in srgb,var(--sd-bad) 11%,var(--sd-surface));stroke:var(--sd-bad);stroke-width:1.5}
+.sd .info rect{fill:var(--sd-surface);stroke:var(--sd-muted);stroke-width:1.25;stroke-dasharray:5 4}
+.sd .note rect{fill:color-mix(in srgb,var(--sd-new) 12%,var(--sd-surface));stroke:var(--sd-new);stroke-width:1.5}
+.sd .title{font-size:15px;font-weight:600;fill:var(--sd-ink)}
+.sd .key{font-size:11.5px;fill:var(--sd-muted)}
+.sd .t{font-size:13px;font-weight:600;fill:var(--sd-ink);text-anchor:middle}
+.sd .c{font:500 11.5px "IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;fill:var(--sd-accent);text-anchor:middle}
+.sd .d{font-size:11.5px;fill:var(--sd-muted);text-anchor:middle}
+.sd .note text{font-size:11.5px;fill:var(--sd-ink);text-anchor:middle}
+.sd .l{font-size:11.5px;fill:var(--sd-ink);paint-order:stroke;stroke:var(--sd-surface);stroke-width:4px;stroke-linejoin:round}
+.sd .l.q{fill:var(--sd-muted)}
+.sd .sep line{stroke:var(--sd-muted);stroke-width:1;stroke-dasharray:2 4}
+.sd .sep text{font-size:11px;font-weight:600;fill:var(--sd-muted);text-anchor:end}
+.sd .rule{stroke:var(--sd-muted);stroke-width:1.25}
+.sd .dot{fill:var(--sd-ink);stroke:var(--sd-ink);stroke-width:1.5}
+.sd .dot.hi{fill:var(--sd-accent);stroke:var(--sd-accent)}
+.sd .dot.new{fill:var(--sd-new);stroke:var(--sd-new)}
+.sd .dot.ok{fill:var(--sd-ok);stroke:var(--sd-ok)}
+.sd .dot.bad{fill:var(--sd-bad);stroke:var(--sd-bad)}
+.sd .dot.info{fill:var(--sd-muted);stroke:var(--sd-muted)}
+.sd .dot.hollow{fill:var(--sd-surface)}
+.sd .life{stroke:var(--sd-rule);stroke-width:1.25;stroke-dasharray:4 4}
+.sd .e{fill:none;stroke:var(--sd-muted);stroke-width:1.4}
+.sd .e.reply{stroke-dasharray:5 4}
+.sd .e.cross{stroke:var(--sd-ink);stroke-width:2.2}
+.sd .e.new{stroke:var(--sd-new);stroke-width:2}
+.sd .mk-call,.sd .mk-reply{fill:var(--sd-muted)}
+.sd .mk-cross{fill:var(--sd-ink)}
+.sd .mk-new{fill:var(--sd-new)}</style><rect class='bg' width='100%' height='100%'/><defs><marker id='psp-call' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='7' markerHeight='7' orient='auto-start-reverse'><path class='mk-call' d='M0 0L10 5L0 10z'/></marker><marker id='psp-reply' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='7' markerHeight='7' orient='auto-start-reverse'><path class='mk-reply' d='M0 0L10 5L0 10z'/></marker><marker id='psp-cross' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='5.5' markerHeight='5.5' orient='auto-start-reverse'><path class='mk-cross' d='M0 0L10 5L0 10z'/></marker><marker id='psp-new' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='7' markerHeight='7' orient='auto-start-reverse'><path class='mk-new' d='M0 0L10 5L0 10z'/></marker></defs><text class='title' x='24' y='30'>A physics provider serves sensors from the simulation&#x27;s data</text><text class='key' x='24' y='48'>The provider library does not link to concrete sensors or models.</text><path class='e call' d='M104,128 L104,200' marker-end='url(#psp-call)'/><text class='l' x='110' y='168' text-anchor='start'>provider vtable</text><path class='e call' d='M184,232 L216,232' marker-end='url(#psp-call)'/><path class='e call' d='M376,232 L408,232' marker-end='url(#psp-call)'/><path class='e call' d='M552,232 L584,232' marker-end='url(#psp-call)'/><path class='e call' d='M480,256 L480,312 L296,312 L296,344' marker-end='url(#psp-call)'/><text class='l' x='488' y='296' text-anchor='start'>reads</text><path class='e call' d='M376,372 L408,372' marker-end='url(#psp-call)'/><path class='e call' d='M552,372 L584,372' marker-end='url(#psp-call)'/><g class='n'><rect x='24' y='72' width='160' height='56' rx='8'/><text class='t' x='104' y='96.5'>ovsensors core</text><text class='d' x='104' y='112.5'>routes each sensor</text></g><g class='hi'><rect x='24' y='200' width='160' height='88' rx='8'/><text class='t' x='104' y='224.5'>Provider skeleton</text><text class='c' x='104' y='240.5'>PhysicsProvider</text><text class='d' x='104' y='256.5'>clock, schedule,</text><text class='d' x='104' y='272.5'>results</text></g><g class='n'><rect x='216' y='200' width='160' height='56' rx='8'/><text class='t' x='296' y='224.5'>Sensor type</text><text class='c' x='296' y='240.5'>SensorModel</text></g><g class='n'><rect x='408' y='200' width='144' height='56' rx='8'/><text class='t' x='480' y='224.5'>Sensor</text><text class='d' x='480' y='240.5'>one instance</text></g><g class='n'><rect x='584' y='200' width='152' height='56' rx='8'/><text class='t' x='660' y='224.5'>Measurement</text><text class='c' x='660' y='240.5'>ImuModel</text></g><g class='n'><rect x='216' y='344' width='160' height='56' rx='8'/><text class='t' x='296' y='368.5'>Client prim</text><text class='c' x='296' y='384.5'>RigidBody</text></g><g class='n'><rect x='408' y='344' width='144' height='56' rx='8'/><text class='t' x='480' y='368.5'>Data context</text><text class='d' x='480' y='384.5'>of the simulation</text></g><g class='n'><rect x='584' y='344' width='152' height='56' rx='8'/><text class='t' x='660' y='368.5'>Selected engine</text><text class='d' x='660' y='384.5'>physics backend</text></g></svg>

@@ -31,6 +31,7 @@ class DocumentationCatalogTests(unittest.TestCase):
         )
         for distribution in distributions:
             self.assertEqual(distribution["dependencies"], sorted(set(distribution["dependencies"])))
+            self.assertEqual(distribution["linked_targets"], sorted(set(distribution["linked_targets"])))
             modules = distribution["modules"]
             self.assertEqual(
                 [item["name"] for item in modules],
@@ -60,6 +61,30 @@ class DocumentationCatalogTests(unittest.TestCase):
             if distribution["complete"]:
                 self.assertTrue(distribution["documentation_root"], distribution["name"])
 
+    def test_rendering_backends_own_their_source_roots(self) -> None:
+        """Identify root-module documentation without merging backend ownership."""
+        distributions = {item["name"]: item for item in self.catalog["distributions"]}
+        for tier, backend in (("lite", "gl"), ("full", "rtx")):
+            distribution = distributions[f"isaacsim_rendering_{tier}_{backend}"]
+            self.assertEqual(len(distribution["modules"]), 1)
+            module = distribution["modules"][0]
+            self.assertEqual(module["name"], f"isaacsim.rendering.{tier}.{backend}")
+            self.assertEqual(module["source_root"], f"source/libraries/isaacsim/rendering/{tier}/{backend}")
+            self.assertEqual(distribution["documentation_root"], f"{module['source_root']}/docs")
+
+    def test_physics_engines_own_their_source_roots(self) -> None:
+        """Keep each engine in its own distribution and shared runtime setup in the base one."""
+        distributions = {item["name"]: item for item in self.catalog["distributions"]}
+        base = distributions["isaacsim_physics_engines"]
+        self.assertEqual([module["name"] for module in base["modules"]], ["isaacsim.physics_engines.runtime"])
+        for engine in ("physx", "newton"):
+            distribution = distributions[f"isaacsim_physics_engines_{engine}"]
+            self.assertEqual(len(distribution["modules"]), 1)
+            module = distribution["modules"][0]
+            self.assertEqual(module["name"], f"isaacsim.physics_engines.{engine}")
+            self.assertEqual(module["source_root"], f"source/libraries/isaacsim/physics_engines/{engine}")
+            self.assertEqual(distribution["documentation_root"], f"{module['source_root']}/docs")
+
     def test_robot_schema_exposes_headers_and_python_imports(self) -> None:
         """Keep USD schema module APIs in the documentation catalog."""
         distributions = {item["name"]: item for item in self.catalog["distributions"]}
@@ -71,15 +96,12 @@ class DocumentationCatalogTests(unittest.TestCase):
             module["public_headers"]["cpp"],
             [
                 "source/libraries/isaacsim_usd_schemas/robot/include/isaacsim/robot/schema/robot_schema.hpp",
-                "source/libraries/isaacsim_usd_schemas/robot/include/isaacsim/robot/schema/sensor_tokens.hpp",
                 "source/libraries/isaacsim_usd_schemas/robot/include/isaacsim/robot/schema/utils.hpp",
             ],
         )
         self.assertEqual(
             module["python_imports"],
             [
-                "omni.isaac.IsaacSensorSchema",
-                "omni.isaac.RangeSensorSchema",
                 "usd.schema.isaac",
             ],
         )

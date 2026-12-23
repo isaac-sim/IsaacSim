@@ -1,0 +1,44 @@
+Package: electron
+Version: 44.11.4
+Ecosystem: native-source
+License: MIT AND LicenseRef-Electron-Third-Party
+Homepage: https://www.electronjs.org/
+
+Copyright (c) Electron contributors
+Copyright (c) 2013-2020 GitHub Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Electron and Chromium third-party licenses
+
+In a pip installation, the full, unmodified notices are included once in:
+
+  <site-packages>/isaacsim_application_runtime-<version>.dist-info/licenses/
+    licenses/Electron-LICENSE.txt
+    licenses/LICENSES.chromium.html          (Linux)
+    licenses/windows/LICENSES.chromium.html  (Windows)
+    licenses/LicenseRef-Electron-Third-Party.txt
+
+The Apache license for the Isaac Sim wrapper is in that directory's LICENSE.
+Use "python -m pip show -f isaacsim-application-runtime" to list the installed
+distribution location and license files.
+
+Direct CMake installations and development staging retain the original
+LICENSE and LICENSES.chromium.html alongside the Electron executable.

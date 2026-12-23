@@ -17,17 +17,17 @@
 
 .. deprecated::
     This module preserves the ``isaacsim.core.experimental.objects`` import path for existing code.
-    New code should import the object primitives from :mod:`isaacsim.foundation.objects` instead.
+    New code should import the object primitives from :mod:`isaacsim.client.prims` instead.
 
 The exported classes are thin compatibility subclasses that keep the experimental ``wxyz`` quaternion order on
-their pose methods; the foundation classes they derive from order quaternions ``xyzw``.
+their pose methods; the client classes they derive from order quaternions ``xyzw``.
 """
 
 # Bind the bundled Kit-free OpenUSD into the process before importing anything that uses ``pxr``.
-import isaacsim.foundation.usd.openusd  # noqa: F401
+import isaacsim.usd.openusd  # noqa: F401
 
 # ``Stage`` is not transformable, so it has no pose methods to pin and is aliased unchanged.
-from isaacsim.foundation.objects import Stage
+from isaacsim.client.stage import Stage
 
 from .wrappers import (
     Camera,

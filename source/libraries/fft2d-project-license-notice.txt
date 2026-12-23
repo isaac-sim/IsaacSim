@@ -1,0 +1,16 @@
+FFT2D project license statement
+
+Copyright Takuya OOURA, 1996-2001
+
+TensorFlow Lite's two-dimensional Fourier transform kernel in Electron uses
+FFT2D routines from the December 28, 2006 release.
+
+The author's project page permits use, copying, modification, and
+redistribution, including commercial use, without a fee. It asks users to
+reference the original package when modifying the code.
+
+Project page and license
+https://www.kurims.kyoto-u.ac.jp/~ooura/fft.html
+
+Original source archive
+https://www.kurims.kyoto-u.ac.jp/~ooura/fft2d.tgz

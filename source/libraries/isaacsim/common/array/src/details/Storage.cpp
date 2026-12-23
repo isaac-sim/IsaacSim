@@ -15,13 +15,24 @@
 
 #include "Storage.hpp"
 
-#include "CudaRuntime.hpp"
+#include <isaacsim/common/array/Device.hpp>
+#include <isaacsim/common/array/ManagedAccess.hpp>
+#include <isaacsim/common/cuda/CudaRuntime.hpp>
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cuda.h>
 #include <exception>
+#include <future>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -35,14 +46,14 @@ namespace details
 {
 
 /**
- * @brief Owning wrapper around a `CUevent` that can outlive its Storage.
+ * @brief Owning wrapper around a CUDA event that can outlive its Storage.
  * @details Quarantining an event parks the allocation and a self-reference on the event itself, so a
  *          CUDA failure leaks memory rather than freeing something the device may still touch.
  */
 class CudaEvent
 {
 public:
-    CudaEvent(Device device, CUevent event) : m_device(device), m_event(event)
+    CudaEvent(Device device, cuda::Event event) : m_device(device), m_event(event)
     {
     }
 
@@ -51,7 +62,7 @@ public:
         try
         {
             DeviceGuard deviceGuard(m_device);
-            CudaRuntime::getInstance(false).cudaEventDestroy(m_event, false);
+            cuda::CudaRuntime::getInstance(false).destroyEvent(m_event, false);
         }
         catch (...)
         {
@@ -61,7 +72,7 @@ public:
     CudaEvent(const CudaEvent&) = delete;
     CudaEvent& operator=(const CudaEvent&) = delete;
 
-    CUevent get() const
+    cuda::Event get() const
     {
         return m_event;
     }
@@ -79,9 +90,39 @@ public:
 
 private:
     Device m_device;
-    CUevent m_event;
+    cuda::Event m_event;
     std::shared_ptr<std::byte[]> m_quarantinedAllocation;
     std::shared_ptr<CudaEvent> m_quarantinedSelf;
+};
+
+/** @brief Host-side producer completion shared by access scopes and nonblocking retirement. */
+class HostReadiness
+{
+public:
+    explicit HostReadiness(std::shared_future<void> ready) : m_ready(std::move(ready))
+    {
+    }
+
+    bool isReady() const
+    {
+        return m_ready.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    }
+
+    void wait() const
+    {
+        m_ready.get();
+    }
+
+    void quarantine(std::shared_ptr<std::byte[]> allocation, const std::shared_ptr<HostReadiness>& self) noexcept
+    {
+        m_quarantinedAllocation = std::move(allocation);
+        m_quarantinedSelf = self;
+    }
+
+private:
+    std::shared_future<void> m_ready;
+    std::shared_ptr<std::byte[]> m_quarantinedAllocation;
+    std::shared_ptr<HostReadiness> m_quarantinedSelf;
 };
 
 namespace
@@ -90,9 +131,9 @@ namespace
 std::shared_ptr<CudaEvent> recordCudaEvent(const Device& device, std::uintptr_t stream)
 {
     DeviceGuard deviceGuard(device);
-    auto& cudaRuntime = CudaRuntime::getInstance();
-    CUevent event = nullptr;
-    cudaRuntime.cudaEventCreateWithFlags(&event, CU_EVENT_DISABLE_TIMING);
+    auto& cudaRuntime = cuda::CudaRuntime::getInstance();
+    cuda::Event event = nullptr;
+    cudaRuntime.createEvent(&event, CU_EVENT_DISABLE_TIMING);
     std::shared_ptr<CudaEvent> result;
     try
     {
@@ -100,11 +141,20 @@ std::shared_ptr<CudaEvent> recordCudaEvent(const Device& device, std::uintptr_t 
     }
     catch (...)
     {
-        cudaRuntime.cudaEventDestroy(event, false);
+        cudaRuntime.destroyEvent(event, false);
         throw;
     }
-    cudaRuntime.cudaEventRecord(event, reinterpret_cast<CUstream>(stream));
+    cudaRuntime.recordEvent(event, reinterpret_cast<CUstream>(stream));
     return result;
+}
+
+using ReleaseBatchCallback = std::pair<void (*)(void*), void*>;
+
+// The callbacks deferUntilReleaseBatchEnds() schedules on this thread, while the retirement worker makes a batch.
+std::vector<ReleaseBatchCallback>*& currentReleaseBatch() noexcept
+{
+    thread_local std::vector<ReleaseBatchCallback>* s_batch = nullptr;
+    return s_batch;
 }
 
 class RetirementService
@@ -117,6 +167,11 @@ public:
         {
         }
 
+        Job(std::shared_ptr<std::byte[]> selectedAllocation, std::shared_ptr<HostReadiness> selectedReadiness) noexcept
+            : allocation(std::move(selectedAllocation)), hostReady(std::move(selectedReadiness))
+        {
+        }
+
         Job(Job&&) noexcept = default;
         Job& operator=(Job&&) noexcept = default;
         Job(const Job&) = delete;
@@ -124,34 +179,65 @@ public:
 
         std::shared_ptr<std::byte[]> allocation;
         std::shared_ptr<CudaEvent> completion;
+        std::shared_ptr<HostReadiness> hostReady;
     };
 
     static void defer(std::shared_ptr<std::byte[]> allocation, std::shared_ptr<CudaEvent> completion) noexcept
     {
         Job job(std::move(allocation), std::move(completion));
-        if (shutdownStarted().load())
+        if (!_shutdownStarted().load())
         {
-            quarantine(std::move(job));
+            bool completed = false;
+            try
+            {
+                DeviceGuard deviceGuard(job.completion->device());
+                completed = cuda::CudaRuntime::getInstance(false).queryEvent(job.completion->get()) ==
+                            cuda::EventStatus::eComplete;
+            }
+            catch (...)
+            {
+            }
+            // Release completed providers on the calling thread, after restoring its CUDA device.
+            // Pending or failed queries still use the worker's safe retirement/quarantine path.
+            if (completed)
+            {
+                return;
+            }
+        }
+        _deferJob(job);
+    }
+
+    static void defer(std::shared_ptr<std::byte[]> allocation, std::shared_ptr<HostReadiness> readiness) noexcept
+    {
+        Job job(std::move(allocation), std::move(readiness));
+        _deferJob(job);
+    }
+
+private:
+    static void _deferJob(Job& job) noexcept
+    {
+        if (_shutdownStarted().load())
+        {
+            _quarantine(std::move(job));
             return;
         }
         try
         {
-            instance().enqueue(job);
+            _instance()._enqueue(job);
         }
         catch (...)
         {
-            quarantine(std::move(job));
+            _quarantine(std::move(job));
         }
     }
 
-private:
-    RetirementService() : m_worker([this] { run(); })
+    RetirementService() : m_worker([this] { _run(); })
     {
     }
 
     ~RetirementService()
     {
-        shutdownStarted().store(true);
+        _shutdownStarted().store(true);
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             m_stopping = true;
@@ -163,24 +249,30 @@ private:
         }
         for (Job& job : m_jobs)
         {
-            quarantine(std::move(job));
+            _quarantine(std::move(job));
         }
     }
 
-    static RetirementService& instance()
+    static RetirementService& _instance()
     {
-        static RetirementService service;
-        return service;
+        static RetirementService s_service;
+        return s_service;
     }
 
-    static std::atomic<bool>& shutdownStarted()
+    static std::atomic<bool>& _shutdownStarted()
     {
-        static std::atomic<bool> started{ false };
-        return started;
+        static std::atomic<bool> s_started{ false };
+        return s_started;
     }
 
-    static void quarantine(Job job) noexcept
+    static void _quarantine(Job job) noexcept
     {
+        if (job.hostReady)
+        {
+            auto ready = std::move(job.hostReady);
+            ready->quarantine(std::move(job.allocation), ready);
+            return;
+        }
         if (!job.completion)
         {
             return;
@@ -191,7 +283,7 @@ private:
         completion->quarantine(std::move(job.allocation), completion);
     }
 
-    void enqueue(Job& job)
+    void _enqueue(Job& job)
     {
         bool accepted = false;
         {
@@ -204,63 +296,127 @@ private:
         }
         if (!accepted)
         {
-            quarantine(std::move(job));
-            return;
+            _quarantine(std::move(job));
         }
-        m_changed.notify_one();
+        // The worker is not woken here. A job is queued only after its owner found it still pending, so a wake-up
+        // would find it pending again, while costing the releasing thread a futex wake-up on every deferred release.
     }
 
-    void run() noexcept
+    void _run() noexcept
     {
         std::unique_lock<std::mutex> lock(m_mutex);
         while (!m_stopping)
         {
+            // The timeout is the only wake-up for queued jobs; the destructor signals shutdown.
             m_changed.wait_for(lock, std::chrono::milliseconds(1));
             if (m_stopping)
             {
                 break;
             }
 
-            for (auto iterator = m_jobs.begin(); iterator != m_jobs.end();)
+            // Deleters that run in this pass may schedule work for the end of their batch, such as taking a lock once
+            // for it. A batch ends with the pass or after s_kMaxBatchReleases releases, whichever comes first, so its
+            // callbacks run within a bounded number of releases however many jobs are queued.
+            std::vector<ReleaseBatchCallback> batch;
+            size_t batchReleases = 0;
+            const auto endBatch = [&]
             {
-                CUresult result = CUDA_ERROR_NOT_INITIALIZED;
+                currentReleaseBatch() = nullptr;
+                if (!batch.empty())
+                {
+                    // Without the queue mutex, as for the deleters themselves.
+                    lock.unlock();
+                    for (const auto& [callback, context] : batch)
+                    {
+                        callback(context);
+                    }
+                    batch.clear();
+                    lock.lock();
+                }
+                batchReleases = 0;
+            };
+            currentReleaseBatch() = &batch;
+            // A pass checks each job queued before it once, in order, so jobs that keep arriving and completing cannot
+            // keep it, and its batch, from ending. Jobs are only appended meanwhile, so indices stay valid.
+            size_t remaining = m_jobs.size();
+            size_t index = 0;
+            while (index < remaining)
+            {
+                auto iterator = m_jobs.begin() + static_cast<std::ptrdiff_t>(index);
+                cuda::EventStatus status = cuda::EventStatus::eFailed;
+                bool reportedFailure = false;
                 try
                 {
-                    DeviceGuard deviceGuard(iterator->completion->device());
-                    result = CudaRuntime::getInstance(false).cudaEventQuery(iterator->completion->get());
+                    if (iterator->hostReady)
+                    {
+                        status = cuda::EventStatus::eNotReady;
+                        if (iterator->hostReady->isReady())
+                        {
+                            status = cuda::EventStatus::eFailed;
+                            iterator->hostReady->wait();
+                            status = cuda::EventStatus::eComplete;
+                        }
+                    }
+                    else
+                    {
+                        DeviceGuard deviceGuard(iterator->completion->device());
+                        status = cuda::CudaRuntime::getInstance(false).queryEvent(iterator->completion->get());
+                    }
+                }
+                catch (const std::exception& exception)
+                {
+                    std::fprintf(stderr, "Array retirement: %s failed: %s\n",
+                                 iterator->hostReady ? "host producer readiness" : "CUDA completion check",
+                                 exception.what());
+                    reportedFailure = true;
                 }
                 catch (...)
                 {
+                    std::fprintf(stderr, "Array retirement: %s failed with an unknown exception\n",
+                                 iterator->hostReady ? "host producer readiness" : "CUDA completion check");
+                    reportedFailure = true;
                 }
 
-                if (result == CUDA_SUCCESS)
+                if (status == cuda::EventStatus::eComplete)
                 {
                     Job completed = std::move(*iterator);
-                    iterator = m_jobs.erase(iterator);
+                    m_jobs.erase(iterator);
+                    --remaining;
                     lock.unlock();
                     // A provider deleter may itself release another access. Run it without the
                     // queue mutex so recursive retirement cannot deadlock this worker.
                     completed.allocation.reset();
                     completed.completion.reset();
                     lock.lock();
-                    iterator = m_jobs.begin();
+                    if (++batchReleases == s_kMaxBatchReleases)
+                    {
+                        endBatch();
+                        currentReleaseBatch() = &batch;
+                    }
                 }
-                else if (result == CUDA_ERROR_NOT_READY)
+                else if (status == cuda::EventStatus::eNotReady)
                 {
-                    ++iterator;
+                    ++index;
                 }
                 else
                 {
+                    if (!reportedFailure)
+                    {
+                        std::fprintf(stderr, "Array retirement: CUDA completion query failed; quarantining allocation\n");
+                    }
                     Job failed = std::move(*iterator);
-                    iterator = m_jobs.erase(iterator);
+                    m_jobs.erase(iterator);
+                    --remaining;
                     lock.unlock();
-                    quarantine(std::move(failed));
+                    _quarantine(std::move(failed));
                     lock.lock();
-                    iterator = m_jobs.begin();
                 }
             }
+            endBatch();
         }
     }
+
+    static constexpr size_t s_kMaxBatchReleases = 64;
 
     std::mutex m_mutex;
     std::condition_variable m_changed;
@@ -295,6 +451,28 @@ Storage::~Storage() noexcept
         std::lock_guard<std::mutex> lock(m_mutex);
         ready = std::move(m_ready);
         readers = std::move(m_readerCompletions);
+    }
+    // An empty imported tensor may have a null pointer with a live owner/deleter. Its
+    // producer still has to complete before that owner is released.
+    if (m_hostReady)
+    {
+        try
+        {
+            if (m_hostReady->isReady())
+            {
+                // Completed imports keep their provider cleanup on the releasing thread.
+                // A failed producer still does not certify safe reclamation.
+                m_hostReady->wait();
+            }
+            else
+            {
+                RetirementService::defer(m_data, std::move(m_hostReady));
+            }
+        }
+        catch (...)
+        {
+            m_hostReady->quarantine(m_data, m_hostReady);
+        }
     }
     if (m_data)
     {
@@ -332,6 +510,7 @@ Device Storage::device() const
 
 void Storage::beginRead(std::uintptr_t stream)
 {
+    _waitForHostReadiness();
     std::shared_ptr<CudaEvent> ready;
     {
         std::unique_lock<std::mutex> lock(m_mutex);
@@ -352,11 +531,11 @@ void Storage::beginRead(std::uintptr_t stream)
     try
     {
         DeviceGuard deviceGuard(m_device);
-        CudaRuntime::getInstance().cudaStreamWaitEvent(reinterpret_cast<CUstream>(stream), ready->get(), 0);
+        cuda::CudaRuntime::getInstance().waitEvent(reinterpret_cast<CUstream>(stream), ready->get(), 0);
     }
     catch (...)
     {
-        cancelRead();
+        _cancelRead();
         throw;
     }
 }
@@ -364,44 +543,32 @@ void Storage::beginRead(std::uintptr_t stream)
 void Storage::endRead(std::uintptr_t stream, bool throwOnError, std::thread::id owner)
 {
     std::shared_ptr<CudaEvent> completion;
-    std::shared_ptr<std::byte[]> allocation;
     std::exception_ptr error;
     if (m_device.isCuda())
     {
         try
         {
-            completion = recordCudaEvent(m_device, stream);
-        }
-        catch (...)
-        {
-            error = std::current_exception();
-            if (!synchronizeStream(stream))
-            {
-                quarantine();
-            }
-        }
-    }
-
-    if (completion)
-    {
-        try
-        {
+            // Keep CUDA record order and map replacement order identical when two readers finish
+            // on the same stream. Storage retains the latest event until a write or destruction.
             std::lock_guard<std::mutex> lock(m_mutex);
+            completion = recordCudaEvent(m_device, stream);
             m_readerCompletions.insert_or_assign(stream, completion);
-            allocation = m_data;
         }
         catch (...)
         {
             error = std::current_exception();
-            if (!synchronizeEvent(completion))
+            if (completion ? !_synchronizeEvent(completion) : !_synchronizeStream(stream))
             {
-                std::shared_ptr<std::byte[]> allocation;
+                if (completion)
                 {
-                    std::lock_guard<std::mutex> lock(m_mutex);
-                    allocation = m_data;
+                    std::shared_ptr<std::byte[]> allocation;
+                    {
+                        std::lock_guard<std::mutex> lock(m_mutex);
+                        allocation = m_data;
+                    }
+                    completion->quarantine(std::move(allocation), completion);
                 }
-                completion->quarantine(std::move(allocation), completion);
-                quarantine();
+                _quarantine();
             }
             completion.reset();
         }
@@ -414,10 +581,6 @@ void Storage::endRead(std::uintptr_t stream, bool throwOnError, std::thread::id 
     }
     m_accessChanged.notify_all();
 
-    if (completion)
-    {
-        RetirementService::defer(std::move(allocation), std::move(completion));
-    }
     if (error && throwOnError)
     {
         std::rethrow_exception(error);
@@ -426,6 +589,7 @@ void Storage::endRead(std::uintptr_t stream, bool throwOnError, std::thread::id 
 
 void Storage::beginWrite(std::uintptr_t stream)
 {
+    _waitForHostReadiness();
     std::shared_ptr<CudaEvent> ready;
     std::unordered_map<std::uintptr_t, std::shared_ptr<CudaEvent>> readers;
     {
@@ -448,6 +612,11 @@ void Storage::beginWrite(std::uintptr_t stream)
 // caller holding its own retained access can fall back to a fresh allocation.
 bool Storage::tryBeginWrite(std::uintptr_t stream)
 {
+    if (m_hostReady && !m_hostReady->isReady())
+    {
+        return false;
+    }
+    _waitForHostReadiness();
     std::shared_ptr<CudaEvent> ready;
     std::unordered_map<std::uintptr_t, std::shared_ptr<CudaEvent>> readers;
     {
@@ -482,9 +651,9 @@ void Storage::endWrite(std::uintptr_t stream, bool throwOnError, std::thread::id
         catch (...)
         {
             error = std::current_exception();
-            if (!synchronizeStream(stream))
+            if (!_synchronizeStream(stream))
             {
-                quarantine();
+                _quarantine();
             }
         }
     }
@@ -509,6 +678,7 @@ void Storage::endWrite(std::uintptr_t stream, bool throwOnError, std::thread::id
 
 void Storage::recordExternalWrite(std::uintptr_t stream)
 {
+    _waitForHostReadiness();
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_writerActive || m_activeReaders != 0)
@@ -527,14 +697,29 @@ void Storage::recordExternalWrite(std::uintptr_t stream)
 
 void Storage::synchronizeReady() const
 {
+    _waitForHostReadiness();
     std::shared_ptr<CudaEvent> ready;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         ready = m_ready;
     }
-    if (ready && !synchronizeEvent(ready))
+    if (ready && !_synchronizeEvent(ready))
     {
         throw std::runtime_error("Array: failed to synchronize CUDA producer readiness");
+    }
+}
+
+void Storage::setHostReadiness(std::shared_future<void> ready)
+{
+    // Only used by deferred import, before the new Storage is exposed or shared.
+    m_hostReady = std::make_shared<HostReadiness>(std::move(ready));
+}
+
+void Storage::_waitForHostReadiness() const
+{
+    if (m_hostReady)
+    {
+        m_hostReady->wait();
     }
 }
 
@@ -551,19 +736,19 @@ void Storage::_orderWriteAfter(std::uintptr_t stream,
     try
     {
         DeviceGuard deviceGuard(m_device);
-        auto& cudaRuntime = CudaRuntime::getInstance();
+        auto& cudaRuntime = cuda::CudaRuntime::getInstance();
         if (ready)
         {
-            cudaRuntime.cudaStreamWaitEvent(reinterpret_cast<CUstream>(stream), ready->get(), 0);
+            cudaRuntime.waitEvent(reinterpret_cast<CUstream>(stream), ready->get(), 0);
         }
         for (const auto& reader : readers)
         {
-            cudaRuntime.cudaStreamWaitEvent(reinterpret_cast<CUstream>(stream), reader.second->get(), 0);
+            cudaRuntime.waitEvent(reinterpret_cast<CUstream>(stream), reader.second->get(), 0);
         }
     }
     catch (...)
     {
-        cancelWrite();
+        _cancelWrite();
         throw;
     }
 }
@@ -607,7 +792,7 @@ void Storage::_removeHolder(std::thread::id owner)
     }
 }
 
-void Storage::cancelRead()
+void Storage::_cancelRead()
 {
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -617,7 +802,7 @@ void Storage::cancelRead()
     m_accessChanged.notify_all();
 }
 
-void Storage::cancelWrite()
+void Storage::_cancelWrite()
 {
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -627,12 +812,12 @@ void Storage::cancelWrite()
     m_accessChanged.notify_all();
 }
 
-bool Storage::synchronizeStream(std::uintptr_t stream) const noexcept
+bool Storage::_synchronizeStream(std::uintptr_t stream) const noexcept
 {
     try
     {
         DeviceGuard deviceGuard(m_device);
-        return CudaRuntime::getInstance(false).cudaStreamSynchronize(reinterpret_cast<CUstream>(stream), false);
+        return cuda::CudaRuntime::getInstance(false).synchronizeStream(reinterpret_cast<CUstream>(stream), false);
     }
     catch (...)
     {
@@ -640,12 +825,12 @@ bool Storage::synchronizeStream(std::uintptr_t stream) const noexcept
     }
 }
 
-bool Storage::synchronizeEvent(const std::shared_ptr<CudaEvent>& event) const noexcept
+bool Storage::_synchronizeEvent(const std::shared_ptr<CudaEvent>& event) const noexcept
 {
     try
     {
         DeviceGuard deviceGuard(m_device);
-        return CudaRuntime::getInstance(false).cudaEventSynchronize(event->get(), false);
+        return cuda::CudaRuntime::getInstance(false).synchronizeEvent(event->get(), false);
     }
     catch (...)
     {
@@ -653,7 +838,25 @@ bool Storage::synchronizeEvent(const std::shared_ptr<CudaEvent>& event) const no
     }
 }
 
-void Storage::quarantine() noexcept
+bool deferUntilReleaseBatchEnds(void (*callback)(void*), void* context) noexcept
+{
+    std::vector<ReleaseBatchCallback>* batch = currentReleaseBatch();
+    if (batch == nullptr || callback == nullptr)
+    {
+        return false;
+    }
+    try
+    {
+        batch->emplace_back(callback, context);
+        return true;
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
+
+void Storage::_quarantine() noexcept
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_quarantined)

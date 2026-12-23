@@ -26,9 +26,22 @@ namespace logging
 namespace details
 {
 
+/**
+ * @brief Attach a borrowed Carbonite logging interface as the process backend.
+ *
+ * @param[in] carboniteLogging Borrowed `carb::logging::ILogging*`; NULL is rejected.
+ * @param[out] token Receives the registration token on success.
+ * @return The result documented for `isaacsimCommonLoggingAttachCarboniteHost`.
+ */
 IsaacSimCommonLoggingHostResult attachCarboniteHost(void* carboniteLogging,
                                                     IsaacSimCommonLoggingHostToken& token) noexcept;
 
+/**
+ * @brief Detach the Carbonite logging interface registered under @p token.
+ *
+ * @param[in] token Token returned by attachCarboniteHost().
+ * @return The result documented for `isaacsimCommonLoggingDetachCarboniteHost`.
+ */
 IsaacSimCommonLoggingHostResult detachCarboniteHost(IsaacSimCommonLoggingHostToken token) noexcept;
 
 } // namespace details

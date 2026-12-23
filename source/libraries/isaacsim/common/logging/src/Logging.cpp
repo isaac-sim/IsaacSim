@@ -17,7 +17,14 @@
 
 #include "details/CarboniteBackend.hpp"
 
+#include <isaacsim/common/logging/Logging.h>
+
+#include <cstdint>
+#include <memory>
+#include <optional>
 #include <stdexcept>
+#include <string_view>
+#include <vector>
 
 namespace isaacsim
 {
@@ -50,6 +57,7 @@ std::shared_ptr<details::CarboniteChannel> acquireLoggerChannel(std::string_view
 } // namespace
 
 ConfigureResult configureGlobalLogging(const GlobalLoggingConfiguration& configuration) noexcept
+try
 {
     IsaacSimCommonLoggingGlobalConfig nativeConfiguration{};
     nativeConfiguration.structSize = sizeof(nativeConfiguration);
@@ -130,6 +138,10 @@ ConfigureResult configureGlobalLogging(const GlobalLoggingConfiguration& configu
     }
 
     return static_cast<ConfigureResult>(isaacsimCommonLoggingConfigureGlobal(&nativeConfiguration));
+}
+catch (...)
+{
+    return ConfigureResult::eBackendUnavailable;
 }
 
 Logger::Logger(std::string_view channel) : m_channel(acquireLoggerChannel(channel))

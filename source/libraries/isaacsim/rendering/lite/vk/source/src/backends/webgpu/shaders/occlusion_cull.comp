@@ -1,0 +1,150 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// Two-phase occlusion culling of the camera's opaque draws (renderer.cpp, WebGPU only). One workgroup per draw run:
+// each lane tests one instance, and the run's kept instances are copied, in their original order, to the start of the
+// run's range in an instance buffer whose indirect draw then takes their count.
+// - OVR_OCCLUSION_HISTORY (phase 1): keep the instances in the frustum that were visible last frame; the depth
+//   prepass draws them first.
+// - Otherwise (phase 2): test every instance against the depth hierarchy of that first prepass with the Vulkan
+//   backend's conservative test (camera_depth_test.glsl). The visible instances are the frame's (AO and colour
+//   passes); those of them the first phase did not draw complete the prepass; and each instance's result is the next
+//   frame's history. Every visible instance is drawn whatever the history held, which only decides how much the
+//   first phase draws.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x=64) in;
+// lower.xyz/upper.xyz: object-space bounds of the run's geometry; draw.x: first instance, draw.y: instance count.
+struct Run { vec4 lower, upper; uvec4 draw; };
+layout(binding=0,std430) readonly buffer Runs { Run runs[]; };
+layout(binding=1,std430) readonly buffer Instances { uint instances[]; };
+layout(binding=2,std430) buffer Visible { uint visible[]; };
+// Three sections of five words per run (indexed indirect draw arguments; the second word is the instance count):
+// the first prepass phase's, the frame's visible instances', the second prepass phase's.
+layout(binding=3,std430) buffer Arguments { uint arguments[]; };
+// One word per instance: nonzero when it was visible in the previous frame.
+layout(binding=5,std430) buffer History { uint history[]; };
+#ifndef OVR_OCCLUSION_HISTORY
+// The depth prepass's hierarchy (camera_depth_reduce.comp), which camera_depth_test.glsl reads under OVR_WGSL.
+layout(binding=4) uniform sampler2D cameraHierarchy;
+// The visible instances the first prepass phase did not draw.
+layout(binding=6,std430) buffer Revealed { uint revealed[]; };
+#endif
+layout(push_constant) uniform Camera {
+    mat4 viewProjection; // reverse-Z
+    uvec4 work;          // viewport width, height, run count
+} camera;
+#ifndef OVR_OCCLUSION_HISTORY
+#include "camera_depth_test.glsl"
+#endif
+
+// Words of one ovr::Instance record; its transform comes first, column major.
+const uint kInstanceWords=52u;
+shared uint scan[64];
+#ifndef OVR_OCCLUSION_HISTORY
+shared uint revealedScan[64];
+#endif
+
+bool finiteVector(vec4 v) { return !any(isnan(v)) && !any(isinf(v)); }
+
+mat4 instanceTransform(uint instance) {
+    mat4 model;
+    for(uint c=0u;c<4u;++c)for(uint row=0u;row<4u;++row)
+        model[c][row]=uintBitsToFloat(instances[instance*kInstanceWords+4u*c+row]);
+    return model;
+}
+
+// Bounds entirely outside one clip plane (reverse-Z: 0 <= z <= w), in homogeneous coordinates, so corners behind the
+// camera need no division. Runs bridge instances the CPU's frustum test culled; this drops them.
+bool outsideFrustum(Run r,mat4 model) {
+    if(!finiteVector(r.lower)||!finiteVector(r.upper)||any(greaterThan(r.lower.xyz,r.upper.xyz)))return false;
+    uint outside=63u;
+    for(uint i=0u;i<8u;++i) {
+        vec3 p=mix(r.lower.xyz,r.upper.xyz,bvec3((i&1u)!=0u,(i&2u)!=0u,(i&4u)!=0u));
+        vec4 clip=camera.viewProjection*(model*vec4(p,1));
+        if(!finiteVector(clip))return false;
+        outside&=uint(clip.x<-clip.w)|uint(clip.x>clip.w)<<1|uint(clip.y<-clip.w)<<2|uint(clip.y>clip.w)<<3|
+                 uint(clip.z<0)<<4|uint(clip.z>clip.w)<<5;
+    }
+    return outside!=0u;
+}
+
+#ifndef OVR_OCCLUSION_HISTORY
+bool instanceVisible(Run r,mat4 model) {
+    if(outsideFrustum(r,model))return false;
+    bool inFront;
+    // Only reason 6 proves occlusion: invalid bounds and near-plane crossings stay visible.
+    return cameraDepthOcclusionReason(r.lower,r.upper,model,camera.viewProjection,camera.work.xy,
+        256,inFront)!=6u;
+}
+#endif
+
+// Inclusive prefix sums of the lanes' flags (workgroup-uniform control flow).
+void prefixSum(uint lane) {
+    for(uint step=1u;step<64u;step*=2u) {
+        uint add=lane>=step?scan[lane-step]:0u;
+#ifndef OVR_OCCLUSION_HISTORY
+        uint addRevealed=lane>=step?revealedScan[lane-step]:0u;
+#endif
+        barrier();
+        scan[lane]+=add;
+#ifndef OVR_OCCLUSION_HISTORY
+        revealedScan[lane]+=addRevealed;
+#endif
+        barrier();
+    }
+}
+
+void main() {
+    // Workgroup-uniform: a dispatch wider than the device's group limit continues in y.
+    uint run=gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x;
+    uint lane=gl_LocalInvocationID.x;
+    uint runCount=camera.work.z;
+    Run r=runs[min(run,max(runCount,1u)-1u)];
+    uint count=run<runCount?r.draw.y:0u;
+    uint written=0u,revealedWritten=0u;
+    for(uint base=0u;base<count;base+=64u) {
+        uint index=base+lane,instance=r.draw.x+index;
+        bool keep=false,reveal=false;
+        if(index<count) {
+            mat4 model=instanceTransform(instance);
+#ifdef OVR_OCCLUSION_HISTORY
+            keep=history[instance]!=0u && !outsideFrustum(r,model);
+#else
+            keep=instanceVisible(r,model);
+            // The first phase drew the instance when it was visible last frame and in the frustum; a visible
+            // instance is in the frustum.
+            reveal=keep && history[instance]==0u;
+            history[instance]=keep?1u:0u;
+#endif
+        }
+        scan[lane]=keep?1u:0u;
+#ifndef OVR_OCCLUSION_HISTORY
+        revealedScan[lane]=reveal?1u:0u;
+#endif
+        barrier();
+        prefixSum(lane);
+        uint source=instance*kInstanceWords;
+        if(keep) {
+            uint destination=(r.draw.x+written+scan[lane]-1u)*kInstanceWords;
+            for(uint w=0u;w<kInstanceWords;++w)visible[destination+w]=instances[source+w];
+        }
+#ifndef OVR_OCCLUSION_HISTORY
+        if(reveal) {
+            uint destination=(r.draw.x+revealedWritten+revealedScan[lane]-1u)*kInstanceWords;
+            for(uint w=0u;w<kInstanceWords;++w)revealed[destination+w]=instances[source+w];
+        }
+        revealedWritten+=revealedScan[63];
+#endif
+        written+=scan[63];
+        barrier();
+    }
+    if(lane==0u && run<runCount) {
+#ifdef OVR_OCCLUSION_HISTORY
+        arguments[run*5u+1u]=written;
+#else
+        arguments[(runCount+run)*5u+1u]=written;
+        arguments[(2u*runCount+run)*5u+1u]=revealedWritten;
+#endif
+    }
+}

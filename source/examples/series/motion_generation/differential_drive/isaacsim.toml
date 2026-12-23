@@ -1,0 +1,54 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "motion_generation.differential_drive"
+title = "Differential Drive Controller"
+summary = "Drive the Clearpath DD100 using forward speed and yaw rate."
+owners = [
+    "isaacsim.robot_motion.motion_generation",
+    "isaacsim.client.prims",
+    "isaacsim.client.stage",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+    "isaacsim.robot_motion.controllers",
+    "isaacsim.viewer",
+    "isaacsim.context.local",
+    "isaacsim.rendering.lite.gl",
+    "isaacsim.rendering.manager",
+]
+topics = ["controllers", "differential_drive", "motion_generation", "physics", "rendering", "robotics", "viewport"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+python_packages = ["numpy==2.5.3", "warp-lang==1.18.0", "usd-exchange==3.1.0"]
+system = ["python"]
+modules = [
+    { name = "isaacsim_storage", surfaces = ["python"] },
+    { name = "isaacsim_viewer", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_rendering_lite_gl", surfaces = ["python"] },
+    { name = "isaacsim_rendering", surfaces = ["python"] },
+    { name = "isaacsim_robot_motion", surfaces = ["python"] },
+    { name = "isaacsim_viewports", surfaces = ["python"] },
+]
+
+[[test]]
+name = "headless"
+path = "test.py"
+timeout_seconds = 60
+stdout_contains = [
+    "Wheel angular velocities:",
+    "Robot planar displacement:",
+    "Differential drive example passed.",
+    "Headless differential-drive rendering test passed.",
+]

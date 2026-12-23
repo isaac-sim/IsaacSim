@@ -1,11 +1,13 @@
 Package: typing_extensions
 Version: 3.10.0.2
 Ecosystem: pypi
-License: PSF
-Homepage: https://github.com/python/typing/blob/master/typing_extensions/README.rst
+License: NOASSERTION
+Homepage: Not provided
 
+typing_extensions-3.10.0.2
+--------------------------
 A. HISTORY OF THE SOFTWARE
- ==========================
+==========================
 
 Python was created in the early 1990s by Guido van Rossum at Stichting
 Mathematisch Centrum (CWI, see http://www.cwi.nl) in the Netherlands
@@ -64,7 +66,7 @@ direction to make these releases possible.
 
 
 B. TERMS AND CONDITIONS FOR ACCESSING OR OTHERWISE USING PYTHON
- ===============================================================
+===============================================================
 
 PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2
 --------------------------------------------

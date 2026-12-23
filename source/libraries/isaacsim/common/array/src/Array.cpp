@@ -17,17 +17,34 @@
 
 #include "details/ArrayUtils.hpp"
 #include "details/CudaKernel.hpp"
-#include "details/CudaRuntime.hpp"
+#include "details/IndexResolution.hpp"
 #include "details/Storage.hpp"
 
+#include <isaacsim/common/array/ArrayLike.hpp>
+#include <isaacsim/common/array/Device.hpp>
+#include <isaacsim/common/array/Functions.hpp>
+#include <isaacsim/common/array/Index.hpp>
+#include <isaacsim/common/array/ManagedAccess.hpp>
+#include <isaacsim/common/cuda/CudaRuntime.hpp>
 #include <isaacsim/common/exceptions/Exceptions.hpp>
+#include <isaacsim/common/profiling/Profiling.hpp>
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <cuda.h>
 #include <limits>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
+#include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
+#include <variant>
+#include <vector>
 
 namespace isaacsim
 {
@@ -39,25 +56,53 @@ namespace array
 namespace details
 {
 
-static Dtype inferDtype(const SupportedInputSpecification& value)
+// Records the length of each nesting level along the first element at every depth. A level with no
+// elements leaves the deeper dimensions at zero, as `dimensions` is zero-initialized.
+template <typename T>
+void collectNestedShape(const T& value, uint64_t* dimensions)
 {
-    return std::visit(
-        [](const auto& v) -> Dtype
+    if constexpr (NestedVectorTraits<T>::s_kDepth > 0)
+    {
+        dimensions[0] = value.size();
+        if (!value.empty())
         {
-            using T = std::decay_t<decltype(v)>;
-            if constexpr (std::is_arithmetic_v<T>)
-                return Dtype::fromType<T>();
-            else if constexpr (std::is_arithmetic_v<typename T::value_type>)
-                return Dtype::fromType<typename T::value_type>();
-            else
-                return Dtype::fromType<typename T::value_type::value_type>();
-        },
-        value);
+            collectNestedShape(value.front(), dimensions + 1);
+        }
+    }
+}
+
+// Calls `visitor` with every scalar of `value` in row-major order, after checking that each nested
+// vector has the length recorded for its depth in `dimensions`.
+template <typename T, typename Visitor>
+void visitNestedElements(const T& value, const uint64_t* dimensions, Visitor& visitor)
+{
+    if constexpr (NestedVectorTraits<T>::s_kDepth == 0)
+    {
+        visitor(value);
+    }
+    else
+    {
+        if (value.size() != dimensions[0])
+        {
+            throw std::invalid_argument("The input has an inhomogeneous shape");
+        }
+        // For std::vector<bool>, const_reference is a plain bool, so this binds to a temporary.
+        for (const auto& item : value)
+        {
+            visitNestedElements(item, dimensions + 1, visitor);
+        }
+    }
+}
+
+static Dtype inferDtype(const ArrayLike& value)
+{
+    return std::visit([](const auto& v) -> Dtype
+                      { return Dtype::fromType<typename NestedVectorTraits<std::decay_t<decltype(v)>>::Element>(); },
+                      value.value());
 }
 
 std::vector<int64_t> computeContiguousStrides(const Shape& shape)
 {
-    const bool empty = shape.size() == 0;
     std::vector<int64_t> strides(shape.ndim(), 1);
     int64_t stride = 1;
     for (size_t axis = shape.ndim(); axis-- > 0;)
@@ -70,10 +115,6 @@ std::vector<int64_t> computeContiguousStrides(const Shape& shape)
         }
         if (dimension != 0 && stride > std::numeric_limits<int64_t>::max() / dimension)
         {
-            if (empty)
-            {
-                return std::vector<int64_t>(shape.ndim(), 0);
-            }
             throw std::overflow_error("Array: contiguous strides overflow int64_t");
         }
         stride *= dimension;
@@ -96,27 +137,27 @@ std::uintptr_t operationStream(const Device& device)
     // Deliberately never destroyed. Teardown order against the CUDA runtime is not guaranteed and
     // destroying a stream after the driver has shut down is undefined, the same reasoning that
     // governs the retirement service's quarantine path.
-    static std::mutex mutex;
-    static std::unordered_map<int, CUstream> streams;
+    static std::mutex s_mutex;
+    static std::unordered_map<int, cuda::Stream> s_streams;
 
     const int ordinal = device.ordinal();
-    std::lock_guard<std::mutex> lock(mutex);
-    const auto existing = streams.find(ordinal);
-    if (existing != streams.end())
+    std::lock_guard<std::mutex> lock(s_mutex);
+    const auto existing = s_streams.find(ordinal);
+    if (existing != s_streams.end())
     {
         return reinterpret_cast<std::uintptr_t>(existing->second);
     }
 
     DeviceGuard deviceGuard(device);
-    CUstream stream = nullptr;
-    CudaRuntime::getInstance().cudaStreamCreateWithFlags(&stream, CU_STREAM_DEFAULT);
+    cuda::Stream stream = nullptr;
+    cuda::CudaRuntime::getInstance().createStream(&stream, CU_STREAM_DEFAULT);
     try
     {
-        streams.emplace(ordinal, stream);
+        s_streams.emplace(ordinal, stream);
     }
     catch (...)
     {
-        CudaRuntime::getInstance(false).cudaStreamDestroy(stream, false);
+        cuda::CudaRuntime::getInstance(false).destroyStream(stream, false);
         throw;
     }
     return reinterpret_cast<std::uintptr_t>(stream);
@@ -153,6 +194,37 @@ size_t computeStorageSpanNbytes(const Shape& shape, const std::vector<int64_t>& 
         throw std::overflow_error("Array: strided buffer span overflows size_t");
     }
     return (maximumElementOffset + 1) * dtype.size();
+}
+
+// owner_before() in both directions is the standard "same control block" test; the raw pointer
+// comparison additionally catches a borrowed alias (a DLPack view with a no-op deleter) pointing into
+// an allocation it does not own.
+bool haveSharedStorage(const Array& first, const Array& second)
+{
+    const std::shared_ptr<std::byte[]> firstBuffer = first.buffer();
+    const std::shared_ptr<std::byte[]> secondBuffer = second.buffer();
+    return firstBuffer.get() == secondBuffer.get() ||
+           (!firstBuffer.owner_before(secondBuffer) && !secondBuffer.owner_before(firstBuffer));
+}
+
+bool haveOverlappingBytes(const Array& first, const Array& second)
+{
+    if (first.device() != second.device() || first.size() == 0 || second.size() == 0)
+    {
+        return false;
+    }
+    const auto firstBegin = reinterpret_cast<std::uintptr_t>(std::as_const(first).data());
+    const auto secondBegin = reinterpret_cast<std::uintptr_t>(std::as_const(second).data());
+    const std::uintptr_t firstEnd = firstBegin + computeStorageSpanNbytes(first.shape(), first.strides(), first.dtype());
+    const std::uintptr_t secondEnd =
+        secondBegin + computeStorageSpanNbytes(second.shape(), second.strides(), second.dtype());
+    return firstBegin < secondEnd && secondBegin < firstEnd;
+}
+
+bool isSameView(const Array& first, const Array& second)
+{
+    return std::as_const(first).data() == std::as_const(second).data() && first.shape() == second.shape() &&
+           first.strides() == second.strides() && first.dtype() == second.dtype();
 }
 
 } // namespace details
@@ -231,19 +303,19 @@ void copyStridedCpu(const std::byte* source,
 template <typename FillFunction>
 std::shared_ptr<std::byte[]> allocateCudaBuffer(const Device& device, size_t byteCount, FillFunction&& fill)
 {
-    auto& cudaRuntime = CudaRuntime::getInstance();
+    auto& cudaRuntime = cuda::CudaRuntime::getInstance();
     void* devicePointer = nullptr;
     {
         DeviceGuard deviceGuard(device);
         // cuMemAlloc() rejects a zero size; one byte keeps data() addressable for an empty array.
-        cudaRuntime.cudaMalloc(&devicePointer, std::max<size_t>(byteCount, 1));
+        cudaRuntime.allocate(&devicePointer, std::max<size_t>(byteCount, 1));
         try
         {
             fill(devicePointer);
         }
         catch (...)
         {
-            cudaRuntime.cudaFree(devicePointer, false);
+            cudaRuntime.deallocate(devicePointer, false);
             throw;
         }
     }
@@ -253,7 +325,7 @@ std::shared_ptr<std::byte[]> allocateCudaBuffer(const Device& device, size_t byt
                                             try
                                             {
                                                 DeviceGuard deleterDeviceGuard(device);
-                                                CudaRuntime::getInstance(false).cudaFree(pointer, false);
+                                                cuda::CudaRuntime::getInstance(false).deallocate(pointer, false);
                                             }
                                             catch (...)
                                             {
@@ -287,28 +359,56 @@ void validateCudaPointer(const std::shared_ptr<std::byte[]>& data, const Device&
     DeviceGuard deviceGuard(device);
     // Queried without throwing: the driver reports a plain host allocation as an outright error
     // rather than describing it, and "not device memory" is exactly the case this rejects below.
-    CudaRuntime::PointerAttributes attributes{};
-    CudaRuntime::getInstance().cudaPointerGetAttributes(&attributes, data.get(), /*throwIfInvalid=*/false);
+    cuda::PointerAttributes attributes{};
+    cuda::CudaRuntime::getInstance().getPointerAttributes(&attributes, data.get(), /*throwIfInvalid=*/false);
     if (!attributes.isDevice || attributes.device != device.ordinal())
     {
         throw std::invalid_argument("Array::fromBuffer(): buffer does not reside on " + device.toString());
     }
 }
 
-// Whether two arrays may address the same allocation. owner_before() in both directions is the
-// standard "same control block" test; the raw pointer comparison additionally catches a borrowed
-// alias (a DLPack view with a no-op deleter) pointing into an allocation it does not own.
-bool haveSharedStorage(const Array& first, const Array& second)
+// Element-wise copy between two host-resident strided layouts, like copyStridedCpu(), except that
+// along `axis` the destination position is `positions[j]` rather than `j`. `shape` is the source's
+// logical shape, so `shape[axis]` equals `positions.size()`. Repeated positions keep the last write.
+void scatterStridedCpu(const std::byte* source,
+                       const std::vector<int64_t>& sourceStrides,
+                       std::byte* destination,
+                       const std::vector<int64_t>& destinationStrides,
+                       const Shape& shape,
+                       size_t axis,
+                       const std::vector<int64_t>& positions,
+                       size_t elementSize,
+                       size_t totalElements)
 {
-    const std::shared_ptr<std::byte[]> firstBuffer = first.buffer();
-    const std::shared_ptr<std::byte[]> secondBuffer = second.buffer();
-    return firstBuffer.get() == secondBuffer.get() ||
-           (!firstBuffer.owner_before(secondBuffer) && !secondBuffer.owner_before(firstBuffer));
+    const size_t rank = shape.ndim();
+    std::vector<size_t> index(rank, 0);
+    for (size_t linear = 0; linear < totalElements; ++linear)
+    {
+        size_t sourceOffset = 0;
+        size_t destinationOffset = 0;
+        for (size_t current = 0; current < rank; ++current)
+        {
+            const size_t destinationIndex =
+                current == axis ? static_cast<size_t>(positions[index[current]]) : index[current];
+            sourceOffset += index[current] * static_cast<size_t>(sourceStrides[current]);
+            destinationOffset += destinationIndex * static_cast<size_t>(destinationStrides[current]);
+        }
+        std::memcpy(destination + destinationOffset * elementSize, source + sourceOffset * elementSize, elementSize);
+        // Increment the multi-dimensional index (row-major).
+        for (size_t current = rank; current-- > 0;)
+        {
+            if (++index[current] < static_cast<size_t>(shape[static_cast<int64_t>(current)]))
+            {
+                break;
+            }
+            index[current] = 0;
+        }
+    }
 }
 
 } // namespace
 
-Array::Array(const details::SupportedInputSpecification& value, const std::optional<Dtype>& dtype, const Device& device)
+Array::Array(const ArrayLike& value, const std::optional<Dtype>& dtype, const Device& device)
     // Storage allocated below is owned by this array alone, so nothing aliases it.
     : m_writeable(true), m_dtype(dtype.has_value() ? *dtype : details::inferDtype(value)), m_device(device), m_offset(0)
 {
@@ -325,7 +425,7 @@ Array::Array(const details::SupportedInputSpecification& value, const std::optio
         m_storage = makeStorage(
             allocateCudaBuffer(device, byteCount,
                                [&](void* devicePointer)
-                               { CudaRuntime::getInstance().cudaMemcpy(devicePointer, cpuBuffer.get(), byteCount); }),
+                               { cuda::CudaRuntime::getInstance().copy(devicePointer, cpuBuffer.get(), byteCount); }),
             byteCount, device);
         m_storage->recordExternalWrite(0);
     }
@@ -373,6 +473,13 @@ bool Array::isContiguous() const
 bool Array::isWriteable() const
 {
     return m_writeable;
+}
+
+Array Array::asReadOnly() const
+{
+    auto view = *this;
+    view.m_writeable = false;
+    return view;
 }
 
 Array Array::_viewWithLayout(Shape shape, std::vector<int64_t> strides, std::optional<size_t> offset) const
@@ -474,6 +581,9 @@ Array Array::contiguous() const
 
 Array Array::copy() const
 {
+    ISAACSIM_PROFILE_CATEGORY(s_kCategory, "isaacsim.common.array");
+    ISAACSIM_PROFILE_REGION(s_kCategory, OVPC_INSTRUMENT_NVTX, "Array.copy");
+
     const size_t byteCount = this->nbytes();
     const size_t totalElements = this->size();
     const std::vector<int64_t> denseStrides = details::computeContiguousStrides(m_shape);
@@ -493,7 +603,7 @@ Array Array::copy() const
     {
         // Both operands live on this device, so the operation only has to be ordered on the stream:
         // releasing the accesses records the producer event, and any later consumer waits on it.
-        // Nothing here is host-visible, so the host never blocks on the copy.
+        // Neither the contiguous nor the strided CUDA copy blocks the host.
         const std::uintptr_t stream = details::operationStream(m_device);
         ArrayReadAccess sourceAccess = acquireRead(*this, stream);
         ArrayWriteAccess resultAccess = acquireWrite(result, stream);
@@ -502,7 +612,7 @@ Array Array::copy() const
             if (m_device.isCuda())
             {
                 DeviceGuard deviceGuard(m_device);
-                CudaRuntime::getInstance().cudaMemcpyAsync(
+                cuda::CudaRuntime::getInstance().copyAsync(
                     resultAccess.data(), sourceAccess.data(), byteCount, reinterpret_cast<CUstream>(stream));
             }
             else
@@ -529,6 +639,9 @@ Array Array::copy() const
 
 Array Array::clone() const
 {
+    ISAACSIM_PROFILE_CATEGORY(s_kCategory, "isaacsim.common.array");
+    ISAACSIM_PROFILE_REGION(s_kCategory, OVPC_INSTRUMENT_NVTX, "Array.clone");
+
     // The constructor proved that m_offset plus the reachable span fits size_t, so this sum is safe.
     const size_t totalSize = m_offset + _storageSpanNbytes();
 
@@ -556,7 +669,7 @@ Array Array::clone() const
         if (m_device.isCuda())
         {
             DeviceGuard deviceGuard(m_device);
-            CudaRuntime::getInstance().cudaMemcpy(destinationBase, sourceBase, totalSize);
+            cuda::CudaRuntime::getInstance().copy(destinationBase, sourceBase, totalSize);
         }
         else
         {
@@ -567,18 +680,7 @@ Array Array::clone() const
     return result;
 }
 
-Array Array::fromBuffer(std::shared_ptr<std::byte[]> data, const Shape& shape, Dtype dtype, const Device& device, size_t offset)
-{
-    const auto strides = details::computeContiguousStrides(shape);
-    const size_t span = details::computeStorageSpanNbytes(shape, strides, dtype);
-    if (offset > std::numeric_limits<size_t>::max() - span)
-    {
-        throw std::overflow_error("Array::fromBuffer(): byte offset and contiguous span overflow size_t");
-    }
-    return fromBuffer(std::move(data), offset + span, shape, dtype, device, offset, strides);
-}
-
-Array Array::fromBuffer(std::shared_ptr<std::byte[]> data,
+Array Array::fromBuffer(std::shared_ptr<std::byte[]> buffer,
                         size_t capacity,
                         const Shape& shape,
                         Dtype dtype,
@@ -591,10 +693,10 @@ Array Array::fromBuffer(std::shared_ptr<std::byte[]> data,
     // writeability if the strides replicate an axis.
     std::vector<int64_t> resolvedStrides = strides.empty() ? details::computeContiguousStrides(shape) : strides;
     return details::ArrayStorageFactory::fromBuffer(
-        std::move(data), capacity, shape, dtype, device, offset, resolvedStrides, true);
+        std::move(buffer), capacity, shape, dtype, device, offset, resolvedStrides, true);
 }
 
-Array details::ArrayStorageFactory::fromBuffer(std::shared_ptr<std::byte[]> data,
+Array details::ArrayStorageFactory::fromBuffer(std::shared_ptr<std::byte[]> buffer,
                                                size_t capacity,
                                                const Shape& shape,
                                                Dtype dtype,
@@ -612,12 +714,12 @@ Array details::ArrayStorageFactory::fromBuffer(std::shared_ptr<std::byte[]> data
     {
         throw std::invalid_argument("Array::fromBuffer(): view extends beyond the declared allocation");
     }
-    if (span != 0 && !data)
+    if (span != 0 && !buffer)
     {
         throw std::invalid_argument("Array::fromBuffer(): a non-empty view requires a non-null buffer");
     }
-    validateCudaPointer(data, device);
-    return Array(makeStorage(std::move(data), capacity, device), offset, shape, strides, dtype, device, writeable);
+    validateCudaPointer(buffer, device);
+    return Array(makeStorage(std::move(buffer), capacity, device), offset, shape, strides, dtype, device, writeable);
 }
 
 const std::shared_ptr<details::Storage>& details::ArrayStorageFactory::storageOf(const Array& array)
@@ -632,6 +734,9 @@ void details::ArrayStorageFactory::requireWriteable(const Array& array, const st
 
 Array Array::toDevice(const Device& device, bool copy) const
 {
+    ISAACSIM_PROFILE_CATEGORY(s_kCategory, "isaacsim.common.array");
+    ISAACSIM_PROFILE_REGION(s_kCategory, OVPC_INSTRUMENT_NVTX, "Array.toDevice");
+
     // Same device
     if (device == m_device)
     {
@@ -669,10 +774,10 @@ Array Array::toDevice(const Device& device, bool copy) const
             DeviceGuard sourceDeviceGuard(m_device);
             if (byteCount != 0)
             {
-                auto& cudaRuntime = CudaRuntime::getInstance();
-                cudaRuntime.cudaMemcpyAsync(
+                auto& cudaRuntime = cuda::CudaRuntime::getInstance();
+                cudaRuntime.copyAsync(
                     resultAccess.data(), sourceAccess.data(), byteCount, reinterpret_cast<CUstream>(stream));
-                cudaRuntime.cudaStreamSynchronize(reinterpret_cast<CUstream>(stream));
+                cudaRuntime.synchronizeStream(reinterpret_cast<CUstream>(stream));
             }
         }
         return result;
@@ -696,19 +801,21 @@ Array Array::toDevice(const Device& device, bool copy) const
     if (byteCount != 0)
     {
         DeviceGuard destinationDeviceGuard(device);
-        auto& cudaRuntime = CudaRuntime::getInstance();
-        cudaRuntime.cudaMemcpyAsync(
-            resultAccess.data(), sourceAccess.data(), byteCount, reinterpret_cast<CUstream>(stream));
+        auto& cudaRuntime = cuda::CudaRuntime::getInstance();
+        cudaRuntime.copyAsync(resultAccess.data(), sourceAccess.data(), byteCount, reinterpret_cast<CUstream>(stream));
         // Waited on rather than left in flight for two reasons: a host source is pageable, so its
         // buffer has to stay valid until the copy drains, and a peer copy is not ordered by an event
         // on the source device, so the retained source access cannot be released before it lands.
-        cudaRuntime.cudaStreamSynchronize(reinterpret_cast<CUstream>(stream));
+        cudaRuntime.synchronizeStream(reinterpret_cast<CUstream>(stream));
     }
     return result;
 }
 
 Array Array::toDtype(Dtype dtype, bool copy) const
 {
+    ISAACSIM_PROFILE_CATEGORY(s_kCategory, "isaacsim.common.array");
+    ISAACSIM_PROFILE_REGION(s_kCategory, OVPC_INSTRUMENT_NVTX, "Array.toDtype");
+
     // Same dtype
     if (dtype == m_dtype)
     {
@@ -780,11 +887,6 @@ Array Array::toDtype(Dtype dtype, bool copy) const
 
 Array Array::broadcastTo(const Shape& shape, bool copy) const
 {
-    return broadcastView(shape, copy || shape != m_shape);
-}
-
-Array Array::broadcastView(const Shape& shape, bool copy) const
-{
     if (!m_shape.canBroadcastTo(shape))
     {
         throw std::invalid_argument("Array::broadcastTo(): cannot broadcast array of shape " + m_shape.toString() +
@@ -814,54 +916,18 @@ Array Array::broadcastView(const Shape& shape, bool copy) const
     return view;
 }
 
-Array Array::at(int64_t index)
-{
-    if (this->ndim() == 0)
-    {
-        throw std::out_of_range("Array::at() called on a 0-D array");
-    }
-    if ((index < 0 && index < -m_shape[0]) || index >= m_shape[0])
-    {
-        throw std::out_of_range("Array::at(): index " + std::to_string(index) + " out of range for axis 0 with size " +
-                                std::to_string(m_shape[0]));
-    }
-    if (index < 0)
-    {
-        index += m_shape[0];
-    }
-    // For a non-empty array the constructor's span invariant already bounds this arithmetic, but an
-    // empty array reaches no element, so its span is 0 and its strides go unvalidated -- shape
-    // {3, 0} with strides {SIZE_MAX / 4, 1} is constructible. Indexing axis 0 of such an array still
-    // scales by that stride, so the products are checked explicitly.
-    const size_t resolvedIndex = static_cast<size_t>(index);
-    const size_t elementStride = static_cast<size_t>(m_strides[0]);
-    if (resolvedIndex != 0 && elementStride > std::numeric_limits<size_t>::max() / resolvedIndex)
-    {
-        throw std::overflow_error("Array::at(): element offset overflows size_t");
-    }
-    const size_t elementOffset = resolvedIndex * elementStride;
-    if (elementOffset > (std::numeric_limits<size_t>::max() - m_offset) / m_dtype.size())
-    {
-        throw std::overflow_error("Array::at(): byte offset overflows size_t");
-    }
-    const size_t newOffset = m_offset + elementOffset * m_dtype.size();
-    const std::vector<int64_t> dimensions = m_shape.shape();
-    return _viewWithLayout(Shape(std::vector<int64_t>(dimensions.begin() + 1, dimensions.end())),
-                           std::vector<int64_t>(m_strides.begin() + 1, m_strides.end()), newOffset);
-}
-
-void Array::set(const details::SupportedInputSpecification& value)
+void Array::set(const ArrayLike& value)
 {
     this->set(Array(value, m_dtype, m_device));
 }
 
-void Array::set(const Array& other)
+void Array::set(const Array& value)
 {
     this->_requireWriteable("Array::set()");
 
     // broadcastTo() runs before the empty-destination shortcut so that an incompatible source is
     // still rejected when there is nothing to write.
-    Array prepared = other.toDtype(m_dtype).toDevice(m_device).broadcastView(m_shape);
+    Array prepared = value.toDtype(m_dtype).toDevice(m_device).broadcastTo(m_shape);
     const size_t totalElements = this->size();
     if (totalElements == 0)
     {
@@ -870,12 +936,12 @@ void Array::set(const Array& other)
 
     // `prepared` may be a read-only broadcast view, so every read of it goes through the const
     // data() overload; only the destination is written.
-    if (std::as_const(prepared).data() == std::as_const(*this).data() && prepared.strides() == m_strides)
+    if (details::isSameView(prepared, *this))
     {
         // Self-assignment of the identical view: nothing to do, and no copy to pay for.
         return;
     }
-    if (haveSharedStorage(prepared, *this))
+    if (details::haveSharedStorage(prepared, *this) || details::haveOverlappingBytes(prepared, *this))
     {
         // Any other overlap would read bytes this call has already overwritten.
         prepared = prepared.copy();
@@ -892,7 +958,7 @@ void Array::set(const Array& other)
         ArrayWriteAccess destinationAccess = acquireWrite(*this, stream);
         if (dense)
         {
-            CudaRuntime::getInstance().cudaMemcpyAsync(
+            cuda::CudaRuntime::getInstance().copyAsync(
                 destinationAccess.data(), sourceAccess.data(), this->nbytes(), reinterpret_cast<CUstream>(stream));
         }
         else
@@ -917,6 +983,88 @@ void Array::set(const Array& other)
     }
 }
 
+Array Array::at(const Index& index) const
+{
+    const details::ResolvedIndex resolved = details::resolveIndex(index, m_shape, m_strides, m_offset, m_dtype.size());
+    Array view = _viewWithLayout(Shape(resolved.shape), resolved.strides, resolved.offset);
+    if (!resolved.advancedAxis.has_value())
+    {
+        return view;
+    }
+    const size_t axis = *resolved.advancedAxis;
+    Array result = take(view, resolved.positions, static_cast<int64_t>(axis));
+    if (resolved.advancedAxisFirst && axis != 0)
+    {
+        result = transpose(result, details::computeAxisToFront(result.ndim(), axis));
+    }
+    return result;
+}
+
+void Array::set(const Index& index, const ArrayLike& value)
+{
+    this->set(index, Array(value, m_dtype, m_device));
+}
+
+void Array::set(const Index& index, const Array& value)
+{
+    ISAACSIM_PROFILE_CATEGORY(s_kCategory, "isaacsim.common.array");
+    ISAACSIM_PROFILE_REGION(s_kCategory, OVPC_INSTRUMENT_NVTX, "Array.setIndexed");
+
+    this->_requireWriteable("Array::set()");
+    const details::ResolvedIndex resolved = details::resolveIndex(index, m_shape, m_strides, m_offset, m_dtype.size());
+    Array view = _viewWithLayout(Shape(resolved.shape), resolved.strides, resolved.offset);
+    if (!resolved.advancedAxis.has_value())
+    {
+        view.set(value);
+        return;
+    }
+
+    // `value` is broadcast to the selection as the caller sees it, then laid out in the view's axis order.
+    const size_t axis = *resolved.advancedAxis;
+    const bool axisMoved = resolved.advancedAxisFirst && axis != 0;
+    std::vector<int64_t> viewOrderShape = resolved.shape;
+    viewOrderShape[axis] = static_cast<int64_t>(resolved.positions.size());
+    std::vector<int64_t> selectionShape = viewOrderShape;
+    if (axisMoved)
+    {
+        const std::vector<int64_t> toFront = details::computeAxisToFront(resolved.shape.size(), axis);
+        std::transform(toFront.begin(), toFront.end(), selectionShape.begin(),
+                       [&](int64_t current) { return viewOrderShape[static_cast<size_t>(current)]; });
+    }
+    Array prepared = value.toDtype(m_dtype).toDevice(m_device).broadcastTo(Shape(selectionShape));
+    if (axisMoved)
+    {
+        prepared = transpose(prepared, details::computeFrontToAxis(resolved.shape.size(), axis));
+    }
+    const size_t totalElements = prepared.size();
+    if (totalElements == 0)
+    {
+        return;
+    }
+    if (details::haveSharedStorage(prepared, *this) || details::haveOverlappingBytes(prepared, *this))
+    {
+        // The scatter would read bytes it has already overwritten.
+        prepared = prepared.copy();
+    }
+
+    if (m_device.isCuda())
+    {
+        DeviceGuard deviceGuard(m_device);
+        const std::uintptr_t stream = details::operationStream(m_device);
+        ArrayReadAccess sourceAccess = acquireRead(prepared, stream);
+        ArrayWriteAccess destinationAccess = acquireWrite(view, stream);
+        details::CudaKernel::getInstance().scatterStrided(
+            sourceAccess.data(), destinationAccess.data(), prepared.strides(), view.strides(), prepared.shape().shape(),
+            axis, resolved.positions, m_dtype.size(), totalElements, reinterpret_cast<CUstream>(stream));
+        return;
+    }
+    ArrayReadAccess sourceAccess = acquireRead(prepared);
+    ArrayWriteAccess destinationAccess = acquireWrite(view);
+    scatterStridedCpu(static_cast<const std::byte*>(sourceAccess.data()), prepared.strides(),
+                      static_cast<std::byte*>(destinationAccess.data()), view.strides(), prepared.shape(), axis,
+                      resolved.positions, m_dtype.size(), totalElements);
+}
+
 std::string Array::toString() const
 {
     const std::string data = m_device.isCuda() ? this->toDevice(Device::Cpu())._formatData() : _formatData();
@@ -924,69 +1072,38 @@ std::string Array::toString() const
            m_device.toString() + "')";
 }
 
-std::shared_ptr<std::byte[]> Array::_buildCpuBuffer(const details::SupportedInputSpecification& value)
+std::shared_ptr<std::byte[]> Array::_buildCpuBuffer(const ArrayLike& value)
 {
+    // A shape known from the input type also holds the lengths below a zero-length level.
+    std::optional<std::vector<uint64_t>> staticShape = value.staticShape();
     return std::visit(
-        [this](const auto& v) -> std::shared_ptr<std::byte[]>
+        [this, &staticShape](const auto& input) -> std::shared_ptr<std::byte[]>
         {
-            using T = std::decay_t<decltype(v)>;
-            if constexpr (std::is_arithmetic_v<T>)
+            using Input = std::decay_t<decltype(input)>;
+            std::vector<uint64_t> dimensions;
+            if (staticShape.has_value())
             {
-                m_shape = Shape();
-                auto buffer = std::shared_ptr<std::byte[]>(new std::byte[m_dtype.size()]());
-                _setItem(buffer.get(), v);
-                return buffer;
-            }
-            else if constexpr (std::is_arithmetic_v<typename T::value_type>)
-            {
-                m_shape = Shape(v.size());
-                auto buffer = std::shared_ptr<std::byte[]>(new std::byte[v.size() * m_dtype.size()]());
-                for (size_t i = 0; i < v.size(); ++i)
-                {
-                    if constexpr (std::is_same_v<typename T::value_type, bool>)
-                    {
-                        bool b = v[i];
-                        _setItem(buffer.get() + i * m_dtype.size(), b);
-                    }
-                    else
-                    {
-                        _setItem(buffer.get() + i * m_dtype.size(), v[i]);
-                    }
-                }
-                return buffer;
+                dimensions = std::move(*staticShape);
             }
             else
             {
-                using U = typename T::value_type::value_type;
-                size_t rows = v.size();
-                size_t cols = rows ? v[0].size() : 0;
-                for (size_t i = 1; i < rows; ++i)
-                {
-                    if (v[i].size() != cols)
-                        throw std::invalid_argument("The input has an inhomogeneous shape");
-                }
-                m_shape = Shape(std::vector<uint64_t>{ rows, cols });
-                auto buffer = std::shared_ptr<std::byte[]>(new std::byte[this->size() * m_dtype.size()]());
-                for (size_t i = 0; i < rows; ++i)
-                {
-                    for (size_t j = 0; j < cols; ++j)
-                    {
-                        size_t offset = (i * cols + j) * m_dtype.size();
-                        if constexpr (std::is_same_v<U, bool>)
-                        {
-                            bool b = v[i][j];
-                            _setItem(buffer.get() + offset, b);
-                        }
-                        else
-                        {
-                            _setItem(buffer.get() + offset, v[i][j]);
-                        }
-                    }
-                }
-                return buffer;
+                dimensions.assign(details::NestedVectorTraits<Input>::s_kDepth, 0);
+                details::collectNestedShape(input, dimensions.data());
             }
+            m_shape = Shape(dimensions);
+
+            const size_t elementSize = m_dtype.size();
+            auto buffer = std::shared_ptr<std::byte[]>(new std::byte[this->size() * elementSize]());
+            std::byte* cursor = buffer.get();
+            auto writeElement = [&](const auto& element)
+            {
+                _setItem(cursor, element);
+                cursor += elementSize;
+            };
+            details::visitNestedElements(input, dimensions.data(), writeElement);
+            return buffer;
         },
-        value);
+        value.value());
 }
 
 Array::Array(std::shared_ptr<details::Storage> storage,
@@ -1071,6 +1188,7 @@ std::string Array::_formatItem() const
         return std::to_string(item<uint32_t>());
     case Dtype::Kind::eUInt64:
         return std::to_string(item<uint64_t>());
+    case Dtype::Kind::eFloat16:
     case Dtype::Kind::eFloat32:
         return std::to_string(item<float>());
     case Dtype::Kind::eFloat64:
@@ -1093,7 +1211,9 @@ std::string Array::_formatData() const
         for (size_t i = 0; i < count; ++i)
         {
             if (i)
+            {
                 s += ", ";
+            }
             s += const_cast<Array*>(this)->at(static_cast<int64_t>(i))._formatItem();
         }
         return s + "]";
@@ -1105,7 +1225,9 @@ std::string Array::_formatData() const
         for (size_t i = 0; i < rows; ++i)
         {
             if (i)
+            {
                 s += ", ";
+            }
             s += const_cast<Array*>(this)->at(static_cast<int64_t>(i))._formatData();
         }
         return s + "]";

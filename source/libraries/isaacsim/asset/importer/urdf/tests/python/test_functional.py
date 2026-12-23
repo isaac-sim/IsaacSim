@@ -20,8 +20,11 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+from pathlib import Path
 
-from pxr import Usd, UsdGeom, UsdPhysics
+import numpy as np
+from isaacsim_test import resolve_resource_path
+from pxr import Gf, Usd, UsdGeom, UsdPhysics
 
 # Minimal two-link arm: fixed base + revolute elbow with limits + prismatic gripper.
 _TWO_LINK_URDF = """\
@@ -275,6 +278,46 @@ class TestURDFImportFunctional(unittest.TestCase):
                         self.assertGreater(float(mass_attr.Get()), 0.0)
                         return
         # Mass might be on a child prim — just verify the stage isn't empty.
+
+
+class TestURDFImportGimbalLock(unittest.TestCase):
+    def test_import_merge_fixed_joints_preserves_negative_pitch_pose(self) -> None:
+        """Accept the reported URDF and preserve the arm and collider poses when merging."""
+        from isaacsim.asset.importer.urdf import URDFImporter, URDFImporterConfig
+        from urdf_usd_converter._impl.urdf_parser.parser import URDFParser
+
+        urdf_path = Path(resolve_resource_path("data/urdf/tests/gimbal_lock.urdf"))
+        parser = URDFParser(urdf_path)
+        parser.parse()
+        poses = []
+        centers = []
+        with tempfile.TemporaryDirectory() as directory:
+            for merge in (False, True):
+                with self.subTest(merge_fixed_joints=merge):
+                    config = URDFImporterConfig(
+                        urdf_path=str(urdf_path),
+                        usd_path=os.path.join(directory, str(merge)),
+                        merge_fixed_joints=merge,
+                        run_asset_transformer=False,
+                    )
+                    stage = Usd.Stage.Open(URDFImporter(config).import_urdf())
+                    arm = next(prim for prim in stage.Traverse() if prim.GetName() == "arm")
+                    pose = UsdGeom.Xformable(arm).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+                    np.testing.assert_allclose(pose.TransformDir(Gf.Vec3d(0, 0, 1)), [-1, 0, 0], atol=1e-7)
+                    collider = next(prim for prim in Usd.PrimRange(arm) if prim.HasAPI(UsdPhysics.CollisionAPI))
+                    purposes = [
+                        UsdGeom.Tokens.default_,
+                        UsdGeom.Tokens.guide,
+                        UsdGeom.Tokens.proxy,
+                        UsdGeom.Tokens.render,
+                    ]
+                    bounds = UsdGeom.BBoxCache(Usd.TimeCode.Default(), purposes)
+                    center = bounds.ComputeWorldBound(collider).ComputeAlignedRange().GetMidpoint()
+                    np.testing.assert_allclose(center, [-0.2, 0, 0.1], atol=1e-7)
+                    poses.append(np.array(pose))
+                    centers.append(np.array(center))
+        np.testing.assert_allclose(poses[0], poses[1], atol=1e-7)
+        np.testing.assert_allclose(centers[0], centers[1], atol=1e-7)
 
 
 if __name__ == "__main__":

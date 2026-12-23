@@ -1,12 +1,12 @@
 Package: crossbeam-channel
 Version: 0.5.13
 Ecosystem: cargo
-License: Apache-2.0
-Homepage: https://github.com/crossbeam-rs/crossbeam
+License: MIT OR Apache-2.0
+Homepage: https://crates.io/crates/crossbeam-channel/0.5.13
 
---- Exact-version artifact: crossbeam-channel-0.5.13/LICENSE-APACHE ---
+[LICENSE-APACHE]
 
-Apache License
+                              Apache License
                         Version 2.0, January 2004
                      http://www.apache.org/licenses/
 
@@ -200,7 +200,7 @@ Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-        http://www.apache.org/licenses/LICENSE-2.0
+	http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
@@ -208,8 +208,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-
---- Exact-version artifact: crossbeam-channel-0.5.13/LICENSE-MIT ---
+[LICENSE-MIT]
 
 The MIT License (MIT)
 
@@ -239,10 +238,9 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
+[LICENSE-THIRD-PARTY]
 
---- Exact-version artifact: crossbeam-channel-0.5.13/LICENSE-THIRD-PARTY ---
-
- ===============================================================================
+===============================================================================
 
 matching.go
 https://creativecommons.org/licenses/by/3.0/legalcode
@@ -567,7 +565,7 @@ Creative Commons Notice
 
     Creative Commons may be contacted at https://creativecommons.org/.
 
- ===============================================================================
+===============================================================================
 
 The Go Programming Language
 https://golang.org/LICENSE
@@ -600,7 +598,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
- ===============================================================================
+===============================================================================
 
 The Rust Programming Language
 https://github.com/rust-lang/rust/blob/master/LICENSE-MIT
@@ -629,7 +627,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
- ===============================================================================
+===============================================================================
 
 The Rust Programming Language
 https://github.com/rust-lang/rust/blob/master/LICENSE-APACHE
@@ -828,7 +826,7 @@ Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-        http://www.apache.org/licenses/LICENSE-2.0
+	http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,

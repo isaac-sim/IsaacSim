@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "application.scene_inspector"
+title = "Wire a Stage Tree and Property Inspector to a Viewer"
+summary = "Browse a scene with read-only stage and property panels, a viewport, and one shared selection."
+owners = [
+    "isaacsim.application.host",
+    "isaacsim.application.client",
+    "isaacsim.rendering.lite.gl",
+    "isaacsim.rendering.manager",
+]
+topics = ["rendering", "usd", "viewport", "ui"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+system = ["python"]
+modules = [
+    { name = "isaacsim_application", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_rendering_lite_gl", surfaces = ["python"] },
+    { name = "isaacsim_rendering", surfaces = ["python"] },
+    { name = "isaacsim_usd", surfaces = ["python"] },
+    { name = "isaacsim_viewports", surfaces = ["python"] },
+]
+
+[[test]]
+name = "browser_host"
+arguments = ["--browser", "--seconds", "1"]
+timeout_seconds = 60
+stdout_contains = ["Scene inspector ready.", "Open http://"]
+
+[[test]]
+name = "read_only_viewer"
+path = "test.py"
+timeout_seconds = 90
+stdout_contains = ["Read-only scene inspector test passed."]

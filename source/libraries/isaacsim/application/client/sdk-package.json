@@ -1,0 +1,24 @@
+{
+  "name": "@isaacsim/application",
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    "./renderer": {
+      "types": "./renderer/index.d.ts",
+      "default": "./renderer/index.js"
+    },
+    "./electron": {
+      "types": "./electron/index.d.cts",
+      "default": "./electron/index.cjs"
+    },
+    "./panels": {
+      "types": "./renderer/panels.d.ts",
+      "default": "./renderer/panels.js"
+    },
+    "./services": {
+      "types": "./renderer/services.d.ts",
+      "default": "./renderer/services.js"
+    },
+    "./panels.css": "./renderer/panels.css"
+  }
+}

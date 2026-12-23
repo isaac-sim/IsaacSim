@@ -1,0 +1,304 @@
+Package: MinGW-w64 runtime
+Version: 9f55f4a2d3b9783dab76d9808be3d6279b99ec2a
+Ecosystem: native-source
+License: NOASSERTION
+Homepage: https://www.mingw-w64.org/
+Source license statement: ZPL-2.1, public-domain declarations and file-specific permissive terms.
+Source license declaration: https://files.pythonhosted.org/packages/27/3e/a1948b25ff3c1894beac7cd69a5b215b95c14c3ee3b72318b599239209a0/ovperf_collector-0.4.8-py3-none-win_amd64.whl!ovperf_collector-0.4.8.dist-info/licenses/LICENSE-MINGW-W64.txt
+
+The Windows collector DLL contains statically incorporated MinGW-w64 runtime portions.
+
+MinGW-w64 runtime notices for Windows collector binaries
+=======================================================
+
+Windows ovperf_collector.dll binaries built with llvm-mingw 20260908
+statically include portions of the MinGW-w64 runtime. The corresponding
+MinGW-w64 source revision is 9f55f4a2d3b9783dab76d9808be3d6279b99ec2a.
+These notices apply to those embedded runtime portions and inline helpers.
+
+Toolchain: https://github.com/mstorsjo/llvm-mingw/releases/tag/20260908
+Source: https://github.com/mingw-w64/mingw-w64/tree/9f55f4a2d3b9783dab76d9808be3d6279b99ec2a
+
+1. Overall MinGW-w64 notice
+--------------------------
+The upstream overall notice is reproduced below. File-level notices in
+subsequent sections apply to the explicitly marked components. The runtime
+sources crt/cinitexe.c and misc/dllmain.c have no overriding file-level notice.
+
+Source: https://github.com/mingw-w64/mingw-w64/blob/9f55f4a2d3b9783dab76d9808be3d6279b99ec2a/COPYING
+
+With exception of certain parts that are prominently marked as being
+in the Public Domain, BSD, or LGPL this Software is provided under the
+Zope Public License (ZPL) Version 2.1.
+
+Copyright (c) 2009 - 2013 by the mingw-w64 project
+
+See the AUTHORS file for the list of contributors to the mingw-w64 project.
+
+This license has been certified as open source. It has also been designated
+as GPL compatible by the Free Software Foundation (FSF).
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+   1. Redistributions in source code must retain the accompanying copyright
+      notice, this list of conditions, and the following disclaimer.
+   2. Redistributions in binary form must reproduce the accompanying
+      copyright notice, this list of conditions, and the following disclaimer
+      in the documentation and/or other materials provided with the
+      distribution.
+   3. Names of the copyright holders must not be used to endorse or promote
+      products derived from this software without prior written permission
+      from the copyright holders.
+   4. The right to distribute this software or to use it for any purpose does
+      not give you the right to use Servicemarks (sm) or Trademarks (tm) of
+      the copyright holders.  Use of them is covered by separate agreement
+      with the copyright holders.
+   5. If any files are modified, you must cause the modified files to carry
+      prominent notices stating that you changed the files and the date of
+      any change.
+
+Disclaimer
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ``AS IS'' AND ANY EXPRESSED
+OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO
+EVENT SHALL THE COPYRIGHT HOLDERS BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA,
+OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
+EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+2. Public-domain runtime portions
+--------------------------------
+
+Files:
+  mingw-w64-crt/cfguard/guard_dispatch.S
+  mingw-w64-crt/cfguard/mingw_cfguard_support.c
+  mingw-w64-crt/crt/crtbegin.c
+  mingw-w64-crt/crt/crtdll.c
+  mingw-w64-crt/crt/crtdll_atexit_register.c
+  mingw-w64-crt/crt/crtend.c
+  mingw-w64-crt/crt/gccmain.c
+  mingw-w64-crt/crt/loadcfg.S
+  mingw-w64-crt/crt/mingw_helpers.c
+  mingw-w64-crt/crt/natstart.c
+  mingw-w64-crt/crt/pesect.c
+  mingw-w64-crt/crt/pseudo-reloc-list.c
+  mingw-w64-crt/crt/tlssup.c
+  mingw-w64-crt/stdio/ucrt___local_stdio_printf_options.c
+  mingw-w64-crt/stdio/ucrt___local_stdio_scanf_options.c
+  mingw-w64-crt/stdio/ucrt_fprintf.c
+  mingw-w64-crt/stdio/ucrt_snprintf.c
+  mingw-w64-crt/stdio/ucrt_sscanf.c
+  mingw-w64-crt/stdio/ucrt_swprintf.c
+  mingw-w64-crt/stdio/ucrt_vfprintf.c
+  mingw-w64-headers/crt/math.h
+  mingw-w64-headers/include/psdk_inc/intrin-impl.h
+
+File-level declaration (repeated in these source files):
+
+/**
+ * This file has no copyright assigned and is placed in the Public Domain.
+ * This file is part of the mingw-w64 runtime package.
+ * No warranty is given; refer to the file DISCLAIMER.PD within this package.
+ */
+
+crt/tlssup.c additionally credits:
+Written by Kai Tietz  <kai.tietz@onevision.com>
+
+Source: https://github.com/mingw-w64/mingw-w64/blob/9f55f4a2d3b9783dab76d9808be3d6279b99ec2a/DISCLAIMER.PD
+
+/**
+ * DISCLAIMER
+ * This file has no copyright assigned and is placed in the Public Domain.
+ * This file is part of the mingw-w64 runtime package.
+ *
+ * The mingw-w64 runtime package and its code is distributed in the hope that it
+ * will be useful but WITHOUT ANY WARRANTY.  ALL WARRANTIES, EXPRESSED OR
+ * IMPLIED ARE HEREBY DISCLAIMED.  This includes but is not limited to
+ * warranties of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ */
+
+Additional public-domain notice for crt/pseudo-reloc.c:
+Source: https://github.com/mingw-w64/mingw-w64/blob/9f55f4a2d3b9783dab76d9808be3d6279b99ec2a/mingw-w64-crt/crt/pseudo-reloc.c
+
+/* pseudo-reloc.c
+
+   Contributed by Egor Duda  <deo@logos-m.ru>
+   Modified by addition of runtime_pseudo_reloc version 2
+   by Kai Tietz  <kai.tietz@onevision.com>
+
+   THIS SOFTWARE IS NOT COPYRIGHTED
+
+   This source code is offered for use in the public domain. You may
+   use, modify or distribute it freely.
+
+   This code is distributed in the hope that it will be useful but
+   WITHOUT ANY WARRANTY. ALL WARRANTIES, EXPRESS OR IMPLIED ARE HEREBY
+   DISCLAMED. This includes but is not limited to warranties of
+   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+*/
+
+3. Formatted-output routines
+---------------------------
+
+Keith Marshall's unrestricted-use terms apply to stdio/mingw_snprintf.c,
+stdio/mingw_vsnprintf.c, stdio/mingw_pformat.c and stdio/mingw_pformat.h.
+mingw_pformat.c also contains the Lucent notice for floating-point formatting.
+
+Source: https://github.com/mingw-w64/mingw-w64/blob/9f55f4a2d3b9783dab76d9808be3d6279b99ec2a/mingw-w64-crt/stdio/mingw_pformat.c
+
+/* pformat.c
+ *
+ * $Id: pformat.c,v 1.9 2011/01/07 22:57:00 keithmarshall Exp $
+ *
+ * Provides a core implementation of the formatting capabilities
+ * common to the entire `printf()' family of functions; it conforms
+ * generally to C99 and SUSv3/POSIX specifications, with extensions
+ * to support Microsoft's non-standard format specifications.
+ *
+ * Written by Keith Marshall <keithmarshall@users.sourceforge.net>
+ *
+ * This is free software.  You may redistribute and/or modify it as you
+ * see fit, without restriction of copyright.
+ *
+ * This software is provided "as is", in the hope that it may be useful,
+ * but WITHOUT WARRANTY OF ANY KIND, not even any implied warranty of
+ * MERCHANTABILITY, nor of FITNESS FOR ANY PARTICULAR PURPOSE.  At no
+ * time will the author accept any form of liability for any damages,
+ * however caused, resulting from the use of this software.
+ *
+ * The elements of this implementation which deal with the formatting
+ * of floating point numbers, (i.e. the `%e', `%E', `%f', `%F', `%g'
+ * and `%G' format specifiers, but excluding the hexadecimal floating
+ * point `%a' and `%A' specifiers), make use of the `__gdtoa' function
+ * written by David M. Gay, and are modelled on his sample code, which
+ * has been deployed under its accompanying terms of use:--
+ *
+ ******************************************************************
+ * Copyright (C) 1997, 1999, 2001 Lucent Technologies
+ * All Rights Reserved
+ *
+ * Permission to use, copy, modify, and distribute this software and
+ * its documentation for any purpose and without fee is hereby
+ * granted, provided that the above copyright notice appear in all
+ * copies and that both that the copyright notice and this
+ * permission notice and warranty disclaimer appear in supporting
+ * documentation, and that the name of Lucent or any of its entities
+ * not be used in advertising or publicity pertaining to
+ * distribution of the software without specific, written prior
+ * permission.
+ *
+ * LUCENT DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE,
+ * INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS.
+ * IN NO EVENT SHALL LUCENT OR ANY OF ITS ENTITIES BE LIABLE FOR ANY
+ * SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER
+ * IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ * ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+ * THIS SOFTWARE.
+ ******************************************************************
+ *
+ */
+
+4. David M. Gay floating-point conversion routines (gdtoa)
+-------------------------------------------------------
+
+The following file-specific notices apply to gdtoa code used by the
+formatted-output routines.
+
+Files: gdtoa/dmisc.c, gdtoa/gmisc.c and gdtoa/gdtoa.h
+Source: https://github.com/mingw-w64/mingw-w64/blob/9f55f4a2d3b9783dab76d9808be3d6279b99ec2a/mingw-w64-crt/gdtoa/dmisc.c
+
+/****************************************************************
+
+The author of this software is David M. Gay.
+
+Copyright (C) 1998 by Lucent Technologies
+All Rights Reserved
+
+Permission to use, copy, modify, and distribute this software and
+its documentation for any purpose and without fee is hereby
+granted, provided that the above copyright notice appear in all
+copies and that both that the copyright notice and this
+permission notice and warranty disclaimer appear in supporting
+documentation, and that the name of Lucent or any of its entities
+not be used in advertising or publicity pertaining to
+distribution of the software without specific, written prior
+permission.
+
+LUCENT DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE,
+INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS.
+IN NO EVENT SHALL LUCENT OR ANY OF ITS ENTITIES BE LIABLE FOR ANY
+SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER
+IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.
+
+****************************************************************/
+
+Files: gdtoa/gdtoa.c and gdtoa/misc.c
+Source: https://github.com/mingw-w64/mingw-w64/blob/9f55f4a2d3b9783dab76d9808be3d6279b99ec2a/mingw-w64-crt/gdtoa/gdtoa.c
+
+/****************************************************************
+
+The author of this software is David M. Gay.
+
+Copyright (C) 1998, 1999 by Lucent Technologies
+All Rights Reserved
+
+Permission to use, copy, modify, and distribute this software and
+its documentation for any purpose and without fee is hereby
+granted, provided that the above copyright notice appear in all
+copies and that both that the copyright notice and this
+permission notice and warranty disclaimer appear in supporting
+documentation, and that the name of Lucent or any of its entities
+not be used in advertising or publicity pertaining to
+distribution of the software without specific, written prior
+permission.
+
+LUCENT DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE,
+INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS.
+IN NO EVENT SHALL LUCENT OR ANY OF ITS ENTITIES BE LIABLE FOR ANY
+SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER
+IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.
+
+****************************************************************/
+
+File: gdtoa/gdtoaimp.h
+Source: https://github.com/mingw-w64/mingw-w64/blob/9f55f4a2d3b9783dab76d9808be3d6279b99ec2a/mingw-w64-crt/gdtoa/gdtoaimp.h
+
+/****************************************************************
+
+The author of this software is David M. Gay.
+
+Copyright (C) 1998-2000 by Lucent Technologies
+All Rights Reserved
+
+Permission to use, copy, modify, and distribute this software and
+its documentation for any purpose and without fee is hereby
+granted, provided that the above copyright notice appear in all
+copies and that both that the copyright notice and this
+permission notice and warranty disclaimer appear in supporting
+documentation, and that the name of Lucent or any of its entities
+not be used in advertising or publicity pertaining to
+distribution of the software without specific, written prior
+permission.
+
+LUCENT DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE,
+INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS.
+IN NO EVENT SHALL LUCENT OR ANY OF ITS ENTITIES BE LIABLE FOR ANY
+SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER
+IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.
+
+****************************************************************/

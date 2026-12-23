@@ -1,17 +1,16 @@
 Package: walkdir
 Version: 2.5.0
 Ecosystem: cargo
-License: MIT
-Homepage: https://github.com/BurntSushi/walkdir
+License: Unlicense/MIT
+Homepage: https://crates.io/crates/walkdir/2.5.0
 
---- Exact-version artifact: walkdir-2.5.0/COPYING ---
+[COPYING]
 
 This project is dual-licensed under the Unlicense and MIT licenses.
 
 You may use this code under the terms of either license.
 
-
---- Exact-version artifact: walkdir-2.5.0/LICENSE-MIT ---
+[LICENSE-MIT]
 
 The MIT License (MIT)
 

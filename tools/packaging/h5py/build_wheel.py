@@ -50,7 +50,19 @@ def _hash(path: Path) -> str:
 
 
 def _extract(archive: Path, name: str, destination: Path) -> Path:
-    """Reject unexpected source bytes before safely extracting them."""
+    """Reject unexpected source bytes before safely extracting them.
+
+    Args:
+        archive: Source archive path.
+        name: Source name used to look up the expected digest.
+        destination: Directory to extract into.
+
+    Returns:
+        Path of the extracted source directory.
+
+    Raises:
+        ValueError: A source hash does not match or the source directory is missing.
+    """
     directory, digest = SOURCES[name]
     # Verify and extract the same private snapshot, not a mutable input path.
     # The destination's parent is the configured work directory in the CLI.
@@ -70,7 +82,14 @@ def _extract(archive: Path, name: str, destination: Path) -> Path:
 
 
 def _set_version(source: Path) -> None:
-    """Give the rebuilt distribution and runtime a distinct local version."""
+    """Give the rebuilt distribution and runtime a distinct local version.
+
+    Args:
+        source: Extracted source directory.
+
+    Raises:
+        ValueError: The upstream version declaration is not found exactly once.
+    """
     replacements = [
         (source / "pyproject.toml", "version = '3.16.0'", f"version = '{H5PY_VERSION}'"),
         (
@@ -87,7 +106,18 @@ def _set_version(source: Path) -> None:
 
 
 def _platform_tag(system: str, machine: str) -> str:
-    """Reject unsupported build platforms rather than cross-tagging wheels."""
+    """Reject unsupported build platforms rather than cross-tagging wheels.
+
+    Args:
+        system: Operating system name.
+        machine: Machine architecture.
+
+    Returns:
+        Wheel platform tag.
+
+    Raises:
+        ValueError: The native build platform is not supported.
+    """
     if system == "Windows" and machine.lower() in {"amd64", "x86_64"}:
         return "win_amd64"
     if system == "Linux" and machine in {"x86_64", "aarch64"}:
@@ -132,7 +162,14 @@ def _run(command: list[str], env: dict[str, str], log: Path) -> None:
 
 
 def _check_bundled_hdf5(wheel: Path) -> None:
-    """Require the repaired wheel to contain both HDF5 shared libraries."""
+    """Require the repaired wheel to contain both HDF5 shared libraries.
+
+    Args:
+        wheel: Repaired wheel to inspect.
+
+    Raises:
+        RuntimeError: The repaired wheel is missing the HDF5 library or its high-level library.
+    """
     with zipfile.ZipFile(wheel) as archive:
         libraries = [
             Path(name).name.lower() for name in archive.namelist() if name.endswith(".dll") or ".so" in Path(name).name
@@ -144,7 +181,11 @@ def _check_bundled_hdf5(wheel: Path) -> None:
 
 
 def _main() -> None:
-    """Parse the build inputs and produce a candidate wheel and manifest."""
+    """Parse the build inputs and produce a candidate wheel and manifest.
+
+    Raises:
+        RuntimeError: The build does not produce exactly one new wheel and one repaired wheel.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hdf5-source", required=True, type=Path)
     parser.add_argument("--h5py-source", required=True, type=Path)

@@ -44,7 +44,7 @@ def physics_engines(request: Any) -> Iterator[None]:
             simulator = MockSimulator()
             simulators.append(simulator)
             # create, setup and register the simulation
-            simulation = registration.Simulation()
+            simulation = registration.SimulationBackend()
             setup_simulation_fns(simulation, simulator)
             simulation_id = registration.register_simulation(simulation, f"physics_engine_{i}")
             simulator._simulation_id = simulation_id
@@ -143,7 +143,84 @@ def test_physics_manager_step(capsys: Any, physics_engines: Any) -> None:
     assert post_step_count == 9, "Post-step count should be 9 (1 + 5 + 3)"
 
 
+@pytest.mark.parametrize("physics_engines", [1], indirect=True)
+def test_physics_manager_lifecycle_events(physics_engines: Any) -> None:
+    """Test that lifecycle callbacks run after initialize and invalidate succeed, by order.
+
+    Args:
+        physics_engines: Physics engines supplied by the test fixture.
+
+    """
+    events = []
+    physics_manager = PhysicsManager.get_instance()
+    physics_manager.switch_physics_engine("physics_engine_0")
+    late = physics_manager.register_callback(
+        lambda payload: events.append(("late", payload)), PhysicsEvent.PHYSICS_INITIALIZED, order=1
+    )
+    early = physics_manager.register_callback(
+        lambda payload: events.append(("early", payload)), PhysicsEvent.PHYSICS_INITIALIZED
+    )
+    invalidated = physics_manager.register_callback(
+        lambda payload: events.append(("invalidated", payload)), PhysicsEvent.PHYSICS_INVALIDATED
+    )
+    assert late and early and invalidated, "Lifecycle callbacks should be registered"
+    try:
+        assert physics_manager.initialize(0, 1)
+        assert events == [("early", {}), ("late", {})]
+        events.clear()
+        assert physics_manager.invalidate()
+        assert events == [("invalidated", {})]
+        # Deregistered callbacks are not triggered
+        assert physics_manager.deregister_callback(invalidated)
+        assert not physics_manager.deregister_callback(invalidated)
+        events.clear()
+        assert physics_manager.initialize(0, 1)
+        assert physics_manager.invalidate()
+        assert events == [("early", {}), ("late", {})]
+    finally:
+        physics_manager.deregister_callback(late)
+        physics_manager.deregister_callback(early)
+
+
+@pytest.mark.parametrize("physics_engines", [1], indirect=True)
+def test_physics_manager_lifecycle_callback_failure(physics_engines: Any) -> None:
+    """Test that a failing lifecycle callback neither fails the transition nor skips later callbacks.
+
+    Args:
+        physics_engines: Physics engines supplied by the test fixture.
+
+    """
+    events = []
+
+    def failing(payload: Any) -> None:
+        raise RuntimeError("subscriber failure")
+
+    physics_manager = PhysicsManager.get_instance()
+    physics_manager.switch_physics_engine("physics_engine_0")
+    callbacks = [
+        physics_manager.register_callback(failing, PhysicsEvent.PHYSICS_INITIALIZED),
+        physics_manager.register_callback(
+            lambda payload: events.append("initialized"), PhysicsEvent.PHYSICS_INITIALIZED, order=1
+        ),
+        physics_manager.register_callback(failing, PhysicsEvent.PHYSICS_INVALIDATED),
+        physics_manager.register_callback(
+            lambda payload: events.append("invalidated"), PhysicsEvent.PHYSICS_INVALIDATED, order=1
+        ),
+    ]
+    try:
+        assert physics_manager.initialize(0, 1)
+        assert physics_manager.is_initialized()
+        assert events == ["initialized"]
+        assert physics_manager.invalidate()
+        assert not physics_manager.is_initialized()
+        assert events == ["initialized", "invalidated"]
+    finally:
+        for callback in callbacks:
+            physics_manager.deregister_callback(callback)
+
+
 @pytest.mark.parametrize("physics_engines", [3], indirect=True)
+@pytest.mark.usefixtures("physx_backend")
 def test_physics_manager_physics_engine_bindings(capsys: Any, physics_engines: Any) -> None:
     """Test physics manager physics engine bindings.
 
@@ -153,28 +230,35 @@ def test_physics_manager_physics_engine_bindings(capsys: Any, physics_engines: A
 
     """
 
-    def _check_active_engine(status: tuple[bool]) -> None:
-        engines = physics_manager.get_registered_physics_engines()
-        assert len(engines) == len(status), "Number of engines does not match the expected ones"
-        current_status = tuple([engine[1] for engine in sorted(engines, key=lambda x: x[0])])
+    def _check_active_engine(status: tuple[bool, ...], switched: bool = True) -> None:
+        # After a switch, every other registered engine, including the real PhysX backend, must be inactive.
+        engines = dict(physics_manager.get_registered_physics_engines())
+        assert "physx" in engines, "The real PhysX backend must be registered alongside the mock engines"
+        expected = dict(zip(("physics_engine_0", "physics_engine_1", "physics_engine_2"), status, strict=True))
+        current = {name: engines[name] for name in expected}
         assert (
-            status == current_status
-        ), f"Engines activation status does not match. Expected: {status}, current: {current_status}"
+            expected == current
+        ), f"Engines activation status does not match. Expected: {expected}, current: {current}"
+        active_others = [name for name, active in engines.items() if active and name not in expected]
+        assert not switched or not active_others, f"Engines outside the switch are active: {active_others}"
 
-    # FIXME: ovphysx is registered globally, so it will be counted as one of the engines (the first one)
     physics_manager = PhysicsManager.get_instance()
-    _check_active_engine((False, True, True, True))
+    _check_active_engine((True, True, True), switched=False)
 
-    # switch to valid engines
-    assert physics_manager.switch_physics_engine("physics_engine_0"), "Switching engine should succeed"
-    _check_active_engine((False, True, False, False))
-    assert physics_manager.switch_physics_engine("physics_engine_1"), "Switching engine should succeed"
-    _check_active_engine((False, False, True, False))
-    assert physics_manager.switch_physics_engine("physics_engine_2"), "Switching engine should succeed"
-    _check_active_engine((False, False, False, True))
+    try:
+        # switch to valid engines
+        assert physics_manager.switch_physics_engine("physics_engine_0"), "Switching engine should succeed"
+        _check_active_engine((True, False, False))
+        assert physics_manager.switch_physics_engine("physics_engine_1"), "Switching engine should succeed"
+        _check_active_engine((False, True, False))
+        assert physics_manager.switch_physics_engine("physics_engine_2"), "Switching engine should succeed"
+        _check_active_engine((False, False, True))
 
-    # switch to an invalid engine
-    assert (
-        physics_manager.switch_physics_engine("__invalid_physics_engine__") is False
-    ), "Switching to an unregistered physics engine should fail"
-    _check_active_engine((False, False, False, True))
+        # switch to an invalid engine
+        assert (
+            physics_manager.switch_physics_engine("__invalid_physics_engine__") is False
+        ), "Switching to an unregistered physics engine should fail"
+        _check_active_engine((False, False, True))
+    finally:
+        # Later tests in this process expect the real PhysX backend to be active.
+        physics_manager.switch_physics_engine("physx")

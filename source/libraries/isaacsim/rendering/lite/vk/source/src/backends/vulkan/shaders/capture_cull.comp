@@ -1,0 +1,130 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#include "capture_input.glsl"
+#include "../../../../include/ovr/detail/shadow_metadata.h"
+layout(local_size_x=64) in;
+layout(constant_id=0) const uint profileEnvironment=0u;
+layout(constant_id=1) const uint profileCommands=0u;
+#include "capture_state.glsl"
+// Per batch: viewCount rows of recordCount compact record slots, followed by
+// viewCount*groupCount per-(view, group) instance counters.
+layout(set=0,binding=4,std430) buffer CaptureLists { uint lists[]; };
+layout(push_constant) uniform CaptureMode {
+    layout(offset=80) uint selection;
+    uint firstRecord,recordCount,firstView,viewCount,statisticsBase,firstGroup,groupCount;
+} mode;
+bool visibleBounds(vec4 lower,vec4 upper,uint instance,uint view) {
+    if(!finite4(lower) || !finite4(upper) || any(greaterThan(lower.xyz,upper.xyz)))return true;
+    mat4 transform=relativeTransform(instance);
+    vec4 center=transform*vec4(lower.xyz*.5+upper.xyz*.5,1);
+    vec4 radius=abs(transform[0])*(upper.x*.5-lower.x*.5)+
+        abs(transform[1])*(upper.y*.5-lower.y*.5)+abs(transform[2])*(upper.z*.5-lower.z*.5);
+    vec4 magnitude=abs(transform[3])+abs(transform[0])*max(abs(lower.x),abs(upper.x))+
+        abs(transform[1])*max(abs(lower.y),abs(upper.y))+abs(transform[2])*max(abs(lower.z),abs(upper.z));
+    radius+=2e-5*max(vec4(1),magnitude);
+    if(!finite4(center) || !finite4(radius))return true;
+    mat4 rows=transpose(capture.matrices[view]);
+    for(uint p=0u;p<6u;++p) {
+        vec4 plane=p==4u?rows[2]:rows[3]+(p%2u==0u?1:-1)*rows[p/2u];
+        vec4 absolutePlane=p==4u?abs(rows[2]):abs(rows[3])+abs(rows[p/2u]);
+        float maximum=dot(plane,center)+dot(abs(plane),radius);
+        float bound=dot(absolutePlane,abs(center)+radius);
+        if(!isnan(maximum) && !isinf(maximum) && !isnan(bound) && !isinf(bound) &&
+            maximum < -2e-5*max(1,bound))return false;
+    }
+    // Shadow atlas: an orthographic (sun cascade) view cannot resolve a caster
+    // much smaller than one of its texels, yet it pays all of that caster's
+    // vertex work. capture.origin.w is the minimum half-extent in NDC units
+    // (OVR_SHADOW_MIN_CASTER_TEXELS / tile size); zero draws everything.
+    if((capture.info.w&2u)!=0u && capture.origin.w>0 && all(equal(rows[3],vec4(0,0,0,1)))) {
+        vec2 halfSize=vec2(dot(abs(rows[0]),radius),dot(abs(rows[1]),radius));
+        if(!any(isnan(halfSize)) && !any(isinf(halfSize)) && max(halfSize.x,halfSize.y)<capture.origin.w)
+            return false;
+    }
+    // A perspective (local light) view likewise, at OVR_SHADOW_LOCAL_CASTER_DIVISOR times less (its tiles are small
+    // cube faces; detail::shadowMinimumCasterHalf): a box wholly in front of the light, at clip depth w=c.w+-h.w,
+    // projects within (h.xy+|c.xy/c.w|*h.w)/(c.w-h.w) of its center in NDC.
+    else if((capture.info.w&2u)!=0u && capture.origin.w>0) {
+        float w=dot(rows[3],center),depth=dot(abs(rows[3]),radius);
+        vec2 middle=vec2(dot(rows[0],center),dot(rows[1],center))/w;
+        vec2 halfSize=(vec2(dot(abs(rows[0]),radius),dot(abs(rows[1]),radius))+abs(middle)*depth)/(w-depth);
+        if(w-depth>0 && !any(isnan(halfSize)) && !any(isinf(halfSize)) &&
+           max(halfSize.x,halfSize.y)<capture.origin.w/OVR_SHADOW_LOCAL_CASTER_DIVISOR)
+            return false;
+    }
+    // An environment capture (a perspective cube face of capture.origin.w pixels) cannot resolve a caster smaller
+    // than a pixel either; distant ones are most of a large scene's draws.
+    else if((capture.info.w&2u)==0u && capture.origin.w>0) {
+        float w=dot(rows[3],center),depth=dot(abs(rows[3]),radius);
+        vec2 middle=vec2(dot(rows[0],center),dot(rows[1],center))/w;
+        vec2 halfSize=(vec2(dot(abs(rows[0]),radius),dot(abs(rows[1]),radius))+abs(middle)*depth)/(w-depth);
+        if(w-depth>0 && !any(isnan(halfSize)) && !any(isinf(halfSize)) &&
+           max(halfSize.x,halfSize.y)<1/capture.origin.w)
+            return false;
+    }
+    // A small dirty scissor does not reduce vertex work if every visible draw
+    // is still submitted. Reject draws whose projected bounds cannot touch it.
+    // Only environment views have a pixel extent; shadow-atlas regions encode
+    // view masks instead. Perspective or uncertain data retain the draw.
+    uvec4 dirty=capture.regions[view];
+    if(mode.selection!=1u && (capture.info.w&2u)==0u && capture.origin.w>0 &&
+       dirty.z!=0xffffffffu && all(equal(rows[3],vec4(0,0,0,1)))) {
+        float extent=capture.origin.w;
+        vec2 middle=vec2(dot(rows[0],center),dot(rows[1],center));
+        vec2 halfSize=vec2(dot(abs(rows[0]),radius),dot(abs(rows[1]),radius));
+        vec2 magnitude=vec2(dot(abs(rows[0]),abs(center)+radius),
+                            dot(abs(rows[1]),abs(center)+radius));
+        vec2 guard=2e-5*max(vec2(1),magnitude)+vec2(2/extent);
+        vec2 minimum=vec2(2*dirty.x/extent-1,1-2*dirty.w/extent);
+        vec2 maximum=vec2(2*dirty.z/extent-1,1-2*dirty.y/extent);
+        if(all(not(isnan(vec4(middle,halfSize)))) &&
+           all(not(isinf(vec4(middle,halfSize)))) &&
+           all(not(isnan(vec4(magnitude,guard)))) &&
+           all(not(isinf(vec4(magnitude,guard)))) &&
+           (middle.x+halfSize.x < minimum.x-guard.x ||
+            middle.x-halfSize.x > maximum.x+guard.x ||
+            middle.y+halfSize.y < minimum.y-guard.y ||
+            middle.y-halfSize.y > maximum.y+guard.y))return false;
+    }
+    return true;
+}
+void main() {
+    uint localRecord=gl_GlobalInvocationID.x,localView=gl_GlobalInvocationID.y;
+    if(localRecord>=mode.recordCount || localView>=mode.viewCount)return;
+    uint record=mode.firstRecord+localRecord,view=mode.firstView+localView;
+    if(record>=capture.info.x || view>=capture.info.z)return;
+    if((capture.info.w&2u)!=0u) {
+        // Atlas regions carry static/dynamic dirty masks. Do not schedule
+        // work for cached views, including cached static atlas layers.
+        if((mode.selection==1u?capture.regions[view].z:
+            (capture.info.w&8u)!=0u?state[dirtyBase+view]:capture.regions[view].w)==0u)return;
+    } else if(mode.selection!=1u &&
+        any(equal(capture.regions[view].zw,capture.regions[view].xy)))return;
+    uvec4 draw=capture.records[record*3u+2u];
+    uint flags=instanceFlags(draw.z);
+    if((flags&4u)==0u || (mode.selection==1u && (flags&2u)!=0u) ||
+        (mode.selection==2u && (flags&2u)==0u))return;
+    if((capture.info.w&8u)!=0u) {
+        uint base=recordBase(record);
+        if(!worldVisible(load4(base+24u),load4(base+28u),view))return;
+    } else if(!visibleBounds(uintBitsToFloat(capture.records[record*3u]),
+        uintBitsToFloat(capture.records[record*3u+1u]),draw.z,view))return;
+    // A group's records are contiguous, so its visible records occupy a
+    // contiguous segment of this view's row. capture_emit.comp turns every
+    // non-empty segment into one instanced draw; depth is order independent.
+    uint group=draw.w>>2u;
+    uint counter=mode.viewCount*mode.recordCount+localView*mode.groupCount+group-mode.firstGroup;
+    uint segment=max(captureGroup(group).x,mode.firstRecord)-mode.firstRecord;
+    lists[localView*mode.recordCount+segment+atomicAdd(lists[counter],1u)]=record;
+    if(profileCommands!=0u) atomicAdd(state[mode.statisticsBase+view],1u);
+    if(profileEnvironment!=0u) {
+        // Diagnostics only. Keep a per-view 64-bit index sum without relying
+        // on shaderInt64 atomics, which are not universal on target iGPUs.
+        uint offset=dirtyBase+2u*view;
+        uint before=atomicAdd(state[offset],draw.y);
+        if(before>0xffffffffu-draw.y)atomicAdd(state[offset+1u],1u);
+    }
+}

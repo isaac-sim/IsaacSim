@@ -28,7 +28,7 @@
 // intermediate element-type vocabulary of our own to keep in sync.
 //
 // Warp's scalar types cover every Dtype::Kind, so C++ -> Python is total. The reverse is partial:
-// Warp also has `float16`, `bfloat16`, and vector/matrix types that no Dtype represents, and those
+// Warp also has `bfloat16` and vector/matrix types that no Dtype represents, and those
 // are rejected rather than silently approximated. In particular a vector type is NOT flattened to its
 // component type here -- treating a vector width as a trailing shape dimension is a convention of the
 // caller that builds the shape, not a property of the element type, and this library has no business
@@ -62,10 +62,11 @@ struct type_caster<isaacsim::common::array::Dtype>
     // Calling it here is not merely unnecessary but harmful, because this function can run during
     // module import. nanobind converts a default argument eagerly -- `nb::arg("x") = value` calls
     // cast() at that point, inside the module init function -- so a Dtype used as a default argument
-    // (see TensorSpec in the physics registration bindings) reaches this code while the binding module
-    // is still being imported. warp.init() loads Warp's native runtime via ctypes, and doing that
-    // re-entrantly from another module's import crashed the nanobind stub generator outright on
-    // Windows CI (the process died with STATUS_STACK_BUFFER_OVERRUN, 0xc0000409, and no traceback).
+    // (see the TensorSpecification default arguments in the physics manager tensor-view bindings) reaches
+    // this code while the binding module is still being imported. warp.init() loads Warp's native
+    // runtime via ctypes, and doing that re-entrantly from another module's import crashed the nanobind
+    // stub generator outright on Windows CI (the process died with STATUS_STACK_BUFFER_OVERRUN,
+    // 0xc0000409, and no traceback).
     //
     // ArrayCaster does call init(), which is safe only because it is reached during an actual
     // conversion and never at import time. Keep it that way: do not give any binding a default
@@ -85,12 +86,12 @@ struct type_caster<isaacsim::common::array::Dtype>
     // initializing thread waiting to reacquire it inside import_().
     static const object& getWarpModule()
     {
-        static object* cached = nullptr;
-        if (!cached)
+        static object* s_cached = nullptr;
+        if (!s_cached)
         {
-            cached = new object(module_::import_("warp"));
+            s_cached = new object(module_::import_("warp"));
         }
-        return *cached;
+        return *s_cached;
     }
 
     // The attribute name Warp uses for each Dtype kind, or nullptr for a kind outside the enumeration.
@@ -119,6 +120,8 @@ struct type_caster<isaacsim::common::array::Dtype>
             return "uint32";
         case Dtype::Kind::eUInt64:
             return "uint64";
+        case Dtype::Kind::eFloat16:
+            return "float16";
         case Dtype::Kind::eFloat32:
             return "float32";
         case Dtype::Kind::eFloat64:
@@ -130,7 +133,7 @@ struct type_caster<isaacsim::common::array::Dtype>
     // Python -> C++. Warp spells each scalar type as a class whose `__name__` matches Dtype's own
     // spelling ("float32", "int32", ...), so the name resolves the candidate in one step and no table
     // of Warp type objects has to be kept in sync with Dtype::Kind. Dtype's string constructor rejects
-    // every name Dtype cannot represent, which is what turns away Warp's `float16`/`bfloat16` and its
+    // every name Dtype cannot represent, which is what turns away Warp's `bfloat16` and its
     // vector and matrix types. Anything else -- a numpy dtype, a plain string -- fails the conversion,
     // which nanobind surfaces as its standard incompatible-arguments error.
     bool from_python(handle src, uint8_t /*flags*/, cleanup_list* /*cleanup*/) noexcept

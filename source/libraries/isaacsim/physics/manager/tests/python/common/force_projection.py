@@ -82,7 +82,7 @@ def _bind_physics_material(prim: Usd.Prim, material_path: str) -> None:
 
 def _add_kinematic_ground_ball(
     stage: Usd.Stage,
-    path: str | Sdf.Path,
+    path: Sdf.Path,
     position: Gf.Vec3f,
     radius: float = 0.1,
     material_path: str | None = None,
@@ -100,15 +100,25 @@ def _add_kinematic_ground_ball(
         The created sphere prim.
 
     """
-    sphere = UsdGeom.Sphere.Define(stage, Sdf.Path(path))
+    sphere = UsdGeom.Sphere.Define(stage, path)
     sphere.CreateRadiusAttr(radius)
     sphere.AddTranslateOp().Set(position)
     UsdPhysics.CollisionAPI.Apply(sphere.GetPrim())
+
+    # ``kinematicEnabled`` makes the sphere a kinematic body, so it doesn't integrate forces.
     rb_api = UsdPhysics.RigidBodyAPI.Apply(sphere.GetPrim())
     rb_api.CreateKinematicEnabledAttr(True)
     UsdPhysics.MassAPI.Apply(sphere.GetPrim())
+
+    # A fixed joint with only ``body1`` set will parent it to the world, which is required by
+    # some solvers that create kinematic bodies, e.g. Newton's MuJoCo solver. The joint is a
+    # child of the sphere.
+    fixed = UsdPhysics.FixedJoint.Define(stage, path.AppendChild("FixedJoint"))
+    fixed.CreateBody1Rel().SetTargets([path])
+
     if material_path:
         _bind_physics_material(sphere.GetPrim(), material_path)
+
     return sphere.GetPrim()
 
 
@@ -378,6 +388,8 @@ class JointForceDofProjectionSingleLinkCommon(GridTestBase):
         """
         self.pendulums = sim.create_articulation_view("/envs/*/pendulum")
         self.check_articulation_view(self.pendulums, self.num_envs, 2, 1, True)
+        self.skip_if_unsupported(self.pendulums, "link-incoming-joint-force", "get")
+        self.skip_if_unsupported(self.pendulums, "dof-projected-joint-forces", "get")
 
         all_indices = wp_utils.arange(self.pendulums.count, device=self.wp_device)
         dof_pos_np = wp.zeros(
@@ -622,6 +634,8 @@ class JointForceDofProjectionTwoLinksCommon(GridTestBase):
         if self.pendulums.get_metadata("num-dofs") == 0:
             pytest.skip("engine reported max_dofs=0 — articulation/D6-joint " "configuration not recognized")
         self.check_articulation_view(self.pendulums, self.num_envs, 3, self.pendulums.get_metadata("num-dofs"), True)
+        self.skip_if_unsupported(self.pendulums, "link-incoming-joint-force", "get")
+        self.skip_if_unsupported(self.pendulums, "dof-projected-joint-forces", "get")
         all_indices = wp_utils.arange(self.pendulums.count, device=self.wp_device)
         dof_pos_np = wp.zeros(
             (self.pendulums.count, self.pendulums.get_metadata("num-dofs")), dtype=wp.float32, device=self.wp_device

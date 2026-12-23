@@ -21,12 +21,15 @@ exports meshes, and writes a URDF file.
 
 from __future__ import annotations
 
-import logging
 import math
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from urllib.parse import urlsplit, urlunsplit
 
-from pxr import Gf, Usd, UsdGeom, UsdPhysics
+from isaacsim.common.logging import Logger
+from isaacsim.common.profiling import ovpc
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
 
 from .geometry_reader import GeometryData
 from .joint_reader import JointData, LoopJointData, read_joints, read_loop_joints
@@ -41,11 +44,11 @@ from .urdf_frames import (
     compute_geom_to_link_transform,
     compute_mesh_bake_transform,
 )
-from .urdf_writer import write_urdf
+from .urdf_writer import SUPPORTED_URDF_VERSIONS, UrdfVersion, write_urdf
 
 WORLD_LINK_NAME = "world"
 
-_logger = logging.getLogger(__name__)
+_logger = Logger(__name__)
 
 
 class UsdToUrdfConverter:
@@ -65,15 +68,22 @@ class UsdToUrdfConverter:
         visualize_collision_meshes: If ``True``, duplicate collision meshes as
             visual geometry.
         variant_selections: Optional mapping of variant-set names to variant
-            selections to apply on the root prim before conversion.  For
-            example ``{"Physics": "PhysX", "LOD": "high"}``.  Selections are
-            applied before robot discovery, so the chosen composition arcs
-            determine which links, joints, and meshes are exported.  Variant
-            sets that already have a selection are overridden.
+            selections to apply on the variant root prim before conversion. For
+            example ``{"Physics": "PhysX", "LOD": "high"}``. Explicit
+            selections override current stage selections during conversion.
+            Other current selections are preserved, while unselected variant
+            sets temporarily use their first non-``none`` variant. All
+            temporary selections are restored after conversion.
         export_duplicate_ghost_links: If ``True``, export site ghost links
             whose names collide with existing links by appending a numeric
             suffix to the generated link and joint names.
+        urdf_version: URDF specification version to emit.
+        variant_root_prim_path: Prim path whose variant sets control export
+            composition. ``None`` uses ``root_prim_path`` when provided,
+            otherwise the stage default prim.
 
+    Raises:
+        ValueError: If ``urdf_version`` is unsupported.
     """
 
     def __init__(
@@ -85,7 +95,13 @@ class UsdToUrdfConverter:
         visualize_collision_meshes: bool = False,
         variant_selections: dict[str, str] | None = None,
         export_duplicate_ghost_links: bool = False,
+        urdf_version: UrdfVersion = "1.2",
+        variant_root_prim_path: str | None = None,
     ) -> None:
+        if urdf_version not in SUPPORTED_URDF_VERSIONS:
+            raise ValueError(
+                f"Unsupported URDF version '{urdf_version}'. Expected one of: {', '.join(SUPPORTED_URDF_VERSIONS)}."
+            )
         if isinstance(stage, (str, os.PathLike)):
             usd_path = str(stage)
             stage = Usd.Stage.Open(usd_path)
@@ -96,25 +112,38 @@ class UsdToUrdfConverter:
         self._mesh_dir_name = mesh_dir_name
         self._mesh_path_prefix = mesh_path_prefix
         self._visualize_collision_meshes = visualize_collision_meshes
-        self._variant_selections = variant_selections
+        self._variant_selections = dict(variant_selections or {})
         self._export_duplicate_ghost_links = export_duplicate_ghost_links
+        self._urdf_version = urdf_version
+        self._variant_root_prim_path = variant_root_prim_path
 
+    @ovpc.profile(
+        name="UsdToUrdfConverter.convert", category="isaacsim.asset.exporter.urdf", modes=ovpc.InstrumentationMode.NVTX
+    )
     def convert(
         self,
         output_path: str | None = None,
         *,
+        stage_preprocess: Callable[[Usd.Stage], None] | None = None,
         postprocess: Callable[..., None] | None = None,
     ) -> str:
         """Convert the USD stage to URDF and write to *output_path*.
 
         When *output_path* is ``None`` the URDF is written next to the source
         USD file using the same base name (``robot.usd`` -> ``robot.urdf``).
-        For stages loaded from ``omniverse://`` URLs, ``omni.client`` is used
-        to parse the source path; if the source is remote the current working
-        directory is used as the output location.
+        For a stage loaded from an ``omniverse://`` URL, the default path is the
+        ``.urdf`` URL in the source directory. The URDF and meshes are written
+        with local file I/O, so pass a local *output_path* for a remote stage.
+
+        The input stage is modified: the requested variant selections are applied,
+        a Physics variant is selected when none is active, and, when the robot
+        schema module is available, ``IsaacRobotAPI`` is applied to the robot
+        root and its relationships are populated if they have no targets.
 
         Args:
             output_path: URDF output file path.
+            stage_preprocess: Function called with the stage after temporary variant selections and payloads are
+                composed, but before robot data is read.
             postprocess: Function that modifies the completed ``<robot>`` XML
                 element before it is written.
 
@@ -123,20 +152,33 @@ class UsdToUrdfConverter:
 
         Raises:
             ValueError: If *output_path* is ``None`` and no source path can
-                be determined from the stage, or a movable joint lacks finite
-                URDF effort, velocity, or required position limits. Author the
-                missing source limits before exporting. Unactuated mimic followers
-                with missing or unbounded effort export zero independent drive effort;
-                missing follower velocity and required position bounds are derived from
-                source limits and the mimic relationship.
+                be determined from the stage; the stage has no exportable articulated robot;
+                a revolute or prismatic joint lacks finite position limits; an emitted optional
+                joint limit is invalid; or a requested variant selection cannot be composed.
         """
         if output_path is None:
             output_path = self._resolve_default_output_path()
 
-        _logger.info(f"Starting USD to URDF conversion, output: {output_path}")
+        with self._temporary_variant_selections():
+            if stage_preprocess is not None:
+                stage_preprocess(self._stage)
+            return self._convert_with_selected_variants(output_path, postprocess)
 
-        if self._variant_selections:
-            self._apply_variant_selections()
+    def _convert_with_selected_variants(
+        self,
+        output_path: str,
+        postprocess: Callable[..., None] | None,
+    ) -> str:
+        """Convert the stage while temporary variant selections are composed.
+
+        Args:
+            output_path: URDF output file path.
+            postprocess: Function that modifies the completed robot element.
+
+        Returns:
+            Path to the written URDF file.
+        """
+        _logger.info(f"Starting USD to URDF conversion, output: {output_path}")
 
         desc = find_robot(self._stage, self._root_prim_path)
         _logger.info(
@@ -216,15 +258,11 @@ class UsdToUrdfConverter:
                 if not self._export_duplicate_ghost_links:
                     if site_name == parent_name:
                         _logger.warning(
-                            "Skipping site '%s' under link '%s': name collides with its parent link.",
-                            site_name,
-                            parent_name,
+                            f"Skipping site '{site_name}' under link '{parent_name}': name collides with its parent link."
                         )
                     else:
-                        _logger.debug(
-                            "Skipping site '%s' at %s: name collides with an existing URDF link",
-                            site_name,
-                            site.prim.GetPath(),
+                        _logger.verbose(
+                            f"Skipping site '{site_name}' at {site.prim.GetPath()}: name collides with an existing URDF link"
                         )
                     continue
 
@@ -236,11 +274,9 @@ class UsdToUrdfConverter:
                 while site_name in existing_link_names:
                     site_name = f"{original_site_name}_{suffix}"
                     suffix += 1
-                _logger.debug(
-                    "Renaming site '%s' at %s to '%s': name collides with an existing URDF link",
-                    original_site_name,
-                    site.prim.GetPath(),
-                    site_name,
+                _logger.verbose(
+                    f"Renaming site '{original_site_name}' at {site.prim.GetPath()} to '{site_name}': "
+                    "name collides with an existing URDF link"
                 )
 
             site_link = LinkData(name=site_name)
@@ -277,6 +313,7 @@ class UsdToUrdfConverter:
             output_path,
             loop_joints=loop_joints_data,
             postprocess=postprocess,
+            urdf_version=self._urdf_version,
         )
         _logger.info(f"URDF written to {output_path}")
 
@@ -287,6 +324,10 @@ class UsdToUrdfConverter:
 
         Returns:
             Default URDF output path.
+
+        Raises:
+            ValueError: If the stage has no source file, or its ``omniverse://`` URL has no directory or
+                file name.
         """
         layer = self._stage.GetRootLayer()
         real_path = layer.realPath
@@ -298,7 +339,7 @@ class UsdToUrdfConverter:
             stem = os.path.splitext(os.path.basename(real_path))[0]
             return os.path.join(dirname, f"{stem}.urdf")
 
-        # omniverse:// URL — use omni.client to resolve directory and basename
+        # Derive the output location from the Omniverse URL's path.
         if identifier and identifier.startswith("omniverse://"):
             dirurl, basename = _split_omniverse_url(identifier)
             if not basename:
@@ -324,59 +365,196 @@ class UsdToUrdfConverter:
             "Cannot derive output path: stage has no source file. Pass an explicit output_path to convert()."
         )
 
-    def _apply_variant_selections(self) -> None:
-        """Set variant selections on the root prim before robot discovery."""
+    def _get_variant_root_prim(self) -> Usd.Prim | None:
+        """Get the prim whose variant selections control robot composition.
+
+        Returns:
+            Selected robot root prim, or None if no valid root is available.
+        """
         root_prim = None
-        if self._root_prim_path:
-            path = self._root_prim_path if self._root_prim_path.startswith("/") else f"/{self._root_prim_path}"
+        root_path = self._variant_root_prim_path
+        if root_path is None:
+            root_path = self._root_prim_path
+        if root_path:
+            path = root_path if root_path.startswith("/") else f"/{root_path}"
             prim = self._stage.GetPrimAtPath(path)
             if prim and prim.IsValid():
                 root_prim = prim
+            elif self._variant_root_prim_path is not None:
+                _logger.warning(
+                    f"Variant root prim '{self._variant_root_prim_path}' not found; using the stage default prim"
+                )
         if root_prim is None:
             root_prim = self._stage.GetDefaultPrim()
         if root_prim is None or not root_prim.IsValid():
+            children = list(self._stage.GetPseudoRoot().GetChildren())
+            root_prim = children[0] if children else None
+        return root_prim if root_prim and root_prim.IsValid() else None
+
+    @contextmanager
+    def _temporary_variant_selections(self) -> Iterator[None]:
+        """Compose export variant selections and restore source opinions afterward.
+
+        Yields:
+            Control while the export variant selections are active.
+
+        Raises:
+            ValueError: If any requested variant selection cannot be composed.
+        """
+        root_prim = self._get_variant_root_prim()
+        if root_prim is None:
             _logger.warning("Cannot apply variant selections: no valid root prim found")
+            yield
             return
 
-        vsets = root_prim.GetVariantSets()
-        for set_name, selection in self._variant_selections.items():
-            if vsets.HasVariantSet(set_name):
-                vsets.GetVariantSet(set_name).SetVariantSelection(selection)
-                _logger.info(f"Set variant '{set_name}' = '{selection}' on {root_prim.GetPath()}")
-            else:
-                _logger.warning(f"Variant set '{set_name}' not found on {root_prim.GetPath()}")
+        session_layer = self._stage.GetSessionLayer()
+        previous_session_selections: dict[str, object] = {}
+        temporary_layer = None
+        original_load_rules = self._stage.GetLoadRules()
+        root_path = root_prim.GetPath()
+
+        def apply_selection(set_name: str, selection: str) -> bool:
+            """Apply one selection and report whether composition changed.
+
+            Args:
+                set_name: Name of the variant set.
+                selection: Variant selection to compose.
+
+            Returns:
+                Whether the composed selection changed.
+
+            Raises:
+                RuntimeError: If the requested selection does not become composed.
+            """
+            nonlocal temporary_layer
+
+            variant_sets = root_prim.GetVariantSets()
+            if set_name not in variant_sets.GetNames():
+                return False
+
+            variant_set = variant_sets.GetVariantSet(set_name)
+            if selection not in variant_set.GetVariantNames():
+                return False
+
+            selection_changed = selection != variant_set.GetVariantSelection()
+            if selection_changed:
+                session_prim = session_layer.GetPrimAtPath(root_path)
+                if session_prim and set_name in session_prim.variantSelections:
+                    previous_session_selections.setdefault(set_name, session_prim.variantSelections[set_name])
+                    with Usd.EditContext(self._stage, session_layer):
+                        root_prim.GetVariantSet(set_name).SetVariantSelection(selection)
+                else:
+                    if temporary_layer is None:
+                        temporary_layer = Sdf.Layer.CreateAnonymous("urdf_export_variants.usda")
+                        session_layer.subLayerPaths.insert(0, temporary_layer.identifier)
+                    with Usd.EditContext(self._stage, temporary_layer):
+                        root_prim.GetVariantSet(set_name).SetVariantSelection(selection)
+                self._stage.Load(root_path, Usd.LoadWithDescendants)
+
+            actual_selection = root_prim.GetVariantSet(set_name).GetVariantSelection()
+            if actual_selection != selection:
+                raise RuntimeError(
+                    f"Failed to compose variant '{set_name}' = '{selection}' on {root_path}; "
+                    f"the composed selection is '{actual_selection}'"
+                )
+            _logger.info(f"Using variant '{set_name}' = '{selection}' on {root_path}")
+            return selection_changed
+
+        try:
+            self._stage.Load(root_path, Usd.LoadWithDescendants)
+
+            # Retry explicit requests after every composition change so parent
+            # selections and fallbacks can expose requests in any mapping order.
+            seen_compositions = set()
+            while True:
+                variant_sets = root_prim.GetVariantSets()
+                composition = tuple(
+                    (
+                        set_name,
+                        variant_sets.GetVariantSet(set_name).GetVariantSelection(),
+                        str(variant_sets.GetVariantSet(set_name).HasAuthoredVariantSelection()),
+                        tuple(variant_sets.GetVariantSet(set_name).GetVariantNames()),
+                    )
+                    for set_name in variant_sets.GetNames()
+                )
+                if composition in seen_compositions:
+                    break
+                seen_compositions.add(composition)
+
+                explicit_selection_changed = False
+                for set_name, selection in self._variant_selections.items():
+                    if apply_selection(set_name, selection):
+                        explicit_selection_changed = True
+                        break
+                if explicit_selection_changed:
+                    continue
+
+                # Apply one fallback at a time because it can expose a pending
+                # explicit request or another unselected variant set.
+                fallback_selection_changed = False
+                variant_sets = root_prim.GetVariantSets()
+                for set_name in variant_sets.GetNames():
+                    if set_name in self._variant_selections:
+                        continue
+                    variant_set = variant_sets.GetVariantSet(set_name)
+                    if variant_set.HasAuthoredVariantSelection() is not None:
+                        continue
+                    selection = next(
+                        (name for name in variant_set.GetVariantNames() if name.lower() != "none"),
+                        None,
+                    )
+                    if selection and apply_selection(set_name, selection):
+                        fallback_selection_changed = True
+                        break
+                if not fallback_selection_changed:
+                    break
+
+            variant_sets = root_prim.GetVariantSets()
+            unresolved_selections = {
+                set_name: selection
+                for set_name, selection in self._variant_selections.items()
+                if set_name not in variant_sets.GetNames()
+                or selection not in variant_sets.GetVariantSet(set_name).GetVariantNames()
+                or variant_sets.GetVariantSet(set_name).GetVariantSelection() != selection
+            }
+            if unresolved_selections:
+                requests = ", ".join(
+                    f"'{set_name}' = '{selection}'" for set_name, selection in unresolved_selections.items()
+                )
+                raise ValueError(f"Could not compose requested variant selection(s) on {root_path}: {requests}")
+
+            yield
+        finally:
+            if previous_session_selections:
+                session_prim = session_layer.GetPrimAtPath(root_prim.GetPath())
+                with Usd.EditContext(self._stage, session_layer):
+                    for set_name, selection in reversed(previous_session_selections.items()):
+                        if set_name not in root_prim.GetVariantSets().GetNames():
+                            session_prim.variantSelections[set_name] = selection
+                        elif selection in (None, "") or isinstance(selection, Sdf.ValueBlock):
+                            root_prim.GetVariantSet(set_name).BlockVariantSelection()
+                        else:
+                            root_prim.GetVariantSet(set_name).SetVariantSelection(selection)
+            if temporary_layer is not None and temporary_layer.identifier in session_layer.subLayerPaths:
+                session_layer.subLayerPaths.remove(temporary_layer.identifier)
+            self._stage.SetLoadRules(original_load_rules)
 
 
 def _split_omniverse_url(url: str) -> tuple[str, str]:
     """Split an ``omniverse://`` URL into ``(directory_url, basename)``.
 
-    Uses ``omni.client.break_url`` / ``make_url`` when available, falling
-    back to naive string splitting otherwise.
-
     Args:
         url: Omniverse URL to split.
 
     Returns:
-        Directory URL and basename.
-    """
-    try:
-        import omni.client
+        Directory URL and encoded basename, with query and fragment components omitted.
 
-        result = omni.client.break_url(url)
-        path = result.path or ""
-        if "/" in path:
-            dir_path, basename = path.rsplit("/", 1)
-        else:
-            dir_path, basename = "", path
-        dir_url = omni.client.make_url(result.scheme, result.user, result.host, result.port, dir_path)
-        return dir_url, basename
-    except (ImportError, AttributeError):
-        pass
-    # Fallback for environments without omni.client
-    idx = url.rfind("/")
-    if idx > 0:
-        return url[:idx], url[idx + 1 :]
-    return "", url
+    Raises:
+        ValueError: If the URL authority is malformed.
+    """
+    parsed = urlsplit(url)
+    directory, _, basename = parsed.path.rpartition("/")
+    return urlunsplit((parsed.scheme, parsed.netloc, directory, "", "")), basename
 
 
 def _get_radial_and_axial_scale(scale: tuple[float, float, float], axis: str) -> tuple[float, float]:
@@ -404,17 +582,7 @@ def _apply_composed_primitive_scale(geom: GeometryData, scale: tuple[float, floa
     """
     scale_abs = tuple(abs(value) for value in scale)
 
-    if geom.original_type == "Capsule":
-        radial_scale, axial_scale = _get_radial_and_axial_scale(scale_abs, geom.axis)
-        if geom.geom_type == "cylinder":
-            geom.cylinder_radius *= radial_scale
-            geom.cylinder_length *= axial_scale
-        elif geom.geom_type == "sphere":
-            geom.sphere_radius *= radial_scale
-            geom.local_offset_xyz = tuple(geom.local_offset_xyz[index] * scale_abs[index] for index in range(3))
-        geom.original_params["radius"] *= radial_scale
-        geom.original_params["height"] *= axial_scale
-    elif geom.original_type == "Cone":
+    if geom.original_type == "Cone":
         radial_scale, axial_scale = _get_radial_and_axial_scale(scale_abs, geom.axis)
         geom.original_params["radius"] *= radial_scale
         geom.original_params["height"] *= axial_scale
@@ -426,6 +594,10 @@ def _apply_composed_primitive_scale(geom: GeometryData, scale: tuple[float, floa
         radial_scale, axial_scale = _get_radial_and_axial_scale(scale_abs, geom.axis)
         geom.cylinder_radius *= radial_scale
         geom.cylinder_length *= axial_scale
+    elif geom.geom_type == "capsule":
+        radial_scale, axial_scale = _get_radial_and_axial_scale(scale_abs, geom.axis)
+        geom.capsule_radius *= radial_scale
+        geom.capsule_length *= axial_scale
 
 
 def _get_axis_alignment_matrix(axis: str) -> Gf.Matrix4d:
@@ -477,7 +649,7 @@ def _process_element_geometry(
         _export_procedural_cone(element, link_path, urdf_frames, root_prim, mesh_exporter)
     elif geom.source_prim:
         relative = primitive_relative
-        if geom.geom_type == "cylinder":
+        if geom.geom_type in ("cylinder", "capsule"):
             relative = _get_axis_alignment_matrix(geom.axis) * relative
         origin_xyz, origin_rpy, _ = matrix4_to_origin_and_scale(relative)
         if geom.local_offset_xyz != (0.0, 0.0, 0.0):
@@ -696,6 +868,9 @@ def _convert_stage_units(
             elif geometry.geom_type == "cylinder":
                 geometry.cylinder_radius *= length
                 geometry.cylinder_length *= length
+            elif geometry.geom_type == "capsule":
+                geometry.capsule_radius *= length
+                geometry.capsule_length *= length
             for field in ("radius", "height"):
                 if field in geometry.original_params:
                     geometry.original_params[field] *= length

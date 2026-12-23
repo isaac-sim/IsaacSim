@@ -19,14 +19,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-import _physics_setup  # noqa: F401 - initializes Carbonite framework
 import isaacsim.physics.manager as physics_manager
 import isaacsim.physics.registration as physics_registration
-from isaacsim.physics.manager.impl import (
+from isaacsim.physics.registration import (
     Float3,
     OverlapHit,
     RaycastHit,
-    Simulation,
+    SimulationBackend,
     SweepHit,
     k_invalid_simulation_id,
 )
@@ -48,7 +47,7 @@ class MockSceneQuery:
     def raycast_closest(
         self,
         origin: Float3,
-        unit_dir: Float3,
+        unit_direction: Float3,
         distance: float,
         hit: RaycastHit,
         both_sides: bool,
@@ -57,7 +56,7 @@ class MockSceneQuery:
 
         Args:
             origin: Ray origin.
-            unit_dir: Normalized ray direction.
+            unit_direction: Normalized ray direction.
             distance: Maximum ray distance.
             hit: Output hit populated by the manager wrapper.
             both_sides: Whether both sides of mesh triangles are queried.
@@ -66,16 +65,16 @@ class MockSceneQuery:
             True to represent a hit.
 
         """
-        del origin, unit_dir, distance, hit, both_sides
+        del origin, unit_direction, distance, hit, both_sides
         self.raycast_count += 1
         return True
 
-    def raycast_any(self, origin: Float3, unit_dir: Float3, distance: float, both_sides: bool) -> bool:
+    def raycast_any(self, origin: Float3, unit_direction: Float3, distance: float, both_sides: bool) -> bool:
         """Record an any-hit raycast and report success.
 
         Args:
             origin: Ray origin.
-            unit_dir: Normalized ray direction.
+            unit_direction: Normalized ray direction.
             distance: Maximum ray distance.
             both_sides: Whether both sides of mesh triangles are queried.
 
@@ -83,47 +82,47 @@ class MockSceneQuery:
             True to represent a hit.
 
         """
-        del origin, unit_dir, distance, both_sides
+        del origin, unit_direction, distance, both_sides
         self.raycast_count += 1
         return True
 
     def raycast_all(
         self,
         origin: Float3,
-        unit_dir: Float3,
+        unit_direction: Float3,
         distance: float,
-        report_fn: RaycastReport | None,
+        report_function: RaycastReport | None,
         both_sides: bool,
     ) -> bool:
         """Record an all-hits raycast and publish one deterministic hit.
 
         Args:
             origin: Ray origin.
-            unit_dir: Normalized ray direction.
+            unit_direction: Normalized ray direction.
             distance: Maximum ray distance.
-            report_fn: Function notified with each hit, if supplied.
+            report_function: Function notified with each hit, if supplied.
             both_sides: Whether both sides of mesh triangles are queried.
 
         Returns:
             True after completing the query.
 
         """
-        del origin, unit_dir, distance, both_sides
+        del origin, unit_direction, distance, both_sides
         self.raycast_count += 1
         hit = RaycastHit()
         hit.position = Float3(1.0, 2.0, 3.0)
         hit.normal = Float3(0.0, 1.0, 0.0)
         hit.distance = 5.0
-        if report_fn:
+        if report_function:
             self.report_fn_calls += 1
-            report_fn(hit)
+            report_function(hit)
         return True
 
     def sweep_sphere_closest(
         self,
         radius: float,
         origin: Float3,
-        unit_dir: Float3,
+        unit_direction: Float3,
         distance: float,
         hit: SweepHit,
         both_sides: bool,
@@ -133,7 +132,7 @@ class MockSceneQuery:
         Args:
             radius: Swept sphere radius.
             origin: Sweep origin.
-            unit_dir: Normalized sweep direction.
+            unit_direction: Normalized sweep direction.
             distance: Maximum sweep distance.
             hit: Output hit populated by the manager wrapper.
             both_sides: Whether both sides of mesh triangles are queried.
@@ -142,7 +141,7 @@ class MockSceneQuery:
             True to represent a hit.
 
         """
-        del radius, origin, unit_dir, distance, hit, both_sides
+        del radius, origin, unit_direction, distance, hit, both_sides
         self.sweep_count += 1
         return True
 
@@ -150,7 +149,7 @@ class MockSceneQuery:
         self,
         radius: float,
         origin: Float3,
-        unit_dir: Float3,
+        unit_direction: Float3,
         distance: float,
         both_sides: bool,
     ) -> bool:
@@ -159,7 +158,7 @@ class MockSceneQuery:
         Args:
             radius: Swept sphere radius.
             origin: Sweep origin.
-            unit_dir: Normalized sweep direction.
+            unit_direction: Normalized sweep direction.
             distance: Maximum sweep distance.
             both_sides: Whether both sides of mesh triangles are queried.
 
@@ -167,7 +166,7 @@ class MockSceneQuery:
             True to represent a hit.
 
         """
-        del radius, origin, unit_dir, distance, both_sides
+        del radius, origin, unit_direction, distance, both_sides
         self.sweep_count += 1
         return True
 
@@ -175,9 +174,9 @@ class MockSceneQuery:
         self,
         radius: float,
         origin: Float3,
-        unit_dir: Float3,
+        unit_direction: Float3,
         distance: float,
-        report_fn: SweepReport | None,
+        report_function: SweepReport | None,
         both_sides: bool,
     ) -> bool:
         """Record an all-hits sphere sweep and publish one deterministic hit.
@@ -185,33 +184,33 @@ class MockSceneQuery:
         Args:
             radius: Swept sphere radius.
             origin: Sweep origin.
-            unit_dir: Normalized sweep direction.
+            unit_direction: Normalized sweep direction.
             distance: Maximum sweep distance.
-            report_fn: Function notified with each hit, if supplied.
+            report_function: Function notified with each hit, if supplied.
             both_sides: Whether both sides of mesh triangles are queried.
 
         Returns:
             True after completing the query.
 
         """
-        del radius, origin, unit_dir, distance, both_sides
+        del radius, origin, unit_direction, distance, both_sides
         self.sweep_count += 1
         hit = SweepHit()
         hit.position = Float3(1.0, 2.0, 3.0)
         hit.normal = Float3(0.0, 1.0, 0.0)
         hit.distance = 5.0
-        if report_fn:
+        if report_function:
             self.report_fn_calls += 1
-            report_fn(hit)
+            report_function(hit)
         return True
 
-    def overlap_sphere(self, radius: float, pos: Float3, report_fn: OverlapReport | None) -> int:
+    def overlap_sphere(self, radius: float, pos: Float3, report_function: OverlapReport | None) -> int:
         """Record a sphere overlap and publish one deterministic hit.
 
         Args:
             radius: Query sphere radius.
             pos: Query sphere position.
-            report_fn: Function notified with each overlap, if supplied.
+            report_function: Function notified with each overlap, if supplied.
 
         Returns:
             One to represent the published overlap.
@@ -220,9 +219,9 @@ class MockSceneQuery:
         del radius, pos
         self.overlap_count += 1
         hit = OverlapHit()
-        if report_fn:
+        if report_function:
             self.report_fn_calls += 1
-            report_fn(hit)
+            report_function(hit)
         return 1
 
     def overlap_sphere_any(self, radius: float, pos: Float3) -> bool:
@@ -250,15 +249,15 @@ class TestSimulatorSceneQuery:
         self.physics_scene_query = physics_manager
         self.mock = MockSceneQuery()
 
-        self.simulation = Simulation()
-        self.simulation.scene_query_fns.raycast_closest = self.mock.raycast_closest
-        self.simulation.scene_query_fns.raycast_any = self.mock.raycast_any
-        self.simulation.scene_query_fns.raycast_all = self.mock.raycast_all
-        self.simulation.scene_query_fns.sweep_sphere_closest = self.mock.sweep_sphere_closest
-        self.simulation.scene_query_fns.sweep_sphere_any = self.mock.sweep_sphere_any
-        self.simulation.scene_query_fns.sweep_sphere_all = self.mock.sweep_sphere_all
-        self.simulation.scene_query_fns.overlap_sphere = self.mock.overlap_sphere
-        self.simulation.scene_query_fns.overlap_sphere_any = self.mock.overlap_sphere_any
+        self.simulation = SimulationBackend()
+        self.simulation.scene_query_functions.raycast_closest = self.mock.raycast_closest
+        self.simulation.scene_query_functions.raycast_any = self.mock.raycast_any
+        self.simulation.scene_query_functions.raycast_all = self.mock.raycast_all
+        self.simulation.scene_query_functions.sweep_sphere_closest = self.mock.sweep_sphere_closest
+        self.simulation.scene_query_functions.sweep_sphere_any = self.mock.sweep_sphere_any
+        self.simulation.scene_query_functions.sweep_sphere_all = self.mock.sweep_sphere_all
+        self.simulation.scene_query_functions.overlap_sphere = self.mock.overlap_sphere
+        self.simulation.scene_query_functions.overlap_sphere_any = self.mock.overlap_sphere_any
 
         self.simulation_id = self.physics.register_simulation(self.simulation, "MockSceneQuerySim")
         assert self.simulation_id != k_invalid_simulation_id
@@ -283,14 +282,14 @@ class TestSimulatorSceneQuery:
 
         hit_received = False
 
-        def report_fn(hit: RaycastHit) -> bool:
+        def report_function(hit: RaycastHit) -> bool:
             nonlocal hit_received
             hit_received = True
             assert isinstance(hit, RaycastHit)
             assert hit.distance == 5.0
             return True
 
-        self.physics_scene_query.raycast_all(origin, direction, 10.0, report_fn, True)
+        self.physics_scene_query.raycast_all(origin, direction, 10.0, report_function, True)
         assert self.mock.raycast_count == 3
         assert hit_received
 
@@ -309,13 +308,13 @@ class TestSimulatorSceneQuery:
 
         hit_received = False
 
-        def report_fn(hit: SweepHit) -> bool:
+        def report_function(hit: SweepHit) -> bool:
             nonlocal hit_received
             hit_received = True
             assert isinstance(hit, SweepHit)
             return True
 
-        self.physics_scene_query.sweep_sphere_all(1.0, origin, direction, 10.0, report_fn, True)
+        self.physics_scene_query.sweep_sphere_all(1.0, origin, direction, 10.0, report_function, True)
         assert hit_received
 
     def test_overlap_queries(self) -> None:
@@ -323,13 +322,13 @@ class TestSimulatorSceneQuery:
         position = Float3(1.0, 2.0, 3.0)
         hit_received = False
 
-        def report_fn(hit: OverlapHit) -> bool:
+        def report_function(hit: OverlapHit) -> bool:
             nonlocal hit_received
             hit_received = True
             assert isinstance(hit, OverlapHit)
             return True
 
-        result = self.physics_scene_query.overlap_sphere(1.0, position, report_fn)
+        result = self.physics_scene_query.overlap_sphere(1.0, position, report_function)
         assert result == 1
         assert hit_received
 

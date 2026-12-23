@@ -2,7 +2,9 @@ Package: zstd
 Version: 0.9.2+zstd.1.5.1
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/gyscos/zstd-rs
+Homepage: https://crates.io/crates/zstd/0.9.2+zstd.1.5.1
+
+[LICENSE]
 
 The MIT License (MIT)
 Copyright (c) 2016 Alexandre Bury

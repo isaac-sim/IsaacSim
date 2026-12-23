@@ -1,0 +1,141 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+include_guard(GLOBAL)
+include("${CMAKE_CURRENT_LIST_DIR}/IsaacSimDocumentationCatalog.cmake")
+
+function(_isaacsim_maintenance_targets directory output)
+    get_property(targets DIRECTORY "${directory}" PROPERTY BUILDSYSTEM_TARGETS)
+    get_property(children DIRECTORY "${directory}" PROPERTY SUBDIRECTORIES)
+    foreach(child IN LISTS children)
+        _isaacsim_maintenance_targets("${child}" child_targets)
+        list(APPEND targets ${child_targets})
+    endforeach()
+    set(${output} "${targets}" PARENT_SCOPE)
+endfunction()
+
+# Export configured target identity and dependency evidence; no builds or test commands are invoked.
+# Link expressions conservatively contribute every literal target reference. Unsupported expressions are
+# recorded rather than evaluated: diagnostic metadata must not make a working configuration fail.
+# Effective warning flags come from compile_commands.json, not configure-time expression evaluation.
+function(isaacsim_generate_maintenance_manifest)
+    get_property(groups GLOBAL PROPERTY ISAACSIM_GROUP_NAMES)
+    list(REMOVE_DUPLICATES groups)
+    list(SORT groups)
+    set(group_records "[")
+    set(separator "")
+    foreach(group IN LISTS groups)
+        get_property(root GLOBAL PROPERTY "ISAACSIM_GROUP_${group}_SOURCE_ROOT")
+        get_property(modules GLOBAL PROPERTY "ISAACSIM_GROUP_${group}_MODULES")
+        _isaacsim_json_quote(group_json "${group}")
+        _isaacsim_json_quote(root_json "${root}")
+        _isaacsim_json_array(modules_json ${modules})
+        string(APPEND group_records
+            "${separator}{\"name\":${group_json},\"source_root\":${root_json},\"modules\":${modules_json}}")
+        set(separator ",")
+    endforeach()
+    string(APPEND group_records "]")
+    _isaacsim_maintenance_targets("${CMAKE_SOURCE_DIR}" targets)
+    list(REMOVE_DUPLICATES targets)
+    list(SORT targets)
+    set(records "[")
+    set(separator "")
+    foreach(target IN LISTS targets)
+        set(dependencies)
+        set(unresolved_links)
+        foreach(property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES MANUALLY_ADDED_DEPENDENCIES SOURCES)
+            get_target_property(items "${target}" "${property}")
+            if(items)
+                foreach(item IN LISTS items)
+                    if(property STREQUAL "SOURCES" AND NOT item MATCHES "\\$<")
+                        continue()
+                    endif()
+                    string(REGEX MATCHALL "[A-Za-z0-9_.+-]+(::[A-Za-z0-9_.+-]+)*" candidates "${item}")
+                    foreach(candidate IN LISTS candidates)
+                        if(TARGET "${candidate}")
+                            _isaacsim_resolve_target("${candidate}" resolved)
+                            list(APPEND dependencies "${resolved}")
+                        endif()
+                    endforeach()
+                    # Token extraction cannot reconstruct target names assembled around expressions.
+                    # Keep configuration valid but require manual graph completion for these items.
+                    if(item MATCHES "[A-Za-z0-9_.+/-]\\$<|>[A-Za-z0-9_.+/-]")
+                        list(APPEND unresolved_links "constructed-link-item")
+                    endif()
+                    string(REGEX MATCHALL "\\$<[A-Za-z0-9_-]+(:|>)" expressions "${item}")
+                    foreach(expression IN LISTS expressions)
+                        string(REGEX REPLACE "^\\$<|[:>]$" "" head "${expression}")
+                        if(expression MATCHES ">$" OR NOT head MATCHES
+                            "^(BUILD_INTERFACE|BUILD_LOCAL_INTERFACE|INSTALL_INTERFACE|COMPILE_ONLY|LINK_ONLY|TARGET_NAME_IF_EXISTS|TARGET_FILE|TARGET_LINKER_FILE|TARGET_OBJECTS|IF|LINK_LIBRARY|LINK_GROUP|CONFIG|BOOL|NOT|AND|OR|STREQUAL|EQUAL|PLATFORM_ID|CXX_COMPILER_ID|C_COMPILER_ID|LINK_LANGUAGE|COMPILE_LANGUAGE|0|1)$")
+                            list(APPEND unresolved_links "${head}")
+                        endif()
+                    endforeach()
+                endforeach()
+            endif()
+        endforeach()
+        list(REMOVE_DUPLICATES dependencies)
+        list(SORT dependencies)
+        _isaacsim_json_array(dependencies_json ${dependencies})
+        list(REMOVE_DUPLICATES unresolved_links)
+        list(SORT unresolved_links)
+        _isaacsim_json_array(unresolved_json ${unresolved_links})
+        _isaacsim_json_quote(name_json "${target}")
+        get_target_property(type "${target}" TYPE)
+        _isaacsim_json_quote(type_json "${type}")
+        get_target_property(source_dir "${target}" SOURCE_DIR)
+        _isaacsim_json_quote(source_json "${source_dir}")
+        get_target_property(module "${target}" ISAACSIM_MODULE_NAME)
+        if(NOT module)
+            set(module "")
+        endif()
+        _isaacsim_json_quote(module_json "${module}")
+        if(target MATCHES "^tests-")
+            set(is_test true)
+        else()
+            set(is_test false)
+        endif()
+        foreach(property IN ITEMS ISAACSIM_WINDOWS_RUNTIME_STAGED ISAACSIM_WINDOWS_ENVIRONMENT_CONFIGURED)
+            get_target_property(value "${target}" "${property}")
+            if(value)
+                set(${property} true)
+            else()
+                set(${property} false)
+            endif()
+        endforeach()
+        get_target_property(runtime_paths "${target}" ISAACSIM_WINDOWS_TEST_RUNTIME_PATHS)
+        if(NOT runtime_paths)
+            set(runtime_paths)
+        endif()
+        _isaacsim_json_array(runtime_paths_json ${runtime_paths})
+        if(type MATCHES "^(EXECUTABLE|STATIC_LIBRARY|SHARED_LIBRARY|MODULE_LIBRARY)$")
+            set(artifact "\"$<TARGET_FILE:${target}>\"")
+        else()
+            set(artifact "\"\"")
+        endif()
+        string(APPEND records
+            "${separator}{\"name\":${name_json},\"type\":${type_json},\"source_dir\":${source_json},"
+            "\"module\":${module_json},\"dependencies\":${dependencies_json},\"is_test\":${is_test},"
+            "\"unresolved_links\":${unresolved_json},"
+            "\"artifact\":${artifact},\"windows_runtime_staged\":${ISAACSIM_WINDOWS_RUNTIME_STAGED},"
+            "\"windows_environment_configured\":${ISAACSIM_WINDOWS_ENVIRONMENT_CONFIGURED},"
+            "\"windows_runtime_paths\":${runtime_paths_json}}"
+        )
+        set(separator ",")
+    endforeach()
+    string(APPEND records "]")
+    _isaacsim_json_quote(source_json "${ISAACSIM_REPO_ROOT}")
+    _isaacsim_json_quote(build_json "${CMAKE_BINARY_DIR}")
+    _isaacsim_json_quote(platform_json "${CMAKE_SYSTEM_NAME}")
+    _isaacsim_json_quote(c_compiler_json "${CMAKE_C_COMPILER_ID}")
+    _isaacsim_json_quote(cxx_compiler_json "${CMAKE_CXX_COMPILER_ID}")
+    _isaacsim_json_quote(cuda_compiler_json "${CMAKE_CUDA_COMPILER_ID}")
+    string(CONCAT content
+        "{\"schema_version\":1,\"source_root\":${source_json},\"build_root\":${build_json},"
+        "\"configuration\":\"$<CONFIG>\",\"platform\":${platform_json},"
+        "\"c_compiler_id\":${c_compiler_json},\"cxx_compiler_id\":${cxx_compiler_json},"
+        "\"cuda_compiler_id\":${cuda_compiler_json},"
+        "\"warnings_as_errors\":$<BOOL:${ISAACSIM_WARNINGS_AS_ERRORS}>,"
+        "\"groups\":${group_records},\"targets\":${records}}\n"
+    )
+    file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/maintenance/targets-$<CONFIG>.json" CONTENT "${content}")
+endfunction()

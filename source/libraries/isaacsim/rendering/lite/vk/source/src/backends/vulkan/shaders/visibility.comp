@@ -1,0 +1,325 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#ifdef OVR_AREA_SHADOW_RAY_QUERY
+#extension GL_EXT_ray_query : require
+#endif
+#if defined(OVR_AREA_SHADOW_RAY_QUERY) || defined(OVR_AREA_SHADOW_SOFTWARE)
+#extension GL_EXT_nonuniform_qualifier : require
+#define OVR_AREA_SHADOW_CONNECTIONS
+#endif
+#extension GL_GOOGLE_include_directive : require
+#include "../../../shaders/cluster.h"
+#include "../../../shaders/visibility_work.h"
+#include "../../../../include/ovr/detail/lighting_table_layout.h"
+layout(local_size_x=8,local_size_y=8) in;
+layout(constant_id=7) const bool boundedVisibility=false;
+layout(push_constant) uniform LightRange {
+    layout(offset=80) uint firstLight; uint endLight; uint workOffset;
+#ifdef OVR_AREA_SHADOW_CONNECTIONS
+    uint raySamples; vec4 rayOrigin;
+    // The eye: rayOrigin, which ray-scene positions are relative to, is only snapped near it.
+    vec4 rayEye;
+#endif
+};
+layout(set=0,binding=8,std430) readonly buffer LightData { LightRecord lights[]; };
+layout(set=0,binding=11,std140) uniform Parameters { ClusterParams clusters; };
+layout(set=0,binding=12,std430) buffer Visibility { uint visibility[]; };
+layout(set=0,binding=14) uniform sampler2DShadow lightShadowAtlas;
+#ifdef OVR_VISIBILITY_MSAA
+layout(set=0,binding=16) uniform sampler2DMS receiverPosition;
+layout(set=0,binding=17) uniform sampler2DMS receiverNormal;
+const uint sampleCount=4u;
+#else
+layout(set=0,binding=16) uniform sampler2D receiverPosition;
+layout(set=0,binding=17) uniform sampler2D receiverNormal;
+const uint sampleCount=1u;
+#endif
+#define OVR_AREA_EXPLICIT_LOD
+#ifdef OVR_PROFILE_AREA_SHADOWS
+#include "shadow_sample_profile.glsl"
+#endif
+#ifdef OVR_SHADOW_REUSE
+#if defined(OVR_VISIBILITY_MSAA) || defined(OVR_AREA_SHADOW_CONNECTIONS)
+#error Shadow reuse diagnostics require ordinary 1x atlas visibility
+#endif
+#include "shadow_reuse.glsl"
+#endif
+#ifdef OVR_SHADOW_TILE_REUSE
+#if defined(OVR_VISIBILITY_MSAA) || defined(OVR_AREA_SHADOW_CONNECTIONS) || defined(OVR_SHADOW_REUSE)
+#error Tile shadow reuse requires separate ordinary 1x atlas visibility
+#endif
+#include "shadow_tile_trace.glsl"
+#endif
+#include "../../../shaders/area_shadow.h"
+#ifdef OVR_FILTERABLE_AREA_SHADOWS
+#include "filterable_area_shadow.glsl"
+#endif
+#ifdef OVR_AREA_SHADOW_CONNECTIONS
+// The environment rays weight their directions by the dome (environmentRayVisibility).
+#include "lighting.glsl"
+#define OVR_ENVIRONMENT_RAY_RADIANCE
+#include "area_shadow_ray.glsl"
+#endif
+#if defined(OVR_AREA_SHADOW_CONNECTIONS) && !defined(OVR_VISIBILITY_MSAA)
+// Sparse tracing (denoised rays; raySamples bit 28: settled pixels, bit 26: also broad penumbrae, bit 27: every pixel;
+// the ms controller's levels 1-3, renderer_state.h areaSparseLevel).
+// A settled pixel is one whose plane resolved to exactly 0 or 1 last frame (area_shadow_temporal.comp wrote it back
+// over the raw plane): every recent ray there agreed. It traces on its turn in a rotating 2x2 pattern and otherwise
+// marks the plane, and its specular plane, untraced (~0u) for the spatial filter to fill from traced neighbours.
+// A disagreeing ray pulls its neighbours' result off 0 or 1, so they trace fully the next frame.
+bool areaRaySkip(uint base,uint pixels,uvec2 pixel,bool surface) {
+    if((raySamples&0x80000000u)==0u || (raySamples&0x18000000u)==0u || !surface)return false;
+    const uint order[4]=uint[4](0u,3u,1u,2u);
+    if(((pixel.x&1u)|((pixel.y&1u)<<1))==order[floatBitsToUint(rayOrigin.w)&3u])return false;
+    if((raySamples&0x08000000u)==0u) {
+        // Settled (exactly 0 or 1), or in a broad penumbra: the denoiser sets the lowest mantissa bit where its filter
+        // spans 6 pixels or more, whose traced neighbours stand in for this one (area_shadow_temporal.comp).
+        uint bits=visibility[base];
+        float previous=uintBitsToFloat(bits);
+        bool settled=previous==0 || previous==1;
+        // Broad penumbrae only at the controller's level 2 (raySamples bit 26).
+        bool broad=!settled && (bits&1u)!=0u && (raySamples&0x04000000u)!=0u;
+        if(!settled && !broad)return false;
+        // The specular plane must qualify too: its one mirror ray can be blocked where every diffuse ray of late
+        // was not.
+        if((raySamples&0x20000000u)!=0u) {
+            uint specularBits=visibility[base+pixels];
+            float specular=uintBitsToFloat(specularBits);
+            if(settled?specular!=previous:((specularBits&1u)==0u || (raySamples&0x04000000u)==0u) && specular!=0 &&
+               specular!=1)return false;
+        }
+    }
+    visibility[base]=~0u;
+    if((raySamples&0x20000000u)!=0u)visibility[base+pixels]=~0u;
+    return true;
+}
+#endif
+#ifdef OVR_AREA_SHADOW_CONNECTIONS
+// The receiver's roughness from last frame's shading (raySamples bit 25: mesh.frag areaStoreRoughness, the buffer's
+// last width x height floats), or 0, unknown, for the mirror reflection alone. The specular lobe's rays per pixel:
+// a quarter of the diffuse ones, at least 1 and at most 4 (area_shadow_temporal.comp's noise scale).
+float areaReceiverRoughness(uint address,uint pixels) {
+    uint end=uint(visibility.length())&~3u;
+    if((raySamples&0x02000000u)==0u || end<OVR_LIGHTING_TABLE_FLOATS+2u*pixels)return 0;
+    float roughness=uintBitsToFloat(visibility[end-pixels+address]);
+    return roughness>=.01 && roughness<=1?roughness:0;
+}
+uint areaSpecularSamples() {
+    return clamp((raySamples&0xffffu)/4u,1u,4u);
+}
+#endif
+void evaluateVisibility() {
+#ifdef OVR_SHADOW_TILE_REUSE
+    if(!shadowTileActive)return;
+    uvec2 pixel=shadowTilePixel();
+    if(any(greaterThanEqual(pixel,clusters.counts.zw)))return;
+#else
+    uvec2 pixel=gl_GlobalInvocationID.xy;
+#endif
+    bool bounded=boundedVisibility;
+#ifdef OVR_AREA_SHADOW_CONNECTIONS
+    // A combined plane (OVR_AREA_SHADOW_COMBINED) is traced once over the whole frame for all its lights.
+    bounded=bounded && (raySamples&0x40000000u)==0u;
+#endif
+    if(bounded) {
+        uint slot=uint(lights[firstLight].directionOuter.w)-1u;
+        uint work=workOffset+slot*OVR_VISIBILITY_WORK_WORDS;
+        uvec2 origin=uvec2(visibility[work+4u],visibility[work+5u]);
+        uvec2 extent=uvec2(visibility[work+6u],visibility[work+7u]);
+#ifdef OVR_SHADOW_TILE_REUSE
+        if(any(lessThan(pixel,origin)) || any(greaterThanEqual(pixel-origin,extent))) {
+            // A partial old trace cannot certify a later-expanded work extent.
+            shadowTileReject();
+            return;
+        }
+#else
+        if(any(greaterThanEqual(pixel,extent)))return;
+        pixel+=origin;
+#endif
+    }
+    if(any(greaterThanEqual(pixel,clusters.counts.zw)))return;
+    // Multi-origin filtering benefits from independently scheduled lights.
+    // Keep the original serial path for the cheaper single-origin filter.
+    if(areaShadowMultiview) {
+        LightRecord light=lights[firstLight+gl_WorkGroupID.z];
+        if(light.intensityType.w<2.5 || light.axisU.w<=0 || light.directionOuter.w<1)return;
+    }
+    uint pixels=clusters.counts.z*clusters.counts.w;
+    uint address=pixel.y*clusters.counts.z+pixel.x;
+    uint writtenSamples=0u;
+    for(uint sampleIndex=0u;sampleIndex<sampleCount;++sampleIndex) {
+        vec4 receiver=texelFetch(receiverPosition,ivec2(pixel),int(sampleIndex));
+        vec3 N=texelFetch(receiverNormal,ivec2(pixel),int(sampleIndex)).xyz;
+#ifdef OVR_SHADOW_TILE_REUSE
+        if(any(isnan(receiver)) || any(isinf(receiver)) || any(isnan(N)) || any(isinf(N)))
+            shadowTileReject();
+#endif
+        // Rasterization shades at pixel centers: samples covered by the same
+        // primitive carry identical receiver data. Evaluate each unique receiver
+        // once. Material shading selects the first matching sample, so no
+        // consumer reads the duplicate slots (see findReceiverSample).
+        uint previous=sampleIndex;
+#ifdef OVR_VISIBILITY_MSAA
+        for(uint j=0u;j<sampleIndex;++j) {
+            if(all(equal(receiver,texelFetch(receiverPosition,ivec2(pixel),int(j)))) &&
+               all(equal(N,texelFetch(receiverNormal,ivec2(pixel),int(j)).xyz))) {
+                previous=j;break;
+            }
+        }
+#endif
+        if(previous<sampleIndex)continue;
+#ifdef OVR_AREA_SHADOW_CONNECTIONS
+        // Small (sharp-shadowed) rectangles keep their own planes (slots 2+) and the loop below; broad ones share
+        // slot 1.
+        bool combinedPlane=(raySamples&0x40000000u)!=0u;
+#ifndef OVR_VISIBILITY_MSAA
+        if(combinedPlane && areaRaySkip(OVR_LIGHTING_TABLE_FLOATS+address,pixels,pixel,receiver.w>0)) {}
+        else
+#endif
+        if(combinedPlane) {
+            // Combined (OVR_AREA_SHADOW_COMBINED): one plane for every traced rectangle, the visibility of their
+            // summed light, sum(w V) / sum(w) with w their unshadowed contributions (areaRayWeight). Each pixel
+            // traces one light chosen with probability w / sum(w), an unbiased estimate of that ratio, so cost and
+            // memory do not grow with the light count; shading applies it to each traced light.
+            // One pass of weighted reservoir sampling: light i replaces the choice with probability w_i / (sum so
+            // far), which leaves each light chosen with probability w_i / sum(w).
+            float total=0,value=1;
+            uint chosen=endLight;
+            uint seed=shadowRayHash(pixel.x+pixel.y*clusters.counts.z+shadowRayHash(floatBitsToUint(rayOrigin.w)));
+            if(receiver.w>0)
+                for(uint i=firstLight;i<endLight;++i) {
+                    LightRecord light=lights[i];
+                    if(light.intensityType.w<2.5 || light.axisU.w<=0 || light.directionOuter.w<1 ||
+                       uint(light.directionOuter.w)!=1u)continue;
+                    float weight=areaRayWeight(light,receiver.xyz,N);
+                    if(!(weight>0))continue;
+                    total+=weight;
+                    seed=shadowRayHash(seed+i);
+                    if(float(seed>>8)*(1.0/16777216.0)*total<weight)chosen=i;
+                }
+            areaRayPenumbra=0;
+            if(chosen<endLight)value=areaRayVisibility(lights[chosen],receiver.xyz,N,pixel,chosen);
+            uint base=OVR_LIGHTING_TABLE_FLOATS+address;
+            visibility[base]=(raySamples&0x80000000u)!=0u?packHalf2x16(vec2(value,min(areaRayPenumbra,60000.)))
+                                                         :floatBitsToUint(value);
+            if((raySamples&0x20000000u)!=0u) {
+                // The specular plane follows its diffuse plane (OVR_AREA_SHADOW_SPECULAR).
+                areaRaySpecularPenumbra=0;
+                float specular=receiver.w>0 && chosen<endLight?
+                    areaRaySpecularVisibility(lights[chosen],receiver.xyz,N,areaReceiverRoughness(address,pixels),
+                                              areaSpecularSamples(),pixel,chosen):1;
+                visibility[base+pixels]=(raySamples&0x80000000u)!=0u?
+                    packHalf2x16(vec2(specular,min(areaRaySpecularPenumbra,60000.))):floatBitsToUint(specular);
+            }
+        }
+#ifndef OVR_VISIBILITY_MSAA
+        // The environment plane (rayEye.w: its index + 1; renderer_state.h environmentRayPlane), traced once per
+        // pixel with the combined plane, every frame.
+        if(combinedPlane && rayEye.w>.5 && gl_WorkGroupID.z==0u) {
+            environmentRayPenumbra=0;
+            float sky=receiver.w>0?environmentRayVisibility(receiver.xyz,N,areaReceiverRoughness(address,pixels),
+                                                             areaSpecularSamples(),pixel):1;
+            visibility[OVR_LIGHTING_TABLE_FLOATS+(uint(rayEye.w)-1u)*pixels+address]=(raySamples&0x80000000u)!=0u?
+                packHalf2x16(vec2(sky,min(environmentRayPenumbra,60000.))):floatBitsToUint(sky);
+        }
+#endif
+#endif
+        for(uint offset=0u;offset<(areaShadowMultiview?1u:endLight-firstLight);++offset) {
+            uint i=firstLight+(areaShadowMultiview?gl_WorkGroupID.z:offset);
+            LightRecord light=lights[i];
+            // Traced sphere, spot and distant lights keep their slot negated in shapingCone.w
+            // (OVR_AREA_SHADOW_SPHERES / _SUN): its positive values are the rectangle cone flag, 1 on every light.
+            bool sphere=false;
+#ifdef OVR_AREA_SHADOW_CONNECTIONS
+            sphere=light.intensityType.w<2.5 && light.axisU.w>0 && light.shapingCone.w<=-1;
+#endif
+            if(!sphere && (light.intensityType.w<2.5 || light.axisU.w<=0 || light.directionOuter.w<1))continue;
+#ifdef OVR_AREA_SHADOW_CONNECTIONS
+            if(!sphere && combinedPlane && uint(light.directionOuter.w)==1u)continue;
+#endif
+            uint slot=uint(sphere?-light.shapingCone.w:light.directionOuter.w)-1u;
+#if defined(OVR_AREA_SHADOW_CONNECTIONS) && !defined(OVR_VISIBILITY_MSAA)
+            // Sphere, spot and sun planes keep no history (fresh planes): trace every pixel.
+            if(!sphere && areaRaySkip(OVR_LIGHTING_TABLE_FLOATS+slot*pixels+address,pixels,pixel,receiver.w>0))continue;
+#endif
+            float resolution=float(uint(light.axisV.w)>>OVR_SHADOW_VIEW_BITS);
+#ifdef OVR_SHADOW_REUSE
+            shadowReuseBegin();
+#endif
+#ifdef OVR_AREA_SHADOW_CONNECTIONS
+            areaRayPenumbra=0;
+#endif
+            float value=receiver.w>0
+#ifdef OVR_AREA_SHADOW_CONNECTIONS
+                ?(sphere?pointRayVisibility(light,receiver.xyz,N,pixel,i):areaRayVisibility(light,receiver.xyz,N,pixel,i)):1;
+#elif defined(OVR_FILTERABLE_AREA_SHADOWS)
+                ?filterableAreaVisibility(light,receiver.xyz,N,resolution):1;
+#else
+                ?areaShadowVisibility(light,receiver.xyz,N,resolution):1;
+#endif
+#ifdef OVR_SHADOW_TILE_REUSE
+            if(isnan(value) || isinf(value))shadowTileReject();
+#endif
+#ifdef OVR_PROFILE_AREA_SHADOWS
+            if(receiver.w>0) {
+                shadowSampleEvent(0u); // Unique receiver/light evaluations.
+                if(value>=1)shadowSampleEvent(6u);
+                else if(value>0)shadowSampleEvent(7u);
+            }
+#endif
+#ifdef OVR_VISIBILITY_MSAA
+            uint base=OVR_LIGHTING_TABLE_FLOATS+(slot*2u+(sampleIndex>>1u))*pixels+address;
+            // One invocation owns each pixel/light pair. Duplicate receivers
+            // are not consumed, so only preserve an even sample we wrote.
+            uint bits=packHalf2x16(vec2(value,0));
+            uint previousBits=(sampleIndex&1u)!=0u &&
+                (writtenSamples&(1u<<(sampleIndex&2u)))!=0u?visibility[base]:0u;
+            uint shift=(sampleIndex&1u)*16u;
+            visibility[base]=previousBits|(bits<<shift);
+#else
+            uint base=OVR_LIGHTING_TABLE_FLOATS+slot*pixels+address;
+#ifdef OVR_SHADOW_REUSE
+            if(receiver.w>0)shadowReuseEnd(address,base,floatBitsToUint(value));
+#endif
+#ifdef OVR_AREA_SHADOW_CONNECTIONS
+            // Denoised rays (area_shadow_temporal.comp, raySamples' top bit): the filter reads the penumbra width
+            // beside the raw value and writes plain visibility back before shading.
+            if((raySamples&0x80000000u)!=0u)
+                visibility[base]=packHalf2x16(vec2(value,min(areaRayPenumbra,60000.)));
+            else
+#endif
+            visibility[base]=floatBitsToUint(value);
+#ifdef OVR_AREA_SHADOW_CONNECTIONS
+            if((raySamples&0x20000000u)!=0u) {
+                areaRaySpecularPenumbra=0;
+                float specular=receiver.w>0 && !sphere?
+                    areaRaySpecularVisibility(light,receiver.xyz,N,areaReceiverRoughness(address,pixels),
+                                              areaSpecularSamples(),pixel,i):sphere?value:1;
+                visibility[base+pixels]=(raySamples&0x80000000u)!=0u?
+                    packHalf2x16(vec2(specular,min(areaRaySpecularPenumbra,60000.))):floatBitsToUint(specular);
+            }
+#endif
+#endif
+        }
+        writtenSamples|=1u<<sampleIndex;
+    }
+}
+void main() {
+#ifdef OVR_SHADOW_TILE_REUSE
+    shadowTileBegin();
+#endif
+    evaluateVisibility();
+#ifdef OVR_SHADOW_TILE_REUSE
+    shadowTileEnd();
+#endif
+#ifdef OVR_PROFILE_AREA_SHADOWS
+    // Even out-of-viewport invocations must reach the diagnostic barrier.
+    writeShadowSampleProfile();
+#endif
+#ifdef OVR_SHADOW_REUSE
+    // Partial viewport/work bounds must still participate in this barrier.
+    writeShadowReuseProfile();
+#endif
+}

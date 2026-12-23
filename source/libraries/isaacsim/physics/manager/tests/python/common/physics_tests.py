@@ -16,19 +16,18 @@
 """Verify physical state evolution across registered backends.
 
 Each test builds a USD stage with rigid bodies, registers a backend, advances
-the simulation through ``PhysicsSimulation::simulate_async``, and reads the
+the simulation through ``PhysicsSimulation::simulate_asynchronously``, and reads the
 backend state to confirm that the bodies moved.
 
 Subclasses must implement :meth:`get_body_position(prim_path)` —
 backends differ in how they expose engine state (Newton via
-``state_0.body_q`` and OvPhysX through its tensor binding).
+``state_0.body_q`` and OvPhysX through its tensor views).
 """
 
 from __future__ import annotations
 
 from types import ModuleType
 
-import _physics_setup  # noqa: F401
 import isaacsim.physics.manager as physics_manager
 import pytest
 
@@ -97,7 +96,7 @@ class CommonPhysicsTests:
 
         """
         for _ in range(n):
-            sim.simulate_async(dt, 0.0)
+            sim.simulate_asynchronously(dt, 0.0)
         sim.fetch_results()
 
     # ------------------------------------------------------------------
@@ -107,7 +106,7 @@ class CommonPhysicsTests:
     def test_freefall_under_gravity(self) -> None:
         """Verify that a free cube falls a physically plausible distance.
 
-        A cube starting at ``y=10`` without a ground plane should lose between
+        A cube starting at ``z=10`` without a ground plane should lose between
         three and seven meters of altitude after one simulated second.
         """
         if not self.SUPPORTS_PHYSICS:
@@ -122,7 +121,7 @@ class CommonPhysicsTests:
                 # to simulate.
                 initial = self.get_body_position("/World/Cube")
                 assert initial is not None, "backend did not register the cube; check USD parsing"
-                assert initial[1] == pytest.approx(10.0, rel=0.0, abs=10 ** -(2))
+                assert initial[2] == pytest.approx(10.0, rel=0.0, abs=10 ** -(2))
 
                 # 1 second of simulation at 60 Hz.
                 self._step(sim, 1.0 / 60.0, 60)
@@ -132,10 +131,10 @@ class CommonPhysicsTests:
                 # Should have fallen at least 3 m — generous bound that
                 # covers solver substep / iteration variations across
                 # backends but rules out "didn't move at all".
-                drop = initial[1] - final[1]
+                drop = initial[2] - final[2]
                 assert drop > 3.0, (
-                    f"cube didn't fall under gravity: y went from "
-                    f"{initial[1]:.3f} to {final[1]:.3f} (drop={drop:.3f})"
+                    f"cube didn't fall under gravity: z went from "
+                    f"{initial[2]:.3f} to {final[2]:.3f} (drop={drop:.3f})"
                 )
                 # And not more than the analytic free-fall, which is
                 # 4.905 m for g=9.81 / t=1.0. Allow some over-shoot for

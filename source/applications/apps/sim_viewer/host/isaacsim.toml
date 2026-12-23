@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "applications.sim_viewer.host"
+title = "Isaac Sim Viewer host"
+summary = "Serve a USD simulation over HTTP without building the viewer frontend."
+owners = ["isaacsim.application.host"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "host.py"
+arguments = ["--serve", "--ui-backend", "web", "--presentation", "http"]
+
+[requirements]
+python_packages = ["numpy==2.5.3"]
+system = ["gpu", "python"]
+modules = [
+    { name = "isaacsim_application", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_rendering_lite_gl", surfaces = ["python"] },
+    { name = "isaacsim_rendering", surfaces = ["python"] },
+    { name = "isaacsim_rendering_full_rtx", surfaces = ["python"] },
+    { name = "isaacsim_viewports", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_common", surfaces = ["python"] },
+    { name = "isaacsim_usd", surfaces = ["python"] },
+]

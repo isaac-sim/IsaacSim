@@ -2,7 +2,9 @@ Package: tokio
 Version: 1.39.2
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/tokio-rs/tokio
+Homepage: https://crates.io/crates/tokio/1.39.2
+
+[LICENSE]
 
 MIT License
 

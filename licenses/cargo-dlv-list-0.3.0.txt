@@ -2,7 +2,9 @@ Package: dlv-list
 Version: 0.3.0
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/sgodwincs/dlv-list-rs
+Homepage: https://crates.io/crates/dlv-list/0.3.0
+
+[LICENSE]
 
 MIT License
 

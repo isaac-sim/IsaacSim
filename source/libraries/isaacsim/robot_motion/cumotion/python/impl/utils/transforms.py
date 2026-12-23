@@ -33,24 +33,24 @@ class ColliderBatchTransformOutput:
     positions_base_to_collider: wp.array(ndim=2, dtype=wp.float32)
     """Collider positions in base frame, shape (M, 3)."""
     quaternions_base_to_collider: wp.array(ndim=2, dtype=wp.float32)
-    """Collider quaternions in base frame (w, x, y, z), shape (M, 4)."""
+    """Collider quaternions in base frame (x, y, z, w), shape (M, 4)."""
     positions_world_to_collider: wp.array(ndim=2, dtype=wp.float32)
     """Collider positions in world frame, shape (M, 3)."""
     quaternions_world_to_collider: wp.array(ndim=2, dtype=wp.float32)
-    """Collider quaternions in world frame (w, x, y, z), shape (M, 4)."""
+    """Collider quaternions in world frame (x, y, z, w), shape (M, 4)."""
 
 
 @wp.kernel
 def compute_collider_transforms_kernel(
     # World-to-base transform (single transform, constant for all)
     position_base_to_world: wp.array(dtype=wp.float32, ndim=2),  # Shape: (1, 3)
-    quaternion_base_to_world: wp.array(dtype=wp.float32, ndim=2),  # Shape: (1, 4) - (w, x, y, z)
+    quaternion_base_to_world: wp.array(dtype=wp.float32, ndim=2),  # Shape: (1, 4) - (x, y, z, w)
     # Object transforms (N objects)
     positions_world_to_object: wp.array(dtype=wp.float32, ndim=2),  # Shape: (N, 3)
-    quaternions_world_to_object: wp.array(dtype=wp.float32, ndim=2),  # Shape: (N, 4) - (w, x, y, z)
+    quaternions_world_to_object: wp.array(dtype=wp.float32, ndim=2),  # Shape: (N, 4) - (x, y, z, w)
     # Collider transforms relative to their parent objects (M total colliders)
     positions_object_to_collider: wp.array(dtype=wp.float32, ndim=2),  # Shape: (M, 3)
-    quaternions_object_to_collider: wp.array(dtype=wp.float32, ndim=2),  # Shape: (M, 4) - (w, x, y, z)
+    quaternions_object_to_collider: wp.array(dtype=wp.float32, ndim=2),  # Shape: (M, 4) - (x, y, z, w)
     # Mapping from collider index to object index
     collider_to_object_indices: wp.array(dtype=wp.int32),  # Shape: (M,)
     # Outputs: collider transforms in world frame
@@ -66,11 +66,11 @@ def compute_collider_transforms_kernel(
 
     Args:
         position_base_to_world: Shape (1, 3).
-        quaternion_base_to_world: Shape (1, 4) - (w, x, y, z).
+        quaternion_base_to_world: Shape (1, 4) - (x, y, z, w).
         positions_world_to_object: Shape (N, 3).
-        quaternions_world_to_object: Shape (N, 4) - (w, x, y, z).
+        quaternions_world_to_object: Shape (N, 4) - (x, y, z, w).
         positions_object_to_collider: Shape (M, 3).
-        quaternions_object_to_collider: Shape (M, 4) - (w, x, y, z).
+        quaternions_object_to_collider: Shape (M, 4) - (x, y, z, w).
         collider_to_object_indices: Shape (M,).
         output_transforms: Collider transforms in world frame.
     """
@@ -84,10 +84,10 @@ def compute_collider_transforms_kernel(
     # Read base-to-world transform (constant, stored in first row)
     t_base_world = wp.vec3(position_base_to_world[0, 0], position_base_to_world[0, 1], position_base_to_world[0, 2])
     q_base_world = wp.quat(
-        quaternion_base_to_world[0, 1],  # x
-        quaternion_base_to_world[0, 2],  # y
-        quaternion_base_to_world[0, 3],  # z
-        quaternion_base_to_world[0, 0],  # w
+        quaternion_base_to_world[0, 0],  # x
+        quaternion_base_to_world[0, 1],  # y
+        quaternion_base_to_world[0, 2],  # z
+        quaternion_base_to_world[0, 3],  # w
     )
     transform_base_world_matrix = wp.transform_compose(
         t_base_world,
@@ -103,10 +103,10 @@ def compute_collider_transforms_kernel(
         positions_world_to_object[object_idx, 2],
     )
     q_world_object = wp.quat(
-        quaternions_world_to_object[object_idx, 1],  # x
-        quaternions_world_to_object[object_idx, 2],  # y
-        quaternions_world_to_object[object_idx, 3],  # z
-        quaternions_world_to_object[object_idx, 0],  # w
+        quaternions_world_to_object[object_idx, 0],  # x
+        quaternions_world_to_object[object_idx, 1],  # y
+        quaternions_world_to_object[object_idx, 2],  # z
+        quaternions_world_to_object[object_idx, 3],  # w
     )
     transform_world_object_matrix = wp.transform_compose(
         t_world_object,
@@ -122,10 +122,10 @@ def compute_collider_transforms_kernel(
         positions_object_to_collider[collider_idx, 2],
     )
     q_object_collider = wp.quat(
-        quaternions_object_to_collider[collider_idx, 1],  # x
-        quaternions_object_to_collider[collider_idx, 2],  # y
-        quaternions_object_to_collider[collider_idx, 3],  # z
-        quaternions_object_to_collider[collider_idx, 0],  # w
+        quaternions_object_to_collider[collider_idx, 0],  # x
+        quaternions_object_to_collider[collider_idx, 1],  # y
+        quaternions_object_to_collider[collider_idx, 2],  # z
+        quaternions_object_to_collider[collider_idx, 3],  # w
     )
     transform_object_collider_matrix = wp.transform_compose(
         t_object_collider,
@@ -139,38 +139,38 @@ def compute_collider_transforms_kernel(
     position_world_collider_out = wp.transform_get_translation(transform_world_to_collider)
     quaternion_world_collider_out = wp.transform_get_rotation(transform_world_to_collider)
 
-    # Write output (convert back to Isaac Sim format: w, x, y, z)
+    # Write output (native xyzw order)
     output_transforms.positions_world_to_collider[collider_idx, 0] = position_world_collider_out[0]
     output_transforms.positions_world_to_collider[collider_idx, 1] = position_world_collider_out[1]
     output_transforms.positions_world_to_collider[collider_idx, 2] = position_world_collider_out[2]
 
-    output_transforms.quaternions_world_to_collider[collider_idx, 0] = quaternion_world_collider_out[3]  # w
-    output_transforms.quaternions_world_to_collider[collider_idx, 1] = quaternion_world_collider_out[0]  # x
-    output_transforms.quaternions_world_to_collider[collider_idx, 2] = quaternion_world_collider_out[1]  # y
-    output_transforms.quaternions_world_to_collider[collider_idx, 3] = quaternion_world_collider_out[2]  # z
+    output_transforms.quaternions_world_to_collider[collider_idx, 3] = quaternion_world_collider_out[3]  # w
+    output_transforms.quaternions_world_to_collider[collider_idx, 0] = quaternion_world_collider_out[0]  # x
+    output_transforms.quaternions_world_to_collider[collider_idx, 1] = quaternion_world_collider_out[1]  # y
+    output_transforms.quaternions_world_to_collider[collider_idx, 2] = quaternion_world_collider_out[2]  # z
 
     transform_base_to_collider = wp.transform_multiply(transform_base_world, transform_world_to_collider)
     position_base_collider_out = wp.transform_get_translation(transform_base_to_collider)
     quaternion_base_collider_out = wp.transform_get_rotation(transform_base_to_collider)
 
-    # Write output (convert back to Isaac Sim format: w, x, y, z)
+    # Write output (native xyzw order)
     output_transforms.positions_base_to_collider[collider_idx, 0] = position_base_collider_out[0]
     output_transforms.positions_base_to_collider[collider_idx, 1] = position_base_collider_out[1]
     output_transforms.positions_base_to_collider[collider_idx, 2] = position_base_collider_out[2]
 
-    output_transforms.quaternions_base_to_collider[collider_idx, 0] = quaternion_base_collider_out[3]  # w
-    output_transforms.quaternions_base_to_collider[collider_idx, 1] = quaternion_base_collider_out[0]  # x
-    output_transforms.quaternions_base_to_collider[collider_idx, 2] = quaternion_base_collider_out[1]  # y
-    output_transforms.quaternions_base_to_collider[collider_idx, 3] = quaternion_base_collider_out[2]  # z
+    output_transforms.quaternions_base_to_collider[collider_idx, 3] = quaternion_base_collider_out[3]  # w
+    output_transforms.quaternions_base_to_collider[collider_idx, 0] = quaternion_base_collider_out[0]  # x
+    output_transforms.quaternions_base_to_collider[collider_idx, 1] = quaternion_base_collider_out[1]  # y
+    output_transforms.quaternions_base_to_collider[collider_idx, 2] = quaternion_base_collider_out[2]  # z
 
 
 def batch_compute_collider_transforms(
     position_base_to_world: wp.array,  # Shape: (1, 3) or (3,)
-    quaternion_base_to_world: wp.array,  # Shape: (1, 4) or (4,) - (w, x, y, z)
+    quaternion_base_to_world: wp.array,  # Shape: (1, 4) or (4,) - (x, y, z, w)
     positions_world_to_object: wp.array,  # Shape: (N, 3)
-    quaternions_world_to_object: wp.array,  # Shape: (N, 4) - (w, x, y, z)
+    quaternions_world_to_object: wp.array,  # Shape: (N, 4) - (x, y, z, w)
     positions_object_to_collider: wp.array,  # Shape: (M, 3)
-    quaternions_object_to_collider: wp.array,  # Shape: (M, 4) - (w, x, y, z)
+    quaternions_object_to_collider: wp.array,  # Shape: (M, 4) - (x, y, z, w)
     num_colliders_per_object: list[int],  # Length N, ith element = number of colliders for object i
     device: wp.Device | None = None,
     collider_to_object_indices: wp.array | None = None,  # Shape: (M,) - pre-built mapping; built internally if None
@@ -185,9 +185,9 @@ def batch_compute_collider_transforms(
 
     Args:
         position_base_to_world: Single transform position, shape (1, 3) or (3,).
-        quaternion_base_to_world: Single transform quaternion (w, x, y, z), shape (1, 4) or (4,).
+        quaternion_base_to_world: Single transform quaternion (x, y, z, w), shape (1, 4) or (4,).
         positions_world_to_object: Object positions in world frame, shape (N, 3).
-        quaternions_world_to_object: Object quaternions in world frame (w, x, y, z), shape (N, 4).
+        quaternions_world_to_object: Object quaternions in world frame (x, y, z, w), shape (N, 4).
         positions_object_to_collider: Collider positions relative to objects, shape (M, 3).
             All colliders are flattened - first all colliders of object 0, then object 1, etc.
         quaternions_object_to_collider: Collider quaternions relative to objects, shape (M, 4).
@@ -258,8 +258,8 @@ def batch_compute_collider_transforms(
     return output
 
 
-def _quat_multiply_wxyz(qa: np.ndarray, qb: np.ndarray) -> np.ndarray:
-    """Hamilton product of two batches of unit quaternions in (w, x, y, z) order.
+def _quat_multiply_xyzw(qa: np.ndarray, qb: np.ndarray) -> np.ndarray:
+    """Hamilton product of two batches of unit quaternions in (x, y, z, w) order.
 
     Args:
         qa: Left-hand quaternion(s), shape ``(..., 4)``.
@@ -268,21 +268,21 @@ def _quat_multiply_wxyz(qa: np.ndarray, qb: np.ndarray) -> np.ndarray:
     Returns:
         ``qa * qb`` with shape ``(..., 4)``. Broadcasts over the leading dimensions.
     """
-    aw, ax, ay, az = qa[..., 0], qa[..., 1], qa[..., 2], qa[..., 3]
-    bw, bx, by, bz = qb[..., 0], qb[..., 1], qb[..., 2], qb[..., 3]
+    ax, ay, az, aw = qa[..., 0], qa[..., 1], qa[..., 2], qa[..., 3]
+    bx, by, bz, bw = qb[..., 0], qb[..., 1], qb[..., 2], qb[..., 3]
     return np.stack(
         [
-            aw * bw - ax * bx - ay * by - az * bz,
             aw * bx + ax * bw + ay * bz - az * by,
             aw * by - ax * bz + ay * bw + az * bx,
             aw * bz + ax * by - ay * bx + az * bw,
+            aw * bw - ax * bx - ay * by - az * bz,
         ],
         axis=-1,
     )
 
 
-def _quat_rotate_wxyz(q: np.ndarray, v: np.ndarray) -> np.ndarray:
-    """Rotate a batch of 3-vectors by a batch of quaternions in (w, x, y, z) order.
+def _quat_rotate_xyzw(q: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """Rotate a batch of 3-vectors by a batch of quaternions in (x, y, z, w) order.
 
     Uses the cross-product form ``v + 2 * (q.xyz x (q.xyz x v + q.w * v))``, which
     avoids materializing a 3x3 rotation matrix per element and broadcasts cleanly.
@@ -294,8 +294,8 @@ def _quat_rotate_wxyz(q: np.ndarray, v: np.ndarray) -> np.ndarray:
     Returns:
         Rotated vector(s) with shape ``(..., 3)``.
     """
-    qw = q[..., 0:1]
-    qxyz = q[..., 1:4]
+    qw = q[..., 3:4]
+    qxyz = q[..., :3]
     t = 2.0 * np.cross(qxyz, v)
     return v + qw * t + np.cross(qxyz, t)
 
@@ -317,11 +317,11 @@ def compute_collider_transforms_cpu(
 
     Args:
         position_base_to_world: Shape ``(1, 3)`` or ``(3,)``.
-        quaternion_base_to_world: Shape ``(1, 4)`` or ``(4,)`` in (w, x, y, z) order.
+        quaternion_base_to_world: Shape ``(1, 4)`` or ``(4,)`` in (x, y, z, w) order.
         positions_world_to_object: Shape ``(N, 3)``.
-        quaternions_world_to_object: Shape ``(N, 4)`` in (w, x, y, z) order.
+        quaternions_world_to_object: Shape ``(N, 4)`` in (x, y, z, w) order.
         positions_object_to_collider: Shape ``(M, 3)``.
-        quaternions_object_to_collider: Shape ``(M, 4)`` in (w, x, y, z) order.
+        quaternions_object_to_collider: Shape ``(M, 4)`` in (x, y, z, w) order.
         collider_to_object_indices: Shape ``(M,)`` mapping each collider to its
             parent object index in ``[0, N)``.
 
@@ -338,12 +338,12 @@ def compute_collider_transforms_cpu(
     obj_quat = quaternions_world_to_object[collider_to_object_indices, :]
 
     # T_world_collider = T_world_object * T_object_collider
-    pos_world_collider = _quat_rotate_wxyz(obj_quat, positions_object_to_collider) + obj_pos
-    quat_world_collider = _quat_multiply_wxyz(obj_quat, quaternions_object_to_collider)
+    pos_world_collider = _quat_rotate_xyzw(obj_quat, positions_object_to_collider) + obj_pos
+    quat_world_collider = _quat_multiply_xyzw(obj_quat, quaternions_object_to_collider)
 
     # T_base_collider = T_base_world * T_world_collider
-    pos_base_collider = _quat_rotate_wxyz(base_quat, pos_world_collider) + base_pos
-    quat_base_collider = _quat_multiply_wxyz(base_quat, quat_world_collider)
+    pos_base_collider = _quat_rotate_xyzw(base_quat, pos_world_collider) + base_pos
+    quat_base_collider = _quat_multiply_xyzw(base_quat, quat_world_collider)
 
     return (
         pos_base_collider.astype(np.float32, copy=False),
@@ -361,7 +361,7 @@ def _position_quaternion_to_cumotion_pose(
 
     Args:
         position: Position array of size 3.
-        quaternion: Quaternion array of size 4 in (w, x, y, z) format.
+        quaternion: Quaternion array of size 4 in (x, y, z, w) format.
 
     Returns:
         cuMotion Pose3 object.
@@ -374,12 +374,12 @@ def _position_quaternion_to_cumotion_pose(
         raise ValueError("Position must be of size 3.")
 
     if quaternion.size != 4:
-        raise ValueError("Quaternion must be of size 4 (w, x, y, z).")
+        raise ValueError("Quaternion must be of size 4 (x, y, z, w).")
 
     position = position.flatten()
     quaternion = quaternion.flatten()
 
-    return cumotion.Pose3(translation=position, rotation=cumotion.Rotation3(*quaternion))
+    return cumotion.Pose3(translation=position, rotation=cumotion.Rotation3(*quaternion[[3, 0, 1, 2]]))
 
 
 def _to_numpy(input_array: list[float] | wp.array | np.ndarray) -> np.ndarray:
@@ -409,9 +409,9 @@ def isaac_sim_to_cumotion_pose(
 
     Args:
         position_world_to_target: Target position in world frame [x, y, z].
-        orientation_world_to_target: Target orientation in world frame as quaternion [w, x, y, z].
+        orientation_world_to_target: Target orientation in world frame as quaternion [x, y, z, w].
         position_world_to_base: Robot base position in world frame.
-        orientation_world_to_base: Robot base orientation in world frame as quaternion [w, x, y, z].
+        orientation_world_to_base: Robot base orientation in world frame as quaternion [x, y, z, w].
 
     Returns:
         cuMotion Pose3 object representing the target pose in robot base frame.
@@ -422,9 +422,9 @@ def isaac_sim_to_cumotion_pose(
 
             pose = isaac_sim_to_cumotion_pose(
                 position_world_to_target=[1.0, 2.0, 3.0],
-                orientation_world_to_target=[1.0, 0.0, 0.0, 0.0],
+                orientation_world_to_target=[0.0, 0.0, 0.0, 1.0],
                 position_world_to_base=[0.5, 0.5, 0.0],
-                orientation_world_to_base=[1.0, 0.0, 0.0, 0.0]
+                orientation_world_to_base=[0.0, 0.0, 0.0, 1.0]
             )
     """
     position_world_to_target = _to_numpy(position_world_to_target)
@@ -449,7 +449,7 @@ def isaac_sim_to_cumotion_pose(
     if orientation_world_to_base is not None:
         orientation_world_to_base = _to_numpy(orientation_world_to_base)
     else:
-        orientation_world_to_base = np.array([1.0, 0.0, 0.0, 0.0])
+        orientation_world_to_base = np.array([0.0, 0.0, 0.0, 1.0])
 
     transform_world_to_base = _position_quaternion_to_cumotion_pose(
         position=position_world_to_base, quaternion=orientation_world_to_base
@@ -472,11 +472,11 @@ def cumotion_to_isaac_sim_pose(
     Args:
         pose_base_to_target: Target pose in robot base frame.
         position_world_to_base: Robot base position in world frame.
-        orientation_world_to_base: Robot base orientation in world frame as quaternion [w, x, y, z].
+        orientation_world_to_base: Robot base orientation in world frame as quaternion [x, y, z, w].
 
     Returns:
         Tuple of (position, quaternion) as warp arrays where position has shape (3,)
-            and quaternion has shape (4,) in (w, x, y, z) format.
+            and quaternion has shape (4,) in (x, y, z, w) format.
 
     Example:
 
@@ -485,7 +485,7 @@ def cumotion_to_isaac_sim_pose(
             position, quaternion = cumotion_to_isaac_sim_pose(
                 pose_base_to_target,
                 position_world_to_base=[0.5, 0.5, 0.0],
-                orientation_world_to_base=[1.0, 0.0, 0.0, 0.0]
+                orientation_world_to_base=[0.0, 0.0, 0.0, 1.0]
             )
     """
     if position_world_to_base is not None:
@@ -500,7 +500,7 @@ def cumotion_to_isaac_sim_pose(
     if orientation_world_to_base is not None:
         orientation_world_to_base = _to_numpy(orientation_world_to_base)
     else:
-        orientation_world_to_base = np.array([1.0, 0.0, 0.0, 0.0])
+        orientation_world_to_base = np.array([0.0, 0.0, 0.0, 1.0])
 
     transform_world_to_base = _position_quaternion_to_cumotion_pose(
         position=position_world_to_base, quaternion=orientation_world_to_base
@@ -511,10 +511,10 @@ def cumotion_to_isaac_sim_pose(
     translation = wp.from_numpy(pose_world_to_target.translation, dtype=wp.float32)
     rotation = wp.array(
         [
-            pose_world_to_target.rotation.w(),
             pose_world_to_target.rotation.x(),
             pose_world_to_target.rotation.y(),
             pose_world_to_target.rotation.z(),
+            pose_world_to_target.rotation.w(),
         ],
         dtype=wp.float32,
     )
@@ -533,7 +533,7 @@ def isaac_sim_to_cumotion_translation(
     Args:
         position_world_to_target: Target position in world frame [x, y, z].
         position_world_to_base: Robot base position in world frame.
-        orientation_world_to_base: Robot base orientation in world frame as quaternion [w, x, y, z].
+        orientation_world_to_base: Robot base orientation in world frame as quaternion [x, y, z, w].
 
     Returns:
         Position vector in robot base frame as numpy array of shape (3,).
@@ -548,7 +548,7 @@ def isaac_sim_to_cumotion_translation(
             position_base = isaac_sim_to_cumotion_translation(
                 position_world_to_target=[1.0, 2.0, 3.0],
                 position_world_to_base=[0.5, 0.5, 0.0],
-                orientation_world_to_base=[1.0, 0.0, 0.0, 0.0]
+                orientation_world_to_base=[0.0, 0.0, 0.0, 1.0]
             )
     """
     if position_world_to_base is not None:
@@ -563,7 +563,7 @@ def isaac_sim_to_cumotion_translation(
     if orientation_world_to_base is not None:
         orientation_world_to_base = _to_numpy(orientation_world_to_base)
     else:
-        orientation_world_to_base = np.array([1.0, 0.0, 0.0, 0.0])
+        orientation_world_to_base = np.array([0.0, 0.0, 0.0, 1.0])
 
     transform_world_to_base = _position_quaternion_to_cumotion_pose(
         position=position_world_to_base, quaternion=orientation_world_to_base
@@ -595,7 +595,7 @@ def cumotion_to_isaac_sim_translation(
     Args:
         position_base_to_target: Target position in robot base frame [x, y, z].
         position_world_to_base: Robot base position in world frame.
-        orientation_world_to_base: Robot base orientation in world frame as quaternion [w, x, y, z].
+        orientation_world_to_base: Robot base orientation in world frame as quaternion [x, y, z, w].
 
     Returns:
         Position vector in world frame as warp array of shape (3,).
@@ -610,7 +610,7 @@ def cumotion_to_isaac_sim_translation(
             position_world = cumotion_to_isaac_sim_translation(
                 position_base_to_target=np.array([0.5, 1.0, 0.5]),
                 position_world_to_base=[0.5, 0.5, 0.0],
-                orientation_world_to_base=[1.0, 0.0, 0.0, 0.0]
+                orientation_world_to_base=[0.0, 0.0, 0.0, 1.0]
             )
     """
     if position_world_to_base is not None:
@@ -625,7 +625,7 @@ def cumotion_to_isaac_sim_translation(
     if orientation_world_to_base is not None:
         orientation_world_to_base = _to_numpy(orientation_world_to_base)
     else:
-        orientation_world_to_base = np.array([1.0, 0.0, 0.0, 0.0])
+        orientation_world_to_base = np.array([0.0, 0.0, 0.0, 1.0])
 
     if position_base_to_target.size != 3:
         raise ValueError("Input position_base_to_target must be an array of size 3, equal to (x, y, z)")
@@ -650,8 +650,8 @@ def isaac_sim_to_cumotion_rotation(
     Transforms an orientation from Isaac Sim world frame to cuMotion's robot base frame.
 
     Args:
-        orientation_world_to_target: Target orientation in world frame as quaternion [w, x, y, z].
-        orientation_world_to_base: Robot base orientation in world frame as quaternion [w, x, y, z].
+        orientation_world_to_target: Target orientation in world frame as quaternion [x, y, z, w].
+        orientation_world_to_base: Robot base orientation in world frame as quaternion [x, y, z, w].
 
     Returns:
         cuMotion Rotation3 object representing the orientation in robot base frame.
@@ -664,25 +664,25 @@ def isaac_sim_to_cumotion_rotation(
         .. code-block:: python
 
             rotation_base = isaac_sim_to_cumotion_rotation(
-                orientation_world_to_target=[1.0, 0.0, 0.0, 0.0],
-                orientation_world_to_base=[1.0, 0.0, 0.0, 0.0]
+                orientation_world_to_target=[0.0, 0.0, 0.0, 1.0],
+                orientation_world_to_base=[0.0, 0.0, 0.0, 1.0]
             )
     """
     if orientation_world_to_base is not None:
         orientation_world_to_base = _to_numpy(orientation_world_to_base)
     else:
-        orientation_world_to_base = np.array([1.0, 0.0, 0.0, 0.0])
+        orientation_world_to_base = np.array([0.0, 0.0, 0.0, 1.0])
 
     orientation_world_to_target = _to_numpy(orientation_world_to_target)
 
     if orientation_world_to_target.size != 4:
-        raise ValueError("Input orientation must be of size 4, equal to the quaternion (w, x, y, z).")
+        raise ValueError("Input orientation must be of size 4, equal to the quaternion (x, y, z, w).")
 
     orientation_world_to_target = orientation_world_to_target.flatten()
-    rotation_world_to_base = cumotion.Rotation3(*orientation_world_to_base)
+    rotation_world_to_base = cumotion.Rotation3(*orientation_world_to_base[[3, 0, 1, 2]])
 
     # convert to the base-frame, which is the frame used in cumotion:
-    return rotation_world_to_base.inverse() * cumotion.Rotation3(*orientation_world_to_target)
+    return rotation_world_to_base.inverse() * cumotion.Rotation3(*orientation_world_to_target[[3, 0, 1, 2]])
 
 
 def cumotion_to_isaac_sim_rotation(
@@ -697,10 +697,10 @@ def cumotion_to_isaac_sim_rotation(
     Args:
         orientation_base_to_target: Target orientation in robot base frame.
         position_world_to_base: Robot base position in world frame (unused, kept for consistency).
-        orientation_world_to_base: Robot base orientation in world frame as quaternion [w, x, y, z].
+        orientation_world_to_base: Robot base orientation in world frame as quaternion [x, y, z, w].
 
     Returns:
-        Orientation as warp array quaternion [w, x, y, z] of shape (4,).
+        Orientation as warp array quaternion [x, y, z, w] of shape (4,).
 
     Example:
 
@@ -708,24 +708,24 @@ def cumotion_to_isaac_sim_rotation(
 
             quaternion = cumotion_to_isaac_sim_rotation(
                 orientation_base_to_target,
-                orientation_world_to_base=[1.0, 0.0, 0.0, 0.0]
+                orientation_world_to_base=[0.0, 0.0, 0.0, 1.0]
             )
     """
     if orientation_world_to_base is not None:
         orientation_world_to_base = _to_numpy(orientation_world_to_base)
     else:
-        orientation_world_to_base = np.array([1.0, 0.0, 0.0, 0.0])
+        orientation_world_to_base = np.array([0.0, 0.0, 0.0, 1.0])
 
-    rotation_world_to_base = cumotion.Rotation3(*orientation_world_to_base)
+    rotation_world_to_base = cumotion.Rotation3(*orientation_world_to_base[[3, 0, 1, 2]])
     rotation_world_to_target = rotation_world_to_base * orientation_base_to_target
 
     # retun as a wp.array:
     return wp.array(
         [
-            rotation_world_to_target.w(),
             rotation_world_to_target.x(),
             rotation_world_to_target.y(),
             rotation_world_to_target.z(),
+            rotation_world_to_target.w(),
         ],
         dtype=wp.float32,
     )

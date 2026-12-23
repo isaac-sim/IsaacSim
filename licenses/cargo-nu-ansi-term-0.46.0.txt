@@ -2,7 +2,9 @@ Package: nu-ansi-term
 Version: 0.46.0
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/nushell/nu-ansi-term
+Homepage: https://crates.io/crates/nu-ansi-term/0.46.0
+
+[LICENCE]
 
 The MIT License (MIT)
 

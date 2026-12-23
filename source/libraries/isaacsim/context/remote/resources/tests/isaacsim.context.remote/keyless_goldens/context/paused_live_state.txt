@@ -1,0 +1,325 @@
+
+### 1 host: step 25 ms
+simulation: paused at 25000000
+
+### 2 sealed value
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "mass"
+    select: "mode"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "mass"
+    columns {
+      packed_float {
+        values: [2.5]
+      }
+    }
+  }
+  result_sets {
+    attributes: "mode"
+    columns {
+      packed_token {
+        values: "idle"
+      }
+    }
+  }
+  read_watermark_ns: 75000006
+  available_watermark_ns: 75000006
+simulation: paused at 25000000
+
+### 3 host: write /World/Box mass 9 in-process, untimed
+simulation: paused at 25000000
+
+### 4 untimed write while paused
+rpc: WriteWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  write {
+    update {
+      keys {
+        attribute {
+          attribute_name: "usd-path"
+        }
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+      values {
+        attribute {
+          attribute_name: "mode"
+        }
+        values {
+          packed_token {
+            values: "moved"
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+simulation: paused at 25000000
+
+### 5 untimed read while paused
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "mass"
+    select: "mode"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "mass"
+    columns {
+      packed_float {
+        values: [2.5]
+      }
+    }
+  }
+  result_sets {
+    attributes: "mode"
+    columns {
+      packed_token {
+        values: "idle"
+      }
+    }
+  }
+  read_watermark_ns: 75000006
+  available_watermark_ns: 75000006
+simulation: paused at 25000000
+
+### 6 read at the latest end while paused
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "mass"
+    select: "mode"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+    simulation_time_range {
+      simulation_time_ns: 75000006
+    }
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "mass"
+    columns {
+      packed_float {
+        values: [2.5]
+      }
+    }
+  }
+  result_sets {
+    attributes: "mode"
+    columns {
+      packed_token {
+        values: "idle"
+      }
+    }
+  }
+  read_watermark_ns: 75000006
+  available_watermark_ns: 75000006
+simulation: paused at 25000000
+
+### 7 timestamped read while paused
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "mass"
+    select: "mode"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+    history: LATEST_TIMESTAMPED
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: 6
+    attributes: "mass"
+    columns {
+      packed_float {
+        values: [2.5]
+      }
+    }
+  }
+  result_sets {
+    simulation_time_ns: 6
+    attributes: "mode"
+    columns {
+      packed_token {
+        values: "idle"
+      }
+    }
+  }
+  read_watermark_ns: 75000006
+  available_watermark_ns: 75000006
+simulation: paused at 25000000
+
+### 8 read from a start ordinal while paused
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "mass"
+    select: "mode"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+    simulation_time_range {
+      start_simulation_time_ns: 60000004
+    }
+    history: LATEST_TIMESTAMPED
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  read_watermark_ns: 75000006
+  available_watermark_ns: 75000006
+simulation: paused at 25000000
+
+### 9 simulation time while paused
+rpc: ReadSimulationTime
+request metadata:
+request:
+  simulation_id: "sim"
+status: 0
+message:
+details:
+trailers:
+response:
+  simulation_time_ns: 75000006
+simulation: paused at 25000000
+
+### 10 host: step 10 ms
+simulation: paused at 35000000
+
+### 11 timestamped read after the step
+rpc: ReadWorldState
+request metadata:
+request:
+  simulation_id: "sim"
+  read {
+    select: "mass"
+    select: "mode"
+    filter {
+      predicates {
+        attribute: "usd-path"
+        op: IN
+        values {
+          packed_string {
+            values: "/World/Box"
+          }
+        }
+      }
+    }
+    history: LATEST_TIMESTAMPED
+  }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: 75000009
+    attributes: "mass"
+    columns {
+      packed_float {
+        values: [9]
+      }
+    }
+  }
+  result_sets {
+    simulation_time_ns: 75000009
+    attributes: "mode"
+    columns {
+      packed_token {
+        values: "moved"
+      }
+    }
+  }
+  read_watermark_ns: 105000006
+  available_watermark_ns: 105000006
+simulation: paused at 35000000

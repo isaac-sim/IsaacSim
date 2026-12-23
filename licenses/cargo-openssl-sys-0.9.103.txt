@@ -2,7 +2,9 @@ Package: openssl-sys
 Version: 0.9.103
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/sfackler/rust-openssl
+Homepage: https://crates.io/crates/openssl-sys/0.9.103
+
+[LICENSE-MIT]
 
 Copyright (c) 2014 Alex Crichton
 

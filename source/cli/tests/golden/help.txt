@@ -1,0 +1,337 @@
+===== --help
+usage: isaacsim-cli [-h] [--version] [-v | --plain] COMMAND ...
+
+Download, build, run, and test Isaac Sim examples.
+
+options:
+  -h, --help     show this help message and exit
+  --version      show program's version number and exit
+  -v, --verbose  Show full setup and build output and save a log
+  --plain        Show plain setup and build output
+
+commands:
+  COMMAND
+    download     Download catalog examples into a workspace.
+    init         Create a development workspace.
+    create       Create a project that uses chosen Isaac Sim libraries.
+    doctor       Check system compatibility and example requirements.
+    list         List examples and series in a workspace or checkout.
+    build        Build examples.
+    run          Run one example.
+    test         Test examples.
+    tui          Open the interactive examples frontend, optionally with a workspace or checkout.
+    completion   Print, install, or uninstall shell completion.
+===== download --help
+usage: isaacsim-cli download (ID [ID ...] | --all) [OPTIONS]
+
+Download example or series IDs, or use --all for every catalog example.
+
+positional arguments:
+  ID                    Example or series IDs
+
+options:
+  -h, --help            show this help message and exit
+  --release-url RELEASE_URL
+                        Published release manifest URL
+  --output OUTPUT       Workspace destination (default: current directory)
+  --yes                 Confirm new workspace initialization
+  --all                 Download all catalog examples
+
+Example: isaacsim-cli download hello_world.python
+===== init --help
+usage: isaacsim-cli init --source-root PATH [--workspace PATH] [--wheels DIR] [OPTIONS]
+
+Create a workspace over the examples of a source checkout.
+
+options:
+  -h, --help            show this help message and exit
+  --source-root SOURCE_ROOT
+                        Isaac Sim checkout containing examples
+  --workspace WORKSPACE
+                        New workspace destination (default: current directory)
+  --wheels WHEELS       Library wheels to install (default: the checkout's Release wheels, when
+                        built)
+  --release-url RELEASE_URL
+                        Release manifest providing pinned library wheels
+  --yes                 Confirm new workspace initialization
+
+Example: isaacsim-cli init --source-root . --workspace ../dev
+===== create --help
+usage: isaacsim-cli create NAME --template TEMPLATE --libs ID [ID ...] [OPTIONS]
+
+Create a project that uses chosen Isaac Sim libraries. Required libraries are added automatically.
+The project is written to source/examples/libraries/projects/NAME in the workspace and runs with
+isaacsim-cli run NAME.
+
+positional arguments:
+  NAME                  Project name: lowercase letters, digits, underscores
+
+options:
+  -h, --help            show this help message and exit
+  --template {python,cpp,cpp_python,c}
+                        Project type; each copies the matching hello_world example
+  --libs ID [ID ...], --lib ID [ID ...]
+                        Libraries to depend on, such as isaacsim_client; repeatable
+  --dry-run             Show the libraries and warnings; write nothing
+  --release-url RELEASE_URL
+                        Release manifest URL for a new workspace or --dry-run
+
+Workspace:
+  --workspace WORKSPACE
+                        Workspace to write to (default: current directory; created if missing)
+  --yes                 Confirm new workspace initialization
+
+Example: isaacsim-cli create my_sim --template cpp --libs isaacsim_physics
+===== doctor --help
+usage: isaacsim-cli doctor [OPTIONS] [EXAMPLE_ID]
+
+Check system compatibility and example requirements.
+
+positional arguments:
+  EXAMPLE_ID            Example ID to check; omit for general system checks
+
+Options:
+  -h, --help            Show this help message and exit
+  -v, --verbose         Show check paths and diagnostic details
+
+Workspace or source checkout:
+  --workspace WORKSPACE
+                        Examples workspace directory to check
+  --source-root SOURCE_ROOT
+                        Isaac Sim source checkout to check
+  --config {Release,Debug}
+                        Existing source build to inspect (default: Release); does not build or
+                        change configuration
+  --python PYTHON       Python for the source runner or an unprepared workspace; prepared
+                        workspaces use their saved Python
+
+Example: isaacsim-cli doctor hello_world.cpp
+===== list --help
+usage: isaacsim-cli list [OPTIONS]
+
+List examples and series in a workspace or checkout. Without either, list the bundled catalog.
+
+options:
+  -h, --help            show this help message and exit
+  --available           List the published catalog, even in a workspace or checkout
+  --release-url RELEASE_URL
+                        Catalog release manifest URL; requires --available
+  --format {table,json}
+                        Checkout listing format
+
+Workspace or source checkout:
+  --workspace WORKSPACE
+                        Existing examples workspace
+  --source-root SOURCE_ROOT
+                        Isaac Sim checkout containing examples
+
+Example: isaacsim-cli list --available
+===== build --help
+usage: isaacsim-cli build [OPTIONS] [ID ...]
+
+Build examples. A workspace in the current directory is the default, then the CLI checkout, then
+the current directory; select one example or series in a workspace. A checkout accepts multiple
+IDs and defaults to all.
+
+positional arguments:
+  ID                    Example or series IDs
+
+options:
+  -h, --help            show this help message and exit
+  --python PYTHON       Interpreter for a workspace or TUI; ignored by direct source commands
+  --yes                 Confirm new workspace initialization
+
+Workspace or source checkout:
+  --workspace WORKSPACE
+                        Create or reopen an examples workspace
+  --source-root SOURCE_ROOT
+                        Isaac Sim checkout containing examples
+  --config {Release,Debug}
+                        Build config for a checkout (default: Release; saved workspaces use
+                        Release)
+
+Source checkout:
+  --build-root BUILD_ROOT
+                        Example build directory (default: _build/examples)
+  --build-jobs BUILD_JOBS
+                        Maximum simultaneous example builds
+  --compile-jobs COMPILE_JOBS
+                        Maximum compiler processes per example
+  -v, --verbose         Show full setup and build output and save a log
+  --plain               Show plain setup and build output
+  --dev                 Use the configured source library build
+  --installed           Use only the currently active environment, without preparing libraries
+  --active-python-dependencies
+                        With --installed, require external Python packages in the active
+                        environment
+  --refresh-python-dependencies
+                        Reinstall external Python dependencies
+  --cmake CMAKE         CMake executable (default: CMAKE_COMMAND or cmake)
+  --generator GENERATOR
+                        CMake generator
+  --generator-platform GENERATOR_PLATFORM
+                        Target platform for the CMake generator
+  --generator-toolset GENERATOR_TOOLSET
+                        Toolset for the CMake generator
+  --make-program MAKE_PROGRAM
+                        Build tool executable, such as Ninja
+
+Dependency overrides:
+  --python-override REQUIREMENT
+                        Override an external Python dependency (exact version or named wheel URL);
+                        repeatable
+  --allow-incompatible-dependencies
+                        Allow metadata conflicts; requires --python-override
+  --sdk-prefix PATH     Use this SDK prefix instead of CMAKE_PREFIX_PATH in wheel mode; repeatable
+
+Example: isaacsim-cli build hello_world.python
+===== run --help
+usage: isaacsim-cli run [OPTIONS] EXAMPLE_ID [-- EXAMPLE_ARGS...]
+
+Run one example. A workspace in the current directory is the default, then the CLI checkout, then
+the current directory.
+
+positional arguments:
+  EXAMPLE_ID            Example ID, root path, script path, or example directory
+
+options:
+  -h, --help            show this help message and exit
+  --python PYTHON       Interpreter for a workspace or TUI; ignored by direct source commands
+  --yes                 Confirm new workspace initialization
+
+Workspace or source checkout:
+  --workspace WORKSPACE
+                        Create or reopen an examples workspace
+  --source-root SOURCE_ROOT
+                        Isaac Sim checkout containing examples
+  --config {Release,Debug}
+                        Build config for a checkout (default: Release; saved workspaces use
+                        Release)
+
+Source checkout:
+  --build-root BUILD_ROOT
+                        Example build directory (default: _build/examples)
+  --build-jobs BUILD_JOBS
+                        Maximum simultaneous example builds
+  --compile-jobs COMPILE_JOBS
+                        Maximum compiler processes per example
+  -v, --verbose         Show full setup and build output and save a log
+  --plain               Show plain setup and build output
+  --dev                 Use the configured source library build
+  --installed           Use only the currently active environment, without preparing libraries
+  --active-python-dependencies
+                        With --installed, require external Python packages in the active
+                        environment
+  --refresh-python-dependencies
+                        Reinstall external Python dependencies
+  --cmake CMAKE         CMake executable (default: CMAKE_COMMAND or cmake)
+  --generator GENERATOR
+                        CMake generator
+  --generator-platform GENERATOR_PLATFORM
+                        Target platform for the CMake generator
+  --generator-toolset GENERATOR_TOOLSET
+                        Toolset for the CMake generator
+  --make-program MAKE_PROGRAM
+                        Build tool executable, such as Ninja
+  --no-build            Run the existing example build
+
+Dependency overrides:
+  --python-override REQUIREMENT
+                        Override an external Python dependency (exact version or named wheel URL);
+                        repeatable
+  --allow-incompatible-dependencies
+                        Allow metadata conflicts; requires --python-override
+  --sdk-prefix PATH     Use this SDK prefix instead of CMAKE_PREFIX_PATH in wheel mode; repeatable
+
+Use -- to separate example arguments from CLI options. Example: isaacsim-cli run
+hello_world.python. Profile with: run [OPTIONS] nsys [PROFILER_OPTIONS] EXAMPLE_ID [--
+EXAMPLE_ARGS...]; use 'run nsys --help' for profiler options.
+===== test --help
+usage: isaacsim-cli test [OPTIONS] [EXAMPLE_ID[:TEST_NAME] ...]
+
+Test examples. A workspace in the current directory is the default, then the CLI checkout, then
+the current directory; select one example or series in a workspace. A checkout accepts multiple
+IDs and defaults to all. Use EXAMPLE_ID:TEST_NAME to select a test.
+
+positional arguments:
+  EXAMPLE_ID[:TEST_NAME]
+                        Example or test IDs
+
+options:
+  -h, --help            show this help message and exit
+  --python PYTHON       Interpreter for a workspace or TUI; ignored by direct source commands
+  --yes                 Confirm new workspace initialization
+
+Workspace or source checkout:
+  --workspace WORKSPACE
+                        Create or reopen an examples workspace
+  --source-root SOURCE_ROOT
+                        Isaac Sim checkout containing examples
+  --config {Release,Debug}
+                        Build config for a checkout (default: Release; saved workspaces use
+                        Release)
+
+Source checkout:
+  --build-root BUILD_ROOT
+                        Example build directory (default: _build/examples)
+  --build-jobs BUILD_JOBS
+                        Maximum simultaneous example builds
+  --compile-jobs COMPILE_JOBS
+                        Maximum compiler processes per example
+  -v, --verbose         Show full setup and build output and save a log
+  --plain               Show plain setup and build output
+  --dev                 Use the configured source library build
+  --installed           Use only the currently active environment, without preparing libraries
+  --active-python-dependencies
+                        With --installed, require external Python packages in the active
+                        environment
+  --refresh-python-dependencies
+                        Reinstall external Python dependencies
+  --cmake CMAKE         CMake executable (default: CMAKE_COMMAND or cmake)
+  --generator GENERATOR
+                        CMake generator
+  --generator-platform GENERATOR_PLATFORM
+                        Target platform for the CMake generator
+  --generator-toolset GENERATOR_TOOLSET
+                        Toolset for the CMake generator
+  --make-program MAKE_PROGRAM
+                        Build tool executable, such as Ninja
+  --prepare-only        Prepare dependencies and build selected tests without running them
+  --no-build            Test current successful example builds under --build-root
+  --junit-output JUNIT_OUTPUT
+                        Save test results and build/test durations as JUnit XML
+  --test-jobs TEST_JOBS
+                        Maximum simultaneous tests that do not use full.rtx, including lite.gl
+                        renderer tests. Above one, tests that may use full.rtx run one at a time
+                        on a separate thread alongside them, and the tests of one example never
+                        overlap. Default: 1, every test runs in order
+
+Dependency overrides:
+  --python-override REQUIREMENT
+                        Override an external Python dependency (exact version or named wheel URL);
+                        repeatable
+  --allow-incompatible-dependencies
+                        Allow metadata conflicts; requires --python-override
+  --sdk-prefix PATH     Use this SDK prefix instead of CMAKE_PREFIX_PATH in wheel mode; repeatable
+
+Example: isaacsim-cli test hello_world.python
+===== tui --help
+usage: isaacsim-cli tui [OPTIONS]
+
+Open the interactive examples frontend, optionally with a workspace or checkout.
+
+options:
+  -h, --help            show this help message and exit
+  --python PYTHON       Interpreter for a workspace or TUI; ignored by direct source commands
+  --version             show program's version number and exit
+
+Workspace or source checkout:
+  --workspace WORKSPACE
+                        Create or reopen an examples workspace
+  --source-root SOURCE_ROOT
+                        Isaac Sim checkout containing examples
+  --config {Release,Debug}
+                        Build config for a checkout (default: Release; saved workspaces use
+                        Release)
+
+Example: isaacsim-cli tui --workspace ./examples

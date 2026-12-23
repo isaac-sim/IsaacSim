@@ -1,339 +1,150 @@
-![Isaac Sim](docs/readme/hero_shot_compressed.png)
-
----
 # Isaac Sim
 
-[![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://docs.python.org/3/whatsnew/3.12.html)
-[![Linux platform](https://img.shields.io/badge/platform-linux--64-orange.svg)](https://releases.ubuntu.com/22.04/)
-[![Linux aarch64 platform](https://img.shields.io/badge/platform-linux--aarch64-orange.svg)](https://docs.nvidia.com/dgx/dgx-os-7-user-guide/introduction.html)
-[![Windows platform](https://img.shields.io/badge/platform-windows--64-orange.svg)](https://www.microsoft.com/en-us/)
-[![License](https://img.shields.io/badge/license-Apache--2.0-yellow.svg)](LICENSE)
+Isaac Sim has standalone libraries for robotics simulation, scene and asset processing, rendering,
+and sensors. The libraries have C, C++, and Python APIs.
 
-NVIDIA Isaac Sim™ is a simulation platform built on NVIDIA Omniverse, designed to develop, test, train, and deploy AI-powered robots in realistic virtual environments. It supports importing robotic systems from common formats such as URDF, MJCF, and CAD. The simulator leverages high-fidelity, GPU-accelerated physics engines to simulate accurate dynamics and support multi-sensor RTX rendering at scale. It comes equipped with end-to-end workflows including synthetic data generation, reinforcement learning, ROS integration, and digital twin simulation. Isaac Sim provides the infrastructure needed to support robotics development at any stage.
+## Quick start
 
-## Key Features
+### Run Hello World with the prebuilt CLI
 
-- [Asset Import & Export](https://docs.isaacsim.omniverse.nvidia.com/latest/importer_exporter/importers_exporters.html): Importing and exporting robots and environments from and to non-USD format.
-- [Robot Tuning](https://docs.isaacsim.omniverse.nvidia.com/latest/robot_setup/index.html): Optimize robot for physics accuracy, computation efficiency, or photorealism
-- [Robot Simulation](https://docs.isaacsim.omniverse.nvidia.com/latest/robot_simulation/index.html): Tools for moving robots, such as controllers, motion generation and kinematics solvers, and policy integration.
-- [Sensors](https://docs.isaacsim.omniverse.nvidia.com/latest/sensors/index.html): RTX and physics-based sensors
+You need Python 3.12, pip and Git. On Windows, install the
+[Visual C++ runtime](docs/isaacsim_libraries/installation.rst) first.
 
-## Key Applications
+In a Python 3.12 virtual environment, install the CLI from NVIDIA PyPI and run the example
+in a new folder.
 
-- [Isaac Lab](https://docs.isaacsim.omniverse.nvidia.com/latest/isaac_lab_tutorials/index.html): GPU-accelerated framework built for reinforcement learning, imitation learning, and motion planning.
-- [ROS Bridge](https://docs.isaacsim.omniverse.nvidia.com/latest/ros2_tutorials/ros2_landing_page.html): Integration with Robot Operating System (ROS).
-- [Synthetic Data Generation](https://docs.isaacsim.omniverse.nvidia.com/latest/synthetic_data_generation/index.html): Collection of SDG tools
+```console
+python -m pip install --extra-index-url https://pypi.nvidia.com "isaacsim-cli==7.0.0a2"
+mkdir my-examples
+cd my-examples
+isaacsim-cli run hello_world.python
+```
 
-## Documentation
+When prompted, confirm that the CLI can use `my-examples`. It downloads the example,
+installs its dependencies and prints `Hello World from Python.`
 
-For the latest Isaac Sim documentation, see [Isaac Sim Documentation](https://docs.isaacsim.omniverse.nvidia.com/latest/index.html).
-Follow these links to get started:
+See the [CLI guide](docs/isaacsim_libraries/installation/cli.rst) to find and run other examples.
 
-- [Tutorials](https://docs.isaacsim.omniverse.nvidia.com/latest/introduction/quickstart_index.html)
-- [Assets](https://docs.isaacsim.omniverse.nvidia.com/latest/assets/usd_assets_overview.html)
+### Build from source
 
-
-## Prerequisites and Environment Setup
-
-Ensure your system is set up with the following before building Isaac Sim:
-
-- **Operating System**: Windows 11 or Linux (Ubuntu 22.04/24.04)
-
-  > **(Linux) Ubuntu 24.04**
-  > Building with Ubuntu 24.04 requires GCC/G++ 11 to be installed, GCC/G++ 12+ is not supported.
-
-- **GPU**: For additional information on GPU features and requirements, see [NVIDIA GPU Requirements](https://docs.omniverse.nvidia.com/dev-guide/latest/common/technical-requirements.html)
-
-  #### Local Workstation
-
-  | Min | Recommended | Best |
-  |-----|-------------|------|
-  | RTX 4080 | RTX 5080 | RTX PRO 6000 Blackwell Workstation |
-  |  | RTX 5880 Ada | RTX PRO 5000 Blackwell Workstation |
-
-  #### Datacenter
-
-  | Min | Recommended | Best |
-  |-----|-------------|------|
-  | A40 | L40S | RTX PRO 6000 Blackwell Server |
-  |  | L20 | |
-
-- **Driver**: See [NVIDIA Driver Requirements](https://docs.omniverse.nvidia.com/dev-guide/latest/common/technical-requirements.html)
-
-- **Internet Access**: Required for downloading the Omniverse Kit SDK, extensions, and tools. Allow outbound HTTPS
-  access to `ovextensionsprod.blob.core.windows.net` so the build can resolve public Kit and Isaac Sim extensions.
-
-
-
-### Required Software Dependencies
-
-- [**Git**](https://git-scm.com/downloads): For version control and repository management
-
-- [**Git LFS**](https://git-lfs.com/): For managing large files within the repository
-
-- **(Windows - C++ Only) Microsoft Visual Studio 2022**:
-
-- Install Visual Studio 2022, Windows SDK, and MSVC using Winget by running the following command in PowerShell:
-
-  ```powershell
-  winget install --id=Microsoft.VisualStudio.2022.Community -e --override "--add Microsoft.VisualStudio.Workload.NativeDesktop --includeRecommended"
-  ```
-  
-  [Additional information on Windows development configuration](docs/readme/windows_developer_configuration.md)
-
-
-- **(Linux) build-essentials**: A package that includes `make` and other essential tools for building applications.  For Ubuntu, install with:
-
-  ```bash
-  sudo apt-get install build-essential
-  ```
-
-  > **(Linux) ⚠️**
-  > Please use GCC/G++ 11, higher versions are not supported yet. To install GCC/G++ 11, run the following commands:
-  > ```bash
-  > sudo apt-get install gcc-11 g++-11
-  > sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-11 200
-  > sudo update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-11 200
-  > ```
-
-  > **(Linux aarch64) ⚠️**
-  > On aarch64 hosts (e.g. DGX Spark), X11 development headers are required to build Python packages that lack pre-built wheels:
-  > ```bash
-  > sudo apt-get install -y libx11-dev xorg-dev
-  > ```
-
-  > **Compiler Version Check ⚠️**
-  > We have added a version checker to our build process. If you do not have the default versions you are still able to execute a build, add  `--skip-compiler-version-check` to `build.[sh/bat]` when building.  Proceed at your own risk, unsupported build environments may encounter build and runtime issues.
-
-### Recommended Software
-
-- [**(Linux) Docker**](https://docs.docker.com/engine/install/ubuntu/): For containerized development and deployment. **Ensure non-root users have Docker permissions.**
-
-- [**(Linux) NVIDIA Container Toolkit**](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html): For GPU-accelerated containerized development and deployment. **Installation and Configuring Docker steps are required.**
-
-- [**VSCode**](https://code.visualstudio.com/download) (or your preferred IDE): For code editing and development
-
-## Quick Start
-
-This section guides you through building Isaac Sim from source code.
-
-### 1. Clone the Repository
-
+To build Isaac Sim 7.0.0a2, you need Git, Git LFS, and access to the
+[build dependencies](docs/isaacsim_libraries/installation.rst) for this release.
+Enable Git LFS before cloning the release tag so Git downloads the assets during checkout.
 
 ```bash
-git clone -b main https://github.com/isaac-sim/IsaacSim.git isaacsim
-cd isaacsim
 git lfs install
-git lfs pull
+git clone --branch v7.0.0a2 https://github.com/isaac-sim/IsaacSim.git isaacsim
+cd isaacsim
 ```
 
-### 2. Build
-
-Run the following command to initiate the configuration wizard:
-
-**Linux:**
-
-Confirm that GCC/G++ 11 is being used before building using the following commands:
+Build all libraries and source examples from the repository root:
 
 ```bash
-gcc --version
-g++ --version
+./build.sh -r
 ```
 
-```bash
-./build.sh
-```
-
-**Windows:**
-
-> **⚠️ Windows Path Length Limitation**
-> Windows has a path length limitation of 260 characters. If you encounter errors related missing files or other build errors, try moving the repository to a shorter path.
+On Windows:
 
 ```powershell
-build.bat
+.\build.bat -r
 ```
 
-### 3. Run
+The launcher downloads the version of Pixi specified by the repository if it is missing
+from the cache. It uses the locked dependencies, CMake, and Ninja to build the libraries
+first, then the examples.
 
-> **⚠️ Startup Time**
-> The first time loading Isaac Sim may take up to several minutes as Extensions and Shader are loaded and cached. The subsequent startup time should be in the ranges of 10-30 seconds depending on hardware configuration.
+- Use `-d` for Debug or `-r -d` for both Release and Debug.
+- Run `./build.sh libraries` to build only the libraries.
+- Run `./build.sh cli` to package the CLI.
 
+On Windows, use `build.bat` with the same targets and options.
 
+See the [library build guide](docs/isaacsim_libraries/development/build.rst)
+for supported profiles, platform requirements, dependency configuration, and build options.
 
-Navigate to the corresponding binary directory for your platform and run the executable.
+## Tests and examples
 
-**Linux (x86_64):**
-```bash
-cd _build/linux-x86_64/release
-./isaac-sim.sh
-```
-
-**Linux (aarch64):**
-```bash
-cd _build/linux-aarch64/release
-./isaac-sim.sh
-```
-
-**Windows:**
-```powershell
-cd _build/windows-x86_64/release
-isaac-sim.bat
-```
-
-> NOTE: If this is your first time building Isaac Sim, you will be prompted to accept the Omniverse Licensing Terms.
-
-
-
-## Advanced Build Options
-
-
-Isaac Sim uses a custom build system with the following key options:
-
-
-### Core Build Options
-- `-c, --clean`: Clean the repository and exit
-- `-x, --rebuild`: Clean the repository before building (full rebuild)
-- `-h, --help`: Show all available build options
-
-
-### Configuration Options
-- `--config [debug|release]`: Specify build configuration (default: both)
-- `-d, --debug`: Build only debug configuration
-- `-r, --release`: Build only release configuration
-
-
-### Advanced Options
-- `-j NUM_CORES, --jobs NUM_CORES`: Limit the number of parallel compilation jobs
-- `-v, --verbose`: Enable verbose build output
-- `-q, --quiet`: Suppress build output
-
-
-### Build Steps Control
-- `--fetch-only`: Only fetch dependencies and stop
-- `-g, --generate`: Generate projects, stage files and stop
-- `-s, --stage`: Stage files, skip generation step
-- `-b, --build-only`: Only perform building step, skip others
-- `--post-build-only`: Only perform post-build step
-
-## Usage
-Congratulations on installing Isaac Sim! To get started with using Isaac Sim, follow these [Quick Tutorials](https://docs.isaacsim.omniverse.nvidia.com/latest/introduction/quickstart_index.html). For more information, visit our full [documentation](https://docs.isaacsim.omniverse.nvidia.com/latest/index.html).
-
-## Additional Build Tools
-
-Beyond building and running from source (see [Quick Start](#quick-start)), Isaac Sim can also be packaged as a standalone binary archive, built as Python wheels, or deployed as a Docker container.
-
-### Binary Package
-
-Build a standalone redistributable binary package from source. A successful [build](#quick-start) is required before packaging.
-
-**Linux:**
+Build the libraries. Then run their tests:
 
 ```bash
-./repo.sh package --config release -m isaac-sim-standalone
+./build.sh libraries -r --test
 ```
 
-> **Note:** The same command works on both x86_64 and aarch64 hosts. The build system detects the platform automatically.
-
-**Windows:**
-
-```powershell
-.\repo.bat package --config release -m isaac-sim-standalone
-```
-
-The packaged archive is written to the `_build/packages/` directory.
-
-### PIP Packages
-
-Build Isaac Sim Python (PIP) wheels locally from a successful [build](#quick-start). Pre-built wheels for released versions are also available on [pypi.nvidia.com](https://pypi.nvidia.com); see [Install Isaac Sim using PIP](https://docs.isaacsim.omniverse.nvidia.com/latest/installation/install_python.html#installation-using-pip) for the install-only path.
-
-A successful [build](#quick-start) is required before packaging.
-
-**Linux:**
+Use `.\build.bat libraries` with the same arguments on Windows. See [TESTING.md](TESTING.md)
+for test guidance and [source examples](source/examples/README.md) for example entry points. List
+the available examples or run a small Python example:
 
 ```bash
-./repo.sh python_package --create
-./repo.sh comment_archive_deps
-./repo.sh python_package --wheel
+./isaacsim-cli.sh list
+./isaacsim-cli.sh run hello_world.python
 ```
 
-**Windows:**
+On Windows, use `.\isaacsim-cli.bat` with the same arguments.
 
-```powershell
-.\repo.bat python_package --create
-.\repo.bat comment_archive_deps
-.\repo.bat python_package --wheel
+See the [example runner guide](docs/isaacsim_libraries/development/examples.rst)
+to find and run examples.
+
+## Use Isaac Sim in your application
+
+To use the logging library in your Python 3.12 application, install `isaacsim-common` from NVIDIA PyPI.
+
+```console
+python -m pip install --extra-index-url https://pypi.nvidia.com "isaacsim-common==7.0.0a2"
 ```
 
-The three steps, in order:
+See [Use libraries in your application](docs/isaacsim_libraries/installation/libraries.rst) for Python, C and C++ examples.
 
-1. `python_package --create` stages per-package source trees under `_build/packages/python/` from the wheel definitions in [python_packages.toml](python_packages.toml).
-2. `comment_archive_deps` comments out references to Kit pip-archive extensions (`omni.kit.pip_archive`, `omni.isaac.core_archive`, `omni.isaac.ml_archive`, `omni.pip.compute`, `omni.pip.cloud`, `isaacsim.pip.newton`, `isaacsim.pip.nv`, `isaacsim.pip.onnx`) in the generated `extension.toml` and `*.kit` files so wheel metadata is self-contained.
-3. `python_package --wheel` builds the `.whl` files into `_build/packages/dist/`.
+The command-line interface source is in [source/cli](source/cli).
 
-Install locally-built wheels into a Python 3.12 virtual environment:
+## Documentation and development
+
+To build and validate Python wheels and SDKs, see the [packaging guide](docs/isaacsim_libraries/development/packaging.rst).
+
+The [documentation sources](docs/isaacsim_libraries/index.rst) include the library
+guides and tutorials. Build the complete site, including API references and the
+Catalog of examples, benchmarks, applications, and tools, on Linux x86-64 from the repository root:
 
 ```bash
-python3.12 -m venv .venv
-source .venv/bin/activate
-python -m pip install _build/packages/dist/*.whl
+./tools/build_docs.sh
+bash skills/build-docs/scripts/serve_docs.sh
 ```
 
-> **(Linux aarch64) ⚠️**
-> On aarch64 hosts, X11 development headers are required to build transitive Python dependencies that lack pre-built aarch64 wheels (same note as under [Prerequisites and Environment Setup](#prerequisites-and-environment-setup)):
-> ```bash
-> sudo apt-get install -y libx11-dev xorg-dev
-> ```
+The build prepares native libraries and dependencies with the locked Pixi `docs`
+environment. Authorized package access is necessary for some native dependencies.
+The public checkout does not grant this access. Open http://localhost:8000 to preview
+the generated site. After a successful build, use `./tools/build_docs.sh --sphinx-only`
+to refresh authored pages with the prepared libraries and API inputs. See the
+[documentation workflow](skills/build-docs/SKILL.md) for build options and troubleshooting.
 
-### Container (Docker)
+- [Library architecture, builds, and module development](docs/isaacsim_libraries/development/index.rst)
+- [Examples](docs/isaacsim_libraries/development/examples.rst)
+- [Testing](TESTING.md)
+- [Agent workflows](AGENTS.md)
 
-For building a Docker image, running with Docker Compose, and web-based streaming, see [tools/docker/README.md](tools/docker/README.md).
-
-
-## Troubleshooting
-
-- Please see the [FAQ](https://docs.isaacsim.omniverse.nvidia.com/latest/overview/faq_index.html), [Troubleshooting](https://docs.isaacsim.omniverse.nvidia.com/latest/overview/troubleshooting.html), and [Known Issues](https://docs.isaacsim.omniverse.nvidia.com/latest/overview/known_issues.html) for common questions, fixes, and workarounds.
-
-- On Linux, if you encounter network connectivity issues when building (such as corporate firewalls), run the following commands:
-
-  ```bash
-  export http_proxy="http://{Your IP address}:7890"
-  export https_proxy="http://{Your IP address}:7890"
-  ```
-
-  - Use these variables only when you use proxy software or are behind a corporate firewall. Replace port 7890 with
-    the port used by your proxy.
-
-- If dependency resolution reports `found 0 packages` for a public registry such as `kit/prod/sdk` and exits with
-  code 55, verify that the build process can reach `ovextensionsprod.blob.core.windows.net` through your firewall or
-  proxy. Reaching the host with a browser or a separate command-line client does not confirm that the build inherited
-  the same proxy settings.
-
+Before you commit, run the
+[formatting and lint checks](docs/isaacsim_libraries/development/policy.rst#run-formatting-and-lint-checks).
 
 ## Support
 
-* Please use GitHub [Discussions](https://github.com/isaac-sim/IsaacSim/discussions) for discussing ideas, asking questions, and requests for new features.
-* Github [Issues](https://github.com/isaac-sim/IsaacSim/issues) should only be used to track executable pieces of work with a definite scope and a clear deliverable. These can be fixing bugs, documentation issues, new features, or general updates.
-
-## Connect with the NVIDIA Omniverse Community
-
-Have a project or resource you'd like to share more widely? We'd love to hear from you! Reach out to the
-NVIDIA Omniverse Community team at OmniverseCommunity@nvidia.com to discuss potential opportunities
-for broader dissemination of your work.
+Use [GitHub Discussions](https://github.com/isaac-sim/IsaacSim/discussions) for questions and
+feature proposals. Use the instructions in [SECURITY.md](SECURITY.md) to report a security
+vulnerability.
 
 ## License
 
-Licensing terms can be found in the [License File](LICENSE).
+See the [License File](LICENSE) for the license terms.
 
-See the [vendored library source notices](source/libraries/README.md#vendored-source-notices) for third-party source
-included with the libraries. The [generated third-party inventory](THIRD_PARTY_NOTICE.md) covers the packaged
+See the [library source notices](source/libraries/licenses/) for third-party source included with
+the libraries. The [generated third-party inventory](THIRD_PARTY_NOTICE.md) covers the packaged
 dependencies listed there.
 
 ## Citation
 
-To cite Isaac Sim, click on "Cite this repository" in the right sidebar of the [Isaac Sim GitHub repository](https://github.com/isaac-sim/IsaacSim) landing page and select one of the listed citation entries.
+To cite Isaac Sim, open the [Isaac Sim GitHub repository](https://github.com/isaac-sim/IsaacSim)
+page. In the right sidebar, click "Cite this repository". Select a citation entry.
 
 ## Contributing
 
-Isaac Sim accepts a limited set of external code and documentation contributions. Before opening a pull request,
-read the [contribution guidelines](CONTRIBUTING.md) for the contribution terms, supported scope, validation
-requirements, and pull request process.
+Isaac Sim accepts a limited set of external code and documentation contributions. Before you open a
+pull request, read the [contribution guidelines](CONTRIBUTING.md). They give the contribution terms,
+supported scope, validation requirements, and pull request process.

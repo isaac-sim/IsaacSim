@@ -1,0 +1,116 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "source.glsl"
+layout(local_size_x=64) in;
+layout(constant_id=0) const uint phase=0;
+struct Blocker {vec3 minimum;uint instance;vec3 maximum;uint reserved;};
+layout(set=0,binding=0,std430) readonly buffer Candidates {uvec4 candidates[];};
+layout(set=0,binding=1,std430) readonly buffer Prototypes {Prototype prototypes[];};
+layout(set=0,binding=2,std430) readonly buffer Instances {float instances[];};
+layout(set=0,binding=3,std430) readonly buffer Blockers {Blocker blockers[];};
+layout(set=0,binding=4,std430) buffer Mask {uint mask[];};
+layout(set=0,binding=5,std430) writeonly buffer Filtered {uvec4 filtered[];};
+layout(push_constant) uniform Parameters {mat4 matrix;uvec4 sizes,viewport;} pc;
+shared uvec4 rectangle;
+shared uint outcome;
+bool finite4(vec4 v) {return !any(isnan(v)) && !any(isinf(v));}
+// 0: outside the clip volume; 1: conservative tile rectangle; 2: uncertain.
+// Test homogeneous planes before division, so wholly offscreen/behind blockers
+// do not unnecessarily reject the entire frame. A crossing near plane does.
+uint project(vec3 minimum,vec3 maximum,uint instance,bool aggregate,out uvec4 tiles) {
+    if(instance>=pc.sizes.z || !finite4(vec4(minimum,0)) || !finite4(vec4(maximum,0)) ||
+       any(greaterThan(minimum,maximum)))return 2u;
+    mat4 model;uint first=instance*16u;
+    for(uint c=0u;c<4u;++c)for(uint r=0u;r<4u;++r)model[c][r]=instances[first+c*4u+r];
+    if(!finite4(model[0]) || !finite4(model[1]) || !finite4(model[2]) || !finite4(model[3]) ||
+       model[0].w!=0 || model[1].w!=0 || model[2].w!=0 || model[3].w!=1)return 2u;
+    mat4 clip=pc.matrix*model;vec4 corners[8];uint outside=63u;bool uncertain=false;
+    for(uint k=0u;k<8u;++k) {
+        vec3 local=mix(minimum,maximum,bvec3((k&1u)!=0u,(k&2u)!=0u,(k&4u)!=0u));
+        vec4 p=clip*vec4(local,1);if(!finite4(p))return 2u;
+        corners[k]=p;
+        float margin=2e-5*max(1.,max(max(abs(p.x),abs(p.y)),max(abs(p.z),abs(p.w))));
+        outside&=(p.x< -p.w-margin?1u:0u)|(p.x>p.w+margin?2u:0u)|
+                 (p.y< -p.w-margin?4u:0u)|(p.y>p.w+margin?8u:0u)|
+                 (p.z< -margin?16u:0u)|(p.z>p.w+margin?32u:0u);
+        uncertain=uncertain || p.w<=margin || p.z<=margin;
+    }
+    if(outside!=0u)return 0u;
+    if(uncertain)return 2u;
+    vec2 lo=vec2(3.402823e38),hi=-lo;
+    for(uint k=0u;k<8u;++k) {
+        vec2 ndc=corners[k].xy/corners[k].w;
+        if(any(isnan(ndc)) || any(isinf(ndc)))return 2u;
+        lo=min(lo,ndc);hi=max(hi,ndc);
+    }
+    if(aggregate) {
+        // Bound every child's projection Jacobian over the root AABB. The
+        // derivative numerator is affine, hence its absolute maximum occurs
+        // at a corner; the minimum positive w bounds the denominator.
+        float minW=corners[0].w,maxW=minW;vec3 ax=vec3(0),ay=vec3(0);
+        for(uint k=0u;k<8u;++k) {
+            vec4 q=corners[k];minW=min(minW,q.w);maxW=max(maxW,q.w);
+            for(uint c=0u;c<3u;++c) {
+                ax[c]=max(ax[c],abs(clip[c].x*q.w-clip[c].w*q.x));
+                ay[c]=max(ay[c],abs(clip[c].y*q.w-clip[c].w*q.y));
+            }
+        }
+        vec3 halfSize=(maximum-minimum)*.5;
+        vec2 radius=vec2(dot(ax,halfSize),dot(ay,halfSize))/(minW*minW);
+        // sqrt(6) encloses the compact covariance support. The second term
+        // bounds first-order perspective error from a child center to its
+        // material mean. Uncertain/near-plane bounds already retain sources.
+        vec2 extra=radius*(sqrt(6.)+(maxW-minW)/(2.*minW));
+        if(any(isnan(extra))||any(isinf(extra)))return 2u;
+        lo-=extra;hi+=extra;
+    }
+    // One pixel plus rounding margin covers raster edge/support uncertainty.
+    vec2 viewport=vec2(pc.viewport.xy);
+    lo=clamp((lo*.5+.5)*viewport-1.01,vec2(0),viewport-1.);
+    hi=clamp((hi*.5+.5)*viewport+1.01,vec2(0),viewport-1.);
+    tiles=uvec4(floor(lo/float(pc.viewport.z)),floor(hi/float(pc.viewport.z)));
+    return 1u;
+}
+void main() {
+    uvec2 grid=(pc.viewport.xy+pc.viewport.z-1u)/pc.viewport.z;
+    if(phase==0u) {
+        uint id=gl_WorkGroupID.x+gl_WorkGroupID.y*65535u,lane=gl_LocalInvocationIndex;
+        if(id>=pc.sizes.w)return;
+        if(lane==0u) {
+            Blocker b=blockers[id];outcome=project(b.minimum,b.maximum,b.instance,false,rectangle);
+            if(outcome==1u && all(equal(rectangle,uvec4(0,0,grid-1u))))outcome=2u;
+            if(outcome==2u)atomicOr(mask[0],1u);
+        }
+        barrier();if(outcome!=1u)return;
+        uvec2 extent=rectangle.zw-rectangle.xy+1u;
+        for(uint tile=lane;tile<extent.x*extent.y;tile+=64u) {
+            uvec2 p=rectangle.xy+uvec2(tile%extent.x,tile/extent.x);
+            atomicOr(mask[1u+p.y*grid.x+p.x],1u);
+        }
+        return;
+    }
+    uint id=gl_GlobalInvocationID.x;if(id>=pc.sizes.x)return;
+    bool aggregate=pc.viewport.w==0u;
+    uvec4 candidate=candidates[id];filtered[id]=uvec4(candidate.xyz,aggregate?2u:0u);
+    if((aggregate?candidate.w!=1u:candidate.w==0u) || candidate.y>=pc.sizes.y || mask[0]!=0u)return;
+    Prototype p=prototypes[candidate.y];
+    if(p.revision.z!=1u || any(greaterThan(p.minimum.xyz,p.maximum.xyz)))return;
+    vec3 center=p.minimum.xyz*.5+p.maximum.xyz*.5;
+    // Enclose every possible capture direction and mean-depth plane, not just
+    // source vertices. Radius includes one resident texel beyond each quad edge;
+    // depth conservatively spans the complete published [0,1] interval.
+    uvec4 bounds;
+    if(aggregate) {
+        if(project(p.minimum.xyz,p.maximum.xyz,candidate.x,true,bounds)!=1u)return;
+    } else {
+        float edge=(.5+1./float(pc.viewport.w))/coverageCaptureFraction;
+        float radius=length(p.maximum.xyz-p.minimum.xyz)*sqrt(2.*edge*edge+1.);
+        radius+=2e-5*max(1.,radius);
+        if(project(center-vec3(radius),center+vec3(radius),candidate.x,false,bounds)!=1u)return;
+    }
+    for(uint y=bounds.y;y<=bounds.w;++y)for(uint x=bounds.x;x<=bounds.z;++x)
+        if(mask[1u+y*grid.x+x]!=0u)return;
+    filtered[id]=candidate;
+}

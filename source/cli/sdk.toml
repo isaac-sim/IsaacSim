@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+version = "7.0.0a2"
+repository = "https://github.com/isaac-sim/IsaacSim.git"
+sdk_base_url = "https://downloads.isaacsim.nvidia.com/sdk"
+index_url = "https://pypi.nvidia.com"
+extra_index_urls = ["https://pypi.org/simple"]
+usd_variants = ["1usd2608"]
+platforms = ["linux_x86_64", "linux_aarch64", "win_amd64"]

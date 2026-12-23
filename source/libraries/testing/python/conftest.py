@@ -19,12 +19,21 @@ import os
 import pathlib
 import sys
 
-import hypothesis
-import warp as wp
+# Winsock expands %SystemRoot% when loading its provider DLL. A stripped runner
+# environment otherwise breaks asyncio's _overlapped import (WinError 10106),
+# including Hypothesis's indirect import through unittest.mock.
+if sys.platform == "win32" and not os.environ.get("SystemRoot"):
+    import ctypes
 
-# ensure that Warp is initialized before running any tests
-# to avoid displaying a message in the middle of the test output
-wp.init()
+    windows_directory = ctypes.create_unicode_buffer(32768)
+    length = ctypes.windll.kernel32.GetWindowsDirectoryW(windows_directory, len(windows_directory))
+    if not length:
+        raise ctypes.WinError()
+    if length >= len(windows_directory):
+        raise RuntimeError("Windows directory exceeds the environment setup buffer")
+    os.environ["SystemRoot"] = windows_directory.value
+
+import hypothesis
 
 # shared hypothesis settings for the whole test suite. Individual tests can still
 # override any of these by applying their own `@hypothesis.settings(...)`

@@ -1,0 +1,18 @@
+{
+  "extends": "./electron.json",
+  "compilerOptions": {
+    "composite": true,
+    "rootDir": "${configDir}",
+    "outDir": "${configDir}/.client-build",
+    "tsBuildInfoFile": "${configDir}/.client-build/tsconfig.tsbuildinfo",
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "inlineSources": true,
+    "noEmit": false,
+    "declaration": true,
+    "sourceMap": true
+  }
+}

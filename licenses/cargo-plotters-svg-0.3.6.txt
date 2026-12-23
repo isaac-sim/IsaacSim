@@ -2,7 +2,9 @@ Package: plotters-svg
 Version: 0.3.6
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/plotters-rs/plotters.git
+Homepage: https://crates.io/crates/plotters-svg/0.3.6
+
+[LICENSE]
 
 MIT License
 

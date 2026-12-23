@@ -1,0 +1,72 @@
+
+### 1 write /R/.*
+status: 3
+message: Invalid absolute prim path '/R/.*'
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 2 read rigid-body:transforms of /R/.*
+status: 3
+message: Invalid absolute prim path '/R/.*'
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 3 read physics:velocity of /R/.*
+status: 3
+message: Invalid absolute prim path '/R/.*'
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 4 write /R/A.*
+status: 3
+message: Invalid absolute prim path '/R/A.*'
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 5 read rigid-body:transforms of /R/A.*
+status: 3
+message: Invalid absolute prim path '/R/A.*'
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 6 read physics:velocity of /R/A.*
+status: 3
+message: Invalid absolute prim path '/R/A.*'
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 7 write /R/[AB]
+status: 3
+message: Invalid absolute prim path '/R/[AB]'
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 8 read rigid-body:transforms of /R/[AB]
+status: 3
+message: Invalid absolute prim path '/R/[AB]'
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 9 read physics:velocity of /R/[AB]
+status: 3
+message: Invalid absolute prim path '/R/[AB]'
+details:
+trailers:
+  isaacsim-status-code: 0
+response:

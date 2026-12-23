@@ -40,6 +40,6 @@ def make_explicit_relative(rel_path: str) -> str:
         return rel_path
     # USD asset paths must use forward slashes regardless of the host OS.
     rel_path = rel_path.replace("\\", "/")
-    if rel_path.startswith("./") or rel_path.startswith("../"):
+    if rel_path.startswith(("./", "../")):
         return rel_path
     return f"./{rel_path}"

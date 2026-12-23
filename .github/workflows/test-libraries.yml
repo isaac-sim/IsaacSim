@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
 name: Test Libraries
@@ -15,19 +15,92 @@ on:
 
 jobs:
   test:
-    name: "Test Libraries (${{ inputs.platform }} / ${{ inputs.config }})"
+    name: "Test Libraries (${{ inputs.platform }} / ${{ inputs.config }} / ${{ matrix.suite }})"
     runs-on: [self-hosted, gpu]
+    # pixi.toml requires glibc >= 2.39, so use plain Ubuntu 24.04 (the jammy CI images are
+    # glibc 2.35). --gpus all asks the container runtime to inject the NVIDIA driver libs.
+    container:
+      image: ubuntu:24.04
+      options: --gpus all
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Unit tests: exhaustive native/python partition of the CTest inventory (excludes tests-examples).
+          - suite: unit-native
+            library_group: native
+            test_timeout: 600
+            junit: source-libraries-unit-native.xml
+          - suite: unit-python
+            library_group: python
+            test_timeout: 600
+            junit: source-libraries-unit-python.xml
+          # Programs under each library's docs/snippets; CUDA is mandatory, display-only programs skip.
+          - suite: snippets
+            library_group: snippets
+            snippets_require: cuda
+            snippets_skip: display
+            test_timeout: 600
+            junit: source-libraries-snippets.xml
+          - suite: examples-asset
+            examples_group: asset
+            selection: --test-regex ^tests-examples$
+            test_timeout: 1800
+            junit: source-libraries-examples-asset.xml
+          - suite: examples-simulation
+            examples_group: simulation
+            selection: --test-regex ^tests-examples$
+            test_timeout: 1800
+            junit: source-libraries-examples-simulation.xml
+          - suite: examples-robot_motion
+            examples_group: robot_motion
+            selection: --test-regex ^tests-examples$
+            test_timeout: 1800
+            junit: source-libraries-examples-robot_motion.xml
+          - suite: examples-rendering
+            examples_group: rendering
+            selection: --test-regex ^tests-examples$
+            test_timeout: 1800
+            junit: source-libraries-examples-rendering.xml
+          - suite: examples-other
+            examples_group: other
+            selection: --test-regex ^tests-examples$
+            test_timeout: 1800
+            junit: source-libraries-examples-other.xml
+          - suite: examples-integration
+            examples_group: integration
+            selection: --test-regex ^tests-examples$
+            test_timeout: 1800
+            junit: source-libraries-examples-integration.xml
     defaults:
       run:
         shell: bash
     env:
-      OMNI_KIT_ALLOW_ROOT: 1
-      PM_PACKAGES_ROOT: ${{ github.workspace }}/.cache/packman
+      PM_PACKAGES_ROOT: ${{ github.workspace }}/_build/cache/packman
       NVIDIA_VISIBLE_DEVICES: all
       NVIDIA_DRIVER_CAPABILITIES: all
+      OMNI_KIT_ALLOW_ROOT: 1
+      DEBIAN_FRONTEND: noninteractive
+      # Skip package notice generation: the reviewed notice pins (tools/isaac/third_party_notice) are internal and
+      # are not part of the public export.
+      ISAACSIM_SKIP_PACKAGE_NOTICES: "1"
+      BUILD_DIR: _build/isaacsim-libraries-${{ inputs.config }}
 
     steps:
+      - name: Install container prerequisites
+        run: |
+          set -euo pipefail
+          apt-get update
+          # make/build-essential: several cmake packaging tests configure throwaway projects with
+          # the "Unix Makefiles" generator using the system toolchain (not the pixi one).
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git git-lfs tar xz-utils unzip sudo libegl1 libgl1 binutils pkg-config \
+            make build-essential
+          git lfs install --system
+          # Workspace is owned by the runner user, not the container's root.
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
@@ -46,254 +119,109 @@ jobs:
         run: chmod -R u+w .
 
       - name: Create caches
-        run: mkdir -p "${{ github.workspace }}/.cache/packman"
+        run: mkdir -p "${PM_PACKAGES_ROOT}"
 
-      - name: Download library build artifacts
-        uses: actions/download-artifact@v4
+      - name: Download library build tree
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: isaac-sim-libraries-${{ inputs.platform }}-${{ inputs.config }}
-          path: _cmake_build/
+          name: isaacsim-libraries-build-${{ inputs.platform }}-${{ inputs.config }}
+          path: _build/
 
       - name: Verify downloaded artifacts against build manifest
         run: |
           set -euo pipefail
-          echo "=== Verifying artifact integrity ==="
-          manifest="_cmake_build/artifact-manifest.txt"
-          tarfile="_cmake_build/isaacsim-libraries-release.tar"
+          manifest="_build/artifact-manifest.txt"
+          tarfile="${BUILD_DIR}.tar"
           if [ ! -f "$tarfile" ]; then
             echo "::error::Expected tar archive not found: $tarfile"
-            ls -laR _cmake_build/ || true
+            ls -la _build/ || true
             exit 1
           fi
-          if [ -f "$manifest" ]; then
-            echo "Manifest contents:"
-            cat "$manifest"
-            echo "---"
-            errors=0
-            while IFS= read -r line; do
-              [ -z "$line" ] && continue
-              expected_sha=$(echo "$line" | awk '{print $1}')
-              expected_size=$(echo "$line" | awk '{print $2}')
-              filename=$(echo "$line" | awk '{print $3}')
-              actual_file=$(find _cmake_build/ -name "$filename" -print -quit)
-              if [ -z "$actual_file" ]; then
-                echo "::error::Manifest lists $filename but file not found on disk"
-                errors=$((errors + 1))
-                continue
-              fi
-              actual_size=$(stat -c%s "$actual_file")
-              actual_sha=$(sha256sum "$actual_file" | cut -d' ' -f1)
-              if [ "$actual_size" != "$expected_size" ] || [ "$actual_sha" != "$expected_sha" ]; then
-                echo "::error::MISMATCH: $filename"
-                echo "  expected: size=$expected_size  sha256=$expected_sha"
-                echo "  actual:   size=$actual_size  sha256=$actual_sha"
-                errors=$((errors + 1))
-              else
-                echo "  OK: $filename  size=$actual_size  sha256=$actual_sha"
-              fi
-            done < "$manifest"
-            if [ "$errors" -gt 0 ]; then
-              echo "::error::$errors artifact(s) failed integrity check — download was corrupted"
-              echo "=== Disk usage (df -h) ==="
-              df -h
-              echo "=== Build directory listing ==="
-              ls -lah _cmake_build/
-              exit 1
-            fi
-            echo "All artifacts verified against build manifest ✓"
-          else
-            echo "::warning::No artifact-manifest.txt found — falling back to tar integrity check"
-            echo "Checking: $tarfile ($(stat -c%s "$tarfile") bytes)"
-            if ! tar -tf "$tarfile" > /dev/null; then
-              echo "::error::Corrupt tar archive: $tarfile"
-              exit 1
-            fi
-            echo "Archive verified OK (tar listing check only)"
+          if [ ! -f "$manifest" ] || [ ! -s "$manifest" ]; then
+            echo "::error::Missing or empty build manifest"
+            exit 1
+          fi
+          size=$(stat -c%s "$tarfile")
+          sha=$(sha256sum "$tarfile" | cut -d' ' -f1)
+          if ! printf '%s  %s  %s\n' "$sha" "$size" "${tarfile##*/}" | cmp -s - "$manifest"; then
+            echo "::error::Build archive SHA-256, size or filename mismatch for $tarfile"
+            exit 1
           fi
 
       - name: GPU info
         run: |
-          echo "=== GPU info ==="
           nvidia-smi || echo "nvidia-smi not available"
+          # Diagnostics for GPU exposure inside the container.
+          ls -la /dev/nvidia* /usr/share/vulkan/icd.d /etc/vulkan/icd.d 2>&1 || true
+          ldconfig -p | grep -Ei 'libcuda|libnvidia-glcore|libGLX_nvidia|libEGL_nvidia' || true
 
-      - name: Extract library build artifacts
-        run: tar -xpf _cmake_build/isaacsim-libraries-release.tar -C _cmake_build
+      - name: Extract library build tree
+        run: tar -xpf "${BUILD_DIR}.tar" -C _build
+
+      - name: Download pixi source-package artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          name: pixi-artifacts-${{ inputs.platform }}-${{ inputs.config }}
+          path: _build/
+
+      - name: Restore pixi source-package artifacts
+        run: |
+          set -euo pipefail
+          if [ -f _build/pixi-artifacts.tar ]; then
+            mkdir -p .pixi
+            tar -xf _build/pixi-artifacts.tar -C .pixi
+            echo "Restored $(find .pixi/artifacts-v0 -name sidecar.json | wc -l) pixi source packages"
+          else
+            echo "No pixi artifact bundle; pixi will build its source packages"
+          fi
 
       - name: Bootstrap Pixi environments
         run: |
           set -euo pipefail
           find . -type f -iname "*.sh" -exec chmod +x {} +
-          ./source/libraries/build.sh --pull-only
+          ./build.sh libraries --pull-only
 
       - name: Run library tests
+        env:
+          BUILD_CONFIG: ${{ inputs.config }}
+          TEST_SELECTION: ${{ matrix.selection }}
+          ISAACSIM_LIBRARY_TEST_GROUP: ${{ matrix.library_group }}
+          ISAACSIM_EXAMPLES_TEST_GROUP: ${{ matrix.examples_group }}
+          ISAACSIM_DOC_SNIPPETS_REQUIRE: ${{ matrix.snippets_require }}
+          ISAACSIM_DOC_SNIPPETS_SKIP: ${{ matrix.snippets_skip }}
+          TEST_TIMEOUT: ${{ matrix.test_timeout }}
+          JUNIT_FILE: ${{ matrix.junit }}
         run: |
           set -euo pipefail
-          set -x
-
-          echo "::group::Test Libraries (${{ inputs.config }})"
-          ./source/libraries/build.sh -r \
+          case "$BUILD_CONFIG" in
+            release) build_flag=-r ;;
+            debug) build_flag=-d ;;
+            *) echo "Unsupported library configuration: $BUILD_CONFIG" >&2; exit 1 ;;
+          esac
+          read -r -a selection <<< "$TEST_SELECTION"
+          ./build.sh libraries "$build_flag" \
             --profile standard \
             --test-only \
-            --test-timeout 600 \
-            --exclude-test-regex '^tests-examples$' \
-            --junit-output _cmake_build/isaacsim-libraries-release/source-libraries-tests.xml
-          echo "::endgroup::"
+            --test-timeout "$TEST_TIMEOUT" \
+            "${selection[@]}" \
+            --junit-output "${BUILD_DIR}/${JUNIT_FILE}"
 
       - name: Upload test results
         uses: actions/upload-artifact@v4
-        with:
-          name: test-results-libraries-${{ inputs.platform }}-${{ inputs.config }}
-          path: _cmake_build/isaacsim-libraries-release/source-libraries-*.xml
-          retention-days: 7
         if: always()
+        with:
+          name: test-results-libraries-${{ matrix.suite }}-${{ inputs.platform }}-${{ inputs.config }}
+          path: |
+            ${{ env.BUILD_DIR }}/${{ matrix.junit }}
+            ${{ env.BUILD_DIR }}/Testing/Temporary/
+          retention-days: 7
 
       - name: Upload test logs (on failure)
         uses: actions/upload-artifact@v4
-        with:
-          name: test-libraries-logs-${{ inputs.platform }}-${{ inputs.config }}
-          path: |
-            _cmake_build/**/*.log
-          retention-days: 7
         if: failure()
-
-  test-examples:
-    name: "Test Library Examples (${{ inputs.platform }} / ${{ inputs.config }})"
-    runs-on: [self-hosted, gpu]
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: bash
-    env:
-      OMNI_KIT_ALLOW_ROOT: 1
-      PM_PACKAGES_ROOT: ${{ github.workspace }}/.cache/packman
-      NVIDIA_VISIBLE_DEVICES: all
-      NVIDIA_DRIVER_CAPABILITIES: all
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
         with:
-          fetch-depth: 0
-          lfs: true
-
-      - name: Ensure LFS files are smudged
-        run: git lfs checkout
-
-      - name: Clean checkout
-        run: |
-          git clean -fdx
-          git reset --hard HEAD
-
-      - name: Make all files user-writable
-        run: chmod -R u+w .
-
-      - name: Create caches
-        run: mkdir -p "${{ github.workspace }}/.cache/packman"
-
-      - name: Download library build artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: isaac-sim-libraries-${{ inputs.platform }}-${{ inputs.config }}
-          path: _cmake_build/
-
-      - name: Verify downloaded artifacts against build manifest
-        run: |
-          set -euo pipefail
-          echo "=== Verifying artifact integrity ==="
-          manifest="_cmake_build/artifact-manifest.txt"
-          tarfile="_cmake_build/isaacsim-libraries-release.tar"
-          if [ ! -f "$tarfile" ]; then
-            echo "::error::Expected tar archive not found: $tarfile"
-            ls -laR _cmake_build/ || true
-            exit 1
-          fi
-          if [ -f "$manifest" ]; then
-            echo "Manifest contents:"
-            cat "$manifest"
-            echo "---"
-            errors=0
-            while IFS= read -r line; do
-              [ -z "$line" ] && continue
-              expected_sha=$(echo "$line" | awk '{print $1}')
-              expected_size=$(echo "$line" | awk '{print $2}')
-              filename=$(echo "$line" | awk '{print $3}')
-              actual_file=$(find _cmake_build/ -name "$filename" -print -quit)
-              if [ -z "$actual_file" ]; then
-                echo "::error::Manifest lists $filename but file not found on disk"
-                errors=$((errors + 1))
-                continue
-              fi
-              actual_size=$(stat -c%s "$actual_file")
-              actual_sha=$(sha256sum "$actual_file" | cut -d' ' -f1)
-              if [ "$actual_size" != "$expected_size" ] || [ "$actual_sha" != "$expected_sha" ]; then
-                echo "::error::MISMATCH: $filename"
-                echo "  expected: size=$expected_size  sha256=$expected_sha"
-                echo "  actual:   size=$actual_size  sha256=$actual_sha"
-                errors=$((errors + 1))
-              else
-                echo "  OK: $filename  size=$actual_size  sha256=$actual_sha"
-              fi
-            done < "$manifest"
-            if [ "$errors" -gt 0 ]; then
-              echo "::error::$errors artifact(s) failed integrity check — download was corrupted"
-              echo "=== Disk usage (df -h) ==="
-              df -h
-              echo "=== Build directory listing ==="
-              ls -lah _cmake_build/
-              exit 1
-            fi
-            echo "All artifacts verified against build manifest ✓"
-          else
-            echo "::warning::No artifact-manifest.txt found — falling back to tar integrity check"
-            echo "Checking: $tarfile ($(stat -c%s "$tarfile") bytes)"
-            if ! tar -tf "$tarfile" > /dev/null; then
-              echo "::error::Corrupt tar archive: $tarfile"
-              exit 1
-            fi
-            echo "Archive verified OK (tar listing check only)"
-          fi
-
-      - name: GPU info
-        run: |
-          echo "=== GPU info ==="
-          nvidia-smi || echo "nvidia-smi not available"
-
-      - name: Extract library build artifacts
-        run: tar -xpf _cmake_build/isaacsim-libraries-release.tar -C _cmake_build
-
-      - name: Bootstrap Pixi environments
-        run: |
-          set -euo pipefail
-          find . -type f -iname "*.sh" -exec chmod +x {} +
-          ./source/libraries/build.sh --pull-only
-
-      - name: Run library consumer examples
-        run: |
-          set -euo pipefail
-          set -x
-
-          echo "::group::Test Library Examples (${{ inputs.config }})"
-          ./source/libraries/build.sh -r \
-            --profile standard \
-            --test-only \
-            --test-timeout 1800 \
-            --test-regex '^tests-examples$' \
-            --junit-output _cmake_build/isaacsim-libraries-release/source-libraries-examples-tests.xml
-          echo "::endgroup::"
-
-      - name: Upload test results
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-results-libraries-examples-${{ inputs.platform }}-${{ inputs.config }}
-          path: _cmake_build/isaacsim-libraries-release/source-libraries-examples-*.xml
-          retention-days: 7
-        if: always()
-
-      - name: Upload test logs (on failure)
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-libraries-examples-logs-${{ inputs.platform }}-${{ inputs.config }}
+          name: test-libraries-${{ matrix.suite }}-logs-${{ inputs.platform }}-${{ inputs.config }}
           path: |
-            _cmake_build/**/*.log
+            _build/**/*.log
           retention-days: 7
-        if: failure()

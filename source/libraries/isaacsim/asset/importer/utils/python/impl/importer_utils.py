@@ -18,9 +18,9 @@
 from __future__ import annotations
 
 import json
-import logging
 import os
 
+from isaacsim.common.logging import Logger
 from pxr import Sdf, Usd, UsdGeom, UsdPhysics
 
 from .physx_types import PhysxAttr, PhysxMimicAttr, PhysxMimicRel, PhysxSchema
@@ -46,7 +46,7 @@ __all__ = [
     "create_robot_schema",
 ]
 
-_logger = logging.getLogger(__name__)
+_logger = Logger(__name__)
 
 # USD Geometry types that should be considered as collision shapes.
 USD_GEOMETRY_TYPES = {"Mesh", "Cube", "Sphere", "Capsule", "Cylinder", "Cone"}
@@ -153,11 +153,9 @@ def parse_robot_name(path: str, *, expected_extension: str) -> str:
 
     if "." in stem:
         _logger.warning(
-            "Robot name '%s' derived from '%s' contains '.' characters; "
+            f"Robot name '{stem}' derived from '{path}' contains '.' characters; "
             "USD prim and file names with dots may cause downstream issues. "
-            "Consider renaming the source file.",
-            stem,
-            path,
+            "Consider renaming the source file."
         )
 
     return stem
@@ -193,12 +191,12 @@ def collision_from_visuals(stage: Usd.Stage, collision_type: str) -> int:
     .. code-block:: python
 
         >>> from pxr import Usd
-        >>> import isaacsim.core.experimental.utils.stage as stage_utils
         >>> from isaacsim.asset.importer.utils import collision_from_visuals
         >>>
         >>> stage = Usd.Stage.CreateInMemory()
-        >>> stage_utils.use_stage(stage)
-        >>> collision_from_visuals(stage, "Convex Hull")  # doctest: +SKIP
+        >>> _ = stage.DefinePrim("/World/Box", "Cube")
+        >>> collision_from_visuals(stage, "Convex Hull")
+        1
     """
     removed_colliders: list[Sdf.Path] = []
     removed_count = 0
@@ -389,7 +387,7 @@ def delete_scope(stage: Usd.Stage, prim_path: str) -> None:
 
 
 def add_joint_schemas(stage: Usd.Stage) -> None:
-    """Apply joint-related physics schemas to all joint prims.
+    """Apply standard drive and joint-state schemas to all joint prims.
 
     Args:
         stage: USD stage to update with joint schemas.
@@ -399,10 +397,7 @@ def add_joint_schemas(stage: Usd.Stage) -> None:
         if not (prim.IsA(UsdPhysics.RevoluteJoint) or prim.IsA(UsdPhysics.PrismaticJoint)):
             continue
 
-        if not prim.HasAPI(PhysxSchema.JOINT_API):
-            prim.ApplyAPI(PhysxSchema.JOINT_API)
         instance_name = "angular" if prim.IsA(UsdPhysics.RevoluteJoint) else "linear"
-
         if not prim.HasAPI(UsdPhysics.DriveAPI, instance_name):
             UsdPhysics.DriveAPI.Apply(prim, instance_name)
 
@@ -528,7 +523,7 @@ def create_robot_schema(
         )
     else:
         rs.ApplyRobotAPI(robot_prim)
-        _logger.info("Applied RobotAPI to prim %s", robot_prim.GetPath())
+        _logger.info(f"Applied RobotAPI to prim {robot_prim.GetPath()}")
         root_link, root_joint = robot_schema_utils.PopulateRobotSchemaFromArticulation(
             stage,
             robot_prim,
@@ -544,6 +539,6 @@ def create_robot_schema(
         robot_type_attr = robot_prim.CreateAttribute("isaac:robotType", Sdf.ValueTypeNames.Token)
         robot_type_attr.Set(robot_type)
 
-    _logger.info("Set isaac:robotType = '%s' on %s", robot_type, robot_prim.GetPath())
+    _logger.info(f"Set isaac:robotType = '{robot_type}' on {robot_prim.GetPath()}")
 
     return root_link, root_joint

@@ -1,17 +1,16 @@
 Package: termcolor
 Version: 1.4.1
 Ecosystem: cargo
-License: MIT
-Homepage: https://github.com/BurntSushi/termcolor
+License: Unlicense OR MIT
+Homepage: https://crates.io/crates/termcolor/1.4.1
 
---- Exact-version artifact: termcolor-1.4.1/COPYING ---
+[COPYING]
 
 This project is dual-licensed under the Unlicense and MIT licenses.
 
 You may use this code under the terms of either license.
 
-
---- Exact-version artifact: termcolor-1.4.1/LICENSE-MIT ---
+[LICENSE-MIT]
 
 The MIT License (MIT)
 

@@ -22,8 +22,8 @@ C++ guide
 
 .. isaacsim-libraries-api-guide-start
 
-Include ``isaacsim/common/logging/Logging.hpp`` and link ``isaacsim::common-logging``. Store one ``Logger`` for each
-feature-library channel:
+Include ``isaacsim/common/logging/Logging.hpp``. Link ``isaacsim::common-logging``. Store one
+``Logger`` for each feature-library channel:
 
 .. code-block:: cpp
 
@@ -35,13 +35,13 @@ feature-library channel:
     Logger logger("isaacsim.simulation");
     logger.log(LogLevel::eInfo, "Simulation initialized");
 
-``Logger`` copies its non-empty channel during construction without selecting a backend, allowing a native host to
-attach after feature loggers are created. Records have four delivered severities: ``eVerbose``, ``eInfo``,
-``eWarning``, and ``eError``. Carbonite owns filtering and output policy; the facade has no callback registry,
-per-logger policy, or last-error state.
+During construction, ``Logger`` copies its non-empty channel but does not select a backend. As a
+result, a native host can attach after you create feature loggers. Records have four delivered
+severities: ``eVerbose``, ``eInfo``, ``eWarning``, and ``eError``. Carbonite owns filtering and
+output policy. The facade has no callback registry, per-logger policy, or last-error state.
 
-The C++ macros use the pinned header-only ``{fmt}`` dependency, submit without a second message copy, and preserve
-source location metadata:
+The C++ macros use the pinned header-only ``{fmt}`` dependency, submit without a second message
+copy, and preserve source location metadata:
 
 .. code-block:: cpp
 
@@ -50,14 +50,18 @@ source location metadata:
     ISAACSIM_LOG_WARN_ONCE(logger, "The fallback backend is active");
     ISAACSIM_LOG_DEPRECATION_ONCE(logger, "old_api() is deprecated; use new_api() instead");
 
-``ISAACSIM_LOG_WARNING_ONCE`` and its ``ISAACSIM_LOG_WARN_ONCE`` alias submit at most one admitted record for each
-macro call site, including when multiple threads reach that site concurrently. A filtered call does not consume the
-call site's record. ``ISAACSIM_LOG_DEPRECATION_ONCE`` provides the same behavior at ``WARNING`` severity and leaves the
-deprecation message unchanged. All formatting macros check admission before evaluating their formatting arguments.
-Use ``Logger::isEnabled`` when expensive work must happen before the macro call or when calling ``Logger::log``
-directly.
+``ISAACSIM_LOG_WARNING_ONCE`` and its ``ISAACSIM_LOG_WARN_ONCE`` alias submit at most one admitted
+record for each macro call site. This limit also applies when multiple threads reach that site
+concurrently. A filtered call does not consume the call site's record.
+``ISAACSIM_LOG_DEPRECATION_ONCE`` has the same behavior at ``WARNING`` severity and leaves the
+deprecation message unchanged.
 
-For code that already owns source metadata, pass ``SourceLocation`` to ``Logger::log`` or ``Logger::report`` directly:
+All formatting macros check admission before they evaluate their formatting arguments. If
+expensive work must occur before the macro call, use ``Logger::isEnabled``. Also use this method
+before you build a message for a direct ``Logger::log`` call.
+
+For code that already owns source metadata, pass ``SourceLocation`` to ``Logger::log`` or
+``Logger::report`` directly:
 
 .. code-block:: cpp
 
@@ -65,55 +69,60 @@ For code that already owns source metadata, pass ``SourceLocation`` to ``Logger:
 
     logger.log(LogLevel::eInfo, message, SourceLocation{ sourceFile, sourceFunction, sourceLine });
 
-The logger borrows the three pointers only for the call. A default-constructed ``SourceLocation`` omits the metadata.
+The logger borrows the three pointers only for the call. A default-constructed ``SourceLocation``
+omits the metadata.
 
-Use ``report`` for result-style output that must remain visible regardless of Carbonite's configured log level. The
-formatted macro also preserves source metadata:
+Use ``report`` for result-style output that must stay visible at any configured Carbonite log
+level. The formatted macro also preserves source metadata:
 
 .. code-block:: cpp
 
     logger.report("Calculation complete");
     ISAACSIM_REPORT(logger, "Calculation result: {:.2f}", result);
 
-Both forms synchronously write and flush ``[channel] message`` to standard output, then submit the unprefixed message
-to Carbonite at ``INFO``. Carbonite still controls admission and routing of the log record, so console routing of
-``INFO`` may display the message a second time.
+Both forms synchronously write and flush ``[channel] message`` to standard output. Then they submit
+the unprefixed message to Carbonite at ``INFO``. Carbonite still controls admission and routing of
+the log record, so console routing of ``INFO`` can display the message a second time.
 
-Formatting failures are ignored because logging is supplemental. Callers that need compile-time format-string
-checking with the pinned fmt 7 dependency can wrap a literal with ``FMT_STRING``.
+The facade ignores formatting failures because logging is supplemental. For compile-time
+format-string checking with the pinned fmt 7 dependency, callers can wrap a literal with
+``FMT_STRING``.
 
 .. _isaacsim-common-logging-cpp-configuration:
 
 Application-level configuration
 ================================
 
-``GlobalLoggingConfiguration`` is an application-level patch over Carbonite's process-wide default logger and named
-channels.
-Empty optionals leave current scalar settings unchanged, so applications can update one destination without resetting
-the others:
+``GlobalLoggingConfiguration`` is an application-level patch over Carbonite's process-wide default
+logger and named channels. Empty optionals leave current scalar settings unchanged, so
+applications can update one destination without resetting the others. ``fileLevel`` only filters
+records that Carbonite admits, so also lower ``minimumLevel`` to write ``eInfo`` records to the file:
 
 .. code-block:: cpp
 
     using isaacsim::common::logging::ConfigureResult;
     using isaacsim::common::logging::GlobalLoggingConfiguration;
+    using isaacsim::common::logging::LogLevel;
     using isaacsim::common::logging::configureGlobalLogging;
 
     GlobalLoggingConfiguration configuration;
     configuration.filePath = "logs/isaac-sim-${pid}.log";
     configuration.fileAppend = true;
+    configuration.minimumLevel = LogLevel::eInfo;
     configuration.fileLevel = LogLevel::eInfo;
     if (configureGlobalLogging(configuration) != ConfigureResult::eSuccess)
     {
         // Invalid configuration or unavailable backend.
     }
 
-An empty ``filePath`` string disables file logging. Create parent directories before configuring the destination.
-Carbonite resolves relative paths from the working directory at configuration time and does not report file-open
-failures through its configuration interface. Configure this process-wide policy only from the application entry
-point.
+An empty ``filePath`` string disables file logging. Before you configure the destination, create
+parent directories. At configuration time, Carbonite resolves relative paths from the working
+directory. Its configuration interface does not report file-open failures. Configure this
+process-wide policy only from the application entry point.
 
-Applications can also patch Carbonite's per-channel enablement and threshold. ``eOverride`` applies the supplied
-value, ``eInherit`` clears the corresponding channel override, and ``eUnchanged`` leaves it untouched:
+Applications can also patch Carbonite's per-channel enablement and threshold. ``eOverride`` applies
+the supplied value, ``eInherit`` clears the corresponding channel override, and ``eUnchanged``
+leaves it untouched:
 
 .. code-block:: cpp
 
@@ -125,14 +134,15 @@ value, ``eInherit`` clears the corresponding channel override, and ``eUnchanged`
     channel.enabledBehavior = ChannelSettingBehavior::eOverride;
     channel.enabled = false;
 
-    GlobalLoggingConfiguration configuration;
-    configuration.channels.push_back(channel);
-    configureGlobalLogging(configuration);
+    GlobalLoggingConfiguration channelConfiguration;
+    channelConfiguration.channels.push_back(channel);
+    configureGlobalLogging(channelConfiguration);
 
-Enablement and minimum-level behaviors are independent. Carbonite performs the filtering; ``Logger`` does not keep a
-local policy copy.
+Enablement and minimum-level behaviors are independent. Carbonite filters records. The
+``Logger`` does not keep a local policy copy.
 
-Logging calls are ``noexcept`` and return ``void``. Use ``isaacsim::common::logging::flush()`` only when the application
-needs to drain Carbonite's process-wide logging backend explicitly. Logger destruction does not flush global state.
+Logging calls are ``noexcept`` and return ``void``. Use ``isaacsim::common::logging::flush()`` only
+when the application must explicitly drain Carbonite's process-wide logging backend. Logger
+destruction does not flush global state.
 
 The declarations and Doxygen comments in ``Logging.hpp`` are the authoritative C++ reference.

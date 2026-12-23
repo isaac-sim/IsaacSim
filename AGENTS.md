@@ -10,15 +10,23 @@ Cursor and Claude Code load the same skills via their respective pointer mechani
 
 ### Repo-wide rules
 
-[`.cursor/rules/`](.cursor/rules/) holds the `*.mdc` style and policy rules (C++ codestyle, Python codestyle, docs style, extension structure, build instructions, pip packaging, ...). Load them on demand when editing code that falls under their domain.
+The [coding standards](docs/isaacsim_libraries/development/coding-standards/index.rst) hold the C++, C, Python, and CMake code style and API documentation rules; read the pages for the language you edit. [`.cursor/rules/`](.cursor/rules/) holds the other `*.mdc` policy rules (docs style, module structure, build and test instructions, ...). Load them on demand when a task falls under their domain.
 
-Choose the ownership model before selecting build, test, packaging, logging, or release instructions:
+Before every commit, run `./tools/pixi.sh run --locked -e ci -- python tools/checks/pre_merge_validate.py --modified`, fix what it reports, and stage the resulting edits. See [Run formatting and lint checks](docs/isaacsim_libraries/development/policy.rst#run-formatting-and-lint-checks) for options and the compilation database that clang-tidy needs.
 
-- Kit-independent API or implementation: `source/libraries` and `library_module_structure.mdc`.
-- Kit lifecycle, UI, settings, OmniGraph, or application adapter: `source/extensions` and `extension_structure.mdc`.
-- Delivery of a library through Kit: stage its wheel in a thin extension; do not duplicate the library implementation.
+This checkout owns the standalone 7.x codebase:
 
-Use the owning build: the repository Repo/Premake flow for extensions and applications, and the standalone CMake/Pixi
-flow under `source/libraries` for library modules, wheels, SDKs, and `source/examples`.
+- Reusable APIs and implementations live in `source/libraries`.
+- Public consumer examples live in `source/examples`; applications live in `source/applications`.
+- Use [build-docs](skills/build-docs/SKILL.md) to write, revise, or review documentation, including READMEs and
+  diagrams. Apply the [documentation language policy](.cursor/rules/documentation_policy.mdc#write-for-the-reader).
+  Review changed passages for readability and verify technical claims against the implementation and tests.
+  When simplifying prose, keep the conditions, exceptions, and timing that determine what the reader observes.
+- Start with [README.md](README.md) for build and example commands, [TESTING.md](TESTING.md) for validation,
+  and [CONTRIBUTING.md](CONTRIBUTING.md) for contribution scope and requirements.
+- Keep library and application READMEs short, with documentation links and any essential runtime setup or recovery
+  steps. Put other guidance in the owning `docs/` directory and follow the [documentation rules](.cursor/rules/modules_docs.mdc).
+- Kit applications, extensions, and adapters belong on the selected 6.x release branch.
 
-Skills are authored once under `skills/`. `.claude/skills/` contains symlinks into `skills/` so Claude Code's native skill discovery works without duplication. `.cursor/skills/` is retired.
+Skills are authored once under `skills/`. Claude Code discovers them through `.claude/skills/`.
+The public export contains copies of the shipped skills. `.cursor/skills/` is retired.

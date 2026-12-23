@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -14,16 +14,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-SCRIPT_DIR=$(dirname ${BASH_SOURCE})
-
-# Check EULA acceptance first
-"${SCRIPT_DIR}/tools/eula_check.sh"
-EULA_STATUS=$?
-
-if [ $EULA_STATUS -ne 0 ]; then
-    echo "Error: NVIDIA Software License Agreement and Product-Specific Terms for NVIDIA Omniverse must be accepted to proceed."
-    exit 1
-fi
-
 set -e
-source "$SCRIPT_DIR/repo.sh" build "$@" || exit $?
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+offline=()
+for argument in "$@"; do
+    if [ "$argument" = --no-pull ]; then offline=(--offline); fi
+done
+exec "$SCRIPT_DIR/tools/pixi.sh" run --locked "${offline[@]}" -e examples-runner -- python "$SCRIPT_DIR/tools/pixi_run.py" all -- "$@"

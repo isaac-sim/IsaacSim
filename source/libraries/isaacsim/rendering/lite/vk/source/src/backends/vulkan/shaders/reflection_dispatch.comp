@@ -1,0 +1,12 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#include "reflection_resources.glsl"
+layout(local_size_x=1) in;
+void main() {
+    uint groups=(counters.queued+63u)/64u;
+    uint x=min(groups,parameters.extent.w);
+    counters.dispatch=uvec4(x,x==0u?1u:(groups+x-1u)/x,1,0);
+}

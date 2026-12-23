@@ -3,32 +3,52 @@ description: Ownership and public-consumer rules for standalone modules and exam
 globs:
   - "source/libraries/**"
   - "source/examples/**"
+  - "source/benchmarks/**"
 alwaysApply: false
 ---
 
 # Isaac Sim standalone library ownership rules
 
-`source/libraries/README.md` is the canonical library build/helper contract, and `source/examples/README.md` is the
-canonical example manifest/runner contract. Read the relevant source before editing; this rule summarizes ownership
-decisions rather than replacing those references.
+Use the [root README](../../README.md) for build and example commands and
+[TESTING.md](../../TESTING.md) for validation. Read the owning module's `docs/index.rst` and
+`CMakeLists.txt` before editing. Inspect public helpers in `source/libraries/cmake/` and a nearby
+`isaacsim.toml` for the registration or manifest pattern you need.
 
 ## Choose the owner first
 
 - Put Kit-independent APIs and implementations in `source/libraries`.
-- Keep Kit lifecycle, UI, settings, OmniGraph, registry integration, and host adapters in `source/extensions`.
-- Deliver a library to Kit by staging its wheel in a thin extension. Do not duplicate the library implementation there.
+- Develop standalone consumers in `source/examples` and applications in `source/applications`.
+- Kit application and adapter development belongs on the appropriate 6.x release branch.
 
 ## Dependency boundary
 
 - A module must work without Kit, the extension registry, OmniGraph, or an Isaac Sim application.
 - Do not expose Carbonite types or headers in public APIs and do not acquire a dynamic Carbonite or Kit dependency.
   The private-static Carbonite exception is limited to infrastructure such as the shared logging/profiling backend.
-- Put adapters that borrow host-owned services outside this tree, normally in the extension that stages the wheel.
+- Keep adapters that borrow host-owned services on their owning release branch.
+
+## USD backend API parity
+
+When changing `isaacsim.usd.openusd`, `isaacsim.usd.ovstage`, or their `UsdContext` dispatch:
+
+- Maintain matching public operation declarations in both backends: names, parameter and return types, and defaults.
+  Add the counterpart in the same change, even when its backend cannot implement the operation.
+- Unsupported low-level operations throw `std::logic_error`; the context maps this to `StatusCode::eNotSupported`.
+  Do not substitute an empty result, `false`, or a successful no-op for an unsupported operation.
+- Dispatch common operations through `UsdOperations`. Keep the capability decision in the selected backend.
+- Keep the backends independent. OVStage must not include, link, import, or call the application-owned OpenUSD
+  adapter to emulate missing capabilities. Put shared result types in backend-neutral common interfaces.
+- API availability does not imply identical capabilities. Document native limitations, including the difference
+  between defaults materialized during population and absent defaults on directly authored OVStage prims.
+- `ovstage::retainStage` and `ovstage::WorldState` are existing native integration exceptions, not common USD
+  operations. Do not extend the exception list to hide a missing counterpart for a common operation.
+- Run `python -m unittest discover -s source/libraries/tools/tests -p test_usd_backend_api.py`, plus the affected
+  native backend and context tests. The header-parity check also runs in `tests-library-build-tool`.
 
 ## Logging and Python behavior
 
 - Production native diagnostics use the `isaacsim.common.logging` C or C++ facade. Python diagnostics follow
-  `python_codestyle.mdc`.
+  the [Python code style](../../docs/isaacsim_libraries/development/coding-standards/python.rst).
 
 ## Public examples
 
@@ -36,6 +56,9 @@ decisions rather than replacing those references.
   compatibility APIs, or separately managed lifecycle calls when the public owner handles them.
 - Keep examples focused on the behavior they teach. Omit redundant default configuration, obtain runtime identifiers
   from their owning objects instead of using magic values, and have tests exercise the normal example entry point.
+- For example README authoring and catalog run instructions, follow
+  [Library example READMEs and catalog commands](modules_docs.mdc#library-example-readmes-and-catalog-commands).
+  Published leaf READMEs must remain portable when materialized outside the source collection.
 
 ## Packaging, version, and changelog
 
@@ -43,15 +66,21 @@ decisions rather than replacing those references.
   and packages the CMake-staged component. Its PEP 517 backend packages that input; it does not configure or compile
   CMake. Do not use extension-wheel setuptools/symlink patterns, gated Kit imports, or legacy `standalone_tests` here.
 - `source/libraries/VERSION` is shared release metadata. Do not independently version modules or distributions or bump
-  it for an ordinary edit; use `extension-version-bump` for coordinated release handling.
+  it for an ordinary edit. Coordinate release metadata changes with a maintainer under
+  [CONTRIBUTING.md](../../CONTRIBUTING.md).
 - During alpha, module changelogs summarize the net user-visible delta since the last release under
   `## [Unreleased]`. Do not require a changelog edit for each code change or MR; omit routine build fixes,
   internal cleanup, and test-only changes. Revise existing unreleased entries as the feature evolves.
 
 ## Verification
 
-- Build and test through `source/libraries/build.sh` or `build.bat`, not Repo/Premake commands.
-- For optional local checks of shared version metadata and scoped library/example Python
-  lint, run `python3 tools/isaac/pre_merge/pre_merge_validate.py --libraries --base-branch <target-ref>`.
-  CI separately checks shared-version and dependency metadata consistency; it does not validate changelogs.
+- Build and test through `./build.sh libraries` or `build.bat libraries`, not Repo/Premake commands.
+- Check shared versions and dependencies between library distributions with
+  `./tools/pixi.sh run --locked -e ci -- python source/libraries/tools/update_version.py --check`.
+  On Windows, use `tools\pixi.bat` with the same arguments.
+  Review changelog content separately: metadata checks do not decide whether an entry is needed.
 - Run the applicable delivery gates through `isaac-sim-validator`; a clean public-package import must not require Kit.
+
+Before every commit, and with `--base-branch <target-ref>` before you push, run the pre-merge check in
+[Run formatting and lint checks](../../docs/isaacsim_libraries/development/policy.rst#run-formatting-and-lint-checks);
+it also checks shared version and dependency metadata.

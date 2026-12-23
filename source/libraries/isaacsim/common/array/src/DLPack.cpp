@@ -16,10 +16,19 @@
 #include "isaacsim/common/array/DLPack.hpp"
 
 #include "details/ArrayUtils.hpp"
+// Completes Storage for the setHostReadiness() call through storageOf().
+#include "details/Storage.hpp" // IWYU pragma: keep
+#include "isaacsim/common/array/ManagedAccess.hpp"
 
-#include <algorithm>
+#include <dlpack/dlpack.h>
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <future>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -32,26 +41,14 @@ namespace common
 namespace array
 {
 
-namespace
+std::optional<Dtype> fromDLPackDtype(const DLDataType& dataType) noexcept
 {
-
-Dtype fromDLPackDtype(const DLDataType& dtype)
-{
-    if (dtype.lanes != 1)
-    {
-        throw std::invalid_argument("DLPack import: vectorized dtypes (lanes != 1) are not supported");
-    }
-
-    switch (static_cast<DLDataTypeCode>(dtype.code))
+    switch (static_cast<DLDataTypeCode>(dataType.code))
     {
     case kDLBool:
-        if (dtype.bits == 8)
-        {
-            return Dtype::Bool();
-        }
-        break;
+        return dataType.bits == 8 ? std::optional<Dtype>(Dtype::Bool()) : std::nullopt;
     case kDLInt:
-        switch (dtype.bits)
+        switch (dataType.bits)
         {
         case 8:
             return Dtype::Int8();
@@ -61,10 +58,11 @@ Dtype fromDLPackDtype(const DLDataType& dtype)
             return Dtype::Int32();
         case 64:
             return Dtype::Int64();
+        default:
+            return std::nullopt;
         }
-        break;
     case kDLUInt:
-        switch (dtype.bits)
+        switch (dataType.bits)
         {
         case 8:
             return Dtype::UInt8();
@@ -74,23 +72,46 @@ Dtype fromDLPackDtype(const DLDataType& dtype)
             return Dtype::UInt32();
         case 64:
             return Dtype::UInt64();
+        default:
+            return std::nullopt;
         }
-        break;
     case kDLFloat:
-        switch (dtype.bits)
+        switch (dataType.bits)
         {
+        case 16:
+            return Dtype::Float16();
         case 32:
             return Dtype::Float32();
         case 64:
             return Dtype::Float64();
+        default:
+            return std::nullopt;
         }
-        break;
     default:
-        break;
+        return std::nullopt;
     }
+}
 
-    throw std::invalid_argument("DLPack import: unsupported dtype (code=" + std::to_string(dtype.code) +
-                                ", bits=" + std::to_string(dtype.bits) + ")");
+std::string toString(const DLDataType& dataType)
+{
+    return "code=" + std::to_string(dataType.code) + " bits=" + std::to_string(dataType.bits) +
+           " lanes=" + std::to_string(dataType.lanes);
+}
+
+namespace
+{
+
+Dtype importDtype(const DLDataType& dataType)
+{
+    if (dataType.lanes != 1)
+    {
+        throw std::invalid_argument("DLPack import: vectorized dtypes (lanes != 1) are not supported");
+    }
+    if (const auto mapped = fromDLPackDtype(dataType))
+    {
+        return *mapped;
+    }
+    throw std::invalid_argument("DLPack import: unsupported dtype (" + toString(dataType) + ")");
 }
 
 DLDataType toDLPackDtype(const Dtype& dtype)
@@ -115,6 +136,8 @@ DLDataType toDLPackDtype(const Dtype& dtype)
         return { static_cast<uint8_t>(kDLUInt), 32, 1 };
     case Dtype::Kind::eUInt64:
         return { static_cast<uint8_t>(kDLUInt), 64, 1 };
+    case Dtype::Kind::eFloat16:
+        return { static_cast<uint8_t>(kDLFloat), 16, 1 };
     case Dtype::Kind::eFloat32:
         return { static_cast<uint8_t>(kDLFloat), 32, 1 };
     case Dtype::Kind::eFloat64:
@@ -144,17 +167,13 @@ Device fromDLPackDevice(const DLDevice& device)
 
 size_t getCheckedElementCount(const std::vector<int64_t>& dimensions, const char* functionName)
 {
-    if (std::any_of(dimensions.begin(), dimensions.end(), [](int64_t dimension) { return dimension < 0; }))
-    {
-        throw std::invalid_argument(std::string(functionName) + ": negative dimensions are not supported");
-    }
-    if (std::find(dimensions.begin(), dimensions.end(), 0) != dimensions.end())
-    {
-        return 0;
-    }
     size_t count = 1;
     for (const int64_t dimension : dimensions)
     {
+        if (dimension < 0)
+        {
+            throw std::invalid_argument(std::string(functionName) + ": negative dimensions are not supported");
+        }
         const size_t unsignedDimension = static_cast<size_t>(dimension);
         if (unsignedDimension != 0 && count > std::numeric_limits<size_t>::max() / unsignedDimension)
         {
@@ -164,11 +183,6 @@ size_t getCheckedElementCount(const std::vector<int64_t>& dimensions, const char
     }
     return count;
 }
-
-} // namespace
-
-namespace
-{
 
 Array fromDLPackImpl(const DLTensor& tensor, std::shared_ptr<std::byte[]> data, bool writeable = true)
 {
@@ -181,7 +195,7 @@ Array fromDLPackImpl(const DLTensor& tensor, std::shared_ptr<std::byte[]> data, 
         throw std::invalid_argument("DLPack import: shape cannot be null for a tensor with non-zero rank");
     }
 
-    const Dtype dtype = fromDLPackDtype(tensor.dtype);
+    const Dtype dtype = importDtype(tensor.dtype);
     const Device device = fromDLPackDevice(tensor.device);
     std::vector<int64_t> dimensions;
     if (tensor.ndim > 0)
@@ -277,30 +291,6 @@ struct VersionedManagedTensorContext
 
 } // namespace
 
-Array fromDLPack(const DLTensor& tensor)
-{
-    DLTensor contiguous = tensor;
-    contiguous.strides = nullptr;
-    Array result = fromDLPackBorrowed(contiguous);
-    if (tensor.strides != nullptr && result.size() != 0)
-    {
-        const auto& strides = result.strides();
-        for (int32_t axis = 0; axis < tensor.ndim; ++axis)
-        {
-            if (tensor.shape[axis] > 1 && tensor.strides[axis] != strides[axis])
-            {
-                throw std::invalid_argument("fromDLPack(): tensor must be C-contiguous");
-            }
-        }
-    }
-    return result;
-}
-
-DLTensor toDLPack(const Array& array)
-{
-    return toDLPackBorrowed(array);
-}
-
 Array fromDLPackBorrowed(const DLTensor& tensor)
 {
     auto noOpDeleter = [](std::byte*) noexcept {};
@@ -358,6 +348,40 @@ Array fromDLPackVersioned(DLManagedTensorVersioned* tensor, std::uintptr_t produ
     {
         recordCudaWrite(result, producerStream);
     }
+    return result;
+}
+
+Array fromDLPackVersionedDeferred(DLManagedTensorVersioned* tensor, std::shared_future<void> producerReady)
+{
+    if (tensor == nullptr || tensor->deleter == nullptr || !producerReady.valid() ||
+        producerReady.wait_for(std::chrono::seconds(0)) == std::future_status::deferred)
+    {
+        throw std::invalid_argument("fromDLPackVersionedDeferred(): tensor, deleter, and readiness future are required");
+    }
+    auto owner = std::shared_ptr<std::byte[]>(static_cast<std::byte*>(tensor->dl_tensor.data),
+                                              [tensor, producerReady](std::byte*) noexcept
+                                              {
+                                                  // Storage normally retires this owner after readiness. Keep
+                                                  // validation failures safe too, before a Storage has taken ownership.
+                                                  try
+                                                  {
+                                                      producerReady.get();
+                                                  }
+                                                  catch (...)
+                                                  {
+                                                      // Producer completion is unknown: intentionally quarantine
+                                                      // tensor.
+                                                      return;
+                                                  }
+                                                  tensor->deleter(tensor);
+                                              });
+    if (tensor->version.major != DLPACK_MAJOR_VERSION)
+    {
+        throw std::invalid_argument("fromDLPackVersionedDeferred(): incompatible DLPack major version");
+    }
+    const bool writeable = (tensor->flags & DLPACK_FLAG_BITMASK_READ_ONLY) == 0;
+    Array result = fromDLPackImpl(tensor->dl_tensor, std::move(owner), writeable);
+    details::ArrayStorageFactory::storageOf(result)->setHostReadiness(std::move(producerReady));
     return result;
 }
 

@@ -24,6 +24,7 @@ from typing import Any
 
 import numpy as np
 import warp as wp
+from isaacsim.common.profiling import ovpc
 
 from .controller import Controller
 from .utils import _allocate_namespace
@@ -260,6 +261,11 @@ class ControllerHolonomicDrive(Controller):
         """
         return _allocate_namespace(self._output_specs, self._device, self._requires_grad)
 
+    @ovpc.profile(
+        name="ControllerHolonomicDrive.compute",
+        category="isaacsim.robot_motion.controllers",
+        modes=ovpc.InstrumentationMode.NVTX,
+    )
     def compute(
         self,
         *,

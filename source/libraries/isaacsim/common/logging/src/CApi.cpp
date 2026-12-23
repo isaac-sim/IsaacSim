@@ -18,6 +18,8 @@
 #include "isaacsim/common/logging/Logging.h"
 #include "isaacsim/common/logging/LoggingHost.h"
 
+#include <isaacsim/common/logging/Logging.hpp>
+
 namespace logging = isaacsim::common::logging;
 
 extern "C"

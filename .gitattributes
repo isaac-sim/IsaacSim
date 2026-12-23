@@ -1,5 +1,7 @@
 # Normalize text files on commit to LF endings by default
 * text=auto
+# Require explicit resolution when both branches change the Pixi lockfile.
+/pixi.lock merge=binary linguist-language=YAML linguist-generated=true gitlab-generated
 # Make sure Windows batch files preserve CR/LF line endings, otherwise they may not be able to execute.  Windows
 # batch files require a CR/LF for labels to work properly, otherwise they may fail when labels straddle 512-byte
 # block boundaries.  This is important when files are downloaded through a zip archive that was authored on a
@@ -12,8 +14,13 @@ THIRD_PARTY_NOTICE.md text eol=lf
 licenses/*.txt text eol=lf gitlab-generated
 *.usd filter=lfs diff=lfs merge=lfs -text
 *.usda filter=lfs diff=lfs merge=lfs -text
-# Override the default text filter for schema.usda files
-*Schema.usda -filter=lfs -diff=lfs -merge=lfs text eol=crlf
+# The CLI downloads catalog sources without Git LFS. Keep the bundled example scenes in Git.
+source/applications/apps/sim_viewer/host/scenes/falling_cube.usda !filter !diff !merge text eol=lf
+source/applications/apps/sim_viewer/host/scenes/pyramid.usda !filter !diff !merge text eol=lf
+source/examples/libraries/isaacsim_application/scene_inspector/scene.usda !filter !diff !merge text eol=lf
+source/examples/libraries/isaacsim_viewer/open_usd_in_viewer/scene.usda !filter !diff !merge text eol=lf
+# Keep schema.usda files in Git as text, which diffs and merges by line.
+*Schema.usda !filter !diff !merge text eol=crlf
 *.dae filter=lfs diff=lfs merge=lfs -text
 *.step filter=lfs diff=lfs merge=lfs -text
 *.stp filter=lfs diff=lfs merge=lfs -text
@@ -24,13 +31,20 @@ licenses/*.txt text eol=lf gitlab-generated
 *.stl filter=lfs diff=lfs merge=lfs -text
 *.pdf filter=lfs diff=lfs merge=lfs -text
 *.ico filter=lfs diff=lfs merge=lfs -text
-source/apps/cache/isaacsim.asset.browser.cache.json filter=lfs diff=lfs merge=lfs -text
-# User guide docs LFS rules (migrated from isaacsim-docs)
-docs/**/*content/** filter=lfs diff=lfs merge=lfs -text
-docs/images/** filter=lfs diff=lfs merge=lfs -text
+# Documentation images
 docs/**/images/** filter=lfs diff=lfs merge=lfs -text
-docs/*/*.ico filter=lfs diff=lfs merge=lfs -text
-docs/**/*content/video/** filter=lfs diff=lfs merge=lfs -text
 *.mp4 filter=lfs diff=lfs merge=lfs -text
-docs/isaacsim/newton_actuators_tutorials/images/isim_6.1_full_tut_gui_newton_actuators_ui_franka_loaded.png filter=lfs diff=lfs merge=lfs -text
-docs/isaacsim/newton_actuators_tutorials/images/isim_6.1_full_tut_gui_newton_actuators_ui_newton_enabled.png filter=lfs diff=lfs merge=lfs -text
+source/libraries/isaacsim/application_runtime/licenses/LICENSES.chromium.html filter=lfs diff=lfs merge=lfs -text
+source/libraries/isaacsim/application_runtime/licenses/windows/LICENSES.chromium.html filter=lfs diff=lfs merge=lfs -text
+
+# Electron notice snapshots are compared byte-for-byte with upstream archives.
+source/libraries/isaacsim/application_runtime/licenses/*.txt -text
+# Preserve the exact bytes of reviewed notices used by the library packager.
+source/libraries/licenses/*.txt -text
+tools/isaac/third_party_notice/runtime_licenses/*.txt -text
+# Bundled policy exports are verified byte-for-byte against their manifest.
+source/examples/series/robot_policy/*/assets/*.onnx -text
+source/examples/demos/microduck/robot_policy/bundled/**/*.onnx -text
+source/benchmarks/robot_motion/policy/*/assets/*.onnx -text
+# Vendored OV Sim protocol files stay byte-identical to their pinned LF originals.
+source/libraries/isaacsim/protocol/ovsim/protos/**/*.proto text eol=lf

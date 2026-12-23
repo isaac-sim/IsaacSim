@@ -4,9 +4,11 @@ Ecosystem: cargo
 License: MIT
 Homepage: https://crates.io/crates/crunchy/0.2.2
 
+[LICENSE]
+
 The MIT License (MIT)
 
-Copyright 2017-2019 Vurich.
+Copyright 2017-2023 Eira Fransham.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -25,3 +27,5 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+License text source: https://github.com/eira-fransham/crunchy/blob/313e516a63d460ae504131ecbbd36aa971df6c83/LICENSE

@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x=64) in;
+layout(set=1,binding=3) uniform sampler2D textures[];
+#include "lighting.glsl"
+#include "diffuse_irradiance.glsl"
+#define OVR_DIFFUSE_RECEIVER_UPDATE
+#include "diffuse_receiver_cache.glsl"
+layout(set=0,binding=25,rgba16f) uniform writeonly image2D receiverAtlasOutput;
+layout(set=0,binding=22,std430) readonly buffer ReceiverDependencies {uvec4 receiverDependencies[];};
+layout(push_constant) uniform ReceiverUpdate {
+    layout(offset=80) uint phase;
+    layout(offset=84) uint budget;
+    layout(offset=88) uint dependencies;
+    layout(offset=92) uint unused;
+} update;
+uint receiverProbe(uint entry,uint corner) {return receiverPatches[entry].probes[corner/4u][corner%4u];}
+uvec2 receiverVersion(uint entry,uint corner) {
+    uvec4 v=receiverPatches[entry].versions[corner/2u];return (corner&1u)==0u?v.xy:v.zw;
+}
+SoftwareNode receiverBounds(uint address) {
+    uvec4 low=receiverDependencies[address],high=receiverDependencies[address+1u];
+    return SoftwareNode(uintBitsToFloat(low.xyz),low.w,uintBitsToFloat(high.xyz),0u);
+}
+bool receiverAffected(uint entry,SoftwareNode box) {
+    vec3 anchor=receiverPatches[entry].anchor.xyz;
+    if(box.valid==0u)return false;
+    if(all(greaterThanEqual(anchor,box.low)) && all(lessThanEqual(anchor,box.high)))return true;
+    // Dependencies follow the same surface-anchored connections as evaluation.
+    for(uint i=0u;i<8u;++i) {
+        uint probe=receiverProbe(entry,i);
+        if(probe!=0xffffffffu && swBox(box,anchor,diffuseProbePosition(probe)-anchor,1))return true;
+    }
+    return false;
+}
+void receiverClassify(uint entry) {
+    if(entry>=receiverConfig.x)return;
+    uint state=receiverPatches[entry].control.x;
+    if(state==0u) {
+        if(receiverPatches[entry].control.w!=2u)return;
+        state=2u;receiverPatches[entry].control.x=2u;
+    }
+    if(receiverConfig.w-receiverPatches[entry].control.z>120u) {
+#ifdef OVR_DIFFUSE_RECEIVER_PAGES
+        receiverPageRetire(entry);
+#endif
+        receiverPatches[entry].control.x=0u;
+        receiverPatches[entry].control.w=0u;
+        if(receiverProfile)atomicAdd(receiverHealth.y,1u);
+        return;
+    }
+    bool unanchored=receiverPatches[entry].anchor.w==0;
+    if(update.dependencies!=0u && (unanchored || receiverAffected(entry,receiverBounds(3u)))) {
+        uint changes=receiverDependencies[1].w;
+        for(uint c=0u;c<changes;++c) {
+            uint p=receiverDependencies[0].w+c*5u;
+            uint kind=receiverDependencies[p+4u].y;
+            if(kind==0u)continue;
+            if((kind&1u)!=0u && receiverDependencies[p+4u].x==receiverPatches[entry].identity.x) {
+                // World-grid anchors no longer belong to this receiver transform.
+#ifdef OVR_DIFFUSE_RECEIVER_PAGES
+                receiverPageRetire(entry);
+#endif
+                receiverPatches[entry].control.x=0u;
+                receiverPatches[entry].control.w=0u;
+                if(receiverProfile)atomicAdd(receiverHealth.z,1u);
+                return;
+            }
+            if(!unanchored && (receiverAffected(entry,receiverBounds(p)) || receiverAffected(entry,receiverBounds(p+2u)))) {
+#ifdef OVR_DIFFUSE_RECEIVER_PAGES
+                receiverPageDirty(entry);
+#endif
+                receiverPatches[entry].control.x=2u;
+                if(receiverProfile)atomicAdd(receiverHealth.z,1u);
+                return;
+            }
+        }
+    }
+    if(state<3u || unanchored)return;
+    for(uint i=0u;i<8u;++i) {
+        uint probe=receiverProbe(entry,i);
+        if(probe!=0xffffffffu && any(notEqual(receiverVersion(entry,i),diffuseProbes[probe].state.yz))) {
+            // Radiance-only refresh can retain its last valid approximation.
+            receiverPatches[entry].control.x=4u;
+            if(receiverProfile)atomicAdd(receiverHealth.w,1u);
+            return;
+        }
+    }
+}
+// Closest point on the actual triangle prevents grid corners beyond a thin
+// receiver from borrowing visibility from the other side of a wall.
+vec3 receiverClosest(vec3 p,vec3 a,vec3 b,vec3 c) {
+    vec3 ab=b-a,ac=c-a,ap=p-a;float d1=dot(ab,ap),d2=dot(ac,ap);
+    if(d1<=0 && d2<=0)return a;
+    vec3 bp=p-b;float d3=dot(ab,bp),d4=dot(ac,bp);
+    if(d3>=0 && d4<=d3)return b;
+    float vc=d1*d4-d3*d2;
+    if(vc<=0 && d1>=0 && d3<=0)return a+ab*(d1/(d1-d3));
+    vec3 cp=p-c;float d5=dot(ab,cp),d6=dot(ac,cp);
+    if(d6>=0 && d5<=d6)return c;
+    float vb=d5*d2-d1*d6;
+    if(vb<=0 && d2>=0 && d6<=0)return a+ac*(d2/(d2-d6));
+    float va=d3*d6-d5*d4;
+    if(va<=0 && d4-d3>=0 && d5-d6>=0)return b+(c-b)*((d4-d3)/(d4-d3+d5-d6));
+    float sum=va+vb+vc;
+    return sum!=0?a+ab*(vb/sum)+ac*(vc/sum):a;
+}
+shared float receiverWeights[8];
+shared uint receiverIds[8];
+shared uint receiverRanks[64];
+shared uint receiverReady[64];
+shared vec3 receiverValues[64];
+shared float receiverScale;
+shared vec3 receiverAnchor,receiverNormal;
+void receiverEvaluate(uint entry,uint lane) {
+    bool connections=receiverPatches[entry].control.x==2u;
+    if(lane==0u && connections) {
+        uvec4 key=receiverPatches[entry].identity;
+        mat4 transform=swInstanceTransform(key.x);
+        vec3 points[3];
+        for(uint i=0u;i<3u;++i) {
+            vec4 p=transform*vec4(swPosition(swIndices[key.y+i]),1);
+            points[i]=p.w!=0?p.xyz/p.w:p.xyz;
+        }
+        uint axis=receiverPatches[entry].control.y&3u,a=(axis+1u)%3u,b=(axis+2u)%3u;
+        receiverNormal=normalize(cross(points[1]-points[0],points[2]-points[0]));
+        bool negative=(receiverPatches[entry].control.y&4u)!=0u;
+        if((receiverNormal[axis]<0)!=negative)receiverNormal=-receiverNormal;
+        vec3 grid=points[0];
+        grid[a]=float(int(key.z))*receiverParams.x;grid[b]=float(int(key.w))*receiverParams.x;
+        grid[axis]-=dot(grid-points[0],receiverNormal)/receiverNormal[axis];
+        receiverAnchor=receiverClosest(grid,points[0],points[1],points[2]);
+        // A grid corner on a triangle boundary can also lie exactly on an
+        // adjoining room divider. Place it strictly inside its owning surface
+        // so an opposite-room probe must cross the divider before reaching it.
+        vec3 toward=(points[0]+points[1]+points[2])/3-receiverAnchor;
+        float inset=max(receiverParams.x*1e-4,max(max(abs(receiverAnchor.x),abs(receiverAnchor.y)),abs(receiverAnchor.z))*4e-6);
+        receiverAnchor+=toward*min(inset/max(length(toward),1e-20),1);
+        receiverPatches[entry].anchor=vec4(receiverAnchor,1);
+        receiverPatches[entry].geometric=vec4(receiverNormal,0);
+    }
+    else if(lane==0u) {
+        receiverAnchor=receiverPatches[entry].anchor.xyz;
+        receiverNormal=receiverPatches[entry].geometric.xyz;
+    }
+    barrier();
+    if(lane<8u && connections) {
+        float bias=min(min(diffuseSpacing.x,diffuseSpacing.y),diffuseSpacing.z)*.02;
+        vec3 biased=receiverAnchor+receiverNormal*bias;
+        vec3 coordinate=(biased-diffuseOrigin.xyz)/diffuseSpacing.xyz;
+        bool supported=all(greaterThanEqual(coordinate,vec3(0))) &&
+                       all(lessThanEqual(coordinate,vec3(diffuseCounts.xyz-1u)));
+        uvec3 cell=min(uvec3(max(coordinate,vec3(0))),diffuseCounts.xyz-2u);
+        uvec3 corner=uvec3(lane&1u,(lane>>1u)&1u,(lane>>2u)&1u);
+        uint probe=diffuseIndex(cell+corner);vec3 f=coordinate-vec3(cell);
+        receiverIds[lane]=supported?probe:0xffffffffu;receiverWeights[lane]=0;
+        if(supported) {
+            vec3 delta=receiverAnchor-diffuseProbePosition(probe);float distance=length(delta);
+            vec3 direction=distance>1e-10?delta/distance:receiverNormal;
+            vec3 tri=mix(1-f,f,vec3(corner));
+            float weight=tri.x*tri.y*tri.z*max(0,dot(receiverNormal,-direction));
+            if(weight>0) {
+                bool visible=true;
+                if(lighting.renderControl.w>.5) {
+                  if(receiverProfile)atomicAdd(receiverWork.w,1u);
+                // Probe selection uses the biased footprint; connectivity ends
+                // at the owning surface. Never shift that endpoint across a
+                // nearby divider or exclude a spacing-sized final segment.
+                  visible=raySegmentVisibilityWorld(diffuseProbePosition(probe),direction,
+                                                  max(distance*(1-1e-6),0))>0;
+                }
+                if(visible) {
+                    // Exact connectivity replaces angular distance heuristics.
+                    // These weights remain valid across radiance-only changes.
+                    receiverWeights[lane]=weight;
+                }
+            }
+        }
+    }
+    else if(lane<8u) {
+        receiverIds[lane]=receiverProbe(entry,lane);
+        receiverWeights[lane]=receiverPatches[entry].weights[lane/4u][lane%4u];
+    }
+    barrier();
+    {
+        vec3 value=vec3(0);float weight=0;
+        for(uint i=0u;i<8u;++i) {
+            float w=receiverWeights[i];
+            if(receiverIds[i]==0xffffffffu || diffuseProbes[receiverIds[i]].state.x==0u)w=0;
+            weight+=w;
+            if(w>0)value+=diffuseProbes[receiverIds[i]].irradiance[lane].rgb*w;
+        }
+        receiverValues[lane]=weight>0?value/weight:vec3(0);
+    }
+    barrier();
+    if(lane==0u) {
+        float peak=0;for(uint i=0u;i<64u;++i)peak=max(peak,max(max(receiverValues[i].x,receiverValues[i].y),receiverValues[i].z));
+        receiverScale=peak>0?max(peak/32768,1e-30):1;
+        receiverPatches[entry].geometric.w=receiverScale;
+    }
+    barrier();
+    // A 10x10 page: the 8x8 map and its mirrored border.
+    for(uint t=lane;t<100u;t+=64u) {
+        ivec2 texel=ivec2(t%10u,t/10u),q=diffuseTexel(texel-1,8);
+        uint columns=uint(receiverParams.w);
+        ivec2 page=ivec2(entry%columns,entry/columns)*10;
+        imageStore(receiverAtlasOutput,page+texel,vec4(receiverValues[q.y*8+q.x]/receiverScale,0));
+    }
+    if(lane<2u)receiverPatches[entry].probes[lane]=uvec4(receiverIds[lane*4u],receiverIds[lane*4u+1u],receiverIds[lane*4u+2u],receiverIds[lane*4u+3u]);
+    if(lane<2u)receiverPatches[entry].weights[lane]=vec4(receiverWeights[lane*4u],receiverWeights[lane*4u+1u],receiverWeights[lane*4u+2u],receiverWeights[lane*4u+3u]);
+    if(lane<4u) {
+        uvec2 a=receiverIds[lane*2u]!=0xffffffffu?diffuseProbes[receiverIds[lane*2u]].state.yz:uvec2(0);
+        uvec2 b=receiverIds[lane*2u+1u]!=0xffffffffu?diffuseProbes[receiverIds[lane*2u+1u]].state.yz:uvec2(0);
+        receiverPatches[entry].versions[lane]=uvec4(a,b);
+    }
+    memoryBarrierBuffer();barrier();
+    if(lane==0u) {
+        receiverPatches[entry].control.x=3u;
+#ifdef OVR_DIFFUSE_RECEIVER_PAGES
+        receiverPagePublish(entry);
+#endif
+    }
+}
+void main() {
+    uint lane=gl_LocalInvocationIndex;
+    if(update.phase==0u) {
+        if(lane==0u) {
+            ++receiverConfig.w;
+#ifdef OVR_DIFFUSE_RECEIVER_PAGES
+            receiverPageWords[4]=min(receiverPageWords[3],receiverConfig.x);
+            receiverPageWords[3]=0u;
+            receiverPageWords[5]=0u;receiverPageWords[6]=0u;receiverPageWords[7]=0u;
+            receiverPageWords[8]=(receiverPageWords[4]+63u)/64u;
+            receiverPageWords[9]=1u;receiverPageWords[10]=1u;
+#endif
+            bool changed=update.dependencies!=0u &&
+                         (diffuseDispatch.x!=0u || receiverDependencies[1].w!=0u);
+            bool maintain=receiverConfig.w>1u && (changed || receiverHealth.x!=0u ||
+                          receiverWork.z>receiverWork.x || (receiverConfig.w&31u)==0u);
+            receiverClassifyDispatch=uvec4(maintain?receiverConfig.x/64u:0u,1,1,0);
+            receiverDispatch=uvec4(0,1,1,0);
+            receiverWork=uvec4(0,maintain?0u:receiverWork.y,0,0);
+            receiverDemand=uvec4(0);receiverHealth=uvec4(0);
+            receiverReserved=diffuseWork;
+            receiverControl.y=receiverControl.x;
+        }
+    } else if(update.phase==1u) {
+        uint entry=(receiverControl.y+gl_GlobalInvocationID.x)&(receiverConfig.x-1u);
+#ifdef OVR_DIFFUSE_RECEIVER_PAGES
+        uint p=receiverPageAddress(entry);
+        if(receiverPageWords[p+4u]>=2u && receiverPageWords[p+6u]==0u &&
+           receiverConfig.w-receiverPageWords[p+7u]>120u)receiverPageWords[p+4u]=0u;
+#endif
+        receiverClassify(entry);
+        uint state=receiverPatches[entry].control.x;
+        uint candidate=uint(state==2u || state==4u);
+        receiverRanks[lane]=candidate;receiverReady[lane]=uint(state>=3u);
+        barrier();
+        for(uint offset=1u;offset<64u;offset*=2u) {
+            uint previous=lane>=offset?receiverRanks[lane-offset]:0u;
+            barrier();
+            receiverRanks[lane]+=previous;
+            barrier();
+        }
+        if(candidate!=0u)receiverPatches[entry].control.w=receiverRanks[lane]-1u;
+        if(lane==0u) {
+            receiverGroups[gl_WorkGroupID.x]=receiverRanks[63];
+            if(receiverProfile) {
+                uint ready=0u;for(uint i=0u;i<64u;++i)ready+=receiverReady[i];
+                atomicAdd(receiverWork.y,ready);
+            }
+        }
+    }
+    else if(update.phase==2u && lane==0u) {
+        if(receiverClassifyDispatch.x==0u)return;
+        // Only the small workgroup-count array is serial. No table records or
+        // geometry are read by this invocation.
+        uint pending=0u;
+        for(uint group=0u;group<receiverConfig.x/64u;++group) {
+            uint count=receiverGroups[group];receiverGroups[group]=pending;pending+=count;
+        }
+        receiverDispatch.x=min(pending,update.budget);
+        receiverWork.x=receiverDispatch.x;receiverWork.z=pending;
+    } else if(update.phase==3u) {
+        uint entry=(receiverControl.y+gl_GlobalInvocationID.x)&(receiverConfig.x-1u);
+        uint state=receiverPatches[entry].control.x;
+        if(state==2u || state==4u) {
+            uint rank=receiverGroups[gl_WorkGroupID.x]+receiverPatches[entry].control.w;
+            if(rank<receiverDispatch.x)receiverQueue[rank]=entry;
+            if(rank+1u==receiverDispatch.x)receiverControl.x=(entry+1u)&(receiverConfig.x-1u);
+        }
+    } else if(update.phase==4u)receiverEvaluate(receiverQueue[gl_WorkGroupID.x],lane);
+#ifdef OVR_DIFFUSE_RECEIVER_PAGES
+    else if(update.phase==5u)receiverPageIngest(gl_GlobalInvocationID.x);
+    else if(update.phase==6u) {
+        uint entry=gl_GlobalInvocationID.x;
+        if(entry<receiverConfig.x)receiverPageWords[16u+entry]=entry;
+    }
+#endif
+}

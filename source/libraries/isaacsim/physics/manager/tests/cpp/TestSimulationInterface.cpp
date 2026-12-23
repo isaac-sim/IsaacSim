@@ -15,6 +15,8 @@
 
 #include <doctest/doctest.h>
 #include <isaacsim/physics/registration/Physics.hpp>
+#include <isaacsim/physics/registration/simulator/Simulation.hpp>
+#include <isaacsim/physics/registration/simulator/Simulator.hpp>
 
 
 using namespace isaacsim::physics::registration;
@@ -27,20 +29,18 @@ TEST_CASE("Simulation Interface")
 
     SUBCASE("Basic simulation structure")
     {
-        Simulation simulation;
+        SimulationBackend simulation;
 
         // Test that all function pointers start as nullptr
         REQUIRE(simulation.simulationFunctions.initialize == nullptr);
         REQUIRE(simulation.simulationFunctions.simulateAsynchronously == nullptr);
         REQUIRE(simulation.simulationFunctions.simulate == nullptr);
         REQUIRE(simulation.sceneQueryFunctions.raycastClosest == nullptr);
-        REQUIRE(simulation.interactionFunctions.handleRaycast == nullptr);
-        REQUIRE(simulation.benchmarkFunctions.subscribeProfileStatisticsEvents == nullptr);
     }
 
     SUBCASE("Attach simulation functions")
     {
-        Simulation simulation;
+        SimulationBackend simulation;
 
         // Attach a simple simulate function
         bool simulateCalled = false;
@@ -51,7 +51,7 @@ TEST_CASE("Simulation Interface")
         SimulationId simulationId = registerSimulation(simulation, "FunctionTest");
         REQUIRE(simulationId != g_kInvalidSimulationId);
 
-        const Simulation* retrieved = getSimulation(simulationId);
+        const SimulationBackend* retrieved = getSimulation(simulationId);
         REQUIRE(retrieved != nullptr);
         REQUIRE(retrieved->simulationFunctions.simulate != nullptr);
 

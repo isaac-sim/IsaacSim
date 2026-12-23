@@ -9,7 +9,6 @@ import asyncio
 import os
 import time
 from contextlib import AbstractContextManager
-from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
@@ -114,7 +113,7 @@ class _FakeDomain:
 
 
 class _FakeNative:
-    """Model the released ovperf-collector 0.3 Python lifecycle.
+    """Model the released ovperf-collector Python lifecycle.
 
     Args:
         snapshots: Snapshot documents to return in order, or ``None`` for an empty queue.
@@ -125,7 +124,7 @@ class _FakeNative:
     API_ERROR = 1
     API_ERROR_ALREADY_RUNNING = 3
     SUPPORTED = True
-    __version__ = "0.3.1"
+    __version__ = "1.2.3"
 
     def __init__(self, snapshots: list[dict[str, Any]] | None = None) -> None:
         self.events: list[Any] = []
@@ -138,7 +137,7 @@ class _FakeNative:
         self.shutdown_result = self.API_SUCCESS
         self.run_document = {"schema": "ovperf_collector.run.v1", "series": []}
         self.last_error = "fake native error"
-        self.hardware = {"gpus": [{"pci_bus_id": "00000000:01:00.0"}], "capability": {"gpu_discovery": "ready"}}
+        self.hardware = {"gpus": [{"index": 0, "pci_bus_id": ""}], "capability": {"gpu_discovery": "ready"}}
 
     def hardware_info(self) -> dict[str, Any]:
         """Return initialization-time GPU discovery without collecting samples.
@@ -169,7 +168,7 @@ class _FakeNative:
             Native version tuple reported by the test double.
 
         """
-        return (0, 3, 1)
+        return (1, 2, 3)
 
     def get_last_error(self) -> str:
         """Return the last native error.
@@ -295,38 +294,14 @@ def _native_collector(
     monkeypatch.setattr(collector.platform, "system", lambda: "Linux")
     monkeypatch.setattr(collector.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(collector, "_load_ovperf", lambda: native)
-    return collector._ResourceCollector(metric_profiles, run_id, backend="ovperf", capture=capture)
+    return collector._ResourceCollector(metric_profiles, run_id, capture=capture)
 
 
-@pytest.mark.parametrize("backend", ["builtin", "auto"])
-def test_empty_builtin_profiles_do_not_load_provider_resources(monkeypatch: pytest.MonkeyPatch, backend: str) -> None:
-    """Keep empty builtin and unsupported-platform runs inert.
-
-    Args:
-        monkeypatch: Temporary attribute and environment overrides.
-        backend: Resource backend value under test.
-
-    """
-    monkeypatch.setattr(collector, "_native_platform_supported", lambda: False)
-    monkeypatch.setattr(collector, "_load_ovperf", mock.Mock(side_effect=AssertionError("native load")))
-    monkeypatch.setattr(profiles, "process_snapshot", mock.Mock(side_effect=AssertionError("process provider")))
-    monkeypatch.setattr(profiles, "_NvmlMonitor", mock.Mock(side_effect=AssertionError("GPU provider")))
-
-    resource_collector = collector._ResourceCollector((), "empty", backend=backend)
-    resource_collector.start()
-    snapshot = resource_collector.snapshot()
-    resource_collector.close()
-
-    assert snapshot == collector._ResourceSnapshot(process=None, gpu=None, raw=None)
-
-
-@pytest.mark.parametrize("backend", ["auto", "ovperf"])
-def test_timing_only_execution_traces_without_collection(monkeypatch: pytest.MonkeyPatch, backend: str) -> None:
+def test_timing_only_execution_traces_without_collection(monkeypatch: pytest.MonkeyPatch) -> None:
     """Trace default metrics without resource queries or a periodic sampler.
 
     Args:
         monkeypatch: Temporary attribute and environment overrides.
-        backend: Resource backend value under test.
 
     """
     native = _FakeNative()
@@ -337,15 +312,16 @@ def test_timing_only_execution_traces_without_collection(monkeypatch: pytest.Mon
     def work() -> None:
         native.events.append("work")
 
-    document = benchmark.run(work, resource_backend=backend, save=False)
+    document = benchmark.run(work, save=False)
 
     assert document["status"]["valid"], document["status"]
     assert [event for event in native.events if isinstance(event, tuple) and event[0] == "range_enter"] == [
+        ("range_enter", _DOMAIN, "WARMUP"),
         ("range_enter", _DOMAIN, "MEASURE"),
         ("range_enter", _DOMAIN, "sample/0"),
         ("range_enter", _DOMAIN, "sample/1"),
     ]
-    assert native.events[0] == ("init", {"component": _DOMAIN, "gpu": False, "gpm": False, "metrics": {"*": False}})
+    assert native.events[0] == ("init", {"component": _DOMAIN, "gpu": False, "gpm": False})
     assert native.events.count("work") == 3
     assert not any(isinstance(event, tuple) and event[0] == "snapshot" for event in native.events)
     assert "start_collection" not in native.events
@@ -353,13 +329,12 @@ def test_timing_only_execution_traces_without_collection(monkeypatch: pytest.Mon
     assert not native.initialized and not native.collecting
 
 
-@pytest.mark.parametrize(("backend", "capture"), [("builtin", False), ("ovperf", False), ("ovperf", True)])
-def test_cpu_metrics_exclude_resource_io(monkeypatch: pytest.MonkeyPatch, backend: str, capture: bool) -> None:
+@pytest.mark.parametrize("capture", [False, True])
+def test_cpu_metrics_exclude_resource_io(monkeypatch: pytest.MonkeyPatch, capture: bool) -> None:
     """Exclude 5 ms resource reads from a 1 ms workload and its captured CPU boundaries.
 
     Args:
         monkeypatch: Temporary attribute and environment overrides.
-        backend: Resource backend value under test.
         capture: Whether the test enables periodic capture.
 
     """
@@ -379,7 +354,6 @@ def test_cpu_metrics_exclude_resource_io(monkeypatch: pytest.MonkeyPatch, backen
         return _snapshot_document({"process.memory.rss_bytes": _observation(read_memory() * _MIB)})
 
     monkeypatch.setattr(time, "process_time", lambda: cpu_seconds)
-    monkeypatch.setattr(profiles, "_resident_memory_mib", read_memory)
     monkeypatch.setattr(collector, "_native_platform_supported", lambda: True)
     monkeypatch.setattr(collector, "_load_ovperf", lambda: native)
     monkeypatch.setattr(native, "snapshot", snapshot)
@@ -394,7 +368,6 @@ def test_cpu_metrics_exclude_resource_io(monkeypatch: pytest.MonkeyPatch, backen
         runner.run_definition(
             work.__benchmark_definition__,
             clock_ns=lambda: wall_ns,
-            resource_backend=backend,
             capture_collector=capture,
         )
     )
@@ -409,55 +382,50 @@ def test_cpu_metrics_exclude_resource_io(monkeypatch: pytest.MonkeyPatch, backen
         assert [sample["after"]["process_cpu_seconds"] for sample in samples] == pytest.approx([0.006, 0.017])
 
 
-def test_builtin_backend_uses_existing_process_and_gpu_providers(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Select builtin providers when requested explicitly.
+@pytest.mark.parametrize("memory_architecture", ["unified", "dedicated", "unknown"])
+def test_native_unified_memory_run_preserves_other_metrics(
+    monkeypatch: pytest.MonkeyPatch, memory_architecture: str
+) -> None:
+    """Run with inapplicable VRAM only when the device has confirmed unified memory.
 
     Args:
-        monkeypatch: Temporary attribute and environment overrides.
+        monkeypatch: Temporary native API overrides.
+        memory_architecture: Memory architecture reported by the CUDA device probe.
 
     """
-    process = profiles._ProcessSnapshot(rss_mib=64.0)
-    gpu = profiles._GpuSnapshot((profiles._GpuDeviceSnapshot(0.5, 100.0, 10.0, True),))
-    monitor = SimpleNamespace(snapshot=mock.Mock(return_value=gpu), close=mock.Mock())
-    monkeypatch.setattr(profiles, "process_snapshot", mock.Mock(return_value=process))
-    monkeypatch.setattr(profiles, "_NvmlMonitor", mock.Mock(return_value=monitor))
-    monkeypatch.setattr(collector, "_load_ovperf", mock.Mock(side_effect=AssertionError("native load")))
+    observations = {
+        "gpu.0.utilization_ratio": _observation(0.5),
+        "gpu.0.memory.used_bytes": _observation(0.0, available=False),
+        "gpu.0.memory.reserved_bytes": _observation(0.0, available=False),
+        f"gpu.0.process.pid{os.getpid()}.active_count": _observation(1.0),
+        f"gpu.0.process.pid{os.getpid()}.memory_bytes": _observation(16 * _MIB),
+        "process.memory.rss_bytes": _observation(32 * _MIB),
+    }
+    native = _FakeNative([_snapshot_document(observations) for _ in range(4)])
+    monkeypatch.setattr(collector, "_native_platform_supported", lambda: True)
+    monkeypatch.setattr(collector, "_load_ovperf", lambda: native)
+    monkeypatch.setattr(profiles, "_gpu_memory_architecture", lambda pci: memory_architecture, raising=False)
 
-    resource_collector = collector._ResourceCollector(("process", "gpu"), "builtin", backend="builtin")
-    resource_collector.start()
-    snapshot = resource_collector.snapshot()
-    resource_collector.close()
-    resource_collector.close()
+    @benchmark.subsystem("tests.collector.unified", metrics=("process", "gpu"), warmup_samples=0, measured_samples=2)
+    def work() -> None:
+        native.events.append("work")
 
-    assert snapshot == collector._ResourceSnapshot(process=process, gpu=gpu, raw=None)
-    monitor.close.assert_called_once_with()
-    assert resource_collector.provenance["backend"] == "builtin"
+    document = benchmark.run(work, save=False)
 
-
-def test_capture_requires_native_backend() -> None:
-    """Reject capture when the caller explicitly selects builtin providers."""
-    with pytest.raises(ValueError, match="capture.*ovperf"):
-        collector._ResourceCollector(("process",), "builtin-capture", backend="builtin", capture=True)
-
-
-def test_auto_selects_builtin_on_an_unsupported_platform(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Select builtin providers on an unsupported native platform.
-
-    Args:
-        monkeypatch: Temporary attribute and environment overrides.
-
-    """
-    process = profiles._ProcessSnapshot(rss_mib=2.0)
-    monkeypatch.setattr(collector.platform, "system", lambda: "Windows")
-    monkeypatch.setattr(collector.platform, "machine", lambda: "AMD64")
-    monkeypatch.setattr(profiles, "process_snapshot", lambda: process)
-    monkeypatch.setattr(collector, "_load_ovperf", mock.Mock(side_effect=AssertionError("native load")))
-
-    resource_collector = collector._ResourceCollector(("process",), "auto", backend="auto")
-    resource_collector.start()
-
-    assert resource_collector.snapshot().process == process
-    assert resource_collector.provenance["backend"] == "builtin"
+    assert document["status"]["valid"] is (memory_architecture == "unified"), document["status"]
+    assert not native.initialized
+    if memory_architecture == "unified":
+        assert native.events.count("work") == 2
+        assert document["environment"]["collector"]["gpu_memory_architecture"] == {"0": "unified"}
+        assert "device_vram_used_mib" not in document["metrics"]
+        for name in (
+            "duration_ms",
+            "process_cpu_time_s",
+            "process_rss_mib",
+            "device_gpu_utilization",
+            "process_vram_used_mib",
+        ):
+            assert len(document["metrics"][name]["samples"]) == 2
 
 
 def test_explicit_native_backend_rejects_unsupported_platform(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -470,33 +438,29 @@ def test_explicit_native_backend_rejects_unsupported_platform(monkeypatch: pytes
     monkeypatch.setattr(collector.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(collector.platform, "machine", lambda: "arm64")
 
-    resource_collector = collector._ResourceCollector(("process",), "unsupported", backend="ovperf")
+    resource_collector = collector._ResourceCollector(("process",), "unsupported")
 
     with pytest.raises(RuntimeError, match="Linux x86_64"):
         resource_collector.start()
 
 
-def test_auto_uses_builtin_when_ovperf_package_is_absent_on_supported_platform(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(("system", "machine"), [("Linux", "x86_64"), ("Linux", "aarch64"), ("Windows", "AMD64")])
+def test_missing_required_package_fails_on_supported_platform(
+    monkeypatch: pytest.MonkeyPatch,
+    system: str,
+    machine: str,
 ) -> None:
-    """An absent optional top-level package quietly selects builtin observations."""
-    monkeypatch.setattr(collector.platform, "system", lambda: "Linux")
-    monkeypatch.setattr(collector.platform, "machine", lambda: "x86_64")
+    """An absent required package fails instead of selecting another provider."""
+    monkeypatch.setattr(collector.platform, "system", lambda: system)
+    monkeypatch.setattr(collector.platform, "machine", lambda: machine)
     monkeypatch.setattr(
         collector,
         "_load_ovperf",
         mock.Mock(side_effect=ModuleNotFoundError("No module named 'ovperf_collector'", name="ovperf_collector")),
     )
-    process = profiles._ProcessSnapshot(rss_mib=2.0)
-    monkeypatch.setattr(profiles, "process_snapshot", lambda: process)
-
-    resource_collector = collector._ResourceCollector(("process",), "missing", backend="auto")
-    resource_collector.start()
-
-    assert resource_collector.snapshot().process == process
-    assert resource_collector.provenance["backend"] == "builtin"
-    assert not [record for record in caplog.records if record.levelno >= 30]
-    assert capsys.readouterr() == ("", "")
+    resource_collector = collector._ResourceCollector(("process",), "missing")
+    with pytest.raises(RuntimeError, match="The ovperf backend requires ovperf-collector"):
+        resource_collector.start()
 
 
 @pytest.mark.parametrize(
@@ -514,16 +478,14 @@ def test_auto_fails_when_installed_native_import_fails_on_supported_platform(
     monkeypatch.setattr(collector.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(collector, "_load_ovperf", mock.Mock(side_effect=error))
 
-    resource_collector = collector._ResourceCollector(("process",), "broken", backend="auto")
+    resource_collector = collector._ResourceCollector(("process",), "broken")
 
-    with pytest.raises(RuntimeError, match="ovperf-collector.*0.3.1"):
+    with pytest.raises(RuntimeError, match="The ovperf backend requires ovperf-collector"):
         resource_collector.start()
 
 
-@pytest.mark.parametrize("backend,capture", [("ovperf", False), ("auto", True)])
-def test_explicit_or_capture_requires_installed_native_package(
-    monkeypatch: pytest.MonkeyPatch, backend: str, capture: bool
-) -> None:
+@pytest.mark.parametrize("capture", [False, True])
+def test_explicit_or_capture_requires_installed_native_package(monkeypatch: pytest.MonkeyPatch, capture: bool) -> None:
     """Explicit native intent remains strict when the package is absent."""
     monkeypatch.setattr(collector.platform, "system", lambda: "Linux")
     monkeypatch.setattr(collector.platform, "machine", lambda: "x86_64")
@@ -533,49 +495,23 @@ def test_explicit_or_capture_requires_installed_native_package(
         mock.Mock(side_effect=ModuleNotFoundError("No module named 'ovperf_collector'", name="ovperf_collector")),
     )
 
-    resource_collector = collector._ResourceCollector(("process",), "missing", backend=backend, capture=capture)
+    resource_collector = collector._ResourceCollector(("process",), "missing", capture=capture)
 
-    with pytest.raises(RuntimeError, match="ovperf-collector.*0.3.1"):
+    with pytest.raises(RuntimeError, match="The ovperf backend requires ovperf-collector"):
         resource_collector.start()
 
 
-@pytest.mark.parametrize(
-    ("wrapper_version", "native_version", "expected"),
-    [("0.2.5", (0, 3, 1), "Python wrapper.*0.3.1"), ("0.3.1", (0, 2, 5), "native library.*0.3.1")],
-)
-def test_native_backend_requires_matching_released_versions(
-    monkeypatch: pytest.MonkeyPatch,
-    wrapper_version: str,
-    native_version: tuple[int, int, int],
-    expected: str,
-) -> None:
-    """Reject stale Python wrappers and native shared libraries.
+@pytest.mark.parametrize("capture", [False, True])
+def test_native_start_preserves_default_metrics(monkeypatch: pytest.MonkeyPatch, capture: bool) -> None:
+    """Use native metric defaults with NVML-backed GPU utilization.
 
     Args:
         monkeypatch: Temporary attribute and environment overrides.
-        wrapper_version: Python wrapper version reported by the fake API.
-        native_version: Native library version reported by the fake API.
-        expected: Pattern expected in the version mismatch error.
+        capture: Whether periodic capture will be requested.
 
     """
     native = _FakeNative()
-    native.__version__ = wrapper_version
-    native.get_version = mock.Mock(return_value=native_version)
-    resource_collector = _native_collector(monkeypatch, native)
-
-    with pytest.raises(RuntimeError, match=expected):
-        resource_collector.start()
-
-
-def test_native_start_initializes_only_the_requested_metrics(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Prepare exact snapshot sources without starting periodic collection.
-
-    Args:
-        monkeypatch: Temporary attribute and environment overrides.
-
-    """
-    native = _FakeNative()
-    resource_collector = _native_collector(monkeypatch, native, ("process", "gpu"))
+    resource_collector = _native_collector(monkeypatch, native, ("process", "gpu"), capture=capture)
 
     resource_collector.start()
 
@@ -586,14 +522,6 @@ def test_native_start_initializes_only_the_requested_metrics(monkeypatch: pytest
                 "component": _DOMAIN,
                 "gpu": True,
                 "gpm": False,
-                "metrics": {
-                    "*": False,
-                    "process.memory.rss_bytes": True,
-                    "gpu.nvml_utilization_ratio": True,
-                    "gpu.memory.used_bytes": True,
-                    "gpu.memory.reserved_bytes": True,
-                    "gpu.process.memory_bytes": True,
-                },
             },
         ),
         "hardware_info",
@@ -684,7 +612,7 @@ def test_native_snapshot_maps_exact_gpu_observations(monkeypatch: pytest.MonkeyP
         [
             _snapshot_document(
                 {
-                    f"gpu.{bus}.nvml_utilization_ratio": _observation(0.375),
+                    f"gpu.{bus}.utilization_ratio": _observation(0.375),
                     f"gpu.{bus}.memory.used_bytes": _observation(900 * _MIB),
                     f"gpu.{bus}.memory.reserved_bytes": _observation(100 * _MIB),
                     f"gpu.{bus}.process.pid{current_pid}.memory_bytes": _observation(40 * _MIB),
@@ -701,7 +629,7 @@ def test_native_snapshot_maps_exact_gpu_observations(monkeypatch: pytest.MonkeyP
     assert snapshot.gpu == profiles._GpuSnapshot((profiles._GpuDeviceSnapshot(0.375, 1000.0, 40.0, True),))
 
 
-@pytest.mark.parametrize("missing_suffix", ["nvml_utilization_ratio", "memory.used_bytes", "memory.reserved_bytes"])
+@pytest.mark.parametrize("missing_suffix", ["utilization_ratio", "memory.used_bytes", "memory.reserved_bytes"])
 def test_native_snapshot_rejects_missing_required_gpu_observations(
     monkeypatch: pytest.MonkeyPatch, missing_suffix: str
 ) -> None:
@@ -714,7 +642,7 @@ def test_native_snapshot_rejects_missing_required_gpu_observations(
     """
     bus = "00000000:01:00.0"
     metrics = {
-        f"gpu.{bus}.nvml_utilization_ratio": _observation(0.25),
+        f"gpu.{bus}.utilization_ratio": _observation(0.25),
         f"gpu.{bus}.memory.used_bytes": _observation(900 * _MIB),
         f"gpu.{bus}.memory.reserved_bytes": _observation(100 * _MIB),
     }
@@ -742,7 +670,7 @@ def test_native_snapshot_never_infers_process_gpu_state_from_stale_pid_rows(
         [
             _snapshot_document(
                 {
-                    f"gpu.{bus}.nvml_utilization_ratio": _observation(0.25),
+                    f"gpu.{bus}.utilization_ratio": _observation(0.25),
                     f"gpu.{bus}.memory.used_bytes": _observation(900 * _MIB),
                     f"gpu.{bus}.memory.reserved_bytes": _observation(100 * _MIB),
                     f"gpu.{bus}.process.pid{current_pid}.memory_bytes": _observation(20 * _MIB, fresh=False),
@@ -772,7 +700,7 @@ def test_native_snapshot_keeps_absent_current_pid_data_unknown(monkeypatch: pyte
         [
             _snapshot_document(
                 {
-                    f"gpu.{bus}.nvml_utilization_ratio": _observation(0.25),
+                    f"gpu.{bus}.utilization_ratio": _observation(0.25),
                     f"gpu.{bus}.memory.used_bytes": _observation(900 * _MIB),
                     f"gpu.{bus}.memory.reserved_bytes": _observation(100 * _MIB),
                 }
@@ -806,7 +734,7 @@ def test_native_gpu_activity_is_independent_of_memory(
     """
     prefix = "gpu.00000000:01:00.0."
     metrics = {
-        prefix + "nvml_utilization_ratio": _observation(0.5),
+        prefix + "utilization_ratio": _observation(0.5),
         prefix + "memory.used_bytes": _observation(900 * _MIB),
         prefix + "memory.reserved_bytes": _observation(100 * _MIB),
         prefix + f"process.pid{os.getpid()}.active_count": _observation(activity or 0, available=activity is not None),
@@ -844,7 +772,7 @@ def test_native_gpu_discovery_failure_precedes_warmup(monkeypatch: pytest.Monkey
     def work() -> None:
         native.events.append("work")
 
-    document = benchmark.run(work, resource_backend="ovperf", save=False)
+    document = benchmark.run(work, save=False)
 
     assert not document["status"]["valid"]
     assert any(f"GPU discovery {discovery}" in error for error in document["status"]["errors"])
@@ -1040,6 +968,7 @@ def test_capture_stops_exports_and_shuts_down_in_order(monkeypatch: pytest.Monke
     assert resource_collector.capture_document == {
         "schema": "isaacsim.performance.benchmarking.collector.v1",
         "run_id": "run-7",
+        "collection_scope": "warmup_and_measurement",
         "clocks": {
             "snapshot_timestamp": "absolute CLOCK_MONOTONIC seconds",
             "native_run_t": "seconds relative to ovperf-collector initialization",
@@ -1142,3 +1071,78 @@ def test_serial_native_collectors_return_all_ownership_to_zero(monkeypatch: pyte
 
     assert native.events.count("shutdown") == 2
     assert native.events.count("stop_collection") == 2
+
+
+@pytest.mark.parametrize("fail_warmup", [False, True])
+def test_periodic_capture_spans_warmup_without_counting_it_as_a_measured_sample(
+    monkeypatch: pytest.MonkeyPatch, fail_warmup: bool
+) -> None:
+    """Retain warmup collection and duration, including a failed readiness request.
+
+    Args:
+        monkeypatch: Native provider overrides.
+        fail_warmup: Whether the readiness request raises before measurement.
+    """
+    native = _FakeNative([_snapshot_document({}), _snapshot_document({})])
+    _native_collector(monkeypatch, native, metric_profiles=(), capture=True)
+    now = 0
+    calls = 0
+
+    @benchmark.workflow("tests.collector.readiness", warmup_frames=1, measured_frames=1)
+    class Work:
+        def run(self) -> None:
+            nonlocal now, calls
+            assert native.is_collecting(), "Periodic sampling must include the readiness request"
+            calls += 1
+            now += 40_000_000 if calls == 1 else 2_000_000
+            if fail_warmup and calls == 1:
+                raise RuntimeError("readiness failed")
+
+    result = asyncio.run(
+        runner.run_definition(
+            Work.__benchmark_definition__,
+            clock_ns=lambda: now,
+            capture_collector=True,
+        )
+    )
+    assert result.lifecycle_ms["warmup_ms"] == 40.0
+    assert native.events[0] == ("init", {"component": _DOMAIN, "gpu": True, "gpm": False})
+    assert native.events.count("start_collection") == 1
+    assert native.events.count("stop_collection") == 1
+    assert not native.is_initialized() and not native.is_collecting()
+    assert ("range_enter", _DOMAIN, "WARMUP") in native.events
+    assert ("range_exit", _DOMAIN, "WARMUP") in native.events
+    assert result.collector_capture["run"] == native.run_document
+    if fail_warmup:
+        assert not result.valid
+        assert not result.samples
+        assert any("readiness failed" in error for error in result.errors)
+        assert ("range_enter", _DOMAIN, "MEASURE") not in native.events
+    else:
+        assert result.valid, result.errors
+        assert [sample.duration_ms for sample in result.samples] == [2.0]
+        assert len(result.collector_capture["samples"]) == 1
+
+
+@pytest.mark.parametrize(("system", "machine"), [("Linux", "x86_64"), ("Linux", "aarch64"), ("Windows", "AMD64")])
+def test_auto_selects_native_on_supported_platforms(monkeypatch: pytest.MonkeyPatch, system: str, machine: str) -> None:
+    """Use native collection on every supported host without explicit selection.
+
+    Args:
+        monkeypatch: Temporary attribute and environment overrides.
+        system: Operating system reported by the host.
+        machine: Architecture reported by the host.
+
+    """
+    native = _FakeNative()
+    monkeypatch.setattr(collector.platform, "system", lambda: system)
+    monkeypatch.setattr(collector.platform, "machine", lambda: machine)
+    monkeypatch.setattr(collector, "_load_ovperf", lambda: native)
+    resource_collector = collector._ResourceCollector((), "platform-default")
+    try:
+        resource_collector.start()
+        assert resource_collector.provenance["backend"] == "ovperf"
+        assert resource_collector.range("sample") is not None
+    finally:
+        resource_collector.close()
+    assert not native.initialized

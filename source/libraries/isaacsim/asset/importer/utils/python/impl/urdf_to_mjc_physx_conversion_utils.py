@@ -13,82 +13,93 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Utilities for converting URDF/PhysX joint data into MJCF-compatible data."""
+"""Utilities for converting URDF joint and actuator data to shared physics schemas."""
 
 from __future__ import annotations
 
 import importlib
-import importlib.util
-import logging
-from pathlib import Path
+import math
+from functools import cache
 
+from isaacsim.common.logging import Logger
+from isaacsim.common.profiling import ovpc
 from pxr import Plug, Sdf, Usd, UsdGeom, UsdPhysics
 
-from .physx_types import PhysxAttr, PhysxSchema
+from .physx_types import PhysxAttr
 
-_logger = logging.getLogger(__name__)
+_logger = Logger(__name__)
+_NEWTON_JOINT_API = "NewtonJointAPI"
+_PHYSX_JOINT_API = "PhysxJointAPI"
 
 
-def _ensure_mjc_schemas_registered(required: bool = False) -> bool:
-    """Register Newton and MuJoCo codeless USD schemas before they are queried.
-
-    ``mujoco-usd-converter`` ships the ``mjcPhysics`` plugin but does not load it
-    on import. Its schemas include Newton APIs, so import ``newton_usd_schemas``
-    first to register the ``newton`` plugin, then register ``mjcPhysics``. URDF
-    conversion applies ``MjcJointAPI`` by default, so both plugins must be loaded
-    before USD constructs its process-wide schema registry.
+def _author_newton_joint_attr_if_missing(joint: Usd.Prim, name: str, value: float | None) -> None:
+    """Author a Newton joint attribute when it has no authored value.
 
     Args:
-        required: Raise when the converter package or schema resources are absent.
+        joint: Joint prim to update.
+        name: Newton joint attribute name.
+        value: Value to author, or None to leave the joint unchanged.
+    """
+    if value is None:
+        return
+    attr = joint.GetAttribute(name)
+    if attr and attr.IsValid() and attr.HasAuthoredValue():
+        return
+    if not joint.HasAPI(_NEWTON_JOINT_API):
+        joint.ApplyAPI(_NEWTON_JOINT_API)
+    joint.CreateAttribute(name, Sdf.ValueTypeNames.Float).Set(value)
+
+
+def _has_raw_applied_schema(prim: Usd.Prim, schema_name: str) -> bool:
+    """Check raw applied-schema metadata without requiring schema registration.
+
+    Args:
+        prim: Prim whose metadata to inspect.
+        schema_name: Applied schema identifier to find.
 
     Returns:
-        Whether the ``mjcPhysics`` plugin is registered.
+        Whether the composed ``apiSchemas`` metadata contains the identifier.
     """
+    api_schemas = prim.GetMetadata("apiSchemas")
+    if not isinstance(api_schemas, Sdf.TokenListOp):
+        return False
+    return schema_name in {str(item) for item in api_schemas.GetAppliedItems()}
+
+
+@cache
+def _ensure_schema_registered(plugin_name: str, module_name: str) -> None:
+    """Import a schema provider and verify that it registered its plugin.
+
+    Args:
+        plugin_name: Name of the plugin to verify.
+        module_name: Python module that provides the plugin.
+
+    Raises:
+        ImportError: If a schema provider or one of its dependencies cannot be imported.
+        RuntimeError: If a required plugin remains unavailable after its provider is imported.
+    """
+    importlib.import_module(module_name)
     registry = Plug.Registry()
-
-    if not registry.GetPluginWithName("newton"):
-        try:
-            importlib.import_module("newton_usd_schemas")
-        except ImportError as error:
-            if required:
-                raise RuntimeError(
-                    "Newton USD schemas are required for URDF joint conversion, but the "
-                    "newton-usd-schemas package is not installed."
-                ) from error
-    if required and not registry.GetPluginWithName("newton"):
-        raise RuntimeError("Failed to register the 'newton' USD schema plugin.")
-
-    if registry.GetPluginWithName("mjcPhysics"):
-        return True
-
-    spec = importlib.util.find_spec("mujoco_usd_converter")
-    package_paths = spec.submodule_search_locations if spec is not None else None
-    if not package_paths:
-        if required:
-            raise RuntimeError(
-                "MuJoCo USD schemas are required for URDF joint conversion, but the "
-                "mujoco-usd-converter package is not installed."
-            )
-        return False
-
-    plugins_dir = Path(next(iter(package_paths))) / "plugins"
-    if not plugins_dir.is_dir():
-        if required:
-            raise RuntimeError(f"MuJoCo USD schema plugin directory not found: {plugins_dir}")
-        return False
-
-    registered = registry.RegisterPlugins(str(plugins_dir))
-    if not registry.GetPluginWithName("mjcPhysics"):
-        if required:
-            raise RuntimeError(
-                f"Failed to register the 'mjcPhysics' USD schema plugin from {plugins_dir}. "
-                f"Registered plugins: {[plugin.name for plugin in registered]}"
-            )
-        return False
-    return True
+    if not registry.GetPluginWithName(plugin_name):
+        raise RuntimeError(f"Failed to register the '{plugin_name}' USD schema plugin from {module_name}.")
 
 
-_ensure_mjc_schemas_registered()
+def _ensure_mjc_schemas_registered() -> None:
+    """Register Newton and MuJoCo schema plugins before querying their definitions.
+
+    Raises:
+        ImportError: If a schema provider or one of its dependencies cannot be imported.
+        RuntimeError: If a required plugin remains unavailable after its provider is imported.
+    """
+    _ensure_schema_registered("newton", "newton_usd_schemas")
+    _ensure_schema_registered("mjcPhysics", "mujoco_usd_converter")
+
+
+try:
+    _ensure_mjc_schemas_registered()
+except ModuleNotFoundError as error:
+    if error.name != "mujoco_usd_converter":
+        raise
 
 
 def _resolve_actuator_path(stage: Usd.Stage, scope_path: Sdf.Path | str, joint: Usd.Prim) -> Sdf.Path:
@@ -140,12 +151,12 @@ def _resolve_actuator_path(stage: Usd.Stage, scope_path: Sdf.Path | str, joint: 
 
 
 def convert_joints_attributes(stage: Usd.Stage) -> None:
-    """Convert all joint attributes to MJCF attributes.
+    """Convert joint properties and create MuJoCo actuators.
 
     Args:
         stage: USD stage to update with MJCF attributes.
     """
-    _ensure_mjc_schemas_registered(required=True)
+    _ensure_mjc_schemas_registered()
 
     default_prim_path = stage.GetDefaultPrim().GetPath()
     scope_path = default_prim_path.AppendChild("Physics")
@@ -163,8 +174,13 @@ def convert_joints_attributes(stage: Usd.Stage) -> None:
             convert_physx_to_mjc(prim)
 
 
+@ovpc.profile(
+    name="urdf_to_mjc_physx_conversion_utils.convert_urdf_to_physx",
+    category="isaacsim.asset.importer.utils",
+    modes=ovpc.InstrumentationMode.NVTX,
+)
 def convert_urdf_to_physx(joint: Usd.Prim) -> None:
-    """Convert URDF attributes to PhysX attributes.
+    """Convert URDF attributes to shared physics schemas.
 
     Args:
         joint: Joint prim.
@@ -182,6 +198,8 @@ def convert_urdf_to_physx(joint: Usd.Prim) -> None:
         joint_type = "linear"
     else:
         return
+
+    _ensure_mjc_schemas_registered()
 
     if joint.HasAPI(UsdPhysics.DriveAPI, joint_type):
         drive_api = UsdPhysics.DriveAPI(joint, joint_type)
@@ -208,8 +226,7 @@ def convert_urdf_to_physx(joint: Usd.Prim) -> None:
         else None
     )
 
-    if damping:
-        drive_api.CreateDampingAttr().Set(damping)
+    _author_newton_joint_attr_if_missing(joint, "newton:damping", damping)
 
     friction = (
         joint.GetAttribute("urdf:dynamics:friction").Get()
@@ -217,10 +234,7 @@ def convert_urdf_to_physx(joint: Usd.Prim) -> None:
         else None
     )
 
-    if friction:
-        if not joint.HasAPI(PhysxSchema.JOINT_API):
-            joint.ApplyAPI(PhysxSchema.JOINT_API)
-        joint.CreateAttribute(PhysxAttr.JOINT_FRICTION.name, PhysxAttr.JOINT_FRICTION.type).Set(friction)
+    _author_newton_joint_attr_if_missing(joint, "newton:friction", friction)
 
     target_position = (
         joint.GetAttribute("urdf:calibration:reference_position").Get()
@@ -233,15 +247,22 @@ def convert_urdf_to_physx(joint: Usd.Prim) -> None:
 
 
 def create_mjc_actuator_from_physics(joint: Usd.Prim, stage: Usd.Stage, path: Sdf.Path | str) -> Usd.Prim | None:
-    """Create an MJCF actuator for a joint.
+    """Create or update an MJCF actuator from a joint's physics drive.
+
+    Convert revolute drive gains from per-degree USD units to per-radian MuJoCo
+    units. Preserve position drives with zero damping. Set the actuator gear to
+    ``[1, 0, 0, 0, 0, 0]``, including when reusing an existing actuator, because
+    the drive gains and force limit already include transmission effects.
+    Preserve an existing actuator unchanged when the drive gains cannot define
+    a position or velocity servo, including when both gains are zero.
 
     Args:
-        joint: URDF joint prim.
+        joint: USD joint prim.
         stage: USD stage to update with MJCF attributes.
         path: Path to the MJCF actuator scope.
 
     Returns:
-        The created MJCF actuator prim.
+        The created, updated, or preserved MJCF actuator prim, or ``None`` for unsupported joint types.
 
     Raises:
         ValueError: If the input joint prim is invalid.
@@ -257,21 +278,36 @@ def create_mjc_actuator_from_physics(joint: Usd.Prim, stage: Usd.Stage, path: Sd
     else:
         return None
 
-    mjc_actuator = stage.DefinePrim(_resolve_actuator_path(stage, path, joint), "MjcActuator")
-    mjc_actuator.CreateRelationship("mjc:target", custom=False).SetTargets([joint.GetPath()])
+    _ensure_mjc_schemas_registered()
 
     if joint.HasAPI(UsdPhysics.DriveAPI, joint_type):
         drive_api = UsdPhysics.DriveAPI(joint, joint_type)
     else:
         drive_api = UsdPhysics.DriveAPI.Apply(joint, joint_type)
 
+    stiffness = drive_api.GetStiffnessAttr().Get() if drive_api.GetStiffnessAttr().IsValid() else 0
+    damping = drive_api.GetDampingAttr().Get() if drive_api.GetDampingAttr().IsValid() else 0
+    if joint_type == "angular":
+        stiffness = math.degrees(stiffness)
+        damping = math.degrees(damping)
+
+    actuator_path = _resolve_actuator_path(stage, path, joint)
+    existing_actuator = stage.GetPrimAtPath(actuator_path)
+    if existing_actuator.IsValid() and not ((stiffness > 0 and damping >= 0) or (damping > 0 and stiffness == 0)):
+        _logger.warning(
+            f"Drive gains on joint {joint.GetPath()} cannot define a position or velocity servo; "
+            f"preserving existing actuator {actuator_path}"
+        )
+        return existing_actuator
+
+    mjc_actuator = stage.DefinePrim(actuator_path, "MjcActuator")
+    mjc_actuator.CreateRelationship("mjc:target", custom=False).SetTargets([joint.GetPath()])
+    mjc_actuator.CreateAttribute("mjc:gear", Sdf.ValueTypeNames.DoubleArray).Set([1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+
     max_force = drive_api.GetMaxForceAttr().Get() if drive_api.GetMaxForceAttr().IsValid() else None
     if max_force:
         mjc_actuator.CreateAttribute("mjc:forceRange:max", Sdf.ValueTypeNames.Float).Set(max_force)
         mjc_actuator.CreateAttribute("mjc:forceRange:min", Sdf.ValueTypeNames.Float).Set(-max_force)
-
-    stiffness = drive_api.GetStiffnessAttr().Get() if drive_api.GetStiffnessAttr().IsValid() else 0
-    damping = drive_api.GetDampingAttr().Get() if drive_api.GetDampingAttr().IsValid() else 0
 
     # position control
     # "gainprm" = [kp, 0, 0, 0, 0, 0, 0, 0, 0, 0]
@@ -279,7 +315,7 @@ def create_mjc_actuator_from_physics(joint: Usd.Prim, stage: Usd.Stage, path: Sd
     # stiffness = kp
     # damping = kd
 
-    if stiffness > 0 and damping > 0:
+    if stiffness > 0 and damping >= 0:
         gain_prm = [stiffness, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         bias_prm = [0, -stiffness, -damping, 0, 0, 0, 0, 0, 0, 0]
         mjc_actuator.CreateAttribute("mjc:gainPrm", Sdf.ValueTypeNames.FloatArray).Set(gain_prm)
@@ -310,8 +346,13 @@ def create_mjc_actuator_from_physics(joint: Usd.Prim, stage: Usd.Stage, path: Sd
     return mjc_actuator
 
 
+@ovpc.profile(
+    name="urdf_to_mjc_physx_conversion_utils.convert_physx_to_mjc",
+    category="isaacsim.asset.importer.utils",
+    modes=ovpc.InstrumentationMode.NVTX,
+)
 def convert_physx_to_mjc(joint: Usd.Prim, *, author_reference: bool = True) -> None:
-    """Convert a PhysX joint to an MJCF joint.
+    """Convert joint tuning to Newton and optionally author an MJCF reference.
 
     Args:
         joint: PhysX joint prim.
@@ -332,6 +373,8 @@ def convert_physx_to_mjc(joint: Usd.Prim, *, author_reference: bool = True) -> N
     else:
         return
 
+    _ensure_mjc_schemas_registered()
+
     if joint.HasAPI(UsdPhysics.DriveAPI, joint_type):
         drive_api = UsdPhysics.DriveAPI(joint, joint_type)
 
@@ -341,13 +384,21 @@ def convert_physx_to_mjc(joint: Usd.Prim, *, author_reference: bool = True) -> N
         if author_reference and target_position:
             joint.CreateAttribute("mjc:ref", Sdf.ValueTypeNames.Float).Set(target_position)
 
-    if joint.HasAPI(PhysxSchema.JOINT_API):
-        friction_attr = joint.GetAttribute(PhysxAttr.JOINT_FRICTION.name)
-        joint_friction = friction_attr.Get() if friction_attr and friction_attr.IsValid() else None
-        if joint_friction:
-            joint.CreateAttribute("mjc:frictionloss", Sdf.ValueTypeNames.Float).Set(joint_friction)
+    mappings = (
+        (PhysxAttr.JOINT_FRICTION, "newton:friction"),
+        (PhysxAttr.JOINT_ARMATURE, "newton:armature"),
+        (PhysxAttr.JOINT_MAX_VELOCITY, "newton:velocityLimit"),
+    )
+    has_legacy_schema = _has_raw_applied_schema(joint, _PHYSX_JOINT_API)
+    authored_legacy_attrs = []
+    for physx_attr, newton_attr_name in mappings:
+        attr = joint.GetAttribute(physx_attr.name)
+        if not (attr and attr.IsValid() and attr.HasAuthoredValue()):
+            continue
+        authored_legacy_attrs.append(attr)
+        _author_newton_joint_attr_if_missing(joint, newton_attr_name, attr.Get())
 
-        armature_attr = joint.GetAttribute(PhysxAttr.JOINT_ARMATURE.name)
-        armature = armature_attr.Get() if armature_attr and armature_attr.IsValid() else None
-        if armature:
-            joint.CreateAttribute("mjc:armature", Sdf.ValueTypeNames.Float).Set(armature)
+    if has_legacy_schema:
+        joint.RemoveAppliedSchema(_PHYSX_JOINT_API)
+    for attr in authored_legacy_attrs:
+        attr.Block()

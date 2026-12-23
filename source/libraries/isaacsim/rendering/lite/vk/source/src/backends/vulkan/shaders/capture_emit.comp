@@ -1,0 +1,31 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// One instanced indirect draw per (view, group) with visible records. The cull
+// pass compacted those records into the group's segment of the view's row; the
+// vertex shader reads them through gl_InstanceIndex, which includes firstInstance.
+#extension GL_GOOGLE_include_directive : require
+#include "capture_input.glsl"
+layout(local_size_x=64) in;
+layout(constant_id=0) const uint profileEnvironment=0u;
+struct Command { uint indexCount, instanceCount, firstIndex; int vertexOffset; uint firstInstance; };
+layout(set=0,binding=2,std430) writeonly buffer CaptureCommands { Command commands[]; };
+#include "capture_state.glsl"
+layout(set=0,binding=4,std430) readonly buffer CaptureLists { uint lists[]; };
+layout(push_constant) uniform CaptureMode {
+    layout(offset=80) uint selection;
+    uint firstRecord,recordCount,firstView,viewCount,statisticsBase,firstGroup,groupCount;
+} mode;
+void main() {
+    uint localGroup=gl_GlobalInvocationID.x,localView=gl_GlobalInvocationID.y;
+    if(localGroup>=mode.groupCount || localView>=mode.viewCount)return;
+    uint instances=lists[mode.viewCount*mode.recordCount+localView*mode.groupCount+localGroup];
+    if(instances==0u)return;
+    uvec4 group=captureGroup(mode.firstGroup+localGroup);
+    uint view=mode.firstView+localView,row=localView*mode.recordCount;
+    // At most groupCount<=recordCount commands per view, within its row.
+    commands[row+atomicAdd(state[view],1u)]=Command(group.w,instances,group.z,0,
+        row+max(group.x,mode.firstRecord)-mode.firstRecord);
+    if(profileEnvironment!=0u)atomicAdd(state[environmentCommandBase+view],1u);
+}

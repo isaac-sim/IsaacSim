@@ -2,7 +2,9 @@ Package: rmp-serde
 Version: 1.3.0
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/3Hren/msgpack-rust
+Homepage: https://crates.io/crates/rmp-serde/1.3.0
+
+[LICENSE]
 
 MIT License
 

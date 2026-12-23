@@ -17,13 +17,14 @@
 
 from __future__ import annotations
 
-import logging
 import math
 import re
 from collections import deque
 from collections.abc import Callable
 
+from isaacsim.common.logging import Logger
 from pxr import Sdf, Usd, UsdPhysics, Vt
+from usd.schema.isaac.robot_schema.utils import GetJointBodyRelationship
 
 __all__ = [
     "apply_fix_base",
@@ -34,36 +35,12 @@ __all__ = [
     "apply_mjc_actuator_gains",
 ]
 
-_logger = logging.getLogger(__name__)
+_logger = Logger(__name__)
 
 _NEWTON_ARTICULATION_ATTRIBUTE_NAMES = (
     "newton:selfCollisionEnabled",
     "newton:jointsAddMobility",
 )
-
-
-def _get_joint_body(joint_prim: Usd.Prim, body_index: int) -> Sdf.Path | None:
-    """Get the body relationship target for a joint.
-
-    Args:
-        joint_prim: The USD joint prim.
-        body_index: Body slot index (0 or 1) for body0 or body1.
-
-    Returns:
-        Path to the linked body prim, or ``None`` if not applicable.
-    """
-    joint = UsdPhysics.Joint(joint_prim)
-    if not joint:
-        return None
-    exclude_attr = joint.GetExcludeFromArticulationAttr()
-    if exclude_attr and exclude_attr.Get():
-        return None
-    rel = joint.GetBody0Rel() if body_index == 0 else joint.GetBody1Rel()
-    if rel:
-        targets = rel.GetTargets()
-        if targets:
-            return targets[0]
-    return None
 
 
 def _is_rigid_body(stage: Usd.Stage, body_path: Sdf.Path | None) -> bool:
@@ -98,8 +75,8 @@ def _collect_articulation_bodies(stage: Usd.Stage, root_link: Usd.Prim, joints: 
     """
     neighbors: dict[str, set[str]] = {}
     for joint in joints:
-        body0 = _get_joint_body(joint, 0)
-        body1 = _get_joint_body(joint, 1)
+        body0 = GetJointBodyRelationship(joint, 0)
+        body1 = GetJointBodyRelationship(joint, 1)
         if not _is_rigid_body(stage, body0) or not _is_rigid_body(stage, body1):
             continue
         path0, path1 = str(body0), str(body1)
@@ -140,8 +117,8 @@ def _find_fixed_base_joints(stage: Usd.Stage, root_link: Usd.Prim, joints: list[
         if not joint.IsA(UsdPhysics.Joint):
             continue
 
-        body0 = _get_joint_body(joint, 0)
-        body1 = _get_joint_body(joint, 1)
+        body0 = GetJointBodyRelationship(joint, 0)
+        body1 = GetJointBodyRelationship(joint, 1)
         # World = body0 empty/non-rigid, body1 = articulation link.
         if not _is_rigid_body(stage, body1) or _is_rigid_body(stage, body0):
             continue
@@ -210,24 +187,20 @@ def _find_articulation_root_link(stage: Usd.Stage) -> Usd.Prim | None:
     for prim in stage.Traverse():
         if not prim.IsA(UsdPhysics.Joint) or prim.IsA(UsdPhysics.FixedJoint):
             continue
-        body0 = _get_joint_body(prim, 0)
-        body1 = _get_joint_body(prim, 1)
+        body0 = GetJointBodyRelationship(prim, 0)
+        body1 = GetJointBodyRelationship(prim, 1)
         if body0 and body1 and str(body0) in rigid_body_paths and str(body1) in rigid_body_paths:
             child_paths.add(str(body1))
 
     candidates = [p for p in rigid_bodies if str(p.GetPath()) not in child_paths]
     if not candidates:
         _logger.warning(
-            "Could not determine articulation root - every rigid body is a joint child. " "Falling back to %s",
-            rigid_bodies[0].GetPath(),
+            "Could not determine articulation root - every rigid body is a joint child. "
+            f"Falling back to {rigid_bodies[0].GetPath()}"
         )
         return rigid_bodies[0]
     if len(candidates) > 1:
-        _logger.info(
-            "Multiple articulation root candidates (%d); using %s",
-            len(candidates),
-            candidates[0].GetPath(),
-        )
+        _logger.info(f"Multiple articulation root candidates ({len(candidates):d}); using {candidates[0].GetPath()!s}")
     return candidates[0]
 
 
@@ -255,20 +228,16 @@ def apply_fix_base(stage: Usd.Stage) -> None:
 
     existing_anchor = _find_fixed_base_joint(stage, root_link, joints)
     if existing_anchor is not None:
-        _logger.info("Fixed base already present on %s - skipping fix_base.", root_link.GetPath())
+        _logger.info(f"Fixed base already present on {root_link.GetPath()} - skipping fix_base.")
         return
 
-    _logger.info("Applying fix_base to %s.", root_link.GetPath())
+    _logger.info(f"Applying fix_base to {root_link.GetPath()}.")
     joint_path = default_prim.GetPath().AppendChild("fix_base_joint")
     fixed_joint = UsdPhysics.FixedJoint.Define(stage, joint_path)
     fixed_joint.CreateBody1Rel().SetTargets([root_link.GetPath()])
 
     if _relocate_articulation_root(root_link, fixed_joint.GetPrim()):
-        _logger.info(
-            "Moved ArticulationRootAPI from %s to fixed joint %s.",
-            root_link.GetPath(),
-            fixed_joint.GetPath(),
-        )
+        _logger.info(f"Moved ArticulationRootAPI from {root_link.GetPath()} to fixed joint {fixed_joint.GetPath()}.")
     else:
         UsdPhysics.ArticulationRootAPI.Apply(fixed_joint.GetPrim())
 
@@ -294,15 +263,13 @@ def apply_floating_base(stage: Usd.Stage) -> None:
         joint_prim = stage.GetPrimAtPath(path)
         if _relocate_articulation_root(joint_prim, root_link):
             _logger.info(
-                "Moved ArticulationRootAPI from world-anchoring joint %s to floating root %s.",
-                path,
-                root_link.GetPath(),
+                f"Moved ArticulationRootAPI from world-anchoring joint {path} to floating root {root_link.GetPath()}."
             )
-        _logger.info("Removing world-anchoring joint %s for floating base.", path)
+        _logger.info(f"Removing world-anchoring joint {path} for floating base.")
         stage.RemovePrim(path)
 
     if not joints_to_remove:
-        _logger.info("No world-anchoring joint found on %s - already floating-base.", root_link.GetPath())
+        _logger.info(f"No world-anchoring joint found on {root_link.GetPath()} - already floating-base.")
 
 
 def fix_articulation_root_for_fixed_base(stage: Usd.Stage) -> int:
@@ -340,8 +307,7 @@ def fix_articulation_root_for_fixed_base(stage: Usd.Stage) -> int:
         world_joint = _find_fixed_base_joint(stage, root_body_prim, joints)
         if world_joint is None:
             _logger.warning(
-                "Rigid body %s has no world-anchoring joint - skipping ArticulationRootAPI relocation.",
-                root_body_prim.GetPath(),
+                f"Rigid body {root_body_prim.GetPath()} has no world-anchoring joint - skipping ArticulationRootAPI relocation."
             )
             continue
 
@@ -637,9 +603,13 @@ def apply_mjc_actuator_gains(
     ``urdf_to_mjc_physx_conversion_utils`` and read back by
     ``convert_mjc_actuator_to_physics`` in ``mjc_to_physx_conversion_utils``.
 
+    Parameter arrays use MuJoCo actuator units and are written unchanged.
+    Angular gains are per radian; the conversion utilities translate between
+    these values and per-degree USD drive gains.
+
     Common configurations:
 
-    * **Position control** (kp + kd):
+    * **Position control** (kp with optional kd, including zero):
       ``gain_type="fixed"``, ``bias_type="affine"``,
       ``gain_prm=[kp, 0, ...]``, ``bias_prm=[0, -kp, -kd, 0, ...]``
 
@@ -720,6 +690,9 @@ def _apply_to_joints(
         fn: Callable ``(prim, instance_name, value, **kw)`` to invoke.
         pass_is_revolute: If ``True``, forward ``is_revolute`` as a keyword
             argument to *fn*.
+
+    Raises:
+        ValueError: If a regex pattern in a dict *spec* matches no joint name.
     """
     if isinstance(spec, dict):
         for pattern, value in spec.items():

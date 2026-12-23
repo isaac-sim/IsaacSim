@@ -7,20 +7,12 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "isaacsim-physics-engines"
-dynamic = ["version", "dependencies"]
-description = "OvPhysX, Newton, and OVStage providers for the backend-neutral Isaac Sim physics APIs"
+dynamic = ["version", "dependencies", "optional-dependencies"]
+description = "Shared runtime setup and engine extras for the backend-neutral Isaac Sim physics APIs"
 requires-python = "==3.12.*"
 license = "Apache-2.0"
 authors = [{ name = "NVIDIA Corporation" }]
-dependencies = [
-    "newton[sim]==1.6.1",
-    "newton-usd-schemas>=0.5.0,<0.6",
-    "ovnewton==0.1.1",
-    "ovphysx==0.6.3",
-    "ovstage==0.2.0.377349",
-    "physx-usd-schemas>=25.11.1,<26",
-    "warp-lang>=1.17.0",
-]
+dependencies = ["ovstage==0.4.0.1794520352"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Programming Language :: Python :: 3",
@@ -36,7 +28,19 @@ regex = '''^(?P<value>[^\r\n]+)$'''
 [[tool.dynamic-metadata]]
 provider = { path = "../../packaging", module = "isaacsim_libraries_metadata" }
 field = "dependencies"
-names = ["isaacsim-physics"]
+names = ["isaacsim-common", "isaacsim-robot-schema", "isaacsim-usd"]
+
+[[tool.dynamic-metadata]]
+provider = { path = "../../packaging", module = "isaacsim_libraries_metadata" }
+field = "optional-dependencies"
+extra = "physx"
+names = ["isaacsim-physics-engines-physx"]
+
+[[tool.dynamic-metadata]]
+provider = { path = "../../packaging", module = "isaacsim_libraries_metadata" }
+field = "optional-dependencies"
+extra = "newton"
+names = ["isaacsim-physics-engines-newton"]
 
 [tool.scikit-build]
 minimum-version = "build-system.requires"

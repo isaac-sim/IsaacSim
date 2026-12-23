@@ -2,7 +2,9 @@ Package: hyper-util
 Version: 0.1.6
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/hyperium/hyper-util
+Homepage: https://crates.io/crates/hyper-util/0.1.6
+
+[LICENSE]
 
 Copyright (c) 2023 Sean McArthur
 

@@ -68,7 +68,7 @@ def _region_documents(result: _BenchmarkResult) -> dict[str, Any]:
         )
     documents: dict[str, Any] = {}
     for name, observations in sorted(grouped.items()):
-        measured = [entry for entry in observations if entry["sample"] is not None]
+        measured = [entry for entry in observations if entry["phase"] == "measurement" and entry["sample"] is not None]
         documents[name] = {
             "unit": "ms",
             "samples": observations,

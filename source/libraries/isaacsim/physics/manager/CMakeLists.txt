@@ -18,40 +18,43 @@ isaacsim_add_module(
     EXPORT_HEADER isaacsim/physics/manager/Export.h
     EXPORT_MACRO ISAACSIM_PHYSICS_MANAGER_API
     PUBLIC_CPP_HEADERS
+        isaacsim/physics/manager/PhysicsParticipant.hpp
         isaacsim/physics/manager/PhysicsEvent.hpp
         isaacsim/physics/manager/PhysicsManager.hpp
-        isaacsim/physics/manager/PhysicsBenchmark.hpp
-        isaacsim/physics/manager/tensors/EntityView.hpp
-        isaacsim/physics/manager/PhysicsInteraction.hpp
+        isaacsim/physics/manager/EntityView.hpp
         isaacsim/physics/manager/PhysicsSceneQuery.hpp
         isaacsim/physics/manager/PhysicsSimulation.hpp
     SOURCES
+        src/PhysicsParticipant.cpp
         src/PhysicsManager.cpp
         src/SimulationSnapshot.hpp
         src/SubscriptionStore.hpp
         src/Simulation.cpp
-        src/Benchmark.cpp
-        src/Interaction.cpp
         src/SceneQuery.cpp
-        src/tensors/EntityView.cpp
+        src/EntityView.cpp
     PUBLIC_DEPENDENCIES
         isaacsim::common-array
         isaacsim::physics-registration
     PRIVATE_DEPENDENCIES
         isaacsim::common-logging
+        isaacsim::common-interfaces
+        isaacsim::usd-ovstage
 )
+
+isaacsim_add_instrumentation(MODULE isaacsim.physics.manager RUNTIME_OWNER isaacsim_common)
 
 # Each binding implementation compiles as an explicit translation unit. The module
 # imports the registration bindings first so shared vocabulary types are registered.
 isaacsim_add_nanobind(
     MODULE isaacsim.physics.manager
+    # Common registers the participant base and shared scheduling types.
+    STUB_PRELOADS
+        isaacsim.common.interfaces
     SOURCES
         bindings/python/Bindings.cpp
-        bindings/python/BindingsPhysicsBenchmarks.cpp
-        bindings/python/BindingsPhysicsInteraction.cpp
+        bindings/python/BindingsPhysicsParticipant.cpp
         bindings/python/BindingsPhysicsSceneQuery.cpp
         bindings/python/BindingsPhysicsSimulation.cpp
-        bindings/python/BindingsTensorCreate.cpp
         bindings/python/BindingsTensorViews.cpp
 )
 
@@ -65,6 +68,18 @@ endif()
 isaacsim_add_python_tests(
     MODULE isaacsim.physics.manager
     REQUIRES_BINDINGS
+    TEST_DEPENDENCIES
+        generate-isaacsim-physics-manager-python-stub
+        generate-isaacsim-physics-registration-python-stub
+        stage-isaacsim-client-prims-python
+        stage-isaacsim-context-local-python
+        stage-isaacsim-context-physics-python
+        stage-isaacsim-context-remote-python
+        stage-isaacsim-context-usd-python
+        stage-isaacsim-physics_engines-newton-python-package
+        stage-isaacsim-physics_engines-physx-python
+        stage-isaacsim-server-simulation-python
+        stage-isaacsim-transport-grpc-python
     RESOURCE_DIR resources/tests
 )
 
@@ -79,28 +94,14 @@ isaacsim_add_cpp_tests(
         tests/cpp/TestSimulationRegistry.cpp
         tests/cpp/TestSimulatorSimulation.cpp
         tests/cpp/TestSimulatorSceneQuery.cpp
-        tests/cpp/TestSimulatorInteraction.cpp
-        tests/cpp/TestSimulatorBenchmark.cpp
         tests/cpp/TestRegistryEvents.cpp
         tests/cpp/TestMultiSimulationSubscriptions.cpp
+        tests/cpp/TestPhysicsManagerCallbacks.cpp
+        tests/cpp/TestPhysicsParticipant.cpp
         tests/cpp/TestTensorRegistry.cpp
         tests/cpp/TestTensorEntityView.cpp
+    DEPENDENCIES
+        isaacsim::common-logging
+        isaacsim::usd-ovstage
     RESOURCE_DIR resources/tests
 )
-
-# Build-only native factory fixture: Python-only factories cannot reproduce the
-# shared_ptr keepalive ownership of views created in C++.
-if(BUILD_TESTING AND ISAACSIM_ENABLE_PYTHON AND ISAACSIM_ENABLE_PYTHON_BINDINGS)
-    nanobind_add_module(tests-isaacsim-physics-manager-native-fixture STABLE_ABI
-        tests/native/TensorFactoryFixture.cpp)
-    target_link_libraries(tests-isaacsim-physics-manager-native-fixture PRIVATE isaacsim::physics-manager)
-    _isaacsim_apply_nanobind_msvc_debug_workaround(tests-isaacsim-physics-manager-native-fixture)
-    set_target_properties(tests-isaacsim-physics-manager-native-fixture PROPERTIES
-        OUTPUT_NAME "_isaacsim_tensor_native_fixture"
-        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/python-test-support/isaacsim-physics-manager"
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/python-test-support/isaacsim-physics-manager")
-    _isaacsim_stage_windows_test_runtime(tests-isaacsim-physics-manager-native-fixture isaacsim-physics-manager)
-    add_dependencies(stage-isaacsim-physics-manager-python-tests tests-isaacsim-physics-manager-native-fixture)
-    set_property(TEST tests-python-isaacsim-physics-manager APPEND PROPERTY ENVIRONMENT_MODIFICATION
-        "PYTHONPATH=path_list_append:$<TARGET_FILE_DIR:tests-isaacsim-physics-manager-native-fixture>")
-endif()

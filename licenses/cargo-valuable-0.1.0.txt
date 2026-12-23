@@ -2,7 +2,9 @@ Package: valuable
 Version: 0.1.0
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/tokio-rs/valuable
+Homepage: https://crates.io/crates/valuable/0.1.0
+
+[LICENSE]
 
 Copyright (c) 2021 Valuable Contributors
 

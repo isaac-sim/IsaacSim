@@ -1,0 +1,41 @@
+id = "benchmarks.robot_motion.motion_generation.follow_trajectory"
+title = "Follow Trajectory"
+summary = "Move a Franka continuously between two poses with a time-parameterized joint trajectory."
+owners = [
+    "isaacsim.performance.benchmarking",
+    "isaacsim.client.prims",
+    "isaacsim.client.stage",
+    "isaacsim.robot_motion.motion_generation",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+    "isaacsim.context.local",
+]
+topics = ["controllers", "motion_generation", "physics", "trajectory"]
+references = ["motion_generation.follow_trajectory"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+python_packages = ["numpy==2.5.3", "warp-lang==1.18.0", "usd-exchange==3.1.0"]
+system = ["python"]
+modules = [
+    { name = "isaacsim_storage", surfaces = ["python"] },
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_robot_motion", surfaces = ["python"] },
+    { name = "isaacsim_performance", surfaces = ["python"] },
+]
+
+[[test]]
+name = "smoke"
+path = "test.py"
+timeout_seconds = 300
+stdout_contains = ["Benchmark smoke test passed."]

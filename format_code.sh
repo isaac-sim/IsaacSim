@@ -16,5 +16,6 @@
 # limitations under the License.
 
 set -e
-SCRIPT_DIR=$(dirname ${BASH_SOURCE})
-source "$SCRIPT_DIR/repo.sh" format --force $@ || exit $?
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
+exec ./tools/pixi.sh run --locked -e quality -- python tools/checks/format_code.py "$@"

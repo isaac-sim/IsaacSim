@@ -1,0 +1,117 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Formatter and linter settings for the repository. format_code passes this file to Black and isort, and
+# lint_code passes it to Ruff; editors read it too. Package pyproject.toml files hold build metadata only.
+# Running a tool directly does not apply the source selection and exclusions in tools/checks/source_scope.py,
+# which full format_code and lint_code runs pass on the command line.
+# pytest 8.1+ started from a directory without a closer configuration uses this file's directory as its rootdir.
+
+[tool.black]
+line-length = 120
+target-version = ["py312"]
+
+[tool.isort]
+profile = "black"
+line_length = 120
+
+# Black owns line length. Ruff keeps its default, which only decides whether some fixes (such as SIM110) fit.
+[tool.ruff]
+target-version = "py312"
+extend-exclude = ["_vendor", "source/libraries/isaacsim/rendering/lite/vk/source"]
+
+[tool.ruff.lint]
+select = [
+    # pydocstyle: docstring style checking (Google convention)
+    # Replaces standalone pydocstyle. Rules:
+    # docs/isaacsim_libraries/development/coding-standards/python-api-docs.rst
+    "D",  # all pydocstyle rules (D100-D418)
+    # pyupgrade: modern type annotations and syntax
+    "UP006",  # non-pep585-annotation: List[X] -> list[X], Dict -> dict, Set -> set
+    "UP007",  # non-pep604-annotation-union: Union[X, Y] -> X | Y
+    "UP008",  # super-call-with-parameters: Use super() instead of super(__class__, self)
+    "UP015",  # redundant-open-modes: Unnecessary open mode parameters (e.g., open(f, "r"))
+    "UP018",  # native-literals: Unnecessary call to str(), int(), float(), bytes()
+    "UP031",  # printf-string-formatting: Use format specifiers instead of percent format
+    "UP032",  # f-string: Use f-string instead of format() call
+    "UP034",  # extraneous-parentheses: Extraneous parentheses
+    "UP035",  # deprecated-import: deprecated typing module imports
+    "UP039",  # unnecessary-class-parentheses: Unnecessary parentheses after class definition
+    # flake8-annotations: enforce type annotations on all functions and methods
+    "ANN001",  # missing-type-function-argument: Missing type annotation for function argument
+    "ANN002",  # missing-type-args: Missing type annotation for *args
+    "ANN003",  # missing-type-kwargs: Missing type annotation for **kwargs
+    "ANN201",  # missing-return-type-public-function: Missing return type annotation for public function
+    "ANN202",  # missing-return-type-private-function: Missing return type annotation for private function
+    "ANN204",  # missing-return-type-special-method: Missing return type annotation for special method
+    "ANN205",  # missing-return-type-static-method: Missing return type annotation for staticmethod
+    "ANN206",  # missing-return-type-class-method: Missing return type annotation for classmethod
+    # pycodestyle: basic error detection
+    "E711",  # comparison-to-none: Use `is` / `is not` for None comparisons
+    "E712",  # comparison-to-true-false: Use `if x:` / `if not x:` for booleans
+    "E722",  # bare-except: Do not use bare `except`
+    # flake8-bugbear: common pitfalls
+    "B006",  # mutable-argument-default: Do not use mutable data structures for argument defaults
+    "B007",  # unused-loop-control-variable: Loop variable not used in the loop body
+    "B009",  # get-attr-with-constant: getattr() with a constant name; use attribute access
+    "B010",  # set-attr-with-constant: setattr() with a constant name; use attribute assignment
+    "B011",  # assert-false: `assert False` is removed by `python -O`; raise AssertionError
+    "B904",  # raise-without-from-inside-except: Chain with `from err` or `from None`
+    "B905",  # zip-without-explicit-strict: Pass strict= so length mismatches are not silently dropped
+    # pyflakes: bug detection
+    "F541",  # f-string-missing-placeholders: f-string without any placeholders
+    "F811",  # redefined-while-unused: Redefinition of an unused name (dead import or definition)
+    "F821",  # undefined-name: Reference to an undefined name
+    "F841",  # unused-variable: Local variable assigned but never used
+    # flake8-pie and Ruff-specific: small correctness and clarity checks
+    "PIE807",  # reimplemented-container-builtin: `lambda: []` instead of `list`
+    "PIE810",  # multiple-starts-ends-with: Pass a tuple to one startswith/endswith call
+    "RUF013",  # implicit-optional: `x: T = None` must be annotated `T | None`
+    "RUF015",  # unnecessary-iterable-allocation-for-first-element: Use next() instead of [...][0]
+    # pep8-naming: enforce PEP 8 naming conventions
+    "N801",  # invalid-class-name: Class name should use CapWords (PascalCase)
+    "N802",  # invalid-function-name: Function name should be lowercase (snake_case)
+    # flake8-comprehensions: simplify comprehensions
+    "C4",  # all C4xx rules: unnecessary generators, list/dict/set comprehension simplifications
+    # flake8-return: return statement hygiene
+    "RET501",  # unnecessary-return-none: Do not explicitly return None if it's the only return
+    "RET502",  # implicit-return-value: Do not implicitly return None when other branches return values
+    # flake8-simplify: code simplifications
+    "SIM101",  # duplicate-isinstance-call: Multiple isinstance calls for same variable, merge into one
+    "SIM110",  # reimplemented-builtin: Use any()/all() instead of for-loop with early return
+    "SIM115",  # open-file-with-context-handler: Use context handler for opening files
+    "SIM118",  # in-dict-keys: Use `key in dict` instead of `key in dict.keys()`
+    "SIM201",  # negate-equal-op: Use `!=` instead of `not ... ==`
+    "SIM300",  # yoda-conditions: Yoda condition detected
+    # pycodestyle: invalid escape sequences (SyntaxWarning in 3.12+, SyntaxError in future)
+    "W605",  # invalid-escape-sequence: Invalid escape sequence in string
+    # pydoclint (Ruff preview): Raises sections must list each exception that the body raises.
+    # A function that handles its own exception takes `# noqa: DOC501` after its closing docstring quotes.
+    "DOC501",  # docstring-missing-exception: Raised exception missing from the Raises section
+]
+# Preview is needed for DOC501. explicit-preview-rules keeps other preview rules unselected, but preview behavior of
+# the selected stable rules is also on, so check new diagnostics when the pinned Ruff version changes.
+preview = true
+explicit-preview-rules = true
+# Ignored pydocstyle rules (rationale in docs/isaacsim_libraries/development/coding-standards/python-api-docs.rst):
+# D104: Missing docstring in public package - we skip __init__.py files intentionally
+# D107: Missing docstring in __init__ - constructor Args go in class docstring for Sphinx autodoc
+# D412: No blank lines allowed between section header and content - our Example sections use
+#        .. code-block:: python RST directive which requires a blank line for proper Sphinx rendering
+ignore = ["D104", "D107", "D412"]
+
+[tool.ruff.lint.per-file-ignores]
+# Test files have relaxed docstring and annotation requirements
+# (see docs/isaacsim_libraries/development/coding-standards/python-api-docs.rst):
+# D1xx: missing docstrings, D417: undocumented arguments, ANN: missing type annotations,
+# DOC501: undocumented raised exceptions.
+# F811: pytest fixtures are imported for discovery and then redefined as test parameters.
+"**/tests/**" = ["D1", "D417", "ANN", "F811", "DOC501"]
+"**/test_*.py" = ["D1", "D417", "ANN", "F811", "DOC501"]
+"**/conftest.py" = ["D1", "D417", "ANN", "F811", "DOC501"]
+# Documentation snippets are short user-facing programs that CTest runs; docs pages show marked regions.
+# F401 allows imports that load an engine or register schemas; PIE790 allows `...` placeholders in shown code.
+"**/docs/snippets/*.py" = ["D1", "D417", "ANN", "DOC501", "F401", "PIE790"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"

@@ -1,0 +1,346 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_GOOGLE_include_directive : require
+#ifdef OVR_GI_RAY_QUERY
+#extension GL_EXT_ray_query : require
+#endif
+#define OVR_SURFACE_COMPUTE
+#include "surface_reconstruct.glsl"
+#include "lighting.glsl"
+layout(set=1,binding=3) uniform sampler2D textures[];
+#include "diffuse_irradiance.glsl"
+#include "diffuse_connectivity_map.glsl"
+#ifdef OVR_GI_RAY_QUERY
+// Hardware traversal for queued connections (OVR_GI_RAY_QUERY=1, ray_scene.h
+// GI mode): the BVH proposes candidates; each is confirmed with the software
+// connection test's own triangle and coverage rules, so blocking semantics
+// match the software path except for its small-object skipping.
+struct GiRayRange { uvec4 geometry; vec4 unused; };
+layout(set=5,binding=0) uniform accelerationStructureEXT giRayScene;
+layout(set=5,binding=3,std430) readonly buffer GiRayRanges { GiRayRange giRayRanges[]; };
+bool giHardwareBlocked(uint probe,vec3 direction,float distance) {
+    vec3 at=abs(diffuseProbePosition(probe));
+    float maximum=max(distance-max(distance*1e-6,max(max(at.x,at.y),at.z)*(1./1048576.)),0);
+    if(!(maximum>0))return false;
+    vec3 origin=diffuseProbePosition(probe)-swOrigin();
+    rayQueryEXT query;
+    rayQueryInitializeEXT(query,giRayScene,gl_RayFlagsTerminateOnFirstHitEXT,255u,origin,0,direction,maximum);
+    while(rayQueryProceedEXT(query)) {
+        if(rayQueryGetIntersectionTypeEXT(query,false)!=gl_RayQueryCandidateIntersectionTriangleEXT)continue;
+        uint instanceIndex=rayQueryGetIntersectionInstanceCustomIndexEXT(query,false);
+        uint packed=rayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetEXT(query,false);
+        uint first=giRayRanges[packed>>4u].geometry.x+3u*uint(rayQueryGetIntersectionPrimitiveIndexEXT(query,false));
+        uvec3 triangle=uvec3(swIndices[first],swIndices[first+1u],swIndices[first+2u]);
+        SoftwareInputInstance instance=swInstance(instanceIndex);
+        mat4 m=instance.transform;
+        vec3 a=(m*vec4(swPosition(triangle.x),1)).xyz-swOrigin();
+        vec3 b=(m*vec4(swPosition(triangle.y),1)).xyz-swOrigin();
+        vec3 c=(m*vec4(swPosition(triangle.z),1)).xyz-swOrigin();
+        uint flags=packed&15u;vec3 hit;
+        if(!swSurfaceTriangle(a,b,c,triangle,instance,flags,origin,direction,maximum,hit))continue;
+        if(swSurfaceCovered(triangle,instance,vec3(1-hit.y-hit.z,hit.y,hit.z),instanceIndex,flags))
+            rayQueryConfirmIntersectionEXT(query);
+    }
+    return rayQueryGetIntersectionTypeEXT(query,true)!=gl_RayQueryCommittedIntersectionNoneEXT;
+}
+#endif
+// OVR_GI_CONNECTIVITY_MAPS: 0 traces every connection (no map
+// classification), 1 classifies by map, 2 (diagnostic) also skips the rays of
+// undecided connections, 3 (diagnostic) skips every connection test.
+layout(constant_id=70) const uint diffuseConnectivityMaps=0u;
+layout(constant_id=71) const uint diffuseMapDebugSkip=0u;
+// OVR_GI_MAP_DECISIVE (diffuseMapClassify's decisive weight).
+layout(constant_id=72) const float diffuseMapDecisive=0.45;
+// Bits 0-7: blocked corners (the gather reads only these). For quad sharing
+// (H38) also the tested corners in bits 8-15, the gather-deferral flag in 16
+// (H50) and the cell index + 1 in bits 17-31 (12 bits until H51 left cells
+// past 4095 unshared: a third of Moore Lane's 6144).
+layout(set=0,binding=23,std430) buffer DiffuseVisibility {uint diffuseVisibilityMasks[];};
+layout(push_constant) uniform VisibilityCamera {mat4 viewProjection;uvec4 geometry;} visibilityCamera;
+layout(local_size_x=8,local_size_y=8) in;
+#ifdef OVR_DIFFUSE_VISIBILITY_REUSE
+#include "diffuse_visibility_reuse.glsl"
+#if defined(OVR_DIFFUSE_VISIBILITY_CLASSIFY) || defined(OVR_DIFFUSE_VISIBILITY_QUEUED)
+layout(set=5,binding=3,std430) buffer FreshConnectivity {uint freshConnectivity[];};
+#endif
+#ifdef OVR_DIFFUSE_VISIBILITY_CLASSIFY
+shared uint freshLanes[64];
+shared uint freshBase;
+#endif
+#endif
+// OVR_GI_RAY_QUEUE (diffuse_visibility_pass.cpp): undecided connections are
+// appended to a queue after the masks and traced by a dense dispatch after
+// each phase (OVR_DIFFUSE_VISIBILITY_TRACE). They are ~0.5% of connections,
+// scattered over most waves: traced inline, each wave waited for its slowest
+// lane's rays (factory: mask 8.5 ms, 0.26 ms with the rays skipped).
+// From word rayQueueBase(): three 4-word region headers {count, groups, 1, 1}
+// (each is its own indirect dispatch: an append opening a new 64-entry group
+// bumps groups), then the regions' 8-word entries (pixel, probe,
+// corner | cell << 3, distance, direction xyz, pad). A single-phase view uses
+// region 0 at full capacity; the shared phases 3, 1, 2 use regions 0, 1, 2 at
+// a third each. Overflow traces inline. Bit 6 of geometry.y enables it;
+// without it, word 12 counts the connections traced inline.
+layout(constant_id=73) const bool diffuseRayQueue=false;
+uint rayQueuePixels() {return visibilityCamera.geometry.z*visibilityCamera.geometry.w;}
+uint rayQueueBase() {return (rayQueuePixels()+3u)&~3u;}
+uint rayQueueCapacity() {return max(65536u,rayQueuePixels()/2u);}
+uint rayQueueRegion() {uint phase=(visibilityCamera.geometry.y>>1u)&3u;return phase==1u?1u:phase==2u?2u:0u;}
+uint rayQueueRegionCapacity() {
+    return ((visibilityCamera.geometry.y>>1u)&3u)==0u?rayQueueCapacity():rayQueueCapacity()/3u;
+}
+uint rayQueueEntry(uint region,uint slot) {
+    return rayQueueBase()+16u+(region*(rayQueueCapacity()/3u)+slot)*8u;
+}
+// OVR_GI_MIN_CORNER_WEIGHT (diffuse_visibility_pass.cpp); 0 tests every
+// connection. Untested connections gather as visible: ~48% of this pass at
+// 0.05 on the warehouse, but light can leak into closed volumes.
+layout(constant_id=63) const float diffuseMinCornerWeight=0.0;
+// Bit 5 of geometry.y enables it for this view (large views only by default).
+float visibilityMinWeight() {return (visibilityCamera.geometry.y&32u)!=0u?diffuseMinCornerWeight:0.0;}
+// OVR_GI_MOMENT_SKIP=0 tests every connection by ray (H28).
+layout(constant_id=64) const bool diffuseMomentSkip=true;
+vec3 visibilityNormalize(vec3 value,vec3 fallback) {
+    float squared=dot(value,value);return squared>1e-20?value*inversesqrt(squared):fallback;
+}
+// H38: phase 0 tests every pixel; phase 1 tests one leader per 2x2 block;
+// phase 2 lets the other three copy their leader's results for the corners
+// both tested when they share its cell and instance and the pixel footprint
+// is small against the probe spacing; they ray-test the remaining corners.
+// Matching triangles instead of instances halved the saving on dense meshes.
+const float visibilityShareFootprint=.0625;
+uint visibilityPhase() {return (visibilityCamera.geometry.y>>1u)&3u;}
+// H44: two sharing levels. Phase 3 tests one leader per 4x4 block; phase 1
+// (with bit 3) lets the other 2x2 leaders copy from it, two pixels away, at
+// half the footprint gate; phase 2 then shares 2x2 blocks as before.
+bool visibilityTwoLevel() {return (visibilityCamera.geometry.y&8u)!=0u;}
+// H50: a 2x2 leader defers its followers to the gather (bit 16) when its
+// footprint is well inside the sharing gate and all three share its
+// instance; the follower pass then skips them. Other blocks keep exact
+// follower rays (coarse fixture pixels leaked through walls with moments).
+uint visibilityDeferral(uvec2 pixel,float footprint) {
+    if((visibilityCamera.geometry.y&16u)==0u || visibilityPhase()==2u || any(notEqual(pixel&1u,uvec2(0u))))return 0u;
+    if(!(footprint<min(min(diffuseSpacing.x,diffuseSpacing.y),diffuseSpacing.z)*visibilityShareFootprint*.75))return 0u;
+    return 1u<<16u;
+}
+void visibilityPixel(uvec2 pixel) {
+    if(any(greaterThanEqual(pixel,visibilityCamera.geometry.zw)))return;
+    uint index=pixel.y*visibilityCamera.geometry.z+pixel.x;
+    // H50: a follower whose 2x2 leader deferred it to the gather (bit 16)
+    // ends here, before the surface reconstruction.
+    if(visibilityPhase()==2u && (visibilityCamera.geometry.y&16u)!=0u) {
+        uvec2 leader=pixel&~uvec2(1u);
+        if((diffuseVisibilityMasks[leader.y*visibilityCamera.geometry.z+leader.x]&(1u<<16u))!=0u)return;
+    }
+    diffuseVisibilityMasks[index]=0u;
+#ifdef OVR_DIFFUSE_VISIBILITY_REUSE
+#ifndef OVR_DIFFUSE_VISIBILITY_QUEUED
+    if(index==0u) {
+        connectivityCounts=diffuseCounts;connectivityOrigin=diffuseOrigin;connectivitySpacing=diffuseSpacing;
+    }
+#endif
+    connectivity[index]=uvec4(0,0,0xffffffffu,0xffffffffu);
+#endif
+    if(diffuseSchedule.z==0u || texelFetch(surfaceIds,ivec2(pixel),0).x==0xffffffffu)return;
+    surfaceCamera.viewProjection=visibilityCamera.viewProjection;
+    surfaceCamera.vertexCount=visibilityCamera.geometry.x;
+    surfaceCamera.splitVertices=visibilityCamera.geometry.y&1u;
+    reconstructSurfaceAt(vec2(pixel)+.5);
+    vec3 dx=surfaceDx[surfaceLane>>1u],dy=surfaceDy[surfaceLane&1u];
+    vec3 raw=visibilityNormalize(worldNormal,visibilityNormalize(cross(dx,dy),vec3(0,0,1)));
+    vec3 view=visibilityNormalize(lighting.eye.xyz-worldPosition,raw);
+    vec3 geometric=visibilityNormalize(cross(dx,dy),raw);
+    if(dot(geometric,view)<0)geometric=-geometric;
+    float bias=min(min(diffuseSpacing.x,diffuseSpacing.y),diffuseSpacing.z)*.02;
+    vec3 biased=worldPosition+geometric*bias;
+    vec3 coordinate=(biased-diffuseOrigin.xyz)/diffuseSpacing.xyz;
+    if(any(lessThan(coordinate,vec3(0))) || any(greaterThan(coordinate,vec3(diffuseCounts.xyz-1u))))return;
+    uvec3 cell=min(uvec3(coordinate),diffuseCounts.xyz-2u);
+    vec3 f=coordinate-vec3(cell);uint mask=0u;
+#ifdef OVR_DIFFUSE_VISIBILITY_REUSE
+    uint eligible=0u;
+#ifndef OVR_DIFFUSE_VISIBILITY_QUEUED
+    for(uint i=0u;i<8u;++i) {
+        uvec3 corner=uvec3(i&1u,(i>>1u)&1u,(i>>2u)&1u);
+        uint probe=diffuseIndex(cell+corner);
+        vec3 delta=diffuseProbePosition(probe)-worldPosition;
+        if(diffuseProbes[probe].state.x!=0u && diffuseCellWeight(f,corner)>0 && dot(geometric,delta)>0)eligible|=1u<<i;
+    }
+#endif
+    uvec2 identity=texelFetch(surfaceIds,ivec2(pixel),0).xy;
+#ifndef OVR_DIFFUSE_VISIBILITY_QUEUED
+    uvec4 old;
+    if(reprojectConnectivity(worldPosition,biased,cell,eligible,identity,old)) {
+        diffuseVisibilityMasks[index]=(old.y>>16u)&255u;
+        connectivity[index]=old;connectivityEvent(1u);return;
+    }
+    connectivityEvent(0u);
+#ifdef OVR_DIFFUSE_VISIBILITY_CLASSIFY
+    freshLanes[gl_LocalInvocationIndex]=1u;return;
+#endif
+#endif
+#endif
+#ifndef OVR_DIFFUSE_VISIBILITY_REUSE
+    uint tested=0u;
+    for(uint i=0u;i<8u;++i) {
+        uvec3 corner=uvec3(i&1u,(i>>1u)&1u,(i>>2u)&1u);
+        uint probe=diffuseIndex(cell+corner);
+        if(diffuseProbes[probe].state.x==0u)continue;
+        vec3 delta=worldPosition-diffuseProbePosition(probe);
+        float distance=length(delta);vec3 direction=distance>1e-10?delta/distance:raw;
+        if(diffuseCellWeight(f,corner)*max(0,dot(geometric,-direction))==0)continue;
+        if(diffuseCellWeight(f,corner)<visibilityMinWeight())continue;
+        tested|=1u<<i;
+    }
+    uint sharedTag=((diffuseCellIndex(cell)+1u)<<17u)|(tested<<8u);
+    // Copy only where a pixel step is small against the probe spacing: on
+    // distant (minified) surfaces neighbors sit far apart in the cell and
+    // their connections diverge (lod_dolly).
+    float footprint=max(length(dx),length(dy));
+    uint known=0u;
+    bool coarse=visibilityPhase()==1u && visibilityTwoLevel();
+    if((visibilityPhase()==2u || coarse) &&
+       footprint<min(min(diffuseSpacing.x,diffuseSpacing.y),diffuseSpacing.z)*visibilityShareFootprint*(coarse?.5:1.)) {
+        uvec2 leader=pixel&~uvec2(coarse?3u:1u);
+        uint word=diffuseVisibilityMasks[leader.y*visibilityCamera.geometry.z+leader.x];
+        uvec2 leaderId=texelFetch(surfaceIds,ivec2(leader),0).xy,ownId=texelFetch(surfaceIds,ivec2(pixel),0).xy;
+        bool same=surfaceInstanceIndex(leaderId)==surfaceInstanceIndex(ownId);
+        if((word>>17u)==diffuseCellIndex(cell)+1u && same) {
+            known=tested&(word>>8u)&255u;
+            mask=word&known;
+            if(known==tested){diffuseVisibilityMasks[index]=mask|sharedTag|visibilityDeferral(pixel,footprint);return;}
+        }
+    }
+#endif
+    uint fingerprint=diffuseConnectivityMaps!=0u?diffuseMapFingerprint():0u;
+    for(uint i=0u;i<8u;++i) {
+        uvec3 corner=uvec3(i&1u,(i>>1u)&1u,(i>>2u)&1u);
+        uint probe=diffuseIndex(cell+corner);
+        if(diffuseProbes[probe].state.x==0u)continue;
+        // Match inline gathering: interpolate at the biased footprint, but
+        // test connectivity to the actual visible receiver.
+        vec3 delta=worldPosition-diffuseProbePosition(probe);
+        float distance=length(delta);vec3 direction=distance>1e-10?delta/distance:raw;
+        if(diffuseCellWeight(f,corner)*max(0,dot(geometric,-direction))==0)continue;
+        // Connections with a small trilinear weight gather as visible untested:
+        // the per-connection ray is ~99% of this pass.
+        if(diffuseCellWeight(f,corner)<visibilityMinWeight())continue;
+#ifndef OVR_DIFFUSE_VISIBILITY_REUSE
+        if((known&(1u<<i))!=0u)continue;
+#endif
+#ifdef OVR_DIFFUSE_VISIBILITY_QUEUED
+        eligible|=1u<<i;
+#endif
+        if(diffuseConnectivityMaps==3u)continue;
+        if(diffuseConnectivityMaps!=0u) {
+            uint mapped=diffuseMapClassify(probe,fingerprint,geometric,direction,distance,bias,diffuseMapDecisive);
+            if(mapped==0u || diffuseConnectivityMaps==2u)continue;
+            if(mapped==1u){mask|=1u<<i;continue;}
+            // Diagnostic (OVR_GI_MAP_DEBUG_SKIP): skip undecided rays by reason.
+            if(((mapped>>2u)&diffuseMapDebugSkip)!=0u)continue;
+        }
+        // The gather scales every connection by its distance-moment
+        // visibility; one the moments already occlude contributes nothing
+        // whatever its ray says. Mark it blocked without the ray (H28;
+        // blocked never admits light).
+        if(diffuseMomentSkip) {
+            vec2 moments=diffuseProbeDistance(probe,direction);
+            float variance=max(moments.y-moments.x*moments.x,0);
+            float behind=max(distance-moments.x-bias,0);
+            float chebyshev=behind==0?1:variance/max(variance+behind*behind,1e-20);
+            if(chebyshev*chebyshev*chebyshev<1e-4){mask|=1u<<i;continue;}
+        }
+#ifndef OVR_DIFFUSE_VISIBILITY_REUSE
+        if(diffuseRayQueue && (visibilityCamera.geometry.y&64u)!=0u) {
+            uint region=rayQueueRegion(),header=rayQueueBase()+region*4u;
+            uint slot=atomicAdd(diffuseVisibilityMasks[header],1u);
+            if(slot<rayQueueRegionCapacity()) {
+                if((slot&63u)==0u)atomicAdd(diffuseVisibilityMasks[header+1u],1u);
+                uint entry=rayQueueEntry(region,slot);
+                diffuseVisibilityMasks[entry]=index;
+                diffuseVisibilityMasks[entry+1u]=probe;
+                diffuseVisibilityMasks[entry+2u]=i|(diffuseCellIndex(cell)<<3u);
+                diffuseVisibilityMasks[entry+3u]=floatBitsToUint(distance);
+                diffuseVisibilityMasks[entry+4u]=floatBitsToUint(direction.x);
+                diffuseVisibilityMasks[entry+5u]=floatBitsToUint(direction.y);
+                diffuseVisibilityMasks[entry+6u]=floatBitsToUint(direction.z);
+                continue;
+            }
+        } else if(diffuseRayQueue) {
+            // Inline: count for the next frame's queue decision (word 12).
+            atomicAdd(diffuseVisibilityMasks[rayQueueBase()+12u],1u);
+        }
+#endif
+        if(diffuseProbeBlocked(probe,direction,distance,diffuseCellIndex(cell)))mask|=1u<<i;
+    }
+#ifdef OVR_DIFFUSE_VISIBILITY_REUSE
+    diffuseVisibilityMasks[index]=mask;
+    connectivity[index]=connectivityRecord(coordinate,mask,eligible,identity);
+#else
+    diffuseVisibilityMasks[index]=mask|sharedTag|visibilityDeferral(pixel,footprint);
+#endif
+}
+void main() {
+#if defined(OVR_DIFFUSE_VISIBILITY_TRACE)
+    // Push constants still hold the phase that filled this region.
+    giCandidatePart=gl_WorkGroupID.y;giCandidateParts=gl_NumWorkGroups.y;
+    uint region=rayQueueRegion(),work=gl_WorkGroupID.x*64u+gl_LocalInvocationIndex;
+    if(work>=min(diffuseVisibilityMasks[rayQueueBase()+region*4u],rayQueueRegionCapacity()))return;
+    uint entry=rayQueueEntry(region,work);
+    uint pixel=diffuseVisibilityMasks[entry],probe=diffuseVisibilityMasks[entry+1u],packed=diffuseVisibilityMasks[entry+2u];
+    vec3 direction=vec3(uintBitsToFloat(diffuseVisibilityMasks[entry+4u]),uintBitsToFloat(diffuseVisibilityMasks[entry+5u]),
+                        uintBitsToFloat(diffuseVisibilityMasks[entry+6u]));
+#ifdef OVR_GI_RAY_QUERY
+    bool blocked=giHardwareBlocked(probe,direction,uintBitsToFloat(diffuseVisibilityMasks[entry+3u]));
+#else
+    bool blocked=diffuseProbeBlocked(probe,direction,uintBitsToFloat(diffuseVisibilityMasks[entry+3u]),packed>>3u);
+#endif
+    if(blocked)atomicOr(diffuseVisibilityMasks[pixel],1u<<(packed&7u));
+
+#else
+#ifdef OVR_DIFFUSE_CONNECTIVITY_MAP
+    // Bit 7 of geometry.y: count retraced maps (queue header word 13) for the
+    // host's deferral decision (diffuse_visibility_pass.cpp).
+    if(diffuseTraceConnectivityMap(gl_WorkGroupID.x,gl_LocalInvocationIndex,64u) &&
+       gl_LocalInvocationIndex==0u && (visibilityCamera.geometry.y&128u)!=0u)
+        atomicAdd(diffuseVisibilityMasks[rayQueueBase()+13u],1u);
+    return;
+#endif
+#ifdef OVR_DIFFUSE_VISIBILITY_QUEUED
+    uint work=gl_WorkGroupID.x*64u+gl_LocalInvocationIndex;
+    if(work>=freshConnectivity[0])return;
+    uint at=freshConnectivity[4u+work];
+    visibilityPixel(uvec2(at%visibilityCamera.geometry.z,at/visibilityCamera.geometry.z));
+#else
+#ifdef OVR_DIFFUSE_VISIBILITY_CLASSIFY
+    freshLanes[gl_LocalInvocationIndex]=0u;
+#endif
+    uvec2 pixel=gl_GlobalInvocationID.xy;
+    if(visibilityPhase()==3u)pixel*=4u;
+    else if(visibilityPhase()==1u) {
+        pixel*=2u;
+        if(visibilityTwoLevel() && all(equal(pixel&3u,uvec2(0u))))return;
+    } else if(visibilityPhase()==2u && all(equal(pixel&1u,uvec2(0u))))return;
+    visibilityPixel(pixel);
+#ifdef OVR_DIFFUSE_VISIBILITY_CLASSIFY
+    barrier();
+    bool fresh=freshLanes[gl_LocalInvocationIndex]!=0u;
+    barrier(); // All lanes retain their flag before the leader writes offsets.
+    if(gl_LocalInvocationIndex==0u) {
+        uint count=0u;
+        for(uint lane=0u;lane<64u;++lane) {
+            uint flag=freshLanes[lane];freshLanes[lane]=count;count+=flag;
+        }
+        freshBase=count>0u?atomicAdd(freshConnectivity[0],count):0u;
+    }
+    barrier();
+    if(fresh) {
+        uvec2 pixel=gl_GlobalInvocationID.xy;
+        freshConnectivity[4u+freshBase+freshLanes[gl_LocalInvocationIndex]]=pixel.y*visibilityCamera.geometry.z+pixel.x;
+    }
+#endif
+#endif
+#endif
+}

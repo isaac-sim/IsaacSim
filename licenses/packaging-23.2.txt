@@ -1,17 +1,17 @@
 Package: packaging
 Version: 23.2
 Ecosystem: pypi
-License: Apache-2.0 OR BSD
-Homepage: https://github.com/pypa/packaging
+License: NOASSERTION
+Homepage: Not provided
 
---- Exact-version artifact: packaging-23.2/LICENSE ---
+Attribution source: https://files.pythonhosted.org/packages/ec/1a/610693ac4ee14fcdf2d9bf3c493370e4f2ef7ae2e19217d7a237ff42367d/packaging-23.2-py3-none-any.whl!packaging-23.2.dist-info/LICENSE
 
 This software is made available under the terms of *either* of the licenses
 found in LICENSE.APACHE or LICENSE.BSD. Contributions to this software is made
 under the terms of *both* these licenses.
 
 
---- Exact-version artifact: packaging-23.2/LICENSE.APACHE ---
+Attribution source: https://files.pythonhosted.org/packages/ec/1a/610693ac4ee14fcdf2d9bf3c493370e4f2ef7ae2e19217d7a237ff42367d/packaging-23.2-py3-none-any.whl!packaging-23.2.dist-info/LICENSE.APACHE
 
 Apache License
                            Version 2.0, January 2004
@@ -191,7 +191,7 @@ Apache License
    END OF TERMS AND CONDITIONS
 
 
---- Exact-version artifact: packaging-23.2/LICENSE.BSD ---
+Attribution source: https://files.pythonhosted.org/packages/ec/1a/610693ac4ee14fcdf2d9bf3c493370e4f2ef7ae2e19217d7a237ff42367d/packaging-23.2-py3-none-any.whl!packaging-23.2.dist-info/LICENSE.BSD
 
 Copyright (c) Donald Stufft and individual contributors.
 All rights reserved.
@@ -216,3 +216,7 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+This software is made available under the terms of *either* of the licenses
+found in LICENSE.APACHE or LICENSE.BSD. Contributions to this software is made
+under the terms of *both* these licenses.

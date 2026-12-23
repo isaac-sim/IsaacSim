@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "robot_policy"
+title = "Robot Policy"
+summary = "Deploy an H1 flat-ground policy with CPU Warp-NN inference and CPU PhysX dynamics."
+kind = "collection"
+
+[[step]]
+example = "robot_policy.locomotion"
+level = "intermediate"

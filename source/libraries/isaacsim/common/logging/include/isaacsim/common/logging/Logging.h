@@ -85,10 +85,10 @@ extern "C"
     /** @brief Patch-style Carbonite settings for one logging channel. */
     typedef struct IsaacSimCommonLoggingChannelConfig
     {
-        size_t structSize; /**< Size of this structure for ABI versioning. */
+        size_t structSize; /**< Size of this structure for ABI versioning; at least `sizeof` this structure. */
         const char* channel; /**< Non-empty null-terminated channel name. */
         int32_t enabledBehavior; /**< Action to apply to `enabled`. */
-        uint32_t enabled; /**< Channel enablement used by `OVERRIDE`. */
+        uint32_t enabled; /**< Channel enablement used by `OVERRIDE`; must be 0 or 1. */
         int32_t minimumLevelBehavior; /**< Action to apply to `minimumLevel`. */
         int32_t minimumLevel; /**< Channel threshold used by `OVERRIDE`. */
     } IsaacSimCommonLoggingChannelConfig;
@@ -109,49 +109,84 @@ extern "C"
         return configuration;
     }
 
+    /** @brief Initializer for an unchanged channel patch; see `isaacsimCommonLoggingMakeChannelConfig`. */
 #define ISAACSIM_COMMON_LOGGING_CHANNEL_CONFIG_INIT isaacsimCommonLoggingMakeChannelConfig()
 
     /** @brief Bit mask that selects members of a process-wide configuration patch. */
     typedef uint64_t IsaacSimCommonLoggingGlobalConfigFields;
 
+    /** @brief Select `enabled` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_ENABLED (UINT64_C(1) << 0)
+    /** @brief Select `minimumLevel` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_MINIMUM_LEVEL (UINT64_C(1) << 1)
+    /** @brief Select `asynchronous` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_ASYNCHRONOUS (UINT64_C(1) << 2)
+    /** @brief Select `standardStreamEnabled` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_STANDARD_STREAM_ENABLED (UINT64_C(1) << 3)
+    /** @brief Select `standardStreamLevel` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_STANDARD_STREAM_LEVEL (UINT64_C(1) << 4)
+    /** @brief Select `standardStreamFlush` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_STANDARD_STREAM_FLUSH (UINT64_C(1) << 5)
+    /** @brief Select `outputStream` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_OUTPUT_STREAM (UINT64_C(1) << 6)
+    /** @brief Select `debugConsoleEnabled` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_DEBUG_CONSOLE_ENABLED (UINT64_C(1) << 7)
+    /** @brief Select `debugConsoleLevel` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_DEBUG_CONSOLE_LEVEL (UINT64_C(1) << 8)
+    /** @brief Select `filePath` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_FILE_PATH (UINT64_C(1) << 9)
+    /** @brief Select `fileAppend` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_FILE_APPEND (UINT64_C(1) << 10)
+    /** @brief Select `fileLevel` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_FILE_LEVEL (UINT64_C(1) << 11)
+    /** @brief Select `fileFlushLevel` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_FILE_FLUSH_LEVEL (UINT64_C(1) << 12)
+    /** @brief Select `filenameIncluded` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_FILENAME_INCLUDED (UINT64_C(1) << 13)
+    /** @brief Select `lineNumberIncluded` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_LINE_NUMBER_INCLUDED (UINT64_C(1) << 14)
+    /** @brief Select `functionNameIncluded` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_FUNCTION_NAME_INCLUDED (UINT64_C(1) << 15)
+    /** @brief Select `timestampIncluded` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_TIMESTAMP_INCLUDED (UINT64_C(1) << 16)
+    /** @brief Select `utcTimestamps` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_UTC_TIMESTAMPS (UINT64_C(1) << 17)
+    /** @brief Select `microsecondTimestamps` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_MICROSECOND_TIMESTAMPS (UINT64_C(1) << 18)
+    /** @brief Select `elapsedTime` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_ELAPSED_TIME (UINT64_C(1) << 19)
+    /** @brief Select `threadIdIncluded` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_THREAD_ID_INCLUDED (UINT64_C(1) << 20)
+    /** @brief Select `sourceIncluded` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_SOURCE_INCLUDED (UINT64_C(1) << 21)
+    /** @brief Select `processIdIncluded` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_PROCESS_ID_INCLUDED (UINT64_C(1) << 22)
+    /** @brief Select `traceIdIncluded` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_TRACE_ID_INCLUDED (UINT64_C(1) << 23)
+    /** @brief Select `colorIncluded` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_COLOR_INCLUDED (UINT64_C(1) << 24)
+    /** @brief Select `forceAnsiColor` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_FORCE_ANSI_COLOR (UINT64_C(1) << 25)
+    /** @brief Select `multiprocessGroupId` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_MULTIPROCESS_GROUP_ID (UINT64_C(1) << 26)
+    /** @brief Select `channelConfigs` and `channelConfigCount` in `IsaacSimCommonLoggingGlobalConfig::fields`. */
 #define ISAACSIM_COMMON_LOGGING_CONFIG_CHANNELS (UINT64_C(1) << 27)
 
     /**
      * @brief Patch-style process-wide logging configuration.
      *
      * Only members selected by `fields` are applied. Other backend settings are left unchanged.
-     * Set `structSize` to `sizeof(IsaacSimCommonLoggingGlobalConfig)`. When `FILE_PATH`
-     * is selected, a NULL or empty path disables file logging. Parent directories are not created.
-     * When `CHANNELS` is selected, each entry independently patches a Carbonite per-source
-     * enablement setting and threshold. `INHERIT` clears the corresponding override, and
-     * `UNCHANGED` leaves it untouched.
+     * Set `structSize` to `sizeof(IsaacSimCommonLoggingGlobalConfig)`. A smaller `structSize` that
+     * still covers every member before `channelConfigs` is accepted unless `CHANNELS` is selected,
+     * which requires the full structure. A `fields` bit that does not name a member is rejected.
+     *
+     * Selected `uint32_t` flag members ("Whether ...") must be 0 or 1, selected thresholds must be an
+     * `IsaacSimCommonLoggingLogLevel` value, and selected `outputStream` and `elapsedTime` must be values
+     * of their enumerations; any other value is rejected. When `FILE_PATH` is selected, a NULL or
+     * empty path disables file logging. Parent directories are not created. When `CHANNELS` is
+     * selected, each entry independently patches a Carbonite per-source enablement setting and
+     * threshold. `INHERIT` clears the corresponding override, and `UNCHANGED` leaves it untouched. An
+     * empty channel array applies no channel patch.
      */
     typedef struct IsaacSimCommonLoggingGlobalConfig
     {
@@ -208,6 +243,7 @@ extern "C"
         return configuration;
     }
 
+    /** @brief Initializer for an empty process-wide patch; see `isaacsimCommonLoggingMakeGlobalConfig`. */
 #define ISAACSIM_COMMON_LOGGING_GLOBAL_CONFIG_INIT isaacsimCommonLoggingMakeGlobalConfig()
 
     /**
@@ -220,8 +256,14 @@ extern "C"
      * A synchronous reentrant call from a backend log callback returns
      * `ISAACSIM_COMMON_LOGGING_CONFIGURE_BACKEND_UNAVAILABLE` without changing configuration.
      *
-     * @param[in] configuration Configuration patch to apply. The pointed-to data is not retained.
-     * @return Configuration result.
+     * @param[in] configuration Configuration patch to apply. Must not be NULL. The pointed-to data is
+     *            not retained.
+     * @return `ISAACSIM_COMMON_LOGGING_CONFIGURE_SUCCESS` when the backend accepted the settings;
+     *         `ISAACSIM_COMMON_LOGGING_CONFIGURE_INVALID_ARGUMENT` when `configuration` is NULL or a
+     *         selected member is invalid, in which case nothing is applied;
+     *         `ISAACSIM_COMMON_LOGGING_CONFIGURE_BACKEND_UNAVAILABLE` when the call is reentrant, no
+     *         backend is available (for example after the host was detached), or the backend failed
+     *         while applying the settings, in which case some settings may already be applied.
      */
     ISAACSIM_COMMON_LOGGING_API IsaacSimCommonLoggingConfigureResult
     isaacsimCommonLoggingConfigureGlobal(const IsaacSimCommonLoggingGlobalConfig* configuration);

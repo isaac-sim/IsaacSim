@@ -1,22 +1,87 @@
 ---
-description: Documentation structure and source-of-truth rules for libraries under source/libraries
+description: Documentation structure for standalone libraries, applications, and portable example READMEs
 globs:
   - "source/libraries/**/*.rst"
   - "source/libraries/**/README.md"
+  - "source/examples/**/README.md"
+  - "source/benchmarks/**/README.md"
+  - "source/applications/apps/**/README.md"
+  - "source/applications/apps/**/docs/**"
+  - "docs/isaacsim_libraries/**/*.rst"
 ---
 
 # Isaac Sim library documentation rules
 
-- Use Markdown for contributor READMEs and changelogs. Use reStructuredText for package and module user documentation.
+- Follow the [documentation language policy](documentation_policy.mdc#write-for-the-reader).
+- Organize each guide around a reader's task. Introduce its purpose before implementation details, keep prose
+  concise, and put detailed reference material after working examples. Preserve precise commands and constraints.
+- Keep library READMEs to a title, a short purpose paragraph, and documentation links. A README may also contain
+  short, self-contained setup or recovery instructions needed to run the library. These limited instructions may
+  also appear in the built docs; keep both copies consistent. General usage, API examples, configuration tables,
+  architecture, build, and test instructions belong in `docs/`. Keep changelogs in Markdown.
 - Every independently shipped distribution and every documented module must provide `docs/index.rst` as its overview
   and landing page. Module indexes include a local table of contents. Do not add a separate `overview.rst` page.
 - Use additional topic pages for substantial concepts or procedures. Use `api_c.rst` for C, `api_cpp.rst` for C++,
   and `api_python.rst` for Python. Create only the language pages the module exposes.
-- Treat public header Doxygen as the C and C++ API contract and Python or nanobind docstrings as the Python API
-  contract. Do not manually duplicate complete signatures in prose.
+- Public header Doxygen is the source of truth for the C and C++ API contract; public Python facade or nanobind
+  docstrings own the Python API contract. Do not manually duplicate complete signatures in prose.
 - Use API RST pages for navigation, usage guidance, examples, and autodoc or Doxygen integration.
+- Do not write inline Python in library docs. Put each example in a runnable program under the page's
+  `docs/snippets/` directory and include a `# [start-NAME]`/`# [end-NAME]` region with `literalinclude`; the
+  `tests-snippets-<name>` CTest runs it. See the testing guide's "Test documentation snippets" section.
+- Inline C and C++ blocks of a page must compile and link as one program, in page order: the `tests-docs-cpp`
+  CTest builds them. Give each example its own names, put the `#include` lines in the blocks, and declare what
+  the reader supplies in `tools/isaacsim_libraries/docs/cpp_doc_examples.toml`, with a reason. Check each
+  `[[nodiscard]]` result (for example with `getValue()`); narrowing and discarded results fail the build.
+- Docstring `>>>` examples are not page content: the library's `tests/python/test_docstrings.py` runs them. See the
+  testing guide's "Test docstring examples" section.
 - Keep distribution-level docs at the package root and describe the library's purpose and scope there. Keep
-  module-level docs beside the API.
+  module-level docs beside the API. Use `docs/development.rst` for existing architecture, build commands, tests,
+  and diagnostics. Do not use component pages for code-placement rules or feature-implementation checklists.
+  API usage examples and extension contracts remain part of the documentation. Link to
+  the [root README](../../README.md), [TESTING.md](../../TESTING.md), and [CONTRIBUTING.md](../../CONTRIBUTING.md)
+  for shared checkout workflows instead of copying them into each module. If the checkout excludes shared
+  guides, describe the required updates in the pull request so a maintainer can apply them.
 - Describe current behavior without implementation history, attempted migrations, or repository-specific build paths in
   public API prose.
 - Generated stubs, generated export headers, ABI symbol baselines, and package manifests are not authored prose.
+- Keep employee-only operational instructions outside the public export. Public guides should describe local
+  development and state any dependency-access limits clearly.
+- Wrap prose near 100 columns, preserving executable code and indivisible links. Use one RST inline style at a time.
+- Use Sphinx references within the site so generated links work under any hosting path or in a local HTML copy.
+  Use repository-relative links from READMEs to authored pages, without RST section anchors. Project documentation
+  links must not depend on a public hosting URL.
+
+## Library example READMEs and catalog commands
+
+- Keep example and benchmark collection READMEs as brief entry points. Link only to files included with those
+  READMEs, including when they ship in downloaded workspaces. The following content conventions apply to published
+  leaf and series READMEs.
+- Author example READMEs in Markdown with one `# Title` and `##` body headings. The catalog includes the body through
+  MyST, with headings shifted down one level. Keep setup and instructions after the title.
+- Published leaf READMEs ship independently. `tests-examples` calls `_validate_materialized_roots` in
+  `source/libraries/testing/examples/run_examples_test.py`, rejecting `source/examples`, `_build/examples`, and
+  `../../README.md`. Do not weaken or evade this restriction; it does not apply to generated pages or collection guides.
+- Keep published READMEs as ordinary Markdown: purpose, prerequisites, concise options, expected output, and
+  workflow order. Do not put launcher commands or custom command directives in them.
+- The catalog generates commands near the top of each example page from its manifest, using one shared formatter.
+  Put **Isaac Sim CLI** first, followed by **Source checkout** and **Direct CMake** or **Your Python environment** alternatives, with
+  platform differences inside when needed. Use `isaacsim-cli` for workspaces and the platform example launchers for source-checkout alternatives.
+  Keep entry points, arguments, and dependencies in the manifest; do not duplicate command construction in READMEs.
+- Check title/fence structure in plain Markdown, links, headings, command order, and duplicates. Sphinx `{ref}`
+  links resolve only in the generated site. Build and inspect MyST/Sphinx output when the checkout includes the
+  site sources and tooling. If those inputs are absent, report the limitation and ask a maintainer to validate
+  rendering. Source checks alone do not prove rendering.
+
+## Application guides
+
+- Keep application-specific setup, workflows, and troubleshooting under `source/applications/apps/<app>/docs/`.
+  Start with `index.rst`, connect task pages through its toctree, and put architecture explanations, build
+  commands, tests, and diagnostics in `development.rst`. Application READMEs introduce the app and link to these
+  guides. Describe the current application; omit directions about where to implement features.
+  The same limited runtime setup and recovery exception applies to application READMEs.
+- The unified Catalog lists published examples, benchmarks, applications, and tools. Application entries link to these
+  guides and render manifest commands and related entries without duplicating guide content.
+  Keep reusable host, client, and runtime contracts in the owning library docs and link to them from the app guide.
+- Keep controls in one canonical source. Include an existing controls reference in the site instead of copying
+  its binding tables. Update that reference with any binding changes.

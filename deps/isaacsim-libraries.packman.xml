@@ -1,30 +1,30 @@
 <project toolsVersion="5.6">
-  <!-- CUDA -->
-  <dependency name="cuda" linkPath="../_cmake_build/isaacsim-libraries-target-deps/cuda">
-    <package name="cuda" version="12.8.0-5-${platform_target_abi}-release" />
-  </dependency>
   <!-- Native logging backend -->
-  <dependency name="carb_sdk_plugins" linkPath="../_cmake_build/isaacsim-libraries-target-deps/carb_sdk_plugins">
+  <dependency name="carb_sdk_plugins" linkPath="../_build/isaacsim-libraries-target-deps/carb_sdk_plugins">
     <package name="carb_sdk+plugins.${platform_target_abi}" version="213.0.2+release.14134.6a000408.gl" />
   </dependency>
   <!-- Direct OmniClient SDK dependency, resolved for the target OS and ABI. -->
-  <dependency name="omni_client_library" linkPath="../_cmake_build/isaacsim-libraries-target-deps/omni_client_library">
-    <package name="omni_client_library.${platform_target_abi}" version="2.74.0" />
+  <dependency name="omni_client_library" linkPath="../_build/isaacsim-libraries-target-deps/omni_client_library">
+    <package name="omni_client_library.${platform_target_abi}" version="2.76.0" />
   </dependency>
   <!--  OpenUSD  -->
-  <dependency name="openusd" linkPath="../_cmake_build/isaacsim-libraries-target-deps/openusd">
-    <package name="usd.py312.${platform_target_abi}.stock.release" version="0.25.05.post.2-gl.15477+b8a1f40c"/>
+  <dependency name="openusd" linkPath="../_build/isaacsim-libraries-target-deps/openusd">
+    <package name="openusd" version="0.26.08-30-${platform_target_abi}-dynamic-release-py312.no_imaging"
+             platforms="linux-x86_64 linux-aarch64 manylinux_2_35_x86_64 manylinux_2_35_aarch64" />
+    <package name="openusd" version="0.26.08-30-windows_v143_x86_64-dynamic-release-py312.no_imaging"
+             platforms="windows-x86_64" />
   </dependency>
-  <dependency name="openusd-no-python" linkPath="../_cmake_build/isaacsim-libraries-target-deps/openusd_no_python">
-    <package name="usd-minimal.nopy.${platform_target_abi}.stock.release" version="0.25.05.post.2-gl.15480+b8a1f40c"/>
+  <dependency name="openusd-no-python" linkPath="../_build/isaacsim-libraries-target-deps/openusd_no_python">
+    <package name="openusd" version="0.26.08-30-${platform_target_abi}-dynamic-release-minimal"
+             platforms="linux-x86_64 linux-aarch64 manylinux_2_35_x86_64 manylinux_2_35_aarch64" />
+    <package name="openusd" version="0.26.08-30-windows_v143_x86_64-dynamic-release-minimal"
+             platforms="windows-x86_64" />
   </dependency>
-  <!-- cuMotion Python runtime -->
-  <dependency name="cumotion" linkPath="../_cmake_build/isaacsim-libraries-target-deps/cumotion">
-    <package name="cumotion" version="v1.1.0a2_229a794.linux-x86_64.py312.release"
-             platforms="linux-x86_64 manylinux_2_35_x86_64" />
-    <package name="cumotion" version="v1.1.0a2_229a794.linux-aarch64.py312.release"
-             platforms="linux-aarch64 manylinux_2_35_aarch64" />
-    <package name="cumotion" version="v1.1.0a2_229a794.windows-x86_64.py312.release"
+  <!-- OpenUSD 26.08 ships oneTBB and MaterialX separately; pixi.toml pins oneTBB. Keep all three on usd-exchange builds. -->
+  <dependency name="materialx" linkPath="../_build/isaacsim-libraries-target-deps/materialx">
+    <package name="materialx" version="1.39.5-22-${platform_target_abi}-release-py312"
+             platforms="linux-x86_64 linux-aarch64 manylinux_2_35_x86_64 manylinux_2_35_aarch64" />
+    <package name="materialx" version="1.39.5-22-windows_v143_x86_64-release-py312"
              platforms="windows-x86_64" />
   </dependency>
 </project>

@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noEmitOnError": true,
+    "paths": {
+      "@isaacsim/application/renderer": [
+        "../../source/libraries/isaacsim/application/client/renderer/index.ts"
+      ],
+      "@isaacsim/application/electron": [
+        "../../source/libraries/isaacsim/application/client/electron/index.cts"
+      ]
+    },
+    "exactOptionalPropertyTypes": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "noEmit": true
+  }
+}

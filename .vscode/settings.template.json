@@ -100,7 +100,6 @@
         "xmemory0": "cpp",
         "hash_map": "cpp",
         "hash_set": "cpp",
-        "*.kit": "toml",
         "*.ogn": "json"
     },
     "editor.rulers": [120],
@@ -131,19 +130,16 @@
     "python.jediEnabled": false,
     "python.languageServer": "Pylance",
 
-    // Those paths are automatically filled by build system, see `repo.toml` for configuration:
+    // Configure additional installed-package paths for your chosen library environment:
     "python.analysis.extraPaths": [
     ],
 
-    "python.defaultInterpreterPath": "${workspaceFolder}/_build/linux-x86_64/release/kit/python/bin/python3",
-    // python.pythonPath is deprecated
-    // "python.pythonPath": "${workspaceFolder}/_build/linux-x86_64/release/kit/python/bin/python3",
 
-    // We use "black" as a formatter:
+    // We use "black" as a formatter. Black, isort, and Ruff settings live in the repository pyproject.toml.
     "python.formatting.provider": "black",
-    "python.formatting.blackArgs": ["--line-length", "120"],
+    "python.formatting.blackArgs": ["--config", "${workspaceFolder}/pyproject.toml"],
 
-    // Use flake8 for linting
+    // Lint with Ruff (./lint_code.sh), which reads pyproject.toml.
     "python.linting.pylintEnabled": false,
-    "python.linting.flake8Enabled": true,
+    "python.linting.flake8Enabled": false,
 }

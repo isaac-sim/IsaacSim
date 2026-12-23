@@ -15,9 +15,18 @@
 
 #include "isaacsim/common/array/Device.hpp"
 
-#include "details/CudaRuntime.hpp"
+#include <isaacsim/common/cuda/CudaRuntime.hpp>
 
+#include <algorithm>
+#include <charconv>
+#include <cstdint>
+#include <limits>
 #include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <type_traits>
+#include <variant>
 
 namespace isaacsim
 {
@@ -25,6 +34,14 @@ namespace common
 {
 namespace array
 {
+
+namespace
+{
+
+/** @brief The single ordinal that every CPU device is stored as. */
+constexpr int32_t g_kCpuOrdinal = -1;
+
+} // namespace
 
 Device::Device(details::SupportedDeviceSpecification input)
     : m_ordinal(std::visit(
@@ -37,6 +54,23 @@ Device::Device(details::SupportedDeviceSpecification input)
               }
               else
               {
+                  // Store every CPU device as the same ordinal, so equality and toString() agree.
+                  if constexpr (std::is_signed_v<T>)
+                  {
+                      if (arg < 0)
+                      {
+                          return g_kCpuOrdinal;
+                      }
+                  }
+                  // A CUDA ordinal beyond int32_t would otherwise wrap into another device or the CPU.
+                  constexpr auto kMaxOrdinal = static_cast<uint64_t>(std::numeric_limits<int32_t>::max());
+                  if constexpr (static_cast<uint64_t>(std::numeric_limits<T>::max()) > kMaxOrdinal)
+                  {
+                      if (static_cast<uint64_t>(arg) > kMaxOrdinal)
+                      {
+                          throw std::invalid_argument("CUDA device ordinal " + std::to_string(arg) + " is out of range");
+                      }
+                  }
                   return static_cast<int32_t>(arg);
               }
           },
@@ -75,7 +109,7 @@ bool Device::isAvailable() const
     {
         return true;
     }
-    return static_cast<int32_t>(CudaRuntime::getInstance(/*throwIfInvalid=*/false).cudaGetDeviceCount()) > m_ordinal;
+    return static_cast<int32_t>(cuda::CudaRuntime::getInstance(/*throwIfInvalid=*/false).getDeviceCount()) > m_ordinal;
 }
 
 std::string Device::toString() const
@@ -85,18 +119,17 @@ std::string Device::toString() const
 
 Device Device::fromString(const std::string& name)
 {
-    if (name.find("cuda:") == 0)
+    constexpr std::string_view kCudaPrefix = "cuda:";
+    if (name.compare(0, kCudaPrefix.size(), kCudaPrefix) == 0)
     {
-        try
+        // Require the whole remainder to be decimal digits: no whitespace, sign, or trailing characters.
+        const char* first = name.data() + kCudaPrefix.size();
+        const char* last = name.data() + name.size();
+        int32_t ordinal = 0;
+        const bool allDigits = first != last && std::all_of(first, last, [](char c) { return c >= '0' && c <= '9'; });
+        if (allDigits && std::from_chars(first, last, ordinal).ec == std::errc())
         {
-            int32_t ordinal = std::stoi(name.substr(5));
-            if (ordinal >= 0)
-            {
-                return Device(ordinal);
-            }
-        }
-        catch (const std::exception&)
-        {
+            return Device(ordinal);
         }
     }
     else if (name == "cuda")
@@ -105,14 +138,14 @@ Device Device::fromString(const std::string& name)
     }
     else if (name == "cpu")
     {
-        return Device(-1);
+        return Device(g_kCpuOrdinal);
     }
     throw std::invalid_argument("Invalid device specification: '" + name + "'");
 }
 
 Device Device::Cpu()
 {
-    return Device(-1);
+    return Device(g_kCpuOrdinal);
 }
 
 Device Device::Cuda(int32_t ordinal)
@@ -128,13 +161,13 @@ DeviceGuard::DeviceGuard(const Device& device)
 {
     if (device.isCuda())
     {
-        auto& cudaRuntime = CudaRuntime::getInstance();
-        cudaRuntime.cudaGetDevice(&m_previousOrdinal);
+        auto& cudaRuntime = cuda::CudaRuntime::getInstance();
+        cudaRuntime.getDevice(&m_previousOrdinal);
         if (m_previousOrdinal == device.ordinal())
         {
             return;
         }
-        cudaRuntime.cudaSetDevice(device.ordinal());
+        cudaRuntime.setDevice(device.ordinal());
         m_restore = true;
     }
 }
@@ -147,7 +180,7 @@ DeviceGuard::~DeviceGuard() noexcept
 {
     if (m_restore)
     {
-        CudaRuntime::getInstance(false).cudaSetDevice(m_previousOrdinal, false);
+        cuda::CudaRuntime::getInstance(false).setDevice(m_previousOrdinal, false);
     }
 }
 

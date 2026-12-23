@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import cumotion
-import isaacsim.robot_motion.experimental.motion_generation as mg
+import isaacsim.robot_motion.motion_generation as mg
 import warp as wp
 
 from .configuration_loader import CumotionRobot
@@ -33,11 +33,12 @@ class CumotionTrajectory(mg.Trajectory):
 
     Args:
         trajectory: cuMotion trajectory object.
-        robot_joint_space: List of robot joint names in the joint space.
+        robot_spec: Shared joint and site interface for states and controllers.
         cumotion_robot: Robot configuration containing joint names and descriptions.
         device: Warp device for computation. Defaults to None.
 
     Raises:
+        ValueError: If robot_spec is not a RobotSpec.
         ValueError: If cuMotion active joints are not a subset of the robot_joint_space.
 
     Example:
@@ -46,7 +47,7 @@ class CumotionTrajectory(mg.Trajectory):
 
             trajectory = CumotionTrajectory(
                 trajectory=cumotion_traj,
-                robot_joint_space=joint_names,
+                robot_spec=spec,
                 cumotion_robot=robot_config
             )
             state = trajectory.get_target_state(time=1.0)
@@ -55,10 +56,14 @@ class CumotionTrajectory(mg.Trajectory):
     def __init__(
         self,
         trajectory: cumotion.Trajectory,
-        robot_joint_space: list[str],
+        robot_spec: mg.RobotSpec,
         cumotion_robot: CumotionRobot,
         device: wp.Device | None = None,
     ) -> None:
+        if not isinstance(robot_spec, mg.RobotSpec):
+            raise ValueError("robot_spec must be a RobotSpec.")
+        self._robot_spec: mg.RobotSpec = robot_spec
+        robot_joint_space = robot_spec.joint_space
         if not set(cumotion_robot.controlled_joint_names).issubset(set(robot_joint_space)):
             raise ValueError("Cumotion active joints are not a subset of the robot_joint_space.")
 
@@ -68,6 +73,22 @@ class CumotionTrajectory(mg.Trajectory):
         self._cumotion_robot = cumotion_robot
         self._device = device
         self._robot_joint_space = robot_joint_space
+
+    @property
+    def robot_spec(self) -> mg.RobotSpec:
+        """Return the robot interface shared by trajectory states.
+
+        Returns:
+            The shared RobotSpec object.
+
+        Example:
+
+            .. code-block:: python
+
+                >>> trajectory.robot_spec is spec
+                True
+        """
+        return self._robot_spec
 
     @property
     def duration(self) -> float:
@@ -118,11 +139,9 @@ class CumotionTrajectory(mg.Trajectory):
         position_wp = wp.from_numpy(position, dtype=wp.float32, device=self._device)
         velocity_wp = wp.from_numpy(velocity, dtype=wp.float32, device=self._device)
 
-        return mg.RobotState(
-            joints=mg.JointState.from_name(
-                robot_joint_space=self._robot_joint_space,
-                positions=(self._cumotion_robot.controlled_joint_names, position_wp),
-                velocities=(self._cumotion_robot.controlled_joint_names, velocity_wp),
-                efforts=None,
-            )
+        return self.robot_spec.joint_state(
+            names=self._cumotion_robot.controlled_joint_names,
+            positions=position_wp,
+            velocities=velocity_wp,
+            as_robot_state=True,
         )

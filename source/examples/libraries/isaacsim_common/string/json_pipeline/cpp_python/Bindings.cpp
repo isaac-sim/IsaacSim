@@ -19,7 +19,9 @@
 // clang-format on
 
 #include <isaacsim/common/string/String.hpp>
-#include <nlohmann/json.hpp>
+// json_fwd.hpp names nlohmann::json; json.hpp completes it so the document can be built and serialized.
+#include <nlohmann/json.hpp> // IWYU pragma: keep
+#include <nlohmann/json_fwd.hpp>
 
 #include <exception>
 #include <string>

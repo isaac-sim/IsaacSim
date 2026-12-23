@@ -1,0 +1,194 @@
+---
+description: NVIDIA documentation style guide for user-facing RST documentation
+globs:
+  - "**/*.rst"
+---
+
+# Documentation Style Guide
+
+Follows NVIDIA documentation style conventions for user-facing pages.
+
+## Language standard
+
+Follow the [documentation language policy](documentation_policy.mdc#write-for-the-reader).
+It takes precedence over conflicting language advice below. The markup and structure rules still apply.
+
+## Voice and Tone
+
+- **Active voice**: Use active voice over passive. "Isaac Sim loads the scene" not "The scene is loaded by Isaac Sim."
+- **Second person**: Address the reader as "you." Write "you can create segments" not "the product allows you to create segments."
+- **Imperative mood for instructions**: Use commands. "Click **File > Open**" not "You should click File > Open."
+- **Present tense**: Describe current behavior. "The extension provides..." not "The extension will provide..."
+- **Confidence without arrogance**: Be authoritative and direct, not flowery or hedging.
+- **No exclamation points** outside of code samples.
+- **No emojis** in documentation.
+
+## Language and Content
+
+### Plain English
+
+- Keep sentences concise. Use familiar words and direct verbs. Keep a technical term when a simpler word would change its meaning.
+- Define uncommon terms when first introduced.
+- Avoid ambiguity: be specific ("supports PhysX rigid-body simulation" not "supports physics").
+- Avoid redundancy and flowery language.
+
+| Wordy or unclear | Clearer |
+|---|---|
+| Installation of the CLI is not necessary for the source launchers. | You can run the source scripts without installing the CLI. |
+| The simulation owner coordinates the activations of its participants. | The simulation determines when each participant runs. |
+| The activation of the option is a prerequisite for rendering. | Enable the option before you render. |
+
+When a shorter sentence hides a condition, give a concrete example. Show what the reader sees
+before and after the action. See the [authoring guide](../../docs/isaacsim_libraries/development/documentation.rst)
+for an example of a write that takes effect on the next simulation step.
+
+### Abbreviations and Acronyms
+
+- Spell out the full term on first use, followed by the abbreviation in parentheses: "Graphics Processing Unit (GPU)."
+- After the first occurrence, use only the abbreviation.
+- Well-known acronyms (GPU, CPU, API, USB, PC, USD) do not need to be spelled out.
+
+### Capitalization
+
+- **Headings**: Use sentence case for all RST headings ("Getting started with sensors" not "Getting Started With Sensors").
+- **NVIDIA**: Always all-caps.
+- **Product names**: Capitalize as branded (Isaac Sim, Omniverse, PhysX, OmniGraph).
+- **UI labels**: Capitalize exactly as they appear in the interface.
+
+### Punctuation
+
+- End all sentences with periods, including list items that are complete sentences.
+- Use the serial (Oxford) comma: "physics, rendering, and sensors."
+- Use an em-dash (---) for parenthetical statements in RST.
+
+## Structure
+
+### Information Order
+
+Present information in a logical order. For feature/tool topics, follow this general pattern:
+
+1. **Introductory paragraph** explaining what the feature is (no "Introduction" heading).
+2. **Prerequisites** or requirements if applicable.
+3. **Conceptual explanation** (the "why" and "how it works").
+4. **Procedural steps** (how to use it).
+5. **Code examples** if applicable.
+6. **Reference** (settings, API links, environment variables).
+7. **Troubleshooting** or known limitations if applicable.
+
+### Pacing
+
+Explain each concept when readers first need it. Keep the initial steps short enough for readers to
+reach a useful result before they encounter advanced options.
+
+## Minimalism
+
+- Use **numbered lists** for sequential steps and **bullet lists** for non-sequential items.
+- Use **tables** for structured reference data (settings, parameter lists, compatibility matrices).
+- Prefer lists and tables over dense paragraphs for complex information.
+- If a table cell needs several paragraphs, summarize the result in the cell and link to the detailed explanation.
+- When splitting a paragraph, check which conditions apply to each step. Keep warnings with the relevant action.
+
+## RST Formatting Conventions
+
+### Headings
+
+Use the project's standard RST heading hierarchy:
+
+```rst
+===============
+Page Title (H1)
+===============
+
+Section (H2)
+=============
+
+Subsection (H3)
+-----------------
+
+Sub-subsection (H4)
+^^^^^^^^^^^^^^^^^^^^^
+
+Paragraph heading (H5)
+########################
+```
+
+### Inline Formatting
+
+- **Bold** (``**text**``) for UI elements: menu names, button labels, panel names, field names.
+- *Italic* (``*text*``) for emphasis, introducing new terms, and variable placeholders.
+- ``Monospace`` (double backticks) for: file paths, file names, code identifiers, terminal commands, prim paths, property names, setting keys.
+
+### Labels and Cross-references
+
+- Add an RST label above every H1 and H2 heading so other pages can link to it:
+
+```rst
+.. _my_section_label:
+
+My Section
+==========
+```
+
+- Use `:ref:` for internal cross-references: ``:ref:`label_name` `` or ``:ref:`Display text <label_name>` ``.
+- Use `:doc:` for linking to other pages by file path.
+
+### Code Blocks
+
+- Use `.. code-block:: <language>` with proper indentation.
+- Specify the language (``python``, ``bash``, ``json``, ``yaml``, ``cpp``).
+- Avoid using `emphasize-lines`. Use `start-after` and `end-before` to include code snippets. If needed, also include the complete code.
+
+### Images
+
+- Always include `:alt:` text describing the image content.
+- Use `:align: center` and set an appropriate `:width:`.
+
+```rst
+.. image:: /images/my_screenshot.webp
+    :alt: Description of what the image shows
+    :align: center
+    :width: 80%
+```
+
+### Substitutions
+
+Use the project's standard substitutions for product names:
+
+- ``|isaac-sim_short|`` for the short product name
+- ``|omnigraph_short|`` for OmniGraph references
+
+## Accessibility and Usability
+
+- **Scannability**: Use descriptive headings and subheadings so readers can skim to find what they need.
+- **Alt text**: Provide meaningful alt text for every image, table, and diagram.
+- **Cross-references**: Link to related sections when it helps the reader navigate. Place links at the end of paragraphs or in "See also" blocks rather than inline.
+- **Minimize inline links**: Prefer end-of-section reference links over embedding links mid-sentence.
+- **Verify links**: All `:ref:`, `:doc:`, and external links must resolve correctly.
+
+## Sensitive Language
+
+- Use inclusive, modern language. Avoid terms like "master/slave," "whitelist/blacklist," or "sanity check."
+- Preferred alternatives: "primary/replica," "allowlist/denylist," "smoke test" or "confidence check."
+
+## Copyright Header
+
+Use an Apache-2.0 notice for repository-owned public documentation. Preserve the
+original copyright year or range when updating an existing notice.
+
+```rst
+..
+   SPDX-FileCopyrightText: Copyright (c) 2022-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+   SPDX-License-Identifier: Apache-2.0
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+```

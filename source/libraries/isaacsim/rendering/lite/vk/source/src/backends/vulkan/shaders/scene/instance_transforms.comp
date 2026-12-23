@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+layout(local_size_x=64) in;
+struct Matrix { mat4 high; mat4 low; };
+layout(binding=0,std430) readonly buffer Parents { vec4 parents[]; };
+layout(binding=1,std430) readonly buffer Locals { vec4 locals[]; };
+layout(binding=2,std430) readonly buffer LocalIndices { uint localIndices[]; };
+layout(binding=3,std430) writeonly buffer Worlds { mat4 worlds[]; };
+layout(binding=4,std430) buffer Status { uint failure; };
+layout(push_constant) uniform Work { uint first, count, parent, localCount, inheritedStatus; } work;
+shared uint inheritedFailure;
+
+// Two resident streams in each table: six linear vec4s, then two translation
+// vec4s per factor. Descriptor ranges contain exactly the used table bytes.
+Matrix load_parents(uint index) {
+    uint linear=index*6u, translation=uint(parents.length())/8u*6u+index*2u;
+    return Matrix(mat4(parents[linear],parents[linear+1u],parents[linear+2u],parents[translation]),
+                  mat4(parents[linear+3u],parents[linear+4u],parents[linear+5u],parents[translation+1u]));
+}
+Matrix load_locals(uint index) {
+    uint linear=index*6u, translation=uint(locals.length())/8u*6u+index*2u;
+    return Matrix(mat4(locals[linear],locals[linear+1u],locals[linear+2u],locals[translation]),
+                  mat4(locals[linear+3u],locals[linear+4u],locals[linear+5u],locals[translation+1u]));
+}
+
+
+// Error-free sum/product of the high parts, followed by their low residuals.
+// Explicit fma and precise intermediates prevent contraction/reassociation from
+// discarding the residual. No double-precision shader capability is required.
+vec2 sumPair(vec2 a, vec2 b) {
+    precise float s=a.x+b.x;
+    precise float v=s-a.x;
+    precise float e=(a.x-(s-v))+(b.x-v);
+    precise float t=e+(a.y+b.y);
+    precise float h=s+t;
+    precise float l=t-(h-s);
+    return vec2(h,l);
+}
+vec2 productPair(vec2 a, vec2 b) {
+    precise float p=a.x*b.x;
+    precise float e=fma(a.x,b.x,-p);
+    precise float q=e+(a.x*b.y+a.y*b.x);
+    precise float t=q+a.y*b.y;
+    precise float h=p+t;
+    precise float l=t-(h-p);
+    return vec2(h,l);
+}
+void main() {
+    // The push constant is uniform. Tail lanes participate before returning,
+    // so one atomic read safely broadcasts preparation status to the group.
+    if(work.inheritedStatus!=0u) {
+        if(gl_LocalInvocationIndex==0u) inheritedFailure=atomicOr(failure,0u);
+        barrier();
+        if(inheritedFailure!=0u) return;
+    }
+    uint lane=gl_GlobalInvocationID.x;
+    if(lane>=work.count) return;
+    uint index=work.first+lane;
+    uint localIndex=localIndices[index];
+    if(localIndex>=work.localCount) { atomicOr(failure,2u); return; }
+    Matrix a=load_parents(work.parent), b=load_locals(localIndex);
+    mat4 world;
+    bool valid=true;
+    for(uint column=0;column<4;++column) {
+        for(uint row=0;row<4;++row) {
+            vec2 value=vec2(0);
+            for(uint k=0;k<4;++k)
+                value=sumPair(value,productPair(vec2(a.high[k][row],a.low[k][row]),
+                                               vec2(b.high[column][k],b.low[column][k])));
+            precise float resolved=value.x+value.y;
+            valid=valid && !isnan(resolved) && !isinf(resolved);
+            world[column][row]=resolved;
+        }
+    }
+    if(!valid) { atomicOr(failure,1u); return; }
+    worlds[index]=world;
+}

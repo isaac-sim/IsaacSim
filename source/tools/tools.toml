@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+[[tool]]
+id = "tools.migration.audit_6_0"
+title = "Isaac Sim 6.0 migration audit"
+path = "isaac_sim_migration/audit_isaac_sim_6_0.py"
+
+[[tool]]
+id = "tools.migration.audit_7_0"
+title = "Isaac Sim 7.0 migration audit"
+path = "isaac_sim_migration/audit_isaac_sim_7_0.py"
+references = ["tools.migration.audit_6_0"]

@@ -1,8 +1,28 @@
 Package: python-dateutil
 Version: 2.9.0.post0
 Ecosystem: pypi
-License: Apache-2.0 OR BSD
-Homepage: https://github.com/dateutil/dateutil
+License: NOASSERTION
+Homepage: Not provided
+Source license statement: Dual License
+Source license declaration: https://files.pythonhosted.org/packages/ec/57/56b9bcc3c9c6a792fcbaf139543cee77261f3651ca9da0c93f5c1221264b/python_dateutil-2.9.0.post0-py2.py3-none-any.whl
+
+Copyright (c) 2021, NVIDIA CORPORATION. All rights reserved.
+
+NVIDIA CORPORATION and its licensors retain all intellectual property
+and proprietary rights in and to this software, related documentation
+and any modifications thereto. Any use, reproduction, disclosure or
+distribution of this software and related documentation without an express
+license agreement from NVIDIA CORPORATION is strictly prohibited.
+
+License text is unavailable for this entry.
+
+License text is unavailable for this entry.
+
+Legacy license metadata (line endings normalized):
+
+Dual License
+
+Attribution source: https://files.pythonhosted.org/packages/ec/57/56b9bcc3c9c6a792fcbaf139543cee77261f3651ca9da0c93f5c1221264b/python_dateutil-2.9.0.post0-py2.py3-none-any.whl!python_dateutil-2.9.0.post0.dist-info/LICENSE
 
 Copyright 2017- Paul Ganssle <paul@ganssle.io>
 Copyright 2017- dateutil contributors (see AUTHORS file)

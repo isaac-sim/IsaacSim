@@ -1,12 +1,13 @@
 Package: time
 Version: 0.3.36
 Ecosystem: cargo
-License: Apache-2.0
-Homepage: https://github.com/time-rs/time
+License: MIT OR Apache-2.0
+Homepage: https://crates.io/crates/time/0.3.36
 
---- Exact-version artifact: time-0.3.36/LICENSE-Apache ---
+[LICENSE-Apache]
 
-Apache License
+
+                                 Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
 
@@ -208,8 +209,7 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
-
---- Exact-version artifact: time-0.3.36/LICENSE-MIT ---
+[LICENSE-MIT]
 
 Copyright (c) 2024 Jacob Pratt et al.
 

@@ -20,8 +20,9 @@
 Python guide and API reference
 ==============================
 
-The Python API exposes the native logger and process-wide application configuration through nanobind. Logger methods
-return ``None`` and delegate filtering, rendering, destinations, and asynchronous delivery to Carbonite.
+The Python API exposes the native logger and process-wide application configuration through
+nanobind. Logger methods return ``None`` and delegate filtering, rendering, destinations, and
+asynchronous delivery to Carbonite.
 
 .. _isaacsim-common-logging-python-summary:
 
@@ -57,21 +58,24 @@ Severity
 Logger
 ======
 
-Construct ``Logger`` with one non-empty channel, then submit already formatted messages with ``log``, ``verbose``,
-``info``, ``warning``, or ``error``. ``warn`` is a compatibility alias for ``warning``. Python source capture is
-disabled by default. Construction caches the channel without selecting a backend, allowing a native host to attach
-after feature modules are imported. Pass the keyword-only argument ``capture_source=True`` to attach the immediate
-Python caller's filename, function name, and line number to an individual submission. Calls through a Python wrapper
-identify the wrapper until a stack-level API is added.
+Construct ``Logger`` with one non-empty channel. Then submit already formatted messages with
+``log``, ``verbose``, ``info``, ``warning``, or ``error``. ``warn`` is a compatibility alias for
+``warning``. Python source capture is disabled by default. Construction caches the channel and does
+not select a backend. As a result, a native host can attach after you import feature modules. Pass
+the keyword-only argument ``capture_source=True`` to attach the immediate Python caller's filename,
+function name, and line number to an individual submission. Calls through a Python wrapper identify
+the wrapper until a stack-level API is added.
 
-.. code-block:: python
+.. literalinclude:: snippets/usage.py
+   :language: python
+   :start-after: # [start-warning]
+   :end-before: # [end-warning]
 
-    logger.warning("Using the fallback backend", capture_source=True)
-
-Use ``report`` to synchronously print and flush ``[channel] message`` to standard output and also submit the unprefixed
-message to Carbonite at ``INFO``. The standard-output write ignores Carbonite's level, while the Carbonite record
-remains subject to its configured policy and may cause duplicate console output. The channel is immutable and the
-logger needs no explicit destruction. Use ``is_enabled`` before constructing an expensive message. Filtered calls
+Use ``report`` for synchronous output. It prints and flushes ``[channel] message`` to standard
+output. It also submits the unprefixed message to Carbonite at ``INFO``. The standard-output write
+ignores Carbonite's level, while the Carbonite record remains subject to its configured policy and
+may cause duplicate console output. The channel is immutable. It is not necessary to destroy the
+logger explicitly. Before you construct an expensive message, use ``is_enabled``. Filtered calls
 skip source capture even when requested.
 
 .. autoclass:: isaacsim.common.logging.Logger
@@ -83,41 +87,30 @@ skip source capture even when requested.
 Application-level configuration
 ================================
 
-Configure global logging only from the application entry point. Every property defaults to ``None``, which leaves the
-corresponding Carbonite setting unchanged. Set ``file_path`` to an empty string to disable file logging. The
-``channels`` list is empty by default.
+Configure global logging only from the application entry point. Every property defaults to ``None``,
+which leaves the corresponding Carbonite setting unchanged. Set ``file_path`` to an empty string to
+disable file logging. The ``channels`` list is empty by default. ``file_level`` only filters records
+that Carbonite admits, so also lower ``minimum_level`` to write ``INFO`` records to the file:
 
-.. code-block:: python
-
-    from isaacsim.common.logging import GlobalLoggingConfig, LogLevel, configure_global
-
-    config = GlobalLoggingConfig()
-    config.file_path = "logs/isaac-sim-${pid}.log"
-    config.file_append = True
-    config.file_level = LogLevel.INFO
-    result = configure_global(config)
+.. literalinclude:: snippets/configuration.py
+   :language: python
+   :start-after: # [start-file]
+   :end-before: # [end-file]
 
 To disable one channel while leaving the process-wide policy enabled, add a channel patch:
 
-.. code-block:: python
+.. literalinclude:: snippets/configuration.py
+   :language: python
+   :start-after: # [start-channel]
+   :end-before: # [end-channel]
 
-    from isaacsim.common.logging import ChannelLoggingConfig, ChannelSettingBehavior
+Set ``enabled_behavior`` or ``minimum_level_behavior`` to ``INHERIT`` to clear that override and
+resume using the process-wide setting. ``UNCHANGED`` leaves the corresponding Carbonite setting
+untouched. Carbonite filters the records.
 
-    channel = ChannelLoggingConfig()
-    channel.channel = "isaacsim.sensors.camera"
-    channel.enabled_behavior = ChannelSettingBehavior.OVERRIDE
-    channel.enabled = False
-
-    config = GlobalLoggingConfig()
-    config.channels = [channel]
-    configure_global(config)
-
-Set ``enabled_behavior`` or ``minimum_level_behavior`` to ``INHERIT`` to clear that override and resume using the
-process-wide setting. ``UNCHANGED`` leaves the corresponding Carbonite setting untouched. Carbonite performs the
-filtering.
-
-Create parent directories before configuring a file destination. Carbonite resolves relative file paths from the
-working directory at the time of the call and does not report file-open failures through its configuration interface.
+Before you configure a file destination, create parent directories. Carbonite resolves relative file
+paths from the working directory at the time of the call and does not report file-open failures
+through its configuration interface.
 
 .. autoclass:: isaacsim.common.logging.GlobalLoggingConfig
     :members:
@@ -148,4 +141,4 @@ Flush
 
 .. autofunction:: isaacsim.common.logging.flush
 
-``flush`` drains Carbonite's process-wide backend; it is not scoped to one logger.
+``flush`` drains Carbonite's process-wide backend. Its scope includes all loggers.

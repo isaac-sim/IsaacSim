@@ -28,19 +28,22 @@ namespace manager
  */
 enum class PhysicsEvent
 {
-    /** Event triggered before a physics step is performed. */
+    /** @brief Event triggered before a physics step is performed. */
     ePhysicsPreStep = 0,
 
-    /** Event triggered after a physics step is performed. */
+    /** @brief Event triggered after a physics step is performed. */
     ePhysicsPostStep,
 
-    /** Event triggered when the physics simulation setup is called. */
+    /**
+     * @brief Reserved; the manager never emits this event.
+     * @details PhysicsManager::registerCallback() rejects it and returns 0.
+     */
     ePhysicsSetup,
 
-    /** Event triggered when the physics simulation is initialized. */
+    /** @brief Event triggered when the physics simulation is initialized. */
     ePhysicsInitialized,
 
-    /** Event triggered when the physics simulation is invalidated. */
+    /** @brief Event triggered when the physics simulation is invalidated. */
     ePhysicsInvalidated,
 };
 

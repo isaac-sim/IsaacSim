@@ -1,0 +1,50 @@
+context:
+  version: "44.11.4"
+
+package:
+  name: electron
+  version: ${{ version }}
+
+source:
+  - if: linux and x86_64
+    then:
+      - url: https://github.com/electron/electron/releases/download/v${{ version }}/electron-v${{ version }}-linux-x64.zip
+        sha256: 0b4cf0c40d985d7205a3734103ba708b57a6c6321e7f9e15ce3ce326c8c864e6
+  - if: linux and aarch64
+    then:
+      - url: https://github.com/electron/electron/releases/download/v${{ version }}/electron-v${{ version }}-linux-arm64.zip
+        sha256: 3a498b5741b995eb4a239582ee49bca743082cf1d13f6f9c26bca3ad8fa6d14a
+  - if: win
+    then:
+      - url: https://github.com/electron/electron/releases/download/v${{ version }}/electron-v${{ version }}-win32-x64.zip
+        sha256: 602901288523b60f5a2677dcff2f540d73b0d2972fa6e8a23d6ce8a3de22b1f1
+
+requirements:
+  build:
+    - python ==3.12.13
+
+build:
+  number: 0
+  dynamic_linking:
+    binary_relocation: false
+  script:
+    - if: win
+      then: python "%RECIPE_DIR%/install.py"
+      else: python "$RECIPE_DIR/install.py"
+
+tests:
+  - package_contents:
+      files:
+        - electron/version
+        - electron/LICENSE
+        - electron/LICENSES.chromium.html
+        - electron/resources/default_app.asar
+
+about:
+  homepage: https://www.electronjs.org/
+  license: MIT AND LicenseRef-Electron-Third-Party
+  license_file:
+    - LICENSE
+    - LICENSES.chromium.html
+  repository: https://github.com/electron/electron
+  summary: Pinned upstream Electron binary distribution for Isaac Sim desktop applications.

@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+layout(local_size_x=64) in;
+layout(constant_id=0) const uint phase=0u;
+struct Cluster { vec4 sphere; uvec4 geometry; uvec4 ancestry; };
+struct Request { uvec4 region,original; };
+layout(binding=0,std430) readonly buffer Clusters { Cluster clusters[]; };
+layout(binding=1,std430) readonly buffer Requests { Request requests[]; };
+layout(binding=2,std430) buffer Control { uint control[]; };
+#ifndef OVR_REGIONAL_SELECTION_MASKS
+layout(binding=3,std430) readonly buffer Work { uvec2 work[]; };
+#endif
+layout(binding=4,std430) readonly buffer Specifications { uvec4 specs[]; };
+layout(binding=5,std430) buffer Statistics { uint stats[]; };
+layout(binding=6,std430) writeonly buffer Commands { uint commands[]; };
+layout(binding=7,std430) writeonly buffer Counts { uint counts[]; };
+layout(push_constant) uniform Parameters {
+    uvec4 limits; // requests, work capacity, bins, command capacity
+    uint countCapacity,maxDraws,arenaIndices,maskWords;
+    uvec4 classes; // enabled, preserve first-selection counters, GPU request count, reserved
+} p;
+uint requestCount() { return p.classes.z!=0u ? min(control[14],p.limits.x) : p.limits.x; }
+bool validRange(uint first,uint count,uint length) {
+    return first<=length && count<=length-first;
+}
+void fail(uint bin) { atomicOr(stats[bin*4u+1u],16u); }
+bool marked(uvec4 m,uint cluster) {
+    return (stats[p.limits.z*4u+m.z+cluster/32u] & (1u<<(cluster%32u)))!=0u;
+}
+uint requestBin(uint request) {
+    uint bin=requests[request].region.x;
+    if(p.classes.x==0u) return bin;
+    uint variants=specs[p.limits.z+request].w;
+    if((variants!=1u && variants!=3u) || !validRange(bin,variants,p.limits.z))
+        return p.limits.z;
+    uint flags=control[16u+p.limits.x+request];
+    if(variants==3u) bin+=(flags&8u)!=0u ? 2u : ((flags&4u)!=0u ? 1u : 0u);
+    return bin;
+}
+#ifdef OVR_REGIONAL_SELECTION_MASKS
+shared uvec2 selectedCounts[64];
+uint maskFirst() { return 16u+p.limits.x*(p.classes.x!=0u?2u:1u); }
+bool selectedBit(uvec2 bits,uint at) { return (bits[at/32u]&(1u<<(at%32u)))!=0u; }
+bool validCluster(uint relative,uvec4 m,Request r) {
+    if(relative>=m.y)return false;
+    Cluster c=clusters[m.x+relative];
+    uint triangles=c.geometry.w;
+    if(triangles==0u || triangles>128u || c.geometry.z<r.region.y ||
+       !validRange(c.geometry.z-r.region.y,(triangles*3u+3u)/4u,r.region.z) ||
+       !validRange(r.region.w,r.original.w,p.arenaIndices))return false;
+    uint word=c.geometry.z-r.region.y;
+    return word<=0x3fffffffu && word%3u==0u &&
+        validRange(word*4u,triangles*3u,r.original.w);
+}
+void emitRun(uint request,uint bin,uvec4 m,uint first,uint end) {
+    Request r=requests[request];
+    // Validate every selected cluster, not just the endpoints of a merged run.
+    for(uint i=first;i<end;++i)
+        if(!validCluster(i,m,r)){fail(bin);return;}
+    Cluster c=clusters[m.x+first],last=clusters[m.x+end-1u];
+    if(last.geometry.z<c.geometry.z){fail(bin);return;}
+    uint delta=last.geometry.z-c.geometry.z;
+    if(delta>0x3fffffffu){fail(bin);return;}
+    uint indexCount=delta*4u+last.geometry.w*3u;
+    uint word=c.geometry.z-r.region.y;
+    if(indexCount<delta*4u || indexCount%3u!=0u ||
+       !validRange(word*4u,indexCount,r.original.w)){fail(bin);return;}
+    uvec4 s=specs[bin];
+    uint at=atomicAdd(stats[bin*4u],1u);
+    atomicAdd(stats[bin*4u+3u],indexCount);
+    if(at>=s.y || !validRange(s.x,s.y,p.limits.w)){fail(bin);return;}
+    uint dst=(s.x+at)*5u;
+    commands[dst]=indexCount;commands[dst+1u]=1u;
+    commands[dst+2u]=r.region.w+word*4u;
+    commands[dst+3u]=0u;commands[dst+4u]=r.original.z;
+}
+void emitMasks() {
+    uint lane=gl_LocalInvocationIndex;
+    // Striding retains the full request bound on devices whose X dispatch
+    // limit is smaller. Every lane takes the same outer loop and barriers.
+    for(uint request=gl_WorkGroupID.x;request<requestCount();request+=gl_NumWorkGroups.x) {
+        uvec4 m=specs[p.limits.z+request];
+        uint words=m.y/32u+uint(m.y%32u!=0u);
+        bool valid=validRange(m.x,m.y,uint(clusters.length())) &&
+            validRange(m.z,words,p.maskWords) &&
+            validRange(maskFirst(),p.maskWords,uint(control.length()));
+        uint bin=requestBin(request);
+        if(lane==0u && (!valid || bin>=p.limits.z))
+            atomicOr(control[16u+request],!valid?8u:16u);
+        // The uniform validity predicate prevents any lane from observing a
+        // partially updated status while deciding whether it may emit.
+        bool accepted=valid && bin<p.limits.z && control[16u+request]==0u;
+        uvec2 count=uvec2(0);
+        if(valid) for(uint block=lane;block<(m.y+63u)/64u;block+=64u) {
+            uint word=block*2u;
+            uvec2 bits=uvec2(control[maskFirst()+m.z+word],
+                word+1u<words?control[maskFirst()+m.z+word+1u]:0u);
+            uint selected=uint(bitCount(bits.x)+bitCount(bits.y));
+            count.x+=selected;
+            if(!accepted || selected==0u)continue;
+            count.y+=selected;
+            while(any(notEqual(bits,uvec2(0)))) {
+                uint first=bits.x!=0u?uint(findLSB(bits.x)):32u+uint(findLSB(bits.y));
+                uint end=first+1u;
+                while(end<64u && selectedBit(bits,end))++end;
+                emitRun(request,bin,m,block*64u+first,block*64u+end);
+                for(uint i=first;i<end;++i)bits[i/32u]&=~(1u<<(i%32u));
+            }
+        }
+        selectedCounts[lane]=count;
+        barrier();
+        if(lane==0u && p.classes.y==0u) {
+            uvec2 sum=uvec2(0);
+            for(uint i=0u;i<64u;++i)sum+=selectedCounts[i];
+            atomicAdd(control[2],sum.x);
+            atomicAdd(control[3],sum.y);
+        }
+        barrier();
+    }
+}
+#endif
+void main() {
+    uint id=gl_GlobalInvocationID.x;
+#ifdef OVR_REGIONAL_SELECTION_MASKS
+    if(phase==0u) { emitMasks(); }
+    else if(phase==1u) {
+#else
+    if(phase<2u) {
+        if(id==0u && control[3]>p.limits.y) atomicOr(control[15],16u);
+        if(id>=min(control[3],p.limits.y)) return;
+        uvec2 item=work[p.limits.y+id];
+        if(item.x>=p.limits.x) { atomicOr(control[15],16u); return; }
+        Request r=requests[item.x];
+        uint bin=requestBin(item.x);
+        if(bin>=p.limits.z) { atomicOr(control[16u+item.x],16u); return; }
+        if(atomicAdd(control[16u+item.x],0u)!=0u) return;
+        if(item.y>=uint(clusters.length())) { fail(bin); return; }
+        Cluster c=clusters[item.y];
+        uint triangles=c.geometry.w;
+        if(triangles==0u || triangles>128u || c.geometry.z<r.region.y ||
+           !validRange(c.geometry.z-r.region.y,(triangles*3u+3u)/4u,r.region.z) ||
+           !validRange(r.region.w,r.original.w,p.arenaIndices)) { fail(bin); return; }
+        uint word=c.geometry.z-r.region.y;
+        if(word>0x3fffffffu || !validRange(word*4u,triangles*3u,r.original.w)) { fail(bin); return; }
+        uvec4 m=specs[p.limits.z+item.x];
+        if(item.y<m.x || item.y-m.x>=m.y || !validRange(m.x,m.y,uint(clusters.length())) ||
+           !validRange(m.z,(m.y+31u)/32u,p.maskWords) || word%3u!=0u) { fail(bin); return; }
+        uint relative=item.y-m.x;
+        if(phase==0u) {
+            atomicOr(stats[p.limits.z*4u+m.z+relative/32u],1u<<(relative%32u));
+            return;
+        }
+        // Emit bounded contiguous runs. No sort, CPU readback or expanded
+        // index stream: padding between prepared clusters is degenerate.
+        if(relative%64u!=0u && marked(m,relative-1u)) return;
+        uint end=relative+1u;
+        while(end<min(m.y,(relative/64u+1u)*64u) && marked(m,end)) ++end;
+        Cluster last=clusters[m.x+end-1u];
+        if(last.geometry.z<c.geometry.z) { fail(bin); return; }
+        uint delta=last.geometry.z-c.geometry.z;
+        if(delta>0x3fffffffu) { fail(bin); return; }
+        uint indexCount=delta*4u+last.geometry.w*3u;
+        if(indexCount<delta*4u || indexCount%3u!=0u ||
+           !validRange(word*4u,indexCount,r.original.w)) { fail(bin); return; }
+        uvec4 s=specs[bin];
+        uint at=atomicAdd(stats[bin*4u],1u);
+        atomicAdd(stats[bin*4u+3u],indexCount);
+        if(at>=s.y || !validRange(s.x,s.y,p.limits.w)) { fail(bin); return; }
+        uint dst=(s.x+at)*5u;
+        commands[dst]=indexCount; commands[dst+1u]=1u;
+        commands[dst+2u]=r.region.w+word*4u;
+        commands[dst+3u]=0u; commands[dst+4u]=r.original.z;
+    } else if(phase==2u) {
+#endif
+        if(id>=p.limits.z) return;
+        uvec4 s=specs[id];
+        uint n=stats[id*4u];
+        if(control[15]!=0u || stats[id*4u+1u]!=0u) n=0u;
+        stats[id*4u+2u]=n;
+        // Specifications are generated and bounds-checked on the CPU. Rewrite
+        // every count, including empty chunks, on every frame after retirement.
+        for(uint j=0u;j<s.w;++j) {
+            counts[s.z+j]=min(n,p.maxDraws);
+            n-=min(n,p.maxDraws);
+        }
+    } else {
+        if(id>=requestCount()) return;
+        uint bin=requestBin(id);
+        if(control[15]!=0u || bin>=p.limits.z || stats[bin*4u+1u]!=0u)
+            atomicOr(control[16u+id],16u);
+    }
+}

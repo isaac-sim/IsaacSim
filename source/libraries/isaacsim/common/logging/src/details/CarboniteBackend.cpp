@@ -18,14 +18,25 @@
 #include "LoggingHostInternal.hpp"
 
 #include <carb/ClientUtils.h>
+#include <carb/Framework.h>
+#include <carb/logging/ILogging.h>
 #include <carb/logging/Log.h>
+#include <carb/logging/LoggingTypes.h>
+#include <carb/logging/StandardLogger2.h>
+
+#include <isaacsim/common/logging/Logging.h>
+#include <isaacsim/common/logging/Logging.hpp>
+#include <isaacsim/common/logging/LoggingHost.h>
+#include <omni/core/Omni.h>
 
 #include <algorithm>
 #include <atomic>
 #include <climits>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>

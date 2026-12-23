@@ -2,7 +2,9 @@ Package: curl
 Version: 0.4.46
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/alexcrichton/curl-rust
+Homepage: https://crates.io/crates/curl/0.4.46
+
+[LICENSE]
 
 Copyright (c) 2014 Carl Lerche
 

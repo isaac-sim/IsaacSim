@@ -1,0 +1,56 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "sensors.remote_sensor_sampling"
+title = "Sample Physics Sensors in Another Process"
+summary = "Sample an IMU and a contact sensor on a falling, spinning cube in a second process that joins the host's 60 Hz PhysX run, with the same samples as in the host's process."
+owners = [
+    "isaacsim.sensors.participant",
+    "isaacsim.sensors.outputs",
+    "isaacsim.sensors.physics.sensor",
+    "isaacsim.sensors.physics.providers",
+    "isaacsim.context.local",
+    "isaacsim.context.remote",
+    "isaacsim.server.simulation",
+    "isaacsim.transport.grpc",
+    "isaacsim.simulation",
+    "isaacsim.client.prims",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+]
+topics = ["ovsensors", "imu", "contact", "multiprocess", "physics", "python"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+system = ["python"]
+# The participant module links the ovsensors native library, so the environment needs the ovsensors wheel itself.
+# Warp converts the sensors' frames and backs the PhysX Python adapter.
+python_packages = ["numpy==2.5.3", "ovsensors==0.2.0.1794902779", "warp-lang==1.18.0"]
+modules = [
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_common", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_context_remote", surfaces = ["python"] },
+    { name = "isaacsim_server_simulation", surfaces = ["python"] },
+    { name = "isaacsim_transport_grpc", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_usd", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_sensors_physics", surfaces = ["python"] },
+    { name = "isaacsim_sensors_outputs", surfaces = ["python"] },
+    { name = "isaacsim_sensors_participant", surfaces = ["python"] },
+]
+
+[[test]]
+name = "default"
+path = "test.py"
+timeout_seconds = 600
+stdout_contains = ["Remote sensor sampling test passed."]

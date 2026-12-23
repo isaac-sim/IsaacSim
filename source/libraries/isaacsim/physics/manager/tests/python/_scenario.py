@@ -90,9 +90,9 @@ class _ImplSpec(Protocol):
 
 
 class _OperationView(Protocol):
-    def list_impls(self, kind: object) -> list[str]: ...
+    def list_implementations(self, kind: object) -> list[str]: ...
 
-    def get_impl_spec(self, op: str, kind: object) -> _ImplSpec: ...
+    def get_implementation_specification(self, op: str, kind: object) -> _ImplSpec: ...
 
 
 class _CountedView(Protocol):
@@ -111,7 +111,7 @@ class _ContactView(Protocol):
 class SimulationEntities:
     """Create entity views for one running simulation.
 
-    Every method is a thin call to ``isaacsim.physics.manager.impl.tensors.create_entity`` with the entity
+    Every method is a thin call to ``isaacsim.physics.manager.create_entity`` with the entity
     type filled in, so scenarios exercise the registry path rather than a parallel one.
 
     Args:
@@ -137,9 +137,34 @@ class SimulationEntities:
             Entity view for the requested type.
 
         """
-        import isaacsim.physics.manager.impl.tensors as t
+        import isaacsim.physics.manager as t
 
-        return t.create_entity(self.engine, entity, paths, options or None, device=self.device)
+        view = t.create_entity(self.engine, entity, paths, options or None, device=self.device)
+        if view is not None:
+            self._check_attribute_catalog(entity, view)
+        return view
+
+    def _check_attribute_catalog(self, entity: str, view: object) -> None:
+        """Check that the entity type's registered attribute catalog covers every name the view exposes.
+
+        A name missing from the catalog makes contexts route that attribute to the stage instead of the engine. The
+        per-entity catalog also implies the engine-wide one, since the engine-wide query unions them.
+
+        Args:
+            entity: Registered entity type of the view.
+            view: Entity view created through the registry.
+
+        """
+        import isaacsim.physics.registration as registration
+
+        registry = registration.get_registry()
+        names = {
+            *view.list_implementations(registration.ImplementationKind.Get),
+            *view.list_implementations(registration.ImplementationKind.Set),
+            *view.list_metadata(),
+        }
+        missing = sorted(name for name in names if not registry.may_expose_attribute(self.engine, entity, name))
+        assert not missing, f"{self.engine} {entity} views expose names missing from their attribute catalog: {missing}"
 
     def create_articulation_view(self, paths: str | Sequence[str]) -> object:
         """Create an articulation view.
@@ -345,43 +370,60 @@ class SyncParams:
 # ---------------------------------------------------------------------------
 
 
-def _add_quad_plane(
+def _add_default_ground(
     stage: Usd.Stage,
     path: str,
     axis: str = "Z",
     size: float = 20.0,
     position: Gf.Vec3f = Gf.Vec3f(0.0),
     color: Gf.Vec3f = Gf.Vec3f(0.5),
+    thickness: float = 0.001,
 ) -> None:
-    """Create a static quad collision plane.
+    """Create a static thin-cube ground.
+
+    The cube's positive face is the surface. The cube extends along the negative normal by `thickness`.
 
     Args:
-        stage: Stage that receives the plane.
-        path: Prim path for the plane mesh.
-        axis: Plane-normal axis.
-        size: Side length of the quad.
-        position: Translation applied to the plane.
-        color: Display color authored on the mesh.
+        stage: Stage that receives the ground.
+        path: Prim path for the cube.
+        axis: Plane-normal axis. Defaults to "Z".
+        size: Side length of the ground. Defaults to 20.0 meters.
+        position: Translation of the surface. Defaults to (0.0, 0.0, 0.0).
+        color: Display color authored on the cube. Defaults to (0.5, 0.5, 0.5).
+        thickness: Extent of the cube along the negative normal. Defaults to 0.001 meters.
 
     """
-    mesh = UsdGeom.Mesh.Define(stage, Sdf.Path(path))
+    # Why we use a thin cube as USD representation of the ground:
+    #
+    # MuJoCo cannot import a quad mesh as a collision geom because all its vertices are coplanar
+    # and the convex hull has no volume. MuJoCo's mjCMesh::MakeGraph function stops at compile
+    # time and raises the error: "mesh '%s' has coplanar vertices, cannot compute convex hull.
+    # Consider using a primitive geom type (plane or thin box) instead".
+    #
+    # A UsdGeom.Plane is a infinite replacement after importing to MuJoCo. The importer builds
+    # an infinite half-space (mjGEOM_PLANE), and MuJoCo ignores plane size for collision. Every
+    # object placed on the negative side of the surface is inside the solid (instead of empty
+    # space), causing unexpected simulation results.
 
-    half = size * 0.5
+    cube = UsdGeom.Cube.Define(stage, Sdf.Path(path))
+    cube.CreateSizeAttr(1.0)
+    cube.CreateDisplayColorAttr().Set([color])
+
     if axis == "Z":
-        verts = [(-half, -half, 0.0), (half, -half, 0.0), (half, half, 0.0), (-half, half, 0.0)]
+        scale = Gf.Vec3f(size, size, thickness)
+        center = Gf.Vec3d(position[0], position[1], position[2] - thickness * 0.5)
     elif axis == "Y":
-        verts = [(-half, 0.0, -half), (half, 0.0, -half), (half, 0.0, half), (-half, 0.0, half)]
+        scale = Gf.Vec3f(size, thickness, size)
+        center = Gf.Vec3d(position[0], position[1] - thickness * 0.5, position[2])
     else:  # X
-        verts = [(0.0, -half, -half), (0.0, half, -half), (0.0, half, half), (0.0, -half, half)]
+        scale = Gf.Vec3f(thickness, size, size)
+        center = Gf.Vec3d(position[0] - thickness * 0.5, position[1], position[2])
 
-    mesh.CreatePointsAttr().Set(verts)
-    mesh.CreateFaceVertexCountsAttr().Set([4])
-    mesh.CreateFaceVertexIndicesAttr().Set([0, 1, 2, 3])
-    mesh.CreateExtentAttr().Set([(-half, -half, 0.0), (half, half, 0.0)])
-    mesh.CreateDisplayColorAttr().Set([color])
-    UsdGeom.XformCommonAPI(mesh).SetTranslate(Gf.Vec3d(*position))
+    xform = UsdGeom.XformCommonAPI(cube)
+    xform.SetTranslate(center)
+    xform.SetScale(scale)
 
-    UsdPhysics.CollisionAPI.Apply(mesh.GetPrim())
+    UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
 
 
 def _set_xform(prim: Usd.Prim, transform: Transform) -> None:
@@ -411,20 +453,41 @@ class ScenarioBase(ABC):
     Args:
         sim_params: Simulation and default-scene settings.
         device_params: Simulation and tensor device selection.
+        shared_scene: Scene whose authored stage is reused, or None to create a stage.
 
     """
 
-    def __init__(self, sim_params: SimParams, device_params: DeviceParams) -> None:
+    def __init__(
+        self, sim_params: SimParams, device_params: DeviceParams, *, shared_scene: ScenarioBase | None = None
+    ) -> None:
         self.sim_params = sim_params
         self.device_params = device_params
 
-        stage = Usd.Stage.CreateInMemory()
-        self.stage = stage
+        self.stage = shared_scene.stage if shared_scene is not None else Usd.Stage.CreateInMemory()
+        self.scene_path = Sdf.Path("/physicsScene")
+        if shared_scene is None:
+            self._create_scene()
+        else:
+            self.physx_scene = shared_scene.physx_scene
 
+        # Tensor frontend's runtime device. CPU only when explicitly chosen;
+        # otherwise CUDA when use_gpu_pipeline is True. Tests gate on this
+        # via `self.wp_device`.
+        self.wp_device = "cuda:0" if device_params.use_gpu_pipeline else "cpu"
+
+        self.finished = False
+        self.failed = False
+        self.minsteps: int | None = None
+        self.maxsteps: int | None = None
+
+    def _create_scene(self) -> None:
+        """Author the physics scene for a newly owned stage."""
+        stage = self.stage
+        sim_params = self.sim_params
+        device_params = self.device_params
         UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
         UsdGeom.SetStageMetersPerUnit(stage, 1.0)
 
-        self.scene_path = Sdf.Path("/physicsScene")
         physics_scene = UsdPhysics.Scene.Define(stage, self.scene_path)
         physics_scene.CreateGravityDirectionAttr().Set(sim_params.gravity_dir)
         physics_scene.CreateGravityMagnitudeAttr().Set(sim_params.gravity_mag)
@@ -437,20 +500,10 @@ class ScenarioBase(ABC):
         self.physx_scene = physx_scene
 
         if sim_params.add_default_ground:
-            _add_quad_plane(stage, "/groundPlane", "Z", 20.0, Gf.Vec3f(0.0), Gf.Vec3f(0.5))
+            _add_default_ground(stage, "/groundPlane", "Z", 20.0, Gf.Vec3f(0.0), Gf.Vec3f(0.5))
 
         if sim_params.add_default_light:
             self.create_distant_light()
-
-        # Tensor frontend's runtime device. CPU only when explicitly chosen;
-        # otherwise CUDA when use_gpu_pipeline is True. Tests gate on this
-        # via `self.wp_device`.
-        self.wp_device = "cuda:0" if device_params.use_gpu_pipeline else "cpu"
-
-        self.finished = False
-        self.failed = False
-        self.minsteps: int | None = None
-        self.maxsteps: int | None = None
 
     def create_distant_light(self) -> None:
         """Create the default distant light on the scenario stage."""
@@ -515,12 +568,28 @@ class GridScenarioBase(ScenarioBase):
         grid_params: Environment count and spacing settings.
         sim_params: Simulation and default-scene settings.
         device_params: Simulation and tensor device selection.
+        shared_scene: Scene whose authored stage is reused, or None to create a stage.
 
     """
 
-    def __init__(self, grid_params: GridParams, sim_params: SimParams, device_params: DeviceParams) -> None:
-        super().__init__(sim_params, device_params)
+    def __init__(
+        self,
+        grid_params: GridParams,
+        sim_params: SimParams,
+        device_params: DeviceParams,
+        *,
+        shared_scene: GridScenarioBase | None = None,
+    ) -> None:
+        super().__init__(sim_params, device_params, shared_scene=shared_scene)
         self.grid_params = grid_params
+        self.env_template_path = Sdf.Path("/envTemplate")
+        self.env_paths = list(shared_scene.env_paths) if shared_scene is not None else []
+        if shared_scene is None:
+            self._create_grid()
+
+    def _create_grid(self) -> None:
+        """Author the environment grid for a newly owned scene."""
+        grid_params = self.grid_params
 
         # Path layout mirrors the legacy harness: `/envs/envN` (no `/World/`
         # prefix, no zero-padding) so legacy view patterns like
@@ -545,11 +614,9 @@ class GridScenarioBase(ScenarioBase):
         # schemas to every inheriting env reliably; internal references
         # produce subtle schema-resolution gaps that surface as engines
         # finding "0 prims" for valid view patterns.
-        self.env_template_path = Sdf.Path("/envTemplate")
         env_template_xform = UsdGeom.Xform.Define(self.stage, self.env_template_path)
         env_template_xform.GetPrim().SetSpecifier(Sdf.SpecifierClass)
 
-        self.env_paths = []
         for i in range(min(grid_params.num_envs, rows * cols)):
             r = i // cols
             c = i % cols
@@ -700,6 +767,7 @@ class GridTestBase(GridScenarioBase):
         grid_params: Environment count and spacing settings.
         sim_params: Simulation and default-scene settings.
         device_params: Simulation and tensor device selection.
+        shared_scene: Compatible scene borrowed by a check in an existing simulation batch, or None to build a scene.
 
     """
 
@@ -709,8 +777,19 @@ class GridTestBase(GridScenarioBase):
         grid_params: GridParams,
         sim_params: SimParams,
         device_params: DeviceParams,
+        *,
+        shared_scene: GridTestBase | None = None,
     ) -> None:
-        super().__init__(grid_params, sim_params, device_params)
+        if shared_scene is not None and any(
+            vars(requested) != vars(existing)
+            for requested, existing in (
+                (grid_params, shared_scene.grid_params),
+                (sim_params, shared_scene.sim_params),
+                (device_params, shared_scene.device_params),
+            )
+        ):
+            raise ValueError("Batched checks must use the same grid, simulation, and device settings")
+        super().__init__(grid_params, sim_params, device_params, shared_scene=shared_scene)
         self.test_case = test_case
         self.minsteps = 0
         self.maxsteps = 300
@@ -749,15 +828,18 @@ class GridTestBase(GridScenarioBase):
             ValueError: If ``kind`` is neither ``"get"`` nor ``"set"``.
 
         """
-        import isaacsim.physics.manager.impl.tensors as t
+        import isaacsim.physics.registration as registration
 
         if kind == "get":
-            impl_kind = t.ImplKind.Get
+            impl_kind = registration.ImplementationKind.Get
         elif kind == "set":
-            impl_kind = t.ImplKind.Set
+            impl_kind = registration.ImplementationKind.Set
         else:
             raise ValueError(f"kind must be 'get' or 'set', got {kind!r}")
-        if op in view.list_impls(impl_kind) and not view.get_impl_spec(op, impl_kind).supports:
+        if (
+            op in view.list_implementations(impl_kind)
+            and not view.get_implementation_specification(op, impl_kind).supports
+        ):
             pytest.skip(f"'{op}' not implemented for this engine")
 
     # -- view introspection helpers ------------------------------------
@@ -905,6 +987,7 @@ class RunnerInMemory:
         self._tmp_stage_file: str | None = None
         self._ovstage = None  # caller-owned ovstage (ovphysx); destroyed after detach
         self._stage_cache_id = None  # UsdUtils.StageCache.Id inserted for Newton
+        self._physx_settings: tuple[bool, int] | None = None  # readback and tensor device that start() replaced
 
     # -- helpers -------------------------------------------------------
 
@@ -919,12 +1002,12 @@ class RunnerInMemory:
 
         """
         if self.engine == "newton":
-            import isaacsim.physics_engines.ovnewton.impl as engine
-            import isaacsim.physics_engines.ovnewton.impl.tensors  # noqa: F401  (registers)
+            import isaacsim.physics_engines.newton.impl as engine
+            import isaacsim.physics_engines.newton.impl.tensors  # noqa: F401  (registers)
 
             return engine
         # ovphysx is a pure-C++ backend; _engine_module() is only called for
-        # non-ovphysx engines (start/stop guard with self.engine != "ovphysx").
+        # non-physx engines (start/stop guard with self.engine != "physx").
         raise ValueError(f"Unknown engine {self.engine!r}")
 
     def _stage_id(self) -> int:
@@ -939,7 +1022,12 @@ class RunnerInMemory:
     # -- public API ---------------------------------------------------
 
     def start(self) -> None:
-        """Attach the stage, create the tensor view, and initialize the scenario."""
+        """Attach the stage, create the tensor view, and initialize the scenario.
+
+        Raises:
+            RuntimeError: If the physics backend cannot be registered or initialized.
+
+        """
         # ovphysx 0.5+ supports in-process device switching: a new
         # OvPhysxStage with a different device tears down the previous
         # instance and creates a fresh one. No harness-level pre-skip
@@ -952,12 +1040,11 @@ class RunnerInMemory:
         if hasattr(self.scenario, "_replicate_template_into_envs"):
             self.scenario._replicate_template_into_envs()
 
-        if self.engine == "ovphysx":
-            # ovphysx is a pure-C++ backend auto-registered at process start.
-            # Find its SimulationId by name -- no Python register/unregister.
+        if self.engine == "physx":
+            # Load the backend and resolve the simulation it registers.
             import _physics_setup
 
-            self._registered_id = _physics_setup.find_ovphysx_sim_id()
+            self._registered_id = _physics_setup.find_physx_sim_id()
             if self._registered_id is None:
                 pytest.skip("OvPhysX backend not registered")
 
@@ -965,8 +1052,13 @@ class RunnerInMemory:
             # /physics/suppressReadback opts the scene into PhysX DirectGPU
             # (GPU-resident tensors). Set it per test from the scenario's
             # GPU-pipeline choice, before the scene is (re)created below; ovphysx
-            # reads it at scene creation.
+            # reads it at scene creation. Both settings are process-wide and outlive
+            # the scene, so stop() puts back the values this run replaces.
             wp_device = self.scenario.wp_device
+            self._physx_settings = (
+                _physics_setup.get_suppress_readback(),
+                _physics_setup.get_tensor_device_ordinal(),
+            )
             _physics_setup.set_suppress_readback(wp_device != "cpu")
             # ovphysx has no query for the device its scene picked, so declare it once here; every entity
             # view it builds reports this value.
@@ -974,7 +1066,7 @@ class RunnerInMemory:
                 -1 if wp_device == "cpu" else int(str(wp_device).rsplit(":", 1)[-1])
             )
         else:
-            from isaacsim.physics_engines.ovnewton.impl import NewtonConfig
+            from isaacsim.physics_engines.newton.impl import NewtonConfig
 
             engine = self._engine_module()
             config = NewtonConfig(device=self.scenario.wp_device)
@@ -985,7 +1077,7 @@ class RunnerInMemory:
 
         # Dual-input contract: the caller owns the ovstage. Export the in-memory
         # stage to disk, populate an ovstage from it, and hand its native handle to
-        # the umbrella. Both ovphysx and ovnewton attach this borrowed Stage
+        # the umbrella. Both the ovphysx and newton engines attach this borrowed Stage
         # (Newton via PyPI ovnewton.attach_ovstage).
         import os
         import tempfile
@@ -996,7 +1088,7 @@ class RunnerInMemory:
         os.close(_fd)
         self.scenario.stage.GetRootLayer().Export(self._tmp_stage_file)
 
-        self._ovstage, ovstage_handle = populate_ovstage_from_usd_path(self._tmp_stage_file, name="umbrella-scenario")
+        self._ovstage, ovstage_handle = populate_ovstage_from_usd_path(self._tmp_stage_file)
         # ovphysx ignores usd_identifier beyond getAttachedStage(). Newton still
         # resolves an optional StageCache entry for tensor prim-path queries.
         if self.engine == "newton":
@@ -1027,12 +1119,21 @@ class RunnerInMemory:
         self.scenario.on_start(self._sim_view)
 
     def simulate(self) -> None:
-        """Step the scenario until completion, failure, or its step limit."""
+        """Step the scenario until completion, failure, or its step limit.
+
+        Raises:
+            AssertionError: If the scenario reports a failure.
+
+        """
+        # Even checks completed in on_start must observe the first physics step.
+        # Startup failures can abort immediately because they already fail the test.
+        if self.scenario.failed:
+            raise AssertionError("scenario reported failure")
         dt = 1.0 / self.scenario.sim_params.time_steps_per_second
         current_time = 0.0
 
         for stepno in range(self.scenario.maxsteps or 1):
-            self._sim_iface.simulate_async(dt, current_time)
+            self._sim_iface.simulate_asynchronously(dt, current_time)
             self._sim_iface.fetch_results()
             current_time += dt
 
@@ -1044,10 +1145,10 @@ class RunnerInMemory:
             raise AssertionError("scenario reported failure")
 
     def stop(self) -> None:
-        """Detach the simulation and release runner-owned backend resources."""
+        """Detach the simulation, release runner-owned resources, and restore the OvPhysX settings of `start()`."""
         try:
             # ovphysx is auto-registered at process start; do not unregister it.
-            if self._registered_id is not None and self.engine != "ovphysx":
+            if self._registered_id is not None and self.engine != "physx":
                 engine = self._engine_module()
                 engine.unregister(self._registered_id)
             self._registered_id = None
@@ -1082,6 +1183,13 @@ class RunnerInMemory:
 
                 UsdUtils.StageCache.Get().Erase(self._stage_cache_id)
                 self._stage_cache_id = None
+            if self._physx_settings is not None:
+                import _physics_setup
+
+                suppress_readback, tensor_device_ordinal = self._physx_settings
+                self._physx_settings = None
+                _physics_setup.set_suppress_readback(suppress_readback)
+                _physics_setup.set_tensor_device_ordinal(tensor_device_ordinal)
 
     def run(self) -> None:
         """Run the complete scenario lifecycle with guaranteed finalization."""

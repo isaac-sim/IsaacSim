@@ -36,29 +36,14 @@ isaacsim_add_module(
         carb::static
 )
 
-if(NOT EXISTS "${ISAACSIM_PUBLIC_DEPS_INCLUDE_DIR}/fmt/format.h")
-    message(FATAL_ERROR
-        "isaacsim.common.logging requires the pinned fmt headers at ${ISAACSIM_PUBLIC_DEPS_INCLUDE_DIR}. "
-        "Run the library build without --no-pull."
-    )
-endif()
-target_include_directories(isaacsim-common-logging PUBLIC
-    "$<BUILD_INTERFACE:${ISAACSIM_PUBLIC_DEPS_INCLUDE_DIR}>"
+# The SDK is self-contained: consumers receive the exact header-only fmt version used by the public C++ templates.
+isaacsim_add_bundled_headers(MODULE isaacsim.common.logging
+    DIRECTORY fmt
+    REQUIRED_HEADER format.h
+    LICENSE "${ISAACSIM_LIBRARIES_DIR}/licenses/fmt-LICENSE.rst"
+    LICENSE_NAME fmt-LICENSE.txt
 )
 target_compile_definitions(isaacsim-common-logging PUBLIC FMT_HEADER_ONLY=1)
-
-# The SDK is self-contained: consumers receive the exact header-only fmt version used by the public C++ templates.
-get_target_property(isaacsim_logging_group isaacsim-common-logging ISAACSIM_GROUP_NAME)
-_isaacsim_get_group_component("${isaacsim_logging_group}" development isaacsim_logging_development_component)
-install(DIRECTORY "${ISAACSIM_PUBLIC_DEPS_INCLUDE_DIR}/fmt"
-    DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
-    COMPONENT "${isaacsim_logging_development_component}"
-)
-install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../../licenses/fmt-LICENSE.rst"
-    DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/${isaacsim_logging_group}"
-    RENAME "fmt-LICENSE.txt"
-    COMPONENT "${isaacsim_logging_development_component}"
-)
 
 target_compile_definitions(isaacsim-common-logging PRIVATE
     CARB_STATIC_PLUGIN_BUILD=1
@@ -68,7 +53,7 @@ target_compile_definitions(isaacsim-common-logging PRIVATE
     carb_filesystem_IFileSystem=carb_filesystem_IFileSystem_latest
     carb_logging_ILogging=carb_logging_ILogging_latest
 )
-if(NOT APPLE AND NOT WIN32)
+if(LINUX)
     target_link_options(isaacsim-common-logging PRIVATE "-Wl,--exclude-libs,ALL")
 endif()
 
@@ -87,6 +72,44 @@ isaacsim_add_c_tests(
 )
 
 if(BUILD_TESTING)
+    # Mirrors isaacsim_add_cpp_tests for a test that needs a process of its own.
+    function(_isaacsim_common_logging_add_isolated_test test_target source)
+        isaacsim_get_module_names(isaacsim.common.logging module_target module_alias module_path module_output_dir)
+        add_executable(${test_target} "${_ISAACSIM_DOCTEST_MAIN_SOURCE}" ${source})
+        isaacsim_apply_build_options(${test_target})
+        target_compile_features(${test_target} PRIVATE cxx_std_17)
+        target_link_libraries(${test_target} PRIVATE ${module_target} doctest::doctest)
+        target_include_directories(${test_target} PRIVATE "${ISAACSIM_LIBRARIES_DIR}/testing/cpp")
+        set_target_properties(${test_target} PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${module_output_dir}/tests"
+            BUILD_RPATH "${module_output_dir}/lib"
+        )
+        isaacsim_stage_windows_test_runtime(${test_target} ${module_target})
+        add_test(NAME ${test_target} COMMAND ${test_target})
+        set_tests_properties(${test_target} PROPERTIES
+            LABELS "unit;cpp;isaacsim.common.logging"
+            TIMEOUT 30
+        )
+        isaacsim_configure_windows_test_environment(${test_target} "${module_output_dir}")
+    endfunction()
+
+    # Host selection is process-wide and permanent, so it needs a separate executable.
+    _isaacsim_common_logging_add_isolated_test(tests-host-isaacsim-common-logging tests/cpp/Host.cpp)
+    # ELF symbol interposition lets the executable inject failure into the shared library's allocation.
+    if(LINUX)
+        _isaacsim_common_logging_add_isolated_test(
+            tests-allocation-isaacsim-common-logging tests/cpp/AllocationFailure.cpp)
+    endif()
+    # The host test borrows a Carbonite ILogging table and submits from a second thread.
+    target_compile_definitions(tests-host-isaacsim-common-logging PRIVATE
+        carb_logging_ILogging=carb_logging_ILogging_latest
+    )
+    target_include_directories(tests-host-isaacsim-common-logging SYSTEM PRIVATE
+        "$<TARGET_PROPERTY:carb::static,INTERFACE_INCLUDE_DIRECTORIES>"
+    )
+    target_link_libraries(tests-host-isaacsim-common-logging PRIVATE Threads::Threads)
+    set_property(TEST tests-host-isaacsim-common-logging APPEND PROPERTY LABELS threading)
+
     set_tests_properties(tests-c-isaacsim-common-logging PROPERTIES
         LABELS "unit;c;integration;backend;isaacsim.common.logging"
         PASS_REGULAR_EXPRESSION "\\[isaacsim.test.c\\] isaacsim-c-report-probe"
@@ -138,7 +161,7 @@ endif()
 
 isaacsim_add_nanobind(
     MODULE isaacsim.common.logging
-    SOURCE bindings/python/Bindings.cpp
+    SOURCES bindings/python/Bindings.cpp
 )
 
 isaacsim_add_python_tests(

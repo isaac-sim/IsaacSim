@@ -1,0 +1,39 @@
+context:
+  version: "1.0.13"
+
+package:
+  name: tinyexr
+  version: ${{ version }}
+
+source:
+  url: https://github.com/syoyo/tinyexr/archive/refs/tags/v${{ version }}.tar.gz
+  sha256: 01edf1e18e32e5503fdd2a35d62bb593109daa392324cec0157b150e5fd68077
+
+# conda-forge has no TinyEXR. Package the header-only reader; consumers supply zlib.
+requirements:
+  build:
+    - python ==3.12.13
+
+build:
+  number: 1
+  script:
+    - if: win
+      then: python "%RECIPE_DIR%/install.py"
+      else: python "$RECIPE_DIR/install.py"
+
+tests:
+  - package_contents:
+      include:
+        - tinyexr/tinyexr.h
+        - tinyexr/exr_reader.hh
+        - tinyexr/streamreader.hh
+      files:
+        - licenses/tinyexr/LICENSE
+        - licenses/tinyexr/OpenEXR-NOTICE
+
+about:
+  homepage: https://github.com/syoyo/tinyexr
+  license: BSD-3-Clause
+  license_file: LICENSE
+  repository: https://github.com/syoyo/tinyexr
+  summary: Header-only OpenEXR reader and writer.

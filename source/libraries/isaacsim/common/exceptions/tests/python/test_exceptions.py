@@ -17,15 +17,23 @@
 
 from __future__ import annotations
 
+import copy
+import enum
+import pickle
+
 import isaacsim.common.exceptions as exceptions
 import pytest
+from isaacsim.common.exceptions import StatusCode
 from isaacsim.common.exceptions.bindings import _bindings
 
 
 def test_every_exception_is_an_exception_subclass() -> None:
-    """Verify each exported type is usable as a Python exception."""
+    """Verify each exported type is a Python exception, except the status code enumeration."""
     for name in exceptions.__all__:
-        assert issubclass(getattr(exceptions, name), Exception)
+        if name == "StatusCode":
+            assert issubclass(StatusCode, enum.Enum)
+        else:
+            assert issubclass(getattr(exceptions, name), Exception)
 
 
 def test_every_exception_derives_from_the_common_base() -> None:
@@ -45,6 +53,27 @@ def test_prim_path_error_carries_the_offending_path() -> None:
     assert str(excinfo.value) == "Invalid prim at path: '/World/does_not_exist'"
     # Catchable through the common base.
     assert isinstance(excinfo.value, exceptions.IsaacSimException)
+
+
+@pytest.mark.parametrize(
+    ("error_type", "attributes"),
+    [
+        (exceptions.PrimPathError, ("prim_path",)),
+        (exceptions.PrimPathStringError, ("prim_path",)),
+        (exceptions.AttributeNameError, ("attribute_name", "valid_attribute_names")),
+        (exceptions.ValueTypeError, ("attribute_name", "expected_type", "actual_type")),
+    ],
+)
+def test_python_constructed_errors_have_no_structured_attributes(
+    error_type: type[Exception], attributes: tuple[str, ...]
+) -> None:
+    """Only native operations set the structured attributes; Python construction takes positional messages."""
+    error = error_type("message")
+    assert str(error) == "message"
+    for attribute in attributes:
+        assert not hasattr(error, attribute)
+    with pytest.raises(TypeError):
+        error_type(message="message")
 
 
 def test_prim_path_string_error_carries_the_offending_string() -> None:
@@ -100,6 +129,58 @@ def test_every_exception_is_catchable_through_the_common_base() -> None:
         (_bindings._raise_prim_path_string_error, ("not a path",)),
         (_bindings._raise_attribute_name_error, ("foo",)),
         (_bindings._raise_value_type_error, ("foo", "int", "str")),
+        (_bindings._raise_status_error, ("failed", StatusCode.TIMEOUT)),
     ):
         with pytest.raises(exceptions.IsaacSimException):
             raise_callable(*args)
+
+
+def test_status_error_carries_the_code_and_details() -> None:
+    """Verify a C++ StatusError reaches Python with its code and typed details."""
+    details = {"participant": "physics", "attempt": 2, "fatal": True, "ratio": 0.5}
+    with pytest.raises(exceptions.StatusError) as excinfo:
+        _bindings._raise_status_error("Participant timed out", StatusCode.TIMEOUT, details)
+
+    assert str(excinfo.value) == "Participant timed out"
+    assert excinfo.value.code == StatusCode.TIMEOUT
+    assert excinfo.value.details == details
+    assert excinfo.value.details["fatal"] is True
+    assert isinstance(excinfo.value, exceptions.IsaacSimException)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        StatusCode.CANCELLED,
+        StatusCode.UNAVAILABLE,
+        StatusCode.RESOURCE_EXHAUSTED,
+        StatusCode.AMBIGUOUS_WRITE,
+        StatusCode.FENCED,
+        StatusCode.STOPPED,
+    ],
+)
+def test_progression_status_codes_reach_python(code: StatusCode) -> None:
+    """Verify the progression endpoint's status codes cross from C++ with their own values."""
+    with pytest.raises(exceptions.StatusError) as excinfo:
+        _bindings._raise_status_error("endpoint", code)
+
+    assert excinfo.value.code == code
+
+
+def test_status_error_can_be_raised_from_python() -> None:
+    """Verify Python code can raise a StatusError that defaults to empty details."""
+    error = exceptions.StatusError("Unsupported device", StatusCode.NOT_SUPPORTED)
+
+    assert error.code == StatusCode.NOT_SUPPORTED
+    assert error.details == {}
+    assert str(error) == "Unsupported device"
+
+
+def test_status_error_survives_pickling_and_copying() -> None:
+    """Verify pickling and copying reconstruct the message, code, and details."""
+    error = exceptions.StatusError("Participant timed out", StatusCode.TIMEOUT, {"participant": "engine"})
+    for restored in (pickle.loads(pickle.dumps(error)), copy.copy(error)):
+        assert isinstance(restored, exceptions.StatusError)
+        assert str(restored) == "Participant timed out"
+        assert restored.code == StatusCode.TIMEOUT
+        assert restored.details == {"participant": "engine"}

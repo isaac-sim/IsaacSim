@@ -1,0 +1,39 @@
+id = "benchmarks.physics.entities.joint_state"
+title = "Articulation State Reads Benchmark"
+summary = "Measure completed physics steps and public entity state readback."
+owners = [
+    "isaacsim.client.prims",
+    "isaacsim.client.stage",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+    "isaacsim.performance.benchmarking",
+    "isaacsim.context.local",
+]
+topics = ["physics"]
+references = ["physics_sensors.joint_state_sensor", "sensors.joint_state_simulation"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+python_packages = ["numpy==2.5.3", "warp-lang==1.18.0", "usd-exchange==3.1.0"]
+system = ["python"]
+modules = [
+    { name = "isaacsim_storage", surfaces = ["python"] },
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_performance", surfaces = ["python"] },
+]
+
+[[test]]
+name = "smoke"
+path = "test.py"
+timeout_seconds = 300
+stdout_contains = ["Benchmark smoke test passed."]

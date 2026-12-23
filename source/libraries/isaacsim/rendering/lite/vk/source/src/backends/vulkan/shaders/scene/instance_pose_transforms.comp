@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+#extension GL_EXT_spirv_intrinsics : require
+#extension GL_GOOGLE_include_directive : require
+#include "factor_encoding.glsl"
+#include "factor_pair.glsl"
+spirv_execution_mode(capabilities = [4467], 4462, 32); // RoundingModeRTE
+spirv_execution_mode(capabilities = [4466], 4461, 32); // SignedZeroInfNanPreserve
+layout(local_size_x=64) in;
+struct Pose {
+    vec3 position;uint prototype;
+    vec3 scale;uint flags;
+    uvec2 normalizedQuaternion[4];
+};
+struct Matrix {mat4 high;mat4 low;};
+layout(binding=0,std430) readonly buffer Prototypes {uvec2 prototypes[];};
+layout(binding=1,std430) readonly buffer Poses {Pose poses[];};
+layout(binding=2,std430) writeonly buffer Locals {vec4 locals[];};
+layout(binding=3,std430) buffer Status {uint failure;};
+layout(push_constant) uniform Work {uint first,count,poseCount,prototypeCount;} work;
+
+Matrix loadPrototype(uint index,inout bool valid) {
+    Matrix result=Matrix(mat4(0.0),mat4(0.0));
+    for(uint i=0u;i<16u;++i) {
+        uvec2 words=prototypes[index*16u+i];vec2 value;
+        bool encoded=encodeFactorWords(words,value);
+        if(i==3u || i==7u || i==11u)
+            encoded=encoded && words.x==0u && (words.y&0x7fffffffu)==0u;
+        if(i==15u) encoded=encoded && words==uvec2(0u,0x3ff00000u);
+        valid=valid && encoded;
+        result.high[i/4u][i%4u]=value.x;result.low[i/4u][i%4u]=value.y;
+    }
+    return result;
+}
+vec2 coefficient(Matrix matrix,uint column,uint row) {
+    return vec2(matrix.high[column][row],matrix.low[column][row]);
+}
+void setCoefficient(inout Matrix matrix,uint column,uint row,vec2 value) {
+    matrix.high[column][row]=value.x;matrix.low[column][row]=value.y;
+}
+// Active quaternion values are already normalized by the source. Unit-length
+// and construction-error qualification belongs to admission, not this decoder.
+// |q|<=2 makes the exact binary32 doubling below stay inside the operand domain.
+vec2 quaternionComponent(uvec2 words,inout bool valid) {
+    uint high=words.y&0x7fffffffu;
+    if(high>0x40000000u || (high==0x40000000u && words.x!=0u)) {
+        valid=false;return vec2(0.0);
+    }
+    vec2 value;bool encoded=encodeFactorWords(words,value);
+    valid=valid && encoded;return value;
+}
+vec2 twice(vec2 value,bool negative) {
+    precise vec2 doubled=2.0*value;
+    return negative?-doubled:doubled;
+}
+// One finish/prune per polynomial coefficient, with no intermediate rounded
+// xx/xy temporaries: diagonal [1,(-2*a)*a,(-2*b)*b] has 9 scalar products;
+// offdiagonal [(2*a)*b,(+/-2*c)*d] has 8. Pair terms expand hh,hl,lh,ll.
+vec2 rotationDiagonal(vec2 a,vec2 b,inout bool valid) {
+    FactorAccumulator accumulator=factorBegin(1.0,1.0);
+    factorAccumulatePair(accumulator,twice(a,true),a);
+    factorAccumulatePair(accumulator,twice(b,true),b);
+    return factorFinish(accumulator,valid);
+}
+vec2 rotationOffDiagonal(vec2 a,vec2 b,vec2 c,vec2 d,bool subtract,inout bool valid) {
+    FactorAccumulator accumulator=factorBeginPair(twice(a,false),b);
+    factorAccumulatePair(accumulator,twice(c,subtract),d);
+    return factorFinish(accumulator,valid);
+}
+Matrix rotation(Pose pose,inout bool valid) {
+    Matrix result=Matrix(mat4(1.0),mat4(0.0));
+    if((pose.flags&1u)==0u) return result; // Absence is distinct from authored identity.
+    vec2 x=quaternionComponent(pose.normalizedQuaternion[0],valid);
+    vec2 y=quaternionComponent(pose.normalizedQuaternion[1],valid);
+    vec2 z=quaternionComponent(pose.normalizedQuaternion[2],valid);
+    vec2 w=quaternionComponent(pose.normalizedQuaternion[3],valid);
+    setCoefficient(result,0u,0u,rotationDiagonal(y,z,valid));
+    setCoefficient(result,0u,1u,rotationOffDiagonal(x,y,w,z,false,valid));
+    setCoefficient(result,0u,2u,rotationOffDiagonal(x,z,w,y,true,valid));
+    setCoefficient(result,1u,0u,rotationOffDiagonal(x,y,w,z,true,valid));
+    setCoefficient(result,1u,1u,rotationDiagonal(x,z,valid));
+    setCoefficient(result,1u,2u,rotationOffDiagonal(y,z,w,x,false,valid));
+    setCoefficient(result,2u,0u,rotationOffDiagonal(x,z,w,y,false,valid));
+    setCoefficient(result,2u,1u,rotationOffDiagonal(y,z,w,x,true,valid));
+    setCoefficient(result,2u,2u,rotationDiagonal(x,y,valid));
+    return result;
+}
+vec2 rotated(Matrix rotationMatrix,Matrix scaled,uint column,uint row,inout bool valid) {
+    FactorAccumulator accumulator=factorBeginPair(coefficient(rotationMatrix,0u,row),coefficient(scaled,column,0u));
+    for(uint k=1u;k<3u;++k)
+        factorAccumulatePair(accumulator,coefficient(rotationMatrix,k,row),coefficient(scaled,column,k));
+    return factorFinish(accumulator,valid);
+}
+void main() {
+    uint lane=gl_GlobalInvocationID.x;if(lane>=work.count) return;
+    uint index=work.first+lane;
+    if(index>=work.poseCount || index>=uint(poses.length())) {atomicOr(failure,1u);return;}
+    Pose pose=poses[index];
+    if(pose.prototype>=work.prototypeCount || pose.prototype>=uint(prototypes.length())/16u) {
+        atomicOr(failure,2u);return;
+    }
+    bool valid=(pose.flags&~1u)==0u;
+    Matrix prototype=loadPrototype(pose.prototype,valid);
+    vec3 scale,position;
+    for(uint i=0u;i<3u;++i) {
+        scale[i]=factorRetainScalar(pose.scale[i],valid);
+        position[i]=factorRetainScalar(pose.position[i],valid);
+    }
+    Matrix r=rotation(pose,valid);
+    if(!valid) {atomicOr(failure,4u);return;}
+    // CPU row-major P*S*R*T is interpreted as T^t*R^t*S^t*P^t by GLSL.
+    // First boundary: twelve pair products for P*S, one finish/prune each.
+    Matrix scaled=Matrix(mat4(0.0),mat4(0.0));scaled.high[3][3]=1.0;
+    for(uint c=0u;c<4u;++c) for(uint row=0u;row<3u;++row)
+        setCoefficient(scaled,c,row,factorMultiplyPair(coefficient(prototype,c,row),vec2(scale[row],0.0),valid));
+    // Second boundary: twelve 3-pair Dot2s (12 scalar products each). The
+    // affine translation column then adds position with a 4-term pair sum.
+    Matrix local=Matrix(mat4(0.0),mat4(0.0));local.high[3][3]=1.0;
+    for(uint c=0u;c<4u;++c) for(uint row=0u;row<3u;++row) {
+        vec2 value=rotated(r,scaled,c,row,valid);
+        if(c==3u) value=factorAddPair(value,vec2(position[row],0.0),valid);
+        setCoefficient(local,c,row,value);
+    }
+    if(!valid) {atomicOr(failure,4u);return;}
+    // Publication occurs only after every input and generated component passed.
+    uint linear=index*6u,translation=work.poseCount*6u+index*2u;
+    for(uint c=0u;c<3u;++c) {
+        locals[linear+c]=local.high[c];locals[linear+3u+c]=local.low[c];
+    }
+    locals[translation]=local.high[3];locals[translation+1u]=local.low[3];
+}

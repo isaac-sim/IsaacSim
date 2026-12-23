@@ -1,0 +1,121 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#include "../../../shaders/shadow_reuse_layout.h"
+layout(local_size_x=8,local_size_y=8) in;
+layout(push_constant) uniform ShadowReusePhase { layout(offset=92) uint phase; };
+layout(set=0,binding=12,std430) buffer Visibility { uint visibility[]; };
+layout(set=0,binding=15) uniform sampler2D currentAtlas;
+layout(set=0,binding=16) uniform sampler2D receiverPosition;
+layout(set=0,binding=17) uniform sampler2D receiverNormal;
+layout(set=1,binding=0) uniform sampler2D previousAtlas;
+// First 64 bytes match shadow_reuse.glsl. The final 32 bytes identify views
+// requiring depth comparisons. Phase is a
+// push constant so both dispatches can share one immutable per-slot UBO.
+layout(set=1,binding=1,std140) uniform ShadowReuseParameters {
+    uvec4 dataLayout;
+    uvec4 control;
+    uvec4 atlas;
+    uvec4 reserved;
+    uvec4 changedViews[2];
+} shadowReuse;
+shared uint groupCount;
+shared uint receiverEqual[64];
+void addCounter(uint index,uint value) {
+    if(shadowReuse.control.y==0u || value==0u)return;
+    uint at=shadowReuse.dataLayout.x+2u*index;
+    uint old=atomicAdd(visibility[at],value);
+    if(old>0xffffffffu-value)atomicAdd(visibility[at+1u],1u);
+}
+void prepareAtlas() {
+    if(gl_LocalInvocationIndex==0u)groupCount=0u;
+    barrier();
+    uvec2 pixel=gl_GlobalInvocationID.xy;
+    bool changed=false;
+    if(shadowReuse.control.x!=0u && shadowReuse.atlas.x!=0u &&
+       all(lessThan(pixel,uvec2(OVR_SHADOW_REUSE_ATLAS_SIDE)))) {
+        uint grid=OVR_SHADOW_REUSE_ATLAS_SIDE/shadowReuse.atlas.x;
+        uint view=(pixel.y/shadowReuse.atlas.x)*grid+
+            pixel.x/shadowReuse.atlas.x;
+        // Do not read unused tiles: their depth has never been initialized.
+        if(view<shadowReuse.atlas.y &&
+           (shadowReuse.changedViews[view>>7u][(view>>5u)&3u] &
+            (1u<<(view&31u)))!=0u) {
+            uint before=floatBitsToUint(texelFetch(previousAtlas,ivec2(pixel),0).r);
+            uint after=floatBitsToUint(texelFetch(currentAtlas,ivec2(pixel),0).r);
+            changed=before!=after;
+        }
+    }
+    if(changed)atomicAdd(groupCount,1u);
+    barrier();
+    if(gl_LocalInvocationIndex==0u) {
+        uvec2 block=gl_WorkGroupID.xy;
+        if(all(lessThan(block,uvec2(OVR_SHADOW_REUSE_BLOCK_COLUMNS)))) {
+            uint at=shadowReuse.dataLayout.x+OVR_SHADOW_REUSE_MASK_OFFSET+
+                block.y*OVR_SHADOW_REUSE_BLOCK_COLUMNS+block.x;
+            uint grid=OVR_SHADOW_REUSE_ATLAS_SIDE/max(shadowReuse.atlas.x,1u);
+            uvec2 tile=(block*OVR_SHADOW_REUSE_BLOCK_SIDE)/max(shadowReuse.atlas.x,1u);
+            bool uninitialized=tile.y*grid+tile.x>=shadowReuse.atlas.y;
+            // A guarded PCF support can include a neighboring unused tile.
+            // Such depth cannot be certified unchanged, even at zero weight.
+            visibility[at]=(groupCount!=0u || uninitialized)?1u:0u;
+            addCounter(OVR_SHADOW_REUSE_CHANGED_TEXELS,groupCount);
+            addCounter(OVR_SHADOW_REUSE_CHANGED_BLOCKS,groupCount!=0u?1u:0u);
+        }
+    }
+}
+void prepareReceivers() {
+    if(gl_LocalInvocationIndex==0u)groupCount=0u;
+    barrier();
+    uvec2 pixel=gl_GlobalInvocationID.xy;
+    // Out-of-viewport lanes are neutral for the partial final screen tile.
+    // reserved.w==0 preserves the ordinary per-pixel diagnostic path.
+    bool tileEqual=true;
+    // atlas.z selects seven exact input words for tile reuse or eight words
+    // with a per-pixel flag for diagnostics. Zero keeps legacy parameters safe.
+    uint receiverWords=shadowReuse.atlas.z==OVR_SHADOW_REUSE_RECEIVER_DATA_WORDS
+        ?OVR_SHADOW_REUSE_RECEIVER_DATA_WORDS:OVR_SHADOW_REUSE_RECEIVER_WORDS;
+    if(all(lessThan(pixel,shadowReuse.dataLayout.yz))) {
+        uint address=pixel.y*shadowReuse.dataLayout.y+pixel.x;
+        uint at=shadowReuse.dataLayout.x+OVR_SHADOW_REUSE_RECEIVER_OFFSET+
+            address*receiverWords;
+        vec4 P=texelFetch(receiverPosition,ivec2(pixel),0);
+        vec3 N=texelFetch(receiverNormal,ivec2(pixel),0).xyz;
+        uint words[OVR_SHADOW_REUSE_RECEIVER_DATA_WORDS]=
+            uint[OVR_SHADOW_REUSE_RECEIVER_DATA_WORDS](floatBitsToUint(P.x),
+                floatBitsToUint(P.y),floatBitsToUint(P.z),floatBitsToUint(P.w),
+                floatBitsToUint(N.x),floatBitsToUint(N.y),floatBitsToUint(N.z));
+        bool equal=shadowReuse.control.x!=0u &&
+            !any(isnan(P)) && !any(isinf(P)) &&
+            !any(isnan(N)) && !any(isinf(N));
+        for(uint i=0u;i<OVR_SHADOW_REUSE_RECEIVER_DATA_WORDS;++i) {
+            if(equal && visibility[at+i]!=words[i])equal=false;
+            visibility[at+i]=words[i];
+        }
+        if(receiverWords>OVR_SHADOW_REUSE_RECEIVER_DATA_WORDS)
+            visibility[at+OVR_SHADOW_REUSE_RECEIVER_DATA_WORDS]=equal?1u:0u;
+        tileEqual=equal;
+        if(shadowReuse.control.y!=0u && equal && P.w>0)atomicAdd(groupCount,1u);
+    }
+    if(shadowReuse.reserved.w!=0u)
+        receiverEqual[gl_LocalInvocationIndex]=tileEqual?1u:0u;
+    barrier();
+    if(gl_LocalInvocationIndex==0u) {
+        if(shadowReuse.reserved.w!=0u) {
+            // One shared-memory reduction reuses the existing barrier, with
+            // no additional shared or global atomics for tile equality.
+            uint equal=1u;
+            for(uint lane=0u;lane<64u;++lane)equal&=receiverEqual[lane];
+            uint columns=(shadowReuse.dataLayout.y+7u)/8u;
+            uint tileID=gl_WorkGroupID.y*columns+gl_WorkGroupID.x;
+            visibility[shadowReuse.reserved.w+tileID]=equal;
+        }
+        addCounter(OVR_SHADOW_REUSE_EQUAL_RECEIVERS,groupCount);
+    }
+}
+void main() {
+    if(phase==0u)prepareAtlas();
+    else prepareReceivers();
+}

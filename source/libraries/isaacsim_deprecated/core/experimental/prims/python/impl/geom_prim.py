@@ -15,44 +15,49 @@
 
 """Deprecated ``GeomPrim`` wrapper that preserves the experimental construction semantics.
 
-The Kit-independent :class:`isaacsim.foundation.prims.ColliderBody` applies the USD/PhysX collision APIs on
-construction by default (``apply_collision_apis=True``). The deprecated
-``isaacsim.core.experimental.prims.GeomPrim`` it replaces defaulted to ``apply_collision_apis=False`` - it wrapped
-*existing* prims read-only and did not author collision schemas. This subclass restores that default so existing
-code (for example motion generation, which only reads
-:meth:`isaacsim.foundation.prims.ColliderBody.get_enabled_collisions`) keeps working without
+The Kit-independent :class:`isaacsim.client.prims.physics.ColliderBody` only wraps prims on construction, and applies
+the USD/PhysX collision APIs through its static ``apply`` method. The deprecated
+``isaacsim.core.experimental.prims.GeomPrim`` it replaces took construction arguments instead, defaulting to
+``apply_collision_apis=False`` - it wrapped *existing* prims read-only and did not author collision schemas. This
+subclass restores those arguments and that default so existing code (for example motion generation, which only reads
+:meth:`isaacsim.client.prims.physics.ColliderBody.get_enabled_collisions`) keeps working without
 authoring collision APIs, and without requiring the PhysX USD schemas to be registered in a Kit-free runtime.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from isaacsim.client.prims.physics import ColliderBody
+from isaacsim.core.experimental.utils.impl.stage import _get_simulation_context
 
-from isaacsim.foundation.prims import ColliderBody
-
+from ._context_arguments import preserve_context_free_statics
 from ._scalar_first_poses import preserve_scalar_first_poses
 from ._transform_arguments import preserve_transform_arguments
 
 __all__ = ["GeomPrim"]
 
 
+@preserve_context_free_statics
 @preserve_transform_arguments
 @preserve_scalar_first_poses
 class GeomPrim(ColliderBody):
     """Deprecated collider wrapper with non-destructive construction semantics.
 
     Quaternions are ordered ``wxyz`` on every pose method, as the deprecated experimental wrapper documented,
-    rather than the ``xyzw`` of :class:`isaacsim.foundation.objects.Xform`.
+    rather than the ``xyzw`` of :class:`isaacsim.client.prims.Xform`.
 
     All other behavior, including
-    :meth:`isaacsim.foundation.prims.ColliderBody.get_enabled_collisions`, is inherited from
-    :class:`isaacsim.foundation.prims.ColliderBody`.
+    :meth:`isaacsim.client.prims.physics.ColliderBody.get_enabled_collisions`, is inherited from
+    :class:`isaacsim.client.prims.physics.ColliderBody`.
 
     Args:
         paths: Prim path or paths to wrap.
         apply_collision_apis: Whether to apply collision APIs during construction.
         reset_xform_op_properties: Whether to replace existing transform operations with the standard operation set.
-        **kwargs: Additional keyword arguments accepted by :class:`isaacsim.foundation.prims.ColliderBody`.
+        approximations: Collision approximation name or per-prim names to set, or ``None`` to preserve authored
+            values.
+
+    Raises:
+        ValueError: If there is no current stage (see ``isaacsim.core.experimental.utils.stage``).
     """
 
     def __init__(
@@ -61,11 +66,12 @@ class GeomPrim(ColliderBody):
         *,
         apply_collision_apis: bool = False,
         reset_xform_op_properties: bool = False,
-        **kwargs: Any,
+        approximations: str | list[str] | None = None,
     ) -> None:
-        super().__init__(
-            paths,
-            apply_collision_apis=apply_collision_apis,
-            reset_xform_op_properties=reset_xform_op_properties,
-            **kwargs,
-        )
+        super().__init__(_get_simulation_context(), paths)
+        if apply_collision_apis:
+            self.apply_collision_apis()
+        if approximations is not None:
+            self.set_collision_approximations(approximations)
+        if reset_xform_op_properties:
+            self.reset_xform_op_properties()

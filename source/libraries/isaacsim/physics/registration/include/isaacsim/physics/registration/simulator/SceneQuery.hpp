@@ -246,22 +246,6 @@ using SweepBoxClosestFunction = std::function<bool(const isaacsim::physics::regi
                                                    bool bothSidesEnabled)>;
 
 /**
- * @brief Sweeps a USD geometric primitive through the physics scene and returns the closest hit.
- *
- * @param[in] geometryPrimPath The encoded USD path of the geometric primitive to sweep.
- * @param[in] unitDirection The normalized sweep direction.
- * @param[in] distance The maximum sweep distance, in scene length units. Must be nonnegative.
- * @param[out] hit The closest hit. The value is modified only when the function returns @c true.
- * @param[in] bothSidesEnabled Whether to test both sides of mesh triangles.
- * @return @c true if a hit was found; otherwise, @c false.
- */
-using SweepShapeClosestFunction = std::function<bool(PathToken geometryPrimPath,
-                                                     const isaacsim::physics::registration::Float3& unitDirection,
-                                                     float distance,
-                                                     SweepHit& hit,
-                                                     bool bothSidesEnabled)>;
-
-/**
  * @brief Tests whether a swept box hits any object in the physics scene.
  *
  * @param[in] halfExtents The box half-extents, in scene length units. Each component must be nonnegative.
@@ -278,18 +262,6 @@ using SweepBoxAnyFunction = std::function<bool(const isaacsim::physics::registra
                                                const isaacsim::physics::registration::Float3& unitDirection,
                                                float distance,
                                                bool bothSidesEnabled)>;
-
-/**
- * @brief Tests whether a swept USD geometric primitive hits any object in the physics scene.
- *
- * @param[in] geometryPrimPath The encoded USD path of the geometric primitive to sweep.
- * @param[in] unitDirection The normalized sweep direction.
- * @param[in] distance The maximum sweep distance, in scene length units. Must be nonnegative.
- * @param[in] bothSidesEnabled Whether to test both sides of mesh triangles.
- * @return @c true if a hit was found; otherwise, @c false.
- */
-using SweepShapeAnyFunction = std::function<bool(
-    PathToken geometryPrimPath, const isaacsim::physics::registration::Float3& unitDirection, float distance, bool bothSidesEnabled)>;
 
 /**
  * @brief Sweeps a box through the physics scene and reports each hit through a callback.
@@ -309,21 +281,6 @@ using SweepBoxAllFunction = std::function<void(const isaacsim::physics::registra
                                                float distance,
                                                SweepHitReportFunction reportFunction,
                                                bool bothSidesEnabled)>;
-
-/**
- * @brief Sweeps a USD geometric primitive through the physics scene and reports each hit through a callback.
- *
- * @param[in] geometryPrimPath The encoded USD path of the geometric primitive to sweep.
- * @param[in] unitDirection The normalized sweep direction.
- * @param[in] distance The maximum sweep distance, in scene length units. Must be nonnegative.
- * @param[in] reportFunction The callback to invoke for each hit.
- * @param[in] bothSidesEnabled Whether to test both sides of mesh triangles.
- */
-using SweepShapeAllFunction = std::function<void(PathToken geometryPrimPath,
-                                                 const isaacsim::physics::registration::Float3& unitDirection,
-                                                 float distance,
-                                                 SweepHitReportFunction reportFunction,
-                                                 bool bothSidesEnabled)>;
 
 /**
  * @brief Tests a sphere for overlaps and reports each overlap through a callback.
@@ -373,23 +330,6 @@ using OverlapBoxAnyFunction = std::function<bool(const isaacsim::physics::regist
                                                  const isaacsim::physics::registration::Float4& rotation)>;
 
 /**
- * @brief Tests a USD geometric primitive for overlaps and reports each overlap through a callback.
- *
- * @param[in] geometryPrimPath The encoded USD path of the geometric primitive to test.
- * @param[in] reportFunction The callback to invoke for each overlap.
- * @return The number of overlaps found, or zero when no object overlaps the primitive.
- */
-using OverlapShapeFunction = std::function<uint32_t(PathToken geometryPrimPath, OverlapHitReportFunction reportFunction)>;
-
-/**
- * @brief Tests whether a USD geometric primitive overlaps any object in the physics scene.
- *
- * @param[in] geometryPrimPath The encoded USD path of the geometric primitive to test.
- * @return @c true if an overlap was found; otherwise, @c false.
- */
-using OverlapShapeAnyFunction = std::function<bool(PathToken geometryPrimPath)>;
-
-/**
  * @brief Function table for physics scene-query operations.
  */
 struct SceneQueryFunctions
@@ -421,15 +361,6 @@ struct SceneQueryFunctions
     /** @brief Sweeps a box and reports each hit. */
     SweepBoxAllFunction sweepBoxAll{};
 
-    /** @brief Sweeps a USD geometric primitive and returns the closest hit. */
-    SweepShapeClosestFunction sweepShapeClosest{};
-
-    /** @brief Tests whether a swept USD geometric primitive hits any object. */
-    SweepShapeAnyFunction sweepShapeAny{};
-
-    /** @brief Sweeps a USD geometric primitive and reports each hit. */
-    SweepShapeAllFunction sweepShapeAll{};
-
     /** @brief Tests a sphere and reports each overlap. */
     OverlapSphereFunction overlapSphere{};
 
@@ -441,12 +372,6 @@ struct SceneQueryFunctions
 
     /** @brief Tests whether a box overlaps any object. */
     OverlapBoxAnyFunction overlapBoxAny{};
-
-    /** @brief Tests a USD geometric primitive and reports each overlap. */
-    OverlapShapeFunction overlapShape{};
-
-    /** @brief Tests whether a USD geometric primitive overlaps any object. */
-    OverlapShapeAnyFunction overlapShapeAny{};
 };
 
 } // namespace registration

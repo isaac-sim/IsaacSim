@@ -132,7 +132,7 @@ class ArtJointFreeMotionToLimitMotionCommon(GridTestBase):
 
         root_link_path = actor_path.AppendChild("RootLink")
 
-        for body_name, child_path in (
+        for _body_name, child_path in (
             ("rigidBody0", root_link_path.AppendChild("rigidBody0")),
             ("rigidBody1", root_link_path.AppendChild("rigidBody1")),
         ):
@@ -221,7 +221,7 @@ class ArticulationExoticRootRejectedCommon(GridTestBase):
         """
         import newton
         import warp as wp
-        from isaacsim.physics_engines.ovnewton.impl.register_simulation import _active
+        from isaacsim.physics_engines.newton.impl.register_simulation import _active
 
         model = next(iter(_active.values())).stage.model
         joint_type = model.joint_type.numpy()

@@ -46,7 +46,6 @@ endif()
 list(GET _carbonite_platform_dirs 0 _carbonite_platform_dir)
 set(ISAACSIM_CARBONITE_PLATFORM_DIR "${_carbonite_platform_dir}" CACHE INTERNAL
     "Pinned Carbonite platform build directory"
-    FORCE
 )
 
 find_library(_carbonite_static_release NAMES carb.static
@@ -68,6 +67,11 @@ if(NOT TARGET carb::static)
         INTERFACE_INCLUDE_DIRECTORIES "${_carbonite_include_dir}"
         INTERFACE_LINK_LIBRARIES "Threads::Threads;${CMAKE_DL_LIBS}"
     )
+    if(MSVC AND CMAKE_MSVC_RUNTIME_LIBRARY STREQUAL "MultiThreadedDLL")
+        # The standalone Windows modules share the release CRT with OpenUSD.
+        # Carbonite's debug static archive embeds the debug CRT and STL ABI.
+        set_property(TARGET carb::static PROPERTY MAP_IMPORTED_CONFIG_DEBUG Release)
+    endif()
     if(WIN32)
         set_property(TARGET carb::static APPEND PROPERTY INTERFACE_LINK_LIBRARIES shlwapi pathcch winmm)
     endif()

@@ -13,6 +13,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+cmake_minimum_required(VERSION 3.26...4.3)
+
+include("${CMAKE_CURRENT_LIST_DIR}/tests/TestUtilities.cmake")
+
 if(NOT LIBRARY_BUILD_DIR OR NOT CONSUMER_SOURCE_DIR OR NOT TEST_ROOT OR NOT PACKAGE_GROUP OR NOT PACKAGE_GROUPS)
     message(FATAL_ERROR "Installed consumer test paths were not provided")
 endif()
@@ -20,6 +24,8 @@ endif()
 if(NOT CONFIG)
     set(CONFIG Release)
 endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/InstallContractAudit.cmake")
 
 if(NOT TEST_GENERATOR)
     message(FATAL_ERROR "Installed consumer test generator was not provided")
@@ -36,9 +42,21 @@ if(TEST_MAKE_PROGRAM)
     list(APPEND consumer_generator_arguments "-DCMAKE_MAKE_PROGRAM=${TEST_MAKE_PROGRAM}")
 endif()
 
+# External SDK packages remain externally owned when testing a relocated library installation.
+# Use the platform environment separator so run_checked's argument list cannot split these paths.
+if(WIN32)
+    set(external_prefix_separator ";")
+else()
+    set(external_prefix_separator ":")
+endif()
+string(JOIN "${external_prefix_separator}" external_prefix_path
+    "${NATIVE_RUNTIME_DEPS_DIR}" "${PYTHON_RUNTIME_DEPS_DIR}" "$ENV{CMAKE_PREFIX_PATH}")
+set(ENV{CMAKE_PREFIX_PATH} "${external_prefix_path}")
+
 set(cpp_prefix "${TEST_ROOT}/cpp")
 set(python_prefix "${TEST_ROOT}/python-package")
-set(consumer_build_dir "${TEST_ROOT}/consumer-build")
+# Keep nested compiler probes below MSVC's path limit in CI checkouts.
+set(consumer_build_dir "${TEST_ROOT}/build")
 file(REMOVE_RECURSE "${TEST_ROOT}")
 if(BINDINGS_ENABLED)
     set(load_installed_libraries OFF)
@@ -58,19 +76,7 @@ function(run_checked description)
     endif()
 endfunction()
 
-function(run_expect_failure description)
-    execute_process(
-        COMMAND ${ARGN}
-        RESULT_VARIABLE result
-        OUTPUT_VARIABLE output
-        ERROR_VARIABLE error
-    )
-    if(result EQUAL 0)
-        message(FATAL_ERROR "${description} unexpectedly succeeded\n${output}\n${error}")
-    endif()
-endfunction()
-
-if(DEPENDENCY_SPECS AND HAS_CMAKE_PACKAGE)
+if(EXACT_VERSION_DEPENDENCY AND HAS_CMAKE_PACKAGE)
     set(wrong_version_root "${TEST_ROOT}/wrong-version")
     set(wrong_version_package_prefix "${wrong_version_root}/package")
     set(wrong_version_dependency_prefix "${wrong_version_root}/dependency")
@@ -83,16 +89,16 @@ if(DEPENDENCY_SPECS AND HAS_CMAKE_PACKAGE)
         "${CMAKE_COMMAND}" --install "${LIBRARY_BUILD_DIR}"
         --prefix "${wrong_version_package_prefix}" --component "${PACKAGE_GROUP}-development" --config "${CONFIG}"
     )
-    list(GET DEPENDENCY_SPECS 0 wrong_version_dependency)
-    string(REGEX MATCH "^([^|]+)\\|(.+)$" unused "${wrong_version_dependency}")
-    set(dependency_name "${CMAKE_MATCH_1}")
+    set(dependency_name "${EXACT_VERSION_DEPENDENCY}")
     file(MAKE_DIRECTORY "${wrong_version_dependency_prefix}")
     file(WRITE "${wrong_version_dependency_prefix}/${dependency_name}Config.cmake"
         "set(${dependency_name}_VERSION \"0.0.0\")\n"
     )
     set(wrong_version_prefix_path "${wrong_version_dependency_prefix};${wrong_version_package_prefix}")
-    run_expect_failure("${PACKAGE_GROUP} exact dependency validation"
-        "${CMAKE_COMMAND}" -S "${CONSUMER_SOURCE_DIR}" -B "${wrong_version_consumer_build_dir}"
+    # The stub config reports version 0.0.0, which the generated package config must reject.
+    isaacsim_test_expect_failure("${PACKAGE_GROUP} exact dependency validation"
+        "${PACKAGE_GROUP} requires ${dependency_name} exactly"
+        COMMAND "${CMAKE_COMMAND}" -S "${CONSUMER_SOURCE_DIR}" -B "${wrong_version_consumer_build_dir}"
         ${consumer_generator_arguments}
         "-DCMAKE_PREFIX_PATH=${wrong_version_prefix_path}" "-DCMAKE_BUILD_TYPE=${CONFIG}"
     )
@@ -129,6 +135,30 @@ foreach(package_group IN LISTS PACKAGE_GROUPS)
         )
         list(APPEND license_prefixes "${python_prefix}")
     endif()
+    # Every declared third-party notice reaches the packages that redistribute the noticed code.
+    set(notice_specs "${NOTICE_SPECS}")
+    while(notice_specs)
+        list(POP_FRONT notice_specs notice_group notice_package notice_name)
+        if(NOT notice_group STREQUAL package_group)
+            continue()
+        endif()
+        if(notice_package STREQUAL "PYTHON")
+            if(NOT PYTHON_ENABLED)
+                continue()
+            endif()
+            set(notice_prefix "${python_prefix}")
+        else()
+            set(notice_prefix "${cpp_prefix}")
+        endif()
+        set(installed_notice "${notice_prefix}/share/licenses/${package_group}/${notice_name}")
+        if(NOT EXISTS "${installed_notice}")
+            message(FATAL_ERROR "${package_group} third-party notice was not installed: ${installed_notice}")
+        endif()
+        file(SIZE "${installed_notice}" installed_notice_size)
+        if(installed_notice_size EQUAL 0)
+            message(FATAL_ERROR "${package_group} third-party notice is empty: ${installed_notice}")
+        endif()
+    endwhile()
     foreach(prefix IN LISTS license_prefixes)
         set(installed_license "${prefix}/${license_relative_path}")
         if(NOT EXISTS "${installed_license}")
@@ -151,6 +181,89 @@ foreach(package_group IN LISTS PACKAGE_GROUPS)
         endif()
     endforeach()
 endforeach()
+
+# One distribution ships the C++ runtime that every distribution with locally built native code relies on through its
+# dependency on it. Install this group's own components alone, as the shared prefixes above also hold its
+# dependencies' files.
+if(CXX_RUNTIME_OWNER)
+    set(owned_prefix "${TEST_ROOT}/owned")
+    set(owned_components runtime)
+    # Only the bindings copy external runtimes into the Python package.
+    if(BINDINGS_ENABLED)
+        list(APPEND owned_components python)
+    endif()
+    foreach(component IN LISTS owned_components)
+        run_checked("${PACKAGE_GROUP} ${component} installation alone"
+            "${CMAKE_COMMAND}" --install "${LIBRARY_BUILD_DIR}"
+            --prefix "${owned_prefix}/${component}" --component "${PACKAGE_GROUP}-${component}" --config "${CONFIG}"
+        )
+        foreach(soname IN LISTS CXX_RUNTIME_SONAMES)
+            # The versioned file name of a runtime starts with its SONAME.
+            file(GLOB_RECURSE owned_runtime "${owned_prefix}/${component}/${soname}*")
+            if(PACKAGE_GROUP STREQUAL CXX_RUNTIME_OWNER AND NOT owned_runtime)
+                message(FATAL_ERROR "${PACKAGE_GROUP} ${component} installation omits ${soname}")
+            elseif(NOT PACKAGE_GROUP STREQUAL CXX_RUNTIME_OWNER AND owned_runtime)
+                message(FATAL_ERROR
+                    "${PACKAGE_GROUP} ${component} installation duplicates ${CXX_RUNTIME_OWNER}'s ${soname}: "
+                    "${owned_runtime}"
+                )
+            endif()
+        endforeach()
+    endforeach()
+    file(REMOVE_RECURSE "${owned_prefix}")
+endif()
+
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    find_program(READELF_EXECUTABLE readelf REQUIRED)
+    # The Pixi toolchain builds the local binaries against the C++ runtime that CXX_RUNTIME_OWNER ships. A group that
+    # does not depend on that group would load whichever runtime the process finds first, so none of its binaries may
+    # need it.
+    set(cxx_runtime_needed_pattern "")
+    if(CXX_RUNTIME_OWNER AND NOT CXX_RUNTIME_OWNER IN_LIST PACKAGE_GROUPS)
+        list(TRANSFORM CXX_RUNTIME_SONAMES REPLACE "([.+])" "\\\\\\1" OUTPUT_VARIABLE cxx_runtime_patterns)
+        list(JOIN cxx_runtime_patterns "|" cxx_runtime_needed_pattern)
+        set(cxx_runtime_needed_pattern "\\(NEEDED\\)[^\n]*\\[(${cxx_runtime_needed_pattern})\\]")
+    endif()
+    file(GLOB_RECURSE installed_libraries "${cpp_prefix}/*.so*" "${python_prefix}/*.so*")
+    set(audited_libraries)
+    foreach(installed_library IN LISTS installed_libraries)
+        get_filename_component(library_name "${installed_library}" NAME)
+        # Audit the binaries that the library build links, named by LOCAL_LIBRARY_FILE_NAMES; imported SDKs retain
+        # upstream RPATH settings and runtime dependencies.
+        if(library_name IN_LIST LOCAL_LIBRARY_FILE_NAMES)
+            list(APPEND audited_libraries "${installed_library}")
+            execute_process(
+                COMMAND "${READELF_EXECUTABLE}" -d "${installed_library}"
+                OUTPUT_VARIABLE dynamic_section
+                COMMAND_ERROR_IS_FATAL ANY
+            )
+            string(REGEX MATCH "\\((RPATH|RUNPATH)\\)[^\n]*\\[([^]]*)\\]" unused "${dynamic_section}")
+            if(CMAKE_MATCH_2 MATCHES "(^|:)/")
+                message(FATAL_ERROR "Installed library retains an absolute RPATH: ${installed_library}")
+            endif()
+            if(cxx_runtime_needed_pattern AND dynamic_section MATCHES "${cxx_runtime_needed_pattern}")
+                message(FATAL_ERROR
+                    "${installed_library} needs ${CMAKE_MATCH_1}, which ${CXX_RUNTIME_OWNER} ships, but "
+                    "${PACKAGE_GROUP} does not depend on ${CXX_RUNTIME_OWNER}. Add ${CXX_RUNTIME_OWNER} to the "
+                    "group's dependencies."
+                )
+            endif()
+        endif()
+    endforeach()
+    # An audit that misses one of the group's own binaries, such as when LOCAL_LIBRARY_FILE_NAMES omits it, would
+    # pass without checking it.
+    set(python_audit_arguments)
+    if(PYTHON_ENABLED)
+        set(python_audit_arguments PYTHON_PREFIX "${python_prefix}" PYTHON_BINARIES ${GROUP_PYTHON_BINARIES})
+    endif()
+    _isaacsim_check_install_audit_coverage(
+        PACKAGE_GROUP "${PACKAGE_GROUP}"
+        CPP_PREFIX "${cpp_prefix}"
+        CPP_BINARIES ${GROUP_CPP_BINARIES}
+        ${python_audit_arguments}
+        AUDITED ${audited_libraries}
+    )
+endif()
 
 set(package_manifest "${cpp_prefix}/share/isaacsim/packages/${PACKAGE_GROUP}/package.json")
 if(NOT EXISTS "${package_manifest}")
@@ -187,15 +300,15 @@ if(installed_module_count GREATER 0)
 endif()
 string(JSON installed_dependency_count LENGTH "${package_manifest_json}" dependencies)
 list(LENGTH DEPENDENCY_SPECS expected_dependency_count)
+math(EXPR expected_dependency_count "${expected_dependency_count} / 2")
 if(NOT installed_dependency_count EQUAL expected_dependency_count)
     message(FATAL_ERROR
         "Installed dependency count mismatch: ${installed_dependency_count}, expected ${expected_dependency_count}"
     )
 endif()
-foreach(dependency_spec IN LISTS DEPENDENCY_SPECS)
-    string(REGEX MATCH "^([^|]+)\\|(.+)$" unused "${dependency_spec}")
-    set(dependency_name "${CMAKE_MATCH_1}")
-    set(expected_dependency_specifier "${CMAKE_MATCH_2}")
+set(dependency_specs "${DEPENDENCY_SPECS}")
+while(dependency_specs)
+    list(POP_FRONT dependency_specs dependency_name expected_dependency_specifier)
     string(JSON installed_dependency_specifier GET "${package_manifest_json}" dependencies "${dependency_name}")
     if(NOT "${installed_dependency_specifier}" STREQUAL "${expected_dependency_specifier}")
         message(FATAL_ERROR
@@ -203,59 +316,7 @@ foreach(dependency_spec IN LISTS DEPENDENCY_SPECS)
             "expected ${expected_dependency_specifier}"
         )
     endif()
-endforeach()
-# Inspect installed artifacts, not build-tree files: compiler-injected RPATHs
-# and copied local runtime helpers can otherwise pass header/import checks while
-# still depending on the build machine. Other platforms use different loaders.
-if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
-    find_program(installed_readelf NAMES readelf llvm-readelf REQUIRED)
-    set(installed_prefixes "${cpp_prefix}")
-    if(PYTHON_ENABLED)
-        list(APPEND installed_prefixes "${python_prefix}")
-    endif()
-    foreach(installed_prefix IN LISTS installed_prefixes)
-        file(GLOB_RECURSE installed_libraries
-            "${installed_prefix}/*.so" "${installed_prefix}/*.so.*" "${installed_prefix}/bin/isaacsim-*")
-        foreach(installed_library IN LISTS installed_libraries)
-            if(IS_DIRECTORY "${installed_library}" OR IS_SYMLINK "${installed_library}")
-                continue()
-            endif()
-            # Generated module/runtime names and binding paths identify our binaries.
-            # Imported vendor payloads retain their upstream loader policy.
-            get_filename_component(installed_library_name "${installed_library}" NAME)
-            if(NOT installed_library_name MATCHES "^libisaacsim[-_].*\\.so"
-               AND NOT installed_library MATCHES "/bindings/_bindings[^/]*\\.so$"
-               AND NOT installed_library MATCHES "/bin/isaacsim-[^/]+$")
-                continue()
-            endif()
-            file(READ "${installed_library}" elf_magic LIMIT 4 HEX)
-            if(NOT elf_magic STREQUAL "7f454c46")
-                continue()
-            endif()
-            execute_process(
-                COMMAND "${CMAKE_COMMAND}" -E env LC_ALL=C "${installed_readelf}" -d "${installed_library}"
-                RESULT_VARIABLE readelf_result
-                OUTPUT_VARIABLE dynamic_entries
-                ERROR_VARIABLE readelf_error
-            )
-            if(NOT readelf_result EQUAL 0)
-                message(FATAL_ERROR "Cannot inspect installed runtime ${installed_library}: ${readelf_error}")
-            endif()
-            string(REGEX MATCHALL "[^\n]*(RPATH|RUNPATH)[^\n]*" runtime_path_entries "${dynamic_entries}")
-            foreach(runtime_path_entry IN LISTS runtime_path_entries)
-                string(REGEX REPLACE ".*\\[([^]]*)\\].*" "\\1" runtime_paths "${runtime_path_entry}")
-                string(REPLACE ":" ";" runtime_paths "${runtime_paths}")
-                foreach(runtime_path IN LISTS runtime_paths)
-                    if(IS_ABSOLUTE "${runtime_path}")
-                        message(FATAL_ERROR
-                            "Installed runtime ${installed_library} contains absolute RPATH: ${runtime_path}")
-                    endif()
-                endforeach()
-            endforeach()
-        endforeach()
-    endforeach()
-endif()
-
+endwhile()
 run_checked("Installed consumer configuration"
     "${CMAKE_COMMAND}" -S "${CONSUMER_SOURCE_DIR}" -B "${consumer_build_dir}"
     ${consumer_generator_arguments}
@@ -263,12 +324,15 @@ run_checked("Installed consumer configuration"
     "-DISAACSIM_INSTALL_CONTRACT_LOAD_LIBRARIES=${load_installed_libraries}"
 )
 run_checked("Installed consumer build"
-    "${CMAKE_COMMAND}" --build "${consumer_build_dir}" --config "${CONFIG}" --parallel
+    "${CMAKE_COMMAND}" --build "${consumer_build_dir}" --config "${CONFIG}"
 )
 
 if(WIN32)
     file(GLOB consumer_executables LIST_DIRECTORIES FALSE "${consumer_build_dir}/bin/isaacsim-consumer-*.exe")
     set(installed_runtime_paths "${cpp_prefix}/bin;$ENV{PATH}")
+    if(RUNTIME_DIRECTORIES)
+        set(installed_runtime_paths "${RUNTIME_DIRECTORIES};${installed_runtime_paths}")
+    endif()
     cmake_path(CONVERT "${installed_runtime_paths}" TO_NATIVE_PATH_LIST installed_runtime_path)
     string(REPLACE ";" "\\;" installed_runtime_path "${installed_runtime_path}")
 else()
@@ -278,6 +342,14 @@ foreach(consumer_executable IN LISTS consumer_executables)
     if(WIN32)
         run_checked("Installed API consumer ${consumer_executable}"
             "${CMAKE_COMMAND}" -E env "PATH=${installed_runtime_path}" "${consumer_executable}"
+        )
+    elseif(RUNTIME_DIRECTORIES)
+        # Libraries outside the install prefix, such as an external package's runtime, are found through the loader
+        # path.
+        string(REPLACE ";" ":" consumer_library_path "${RUNTIME_DIRECTORIES}")
+        run_checked("Installed API consumer ${consumer_executable}"
+            "${CMAKE_COMMAND}" -E env "LD_LIBRARY_PATH=${consumer_library_path}:$ENV{LD_LIBRARY_PATH}"
+            "${consumer_executable}"
         )
     else()
         run_checked("Installed API consumer ${consumer_executable}" "${consumer_executable}")

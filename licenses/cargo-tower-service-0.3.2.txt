@@ -2,7 +2,9 @@ Package: tower-service
 Version: 0.3.2
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/tower-rs/tower
+Homepage: https://crates.io/crates/tower-service/0.3.2
+
+[LICENSE]
 
 Copyright (c) 2019 Tower Contributors
 

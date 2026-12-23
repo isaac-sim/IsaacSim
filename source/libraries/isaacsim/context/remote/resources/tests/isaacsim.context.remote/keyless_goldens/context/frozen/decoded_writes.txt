@@ -1,0 +1,809 @@
+
+### 1 write f packed_float { values: [9, 8] }
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 2 stored f packed_float { values: [9, 8] }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "f"
+    columns {
+      packed_float {
+        values: [9, 8]
+      }
+    }
+  }
+  read_watermark_ns: 60000006
+  available_watermark_ns: 60000006
+
+### 3 write f packed_float { values: [9, 8] } type_name: "float"
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 4 stored f packed_float { values: [9, 8] } type_name: "float"
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "f"
+    columns {
+      packed_float {
+        values: [9, 8]
+      }
+    }
+  }
+  read_watermark_ns: 90000006
+  available_watermark_ns: 90000006
+
+### 5 write d packed_double { values: [9, 8] } type_name: "double"
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 6 stored d packed_double { values: [9, 8] } type_name: "double"
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "d"
+    columns {
+      packed_double {
+        values: [9, 8]
+      }
+    }
+  }
+  read_watermark_ns: 120000006
+  available_watermark_ns: 120000006
+
+### 7 write i packed_int { values: [7, 8] }
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 8 stored i packed_int { values: [7, 8] }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "i"
+    columns {
+      packed_int {
+        values: [7, 8]
+      }
+    }
+  }
+  read_watermark_ns: 150000006
+  available_watermark_ns: 150000006
+
+### 9 write l packed_int64 { values: [7, 8] }
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 10 stored l packed_int64 { values: [7, 8] }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "l"
+    columns {
+      packed_int64 {
+        values: [7, 8]
+      }
+    }
+  }
+  read_watermark_ns: 180000006
+  available_watermark_ns: 180000006
+
+### 11 write b packed_bool { values: [false, true] }
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 12 stored b packed_bool { values: [false, true] }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "b"
+    columns {
+      packed_bool {
+        values: [false, true]
+      }
+    }
+  }
+  read_watermark_ns: 210000006
+  available_watermark_ns: 210000006
+
+### 13 write t packed_token { values: ["a", "b"] }
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 14 stored t packed_token { values: ["a", "b"] }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "t"
+    columns {
+      packed_token {
+        values: "a"
+        values: "b"
+      }
+    }
+  }
+  read_watermark_ns: 240000006
+  available_watermark_ns: 240000006
+
+### 15 write t packed_string { values: ["a", "b"] }
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 16 stored t packed_string { values: ["a", "b"] }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "t"
+    columns {
+      packed_token {
+        values: "a"
+        values: "b"
+      }
+    }
+  }
+  read_watermark_ns: 270000006
+  available_watermark_ns: 270000006
+
+### 17 write s packed_string { values: ["a", "b"] }
+status: 3
+message: Write of 's' at '/D/A' does not match its stored value type
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 18 stored s packed_string { values: ["a", "b"] }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "s"
+    columns {
+      packed_uint64 {
+        values: [<id>, <id>]
+      }
+    }
+  }
+  read_watermark_ns: 300000006
+  available_watermark_ns: 300000006
+
+### 19 write d3 packed_double3 { values { x: 1 y: 2 z: 3 } values { x: 4 y: 5 z: 6 } }
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 20 stored d3 packed_double3 { values { x: 1 y: 2 z: 3 } values { x: 4 y: 5 z: 6 } }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "d3"
+    columns {
+      packed_double3 {
+        values {
+          x: 1
+          y: 2
+          z: 3
+        }
+        values {
+          x: 4
+          y: 5
+          z: 6
+        }
+      }
+    }
+  }
+  read_watermark_ns: 330000006
+  available_watermark_ns: 330000006
+
+### 21 write d packed_float { values: [9, 8] }
+status: 3
+message: Write of 'd' at '/D/A' does not match its stored element type
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 22 stored d packed_float { values: [9, 8] }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "d"
+    columns {
+      packed_double {
+        values: [9, 8]
+      }
+    }
+  }
+  read_watermark_ns: 360000006
+  available_watermark_ns: 360000006
+
+### 23 write f packed_double { values: [9, 8] }
+status: 3
+message: Write of 'f' at '/D/A' does not match its stored element type
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 24 stored f packed_double { values: [9, 8] }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "f"
+    columns {
+      packed_float {
+        values: [9, 8]
+      }
+    }
+  }
+  read_watermark_ns: 390000006
+  available_watermark_ns: 390000006
+
+### 25 write i packed_int64 { values: [7, 8] }
+status: 3
+message: Write of 'i' at '/D/A' does not match its stored element type
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 26 stored i packed_int64 { values: [7, 8] }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "i"
+    columns {
+      packed_int {
+        values: [7, 8]
+      }
+    }
+  }
+  read_watermark_ns: 420000006
+  available_watermark_ns: 420000006
+
+### 27 write f3 packed_double3 { values { x: 1 y: 2 z: 3 } values { x: 4 y: 5 z: 6 } }
+status: 3
+message: Write of 'f3' at '/D/A' does not match its stored element type
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 28 stored f3 packed_double3 { values { x: 1 y: 2 z: 3 } values { x: 4 y: 5 z: 6 } }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "f3"
+    columns {
+      packed_float3 {
+        values {
+          x: 0.5
+          z: -1
+        }
+        values {
+          x: 1
+          y: 1
+          z: 1
+        }
+      }
+    }
+  }
+  read_watermark_ns: 450000006
+  available_watermark_ns: 450000006
+
+### 29 write d3 packed_float3 { values { x: 1 y: 2 z: 3 } values { x: 4 y: 5 z: 6 } }
+status: 3
+message: Write of 'd3' at '/D/A' does not match its stored element type
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 30 stored d3 packed_float3 { values { x: 1 y: 2 z: 3 } values { x: 4 y: 5 z: 6 } }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "d3"
+    columns {
+      packed_double3 {
+        values {
+          x: 1
+          y: 2
+          z: 3
+        }
+        values {
+          x: 4
+          y: 5
+          z: 6
+        }
+      }
+    }
+  }
+  read_watermark_ns: 480000006
+  available_watermark_ns: 480000006
+
+### 31 write f3 packed_float3 { values { x: 1 y: 2 z: 3 } values { x: 4 y: 5 z: 6 } } type_name: "vector3f"
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 32 stored f3 packed_float3 { values { x: 1 y: 2 z: 3 } values { x: 4 y: 5 z: 6 } } type_name: "vector3f"
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "f3"
+    columns {
+      packed_float3 {
+        values {
+          x: 1
+          y: 2
+          z: 3
+        }
+        values {
+          x: 4
+          y: 5
+          z: 6
+        }
+      }
+    }
+  }
+  read_watermark_ns: 510000006
+  available_watermark_ns: 510000006
+
+### 33 write f3 packed_float3 { values { x: 1 y: 2 z: 3 } values { x: 4 y: 5 z: 6 } } type_name: "color3f"
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 34 stored f3 packed_float3 { values { x: 1 y: 2 z: 3 } values { x: 4 y: 5 z: 6 } } type_name: "color3f"
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "f3"
+    columns {
+      packed_float3 {
+        values {
+          x: 1
+          y: 2
+          z: 3
+        }
+        values {
+          x: 4
+          y: 5
+          z: 6
+        }
+      }
+    }
+  }
+  read_watermark_ns: 540000006
+  available_watermark_ns: 540000006
+
+### 35 write f packed_float { values: [9, 8] } type_name: "token"
+status: 3
+message: Semantic type 'token' does not describe a 'float' column
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 36 stored f packed_float { values: [9, 8] } type_name: "token"
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "f"
+    columns {
+      packed_float {
+        values: [9, 8]
+      }
+    }
+  }
+  read_watermark_ns: 570000006
+  available_watermark_ns: 570000006
+
+### 37 write f3 packed_float3 { values { x: 1 y: 2 z: 3 } values { x: 4 y: 5 z: 6 } } type_name: "foo3f"
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 38 stored f3 packed_float3 { values { x: 1 y: 2 z: 3 } values { x: 4 y: 5 z: 6 } } type_name: "foo3f"
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "f3"
+    columns {
+      packed_float3 {
+        values {
+          x: 1
+          y: 2
+          z: 3
+        }
+        values {
+          x: 4
+          y: 5
+          z: 6
+        }
+      }
+    }
+  }
+  read_watermark_ns: 600000006
+  available_watermark_ns: 600000006
+
+### 39 write fresh packed_float3 { values { x: 1 y: 2 z: 3 } values { x: 4 y: 5 z: 6 } } type_name: "color3f"
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 40 stored fresh packed_float3 { values { x: 1 y: 2 z: 3 } values { x: 4 y: 5 z: 6 } } type_name: "color3f"
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "fresh"
+    columns {
+      packed_float3 {
+        values {
+          x: 1
+          y: 2
+          z: 3
+        }
+        values {
+          x: 4
+          y: 5
+          z: 6
+        }
+      }
+      type_name: "color3f"
+    }
+  }
+  read_watermark_ns: 630000006
+  available_watermark_ns: 630000006
+
+### 41 write fresh2 packed_float { values: [9, 8] }
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 42 stored fresh2 packed_float { values: [9, 8] }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "fresh2"
+    columns {
+      packed_float {
+        values: [9, 8]
+      }
+    }
+  }
+  read_watermark_ns: 660000006
+  available_watermark_ns: 660000006
+
+### 43 write f type_name: "float"
+status: 3
+message: The value column holds no values
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 44 stored f type_name: "float"
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "f"
+    columns {
+      packed_float {
+        values: [9, 8]
+      }
+    }
+  }
+  read_watermark_ns: 690000006
+  available_watermark_ns: 690000006
+
+### 45 write f packed_float { values: [9] }
+status: 3
+message: The 'f' column has 1 values for 2 keys
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 46 stored f packed_float { values: [9] }
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "f"
+    columns {
+      packed_float {
+        values: [9, 8]
+      }
+    }
+  }
+  read_watermark_ns: 720000006
+  available_watermark_ns: 720000006
+
+### 47 write f3 built
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 48 stored f3 built
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "f3"
+    columns {
+      packed_float3 {
+        values {
+          x: 1
+          y: 2
+          z: 3
+        }
+        values {
+          x: 4
+          y: 5
+          z: 6
+        }
+      }
+    }
+  }
+  read_watermark_ns: 750000006
+  available_watermark_ns: 750000006
+
+### 49 write d3 built
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 50 stored d3 built
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "d3"
+    columns {
+      packed_double3 {
+        values {
+          x: 1
+          y: 2
+          z: 3
+        }
+        values {
+          x: 4
+          y: 5
+          z: 6
+        }
+      }
+    }
+  }
+  read_watermark_ns: 780000006
+  available_watermark_ns: 780000006
+
+### 51 write fa built
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 52 stored fa built
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "fa"
+    columns {
+      packed_float_array {
+        values {
+          values: [1, 2, 3]
+        }
+        values {
+          values: [4, 5, 6]
+        }
+      }
+    }
+  }
+  read_watermark_ns: 810000006
+  available_watermark_ns: 810000006
+
+### 53 write col built
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 54 stored col built
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "col"
+    columns {
+      packed_float3_array {
+        values {
+          values {
+            x: 1
+          }
+        }
+        values {
+          values {
+            y: 1
+          }
+        }
+      }
+      type_name: "color3f_array"
+    }
+  }
+  read_watermark_ns: 840000006
+  available_watermark_ns: 840000006
+
+### 55 write q built
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 56 stored q built
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "q"
+    columns {
+      packed_quatf {
+        values {
+          r: 1
+        }
+        values {
+          j: 1
+        }
+      }
+    }
+  }
+  read_watermark_ns: 870000006
+  available_watermark_ns: 870000006
+
+### 57 write t built
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 58 stored t built
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "t"
+    columns {
+      packed_token {
+        values: "a"
+        values: "b"
+      }
+    }
+  }
+  read_watermark_ns: 900000006
+  available_watermark_ns: 900000006

@@ -2,7 +2,9 @@ Package: atty
 Version: 0.2.14
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/softprops/atty
+Homepage: https://crates.io/crates/atty/0.2.14
+
+[LICENSE]
 
 Copyright (c) 2015-2019 Doug Tangren
 

@@ -1,0 +1,21 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#include "reflection_resources.glsl"
+layout(local_size_x=8,local_size_y=8) in;
+void main() {
+    uvec2 pixel=gl_GlobalInvocationID.xy;
+    if(any(greaterThanEqual(pixel,parameters.extent.xy)))return;
+    uint at=pixel.y*parameters.extent.x+pixel.x;
+    if(texelFetch(identities,ivec2(pixel),0).x==0xffffffffu)return;
+    ReflectionGuide guide=reflectionRead(at);
+    reflectionWriteResult(at,0u,0u);
+    vec2 roughness=unpackHalf2x16(guide.roughness);
+    bool base=roughness.x>=0 && roughness.x<=parameters.control.w && guide.baseWeight!=0u;
+    bool coat=roughness.y>=0 && roughness.y<=parameters.control.w && reflectionCoatResponse(guide.coatWeight).x>0;
+    if(!base && !coat)return;
+    uint index=atomicAdd(counters.queued,1u);
+    work[index]=at;
+}

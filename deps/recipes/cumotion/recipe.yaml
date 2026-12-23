@@ -1,0 +1,50 @@
+context:
+  version: "2.0.0"
+
+package:
+  name: cumotion
+  version: ${{ version }}
+
+source:
+  - if: linux and x86_64
+    then:
+      - url: https://github.com/nvidia-isaac/cumotion/releases/download/v${{ version }}/cumotion-${{ version }}-cuda13.2-x86_64.tar.gz
+        sha256: 22106c52e3458ef02561015e3ce534eba286cdf1c1629716ccd4cd58310a6ccc
+  - if: linux and aarch64
+    then:
+      - url: https://github.com/nvidia-isaac/cumotion/releases/download/v${{ version }}/cumotion-${{ version }}-cuda13.2-aarch64.tar.gz
+        sha256: 3a88cfa0edeb704bc8a2faca85f23da1b60ce8846898d0fe8af05c5dbeb4c051
+  - if: win
+    then:
+      - url: https://github.com/nvidia-isaac/cumotion/releases/download/v${{ version }}/cumotion-${{ version }}-cuda13.2-windows-x86_64.zip
+        sha256: d913b372ff996cafefa489b6f9026c006f1227e28a4f63cfe26924dbe1cc996a
+
+# Package only the Python 3.12 package and the release notices; the C++ SDK, examples and robot content stay out.
+requirements:
+  build:
+    - python ==3.12.13
+
+build:
+  number: 0
+  dynamic_linking:
+    binary_relocation: false
+  script:
+    - if: win
+      then: python "%RECIPE_DIR%/install.py"
+      else: python "$RECIPE_DIR/install.py"
+
+tests:
+  - package_contents:
+      files:
+        - cumotion/LICENSE
+        - cumotion/NOTICE
+        - cumotion/python/cumotion/__init__.py
+
+about:
+  homepage: https://nvidia-isaac.github.io/cumotion/
+  license: LicenseRef-NvidiaProprietary
+  license_file:
+    - LICENSE
+    - NOTICE
+  repository: https://github.com/nvidia-isaac/cumotion
+  summary: cuMotion Python 3.12 runtime for motion planning and trajectory generation.

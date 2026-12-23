@@ -1,0 +1,53 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "viewer.attached_viewer"
+title = "Open a USD File in Electron"
+summary = "Open a USD file or URL in the shared Electron viewer without running physics."
+owners = [
+    "isaacsim.viewer",
+    "isaacsim.viewports",
+    "isaacsim.context.local",
+    "isaacsim.rendering.lite.gl",
+    "isaacsim.rendering.manager",
+]
+topics = ["rendering", "usd", "viewport"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+system = ["python"]
+modules = [
+    { name = "isaacsim_viewer", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_rendering_lite_gl", surfaces = ["python"] },
+    { name = "isaacsim_rendering", surfaces = ["python"] },
+    { name = "isaacsim_usd", surfaces = ["python"] },
+    { name = "isaacsim_viewports", surfaces = ["python"] },
+    { name = "isaacsim_client", surfaces = ["python"] },
+]
+
+[[test]]
+name = "browser_host"
+arguments = ["--browser", "--seconds", "1"]
+timeout_seconds = 60
+stdout_contains = ["Open http://"]
+
+[[test]]
+name = "headless"
+path = "test.py"
+arguments = ["--headless", "--frames", "3"]
+timeout_seconds = 60
+stdout_contains = ["USD scene ready.", "Rendered 3 frame(s)."]
+
+[[test]]
+name = "usd_file"
+path = "test.py"
+timeout_seconds = 60
+stdout_contains = ["USD file viewer test passed."]

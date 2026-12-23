@@ -1,0 +1,939 @@
+
+### 1 pose and velocity packets: write at a time
+status: 3
+message: A write without participant identity sets no simulation time: write without a time, which the simulation takes at its next input, or write a participant's output through its view
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 2 pose and velocity packets: write
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 3 pose and velocity packets: write at a time
+status: 3
+message: A write without participant identity sets no simulation time: write without a time, which the simulation takes at its next input, or write a participant's output through its view
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 4 pose and velocity packets: write
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 5 pose and velocity packets: read back
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: unpublished
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "xformOp:translate"
+    columns {
+      packed_string {
+        values: "/World/Body"
+        values: "/World/Other"
+      }
+    }
+    columns {
+      packed_float3 {
+        values {
+          x: 7
+          y: 8
+          z: 9
+        }
+        values {
+          x: 10
+          y: 11
+          z: 12
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "xformOp:translate"
+    columns {
+      packed_string {
+        values: "/World/Cart"
+      }
+    }
+    columns {
+      packed_double3 {
+        values {
+          x: 7
+          y: 8
+          z: 9
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "xformOp:orient"
+    columns {
+      packed_string {
+        values: "/World/Body"
+        values: "/World/Other"
+        values: "/World/Cart"
+      }
+    }
+    columns {
+      packed_quatf {
+        values {
+          k: 1
+        }
+        values {
+          j: 1
+        }
+        values {
+          r: 1
+        }
+      }
+    }
+  }
+  read_watermark_ns: 105000006
+  available_watermark_ns: 105000006
+
+### 6 pose packet with a reset: write at a time
+status: 3
+message: A write without participant identity sets no simulation time: write without a time, which the simulation takes at its next input, or write a participant's output through its view
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 7 pose packet with a reset: write
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 8 pose packet with a reset: read back
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: unpublished
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "xformOp:translate"
+    columns {
+      packed_string {
+        values: "/World/Body"
+        values: "/World/Other"
+      }
+    }
+    columns {
+      packed_float3 {
+        values {
+          x: 7
+          y: 8
+          z: 9
+        }
+        values {
+          x: 10
+          y: 11
+          z: 12
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "xformOp:translate"
+    columns {
+      packed_string {
+        values: "/World/Cart"
+      }
+    }
+    columns {
+      packed_double3 {
+        values {
+          x: 7
+          y: 8
+          z: 9
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "xformOp:orient"
+    columns {
+      packed_string {
+        values: "/World/Body"
+        values: "/World/Other"
+        values: "/World/Cart"
+      }
+    }
+    columns {
+      packed_quatf {
+        values {
+          k: 1
+        }
+        values {
+          j: 1
+        }
+        values {
+          r: 1
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "physics:reset"
+    columns {
+      packed_string {
+        values: "/World/Body"
+        values: "/World/Other"
+      }
+    }
+    columns {
+      packed_bool {
+        values: [true, true]
+      }
+    }
+  }
+  read_watermark_ns: 135000006
+  available_watermark_ns: 135000006
+
+### 9 velocity packet with a reset: write at a time
+status: 3
+message: A write without participant identity sets no simulation time: write without a time, which the simulation takes at its next input, or write a participant's output through its view
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 10 velocity packet with a reset: write
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 11 velocity packet with a reset: read back
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: unpublished
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "xformOp:translate"
+    columns {
+      packed_string {
+        values: "/World/Body"
+        values: "/World/Other"
+      }
+    }
+    columns {
+      packed_float3 {
+        values {
+          x: 7
+          y: 8
+          z: 9
+        }
+        values {
+          x: 10
+          y: 11
+          z: 12
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "xformOp:translate"
+    columns {
+      packed_string {
+        values: "/World/Cart"
+      }
+    }
+    columns {
+      packed_double3 {
+        values {
+          x: 7
+          y: 8
+          z: 9
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "xformOp:orient"
+    columns {
+      packed_string {
+        values: "/World/Body"
+        values: "/World/Other"
+        values: "/World/Cart"
+      }
+    }
+    columns {
+      packed_quatf {
+        values {
+          k: 1
+        }
+        values {
+          j: 1
+        }
+        values {
+          r: 1
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "physics:reset"
+    columns {
+      packed_string {
+        values: "/World/Body"
+        values: "/World/Other"
+      }
+    }
+    columns {
+      packed_bool {
+        values: [true, true]
+      }
+    }
+  }
+  read_watermark_ns: 165000006
+  available_watermark_ns: 165000006
+
+### 12 both packets with a reset: write at a time
+status: 3
+message: A write without participant identity sets no simulation time: write without a time, which the simulation takes at its next input, or write a participant's output through its view
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 13 both packets with a reset: write
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 14 both packets with a reset: write at a time
+status: 3
+message: A write without participant identity sets no simulation time: write without a time, which the simulation takes at its next input, or write a participant's output through its view
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 15 both packets with a reset: write
+status: 10
+message: Repeated or non-monotonic write at '/World/Body'
+details:
+trailers:
+  isaacsim-status-code: 3
+response:
+
+### 16 both packets with a reset: read back
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: unpublished
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "xformOp:translate"
+    columns {
+      packed_string {
+        values: "/World/Body"
+        values: "/World/Other"
+      }
+    }
+    columns {
+      packed_float3 {
+        values {
+          x: 7
+          y: 8
+          z: 9
+        }
+        values {
+          x: 10
+          y: 11
+          z: 12
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "xformOp:translate"
+    columns {
+      packed_string {
+        values: "/World/Cart"
+      }
+    }
+    columns {
+      packed_double3 {
+        values {
+          x: 7
+          y: 8
+          z: 9
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "xformOp:orient"
+    columns {
+      packed_string {
+        values: "/World/Body"
+        values: "/World/Other"
+        values: "/World/Cart"
+      }
+    }
+    columns {
+      packed_quatf {
+        values {
+          k: 1
+        }
+        values {
+          j: 1
+        }
+        values {
+          r: 1
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "physics:reset"
+    columns {
+      packed_string {
+        values: "/World/Body"
+        values: "/World/Other"
+      }
+    }
+    columns {
+      packed_bool {
+        values: [true, true]
+      }
+    }
+  }
+  read_watermark_ns: 195000006
+  available_watermark_ns: 195000006
+
+### 17 pose packet for a double3 translation: write at a time
+status: 3
+message: A write without participant identity sets no simulation time: write without a time, which the simulation takes at its next input, or write a participant's output through its view
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 18 pose packet for a double3 translation: write
+status: 3
+message: Write of 'xformOp:translate' at '/World/Cart' does not match its stored element type
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 19 pose packet for a double3 translation: read back
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: unpublished
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "xformOp:translate"
+    columns {
+      packed_string {
+        values: "/World/Body"
+        values: "/World/Other"
+      }
+    }
+    columns {
+      packed_float3 {
+        values {
+          x: 7
+          y: 8
+          z: 9
+        }
+        values {
+          x: 10
+          y: 11
+          z: 12
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "xformOp:translate"
+    columns {
+      packed_string {
+        values: "/World/Cart"
+      }
+    }
+    columns {
+      packed_double3 {
+        values {
+          x: 7
+          y: 8
+          z: 9
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "xformOp:orient"
+    columns {
+      packed_string {
+        values: "/World/Body"
+        values: "/World/Other"
+        values: "/World/Cart"
+      }
+    }
+    columns {
+      packed_quatf {
+        values {
+          k: 1
+        }
+        values {
+          j: 1
+        }
+        values {
+          r: 1
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "physics:reset"
+    columns {
+      packed_string {
+        values: "/World/Body"
+        values: "/World/Other"
+      }
+    }
+    columns {
+      packed_bool {
+        values: [true, true]
+      }
+    }
+  }
+  read_watermark_ns: 225000006
+  available_watermark_ns: 225000006
+
+### 20 shared-stage typed write: write at a time
+status: 3
+message: A write without participant identity sets no simulation time: write without a time, which the simulation takes at its next input, or write a participant's output through its view
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 21 shared-stage typed write: write
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 22 shared-stage typed write: read back
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: unpublished
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "xformOp:translate"
+    columns {
+      packed_string {
+        values: "/World/Body"
+        values: "/World/Other"
+      }
+    }
+    columns {
+      packed_float3 {
+        values {
+          x: 7
+          y: 8
+          z: 9
+        }
+        values {
+          x: 10
+          y: 11
+          z: 12
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "xformOp:translate"
+    columns {
+      packed_string {
+        values: "/World/Cart"
+      }
+    }
+    columns {
+      packed_double3 {
+        values {
+          x: 7
+          y: 8
+          z: 9
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "xformOp:orient"
+    columns {
+      packed_string {
+        values: "/World/Body"
+        values: "/World/Other"
+        values: "/World/Cart"
+      }
+    }
+    columns {
+      packed_quatf {
+        values {
+          k: 1
+        }
+        values {
+          j: 1
+        }
+        values {
+          r: 1
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "physics:reset"
+    columns {
+      packed_string {
+        values: "/World/Body"
+        values: "/World/Other"
+      }
+    }
+    columns {
+      packed_bool {
+        values: [true, true]
+      }
+    }
+  }
+  read_watermark_ns: 255000006
+  available_watermark_ns: 255000006
+
+### 23 ovrtx generic multi-update: write at a time
+status: 3
+message: A write without participant identity sets no simulation time: write without a time, which the simulation takes at its next input, or write a participant's output through its view
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 24 ovrtx generic multi-update: write
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 25 ovrtx generic multi-update: read back
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "intensity"
+    columns {
+      packed_float {
+        values: [5]
+      }
+    }
+  }
+  result_sets {
+    attributes: "visibility"
+    columns {
+      packed_token {
+        values: "invisible"
+      }
+    }
+  }
+  read_watermark_ns: 285000006
+  available_watermark_ns: 285000006
+
+### 26 ovrtx generic multi-update: read back
+status: 0
+message:
+details:
+trailers:
+  isaacsim-status-details: unpublished
+response:
+  result_sets {
+    attributes: "usd-path"
+    attributes: "xformOp:translate"
+    columns {
+      packed_string {
+        values: "/World/Body"
+        values: "/World/Other"
+      }
+    }
+    columns {
+      packed_float3 {
+        values {
+          x: 7
+          y: 8
+          z: 9
+        }
+        values {
+          x: 10
+          y: 11
+          z: 12
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "xformOp:translate"
+    columns {
+      packed_string {
+        values: "/World/Cart"
+      }
+    }
+    columns {
+      packed_double3 {
+        values {
+          x: 20
+          y: 21
+          z: 22
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "xformOp:orient"
+    columns {
+      packed_string {
+        values: "/World/Body"
+        values: "/World/Other"
+        values: "/World/Cart"
+      }
+    }
+    columns {
+      packed_quatf {
+        values {
+          k: 1
+        }
+        values {
+          j: 1
+        }
+        values {
+          r: 1
+        }
+      }
+    }
+  }
+  result_sets {
+    attributes: "usd-path"
+    attributes: "physics:reset"
+    columns {
+      packed_string {
+        values: "/World/Body"
+        values: "/World/Other"
+      }
+    }
+    columns {
+      packed_bool {
+        values: [true, true]
+      }
+    }
+  }
+  read_watermark_ns: 285000006
+  available_watermark_ns: 285000006
+
+### 27 factory joint targets: write at a time
+status: 3
+message: A write without participant identity sets no simulation time: write without a time, which the simulation takes at its next input, or write a participant's output through its view
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 28 factory joint targets: write
+status: 0
+message:
+details:
+trailers:
+response:
+
+### 29 factory joint targets: read back
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "articulation:dof:0:position"
+    columns {
+      packed_double {
+        values: [0.25]
+      }
+    }
+  }
+  result_sets {
+    attributes: "articulation:dof:1:position"
+    columns {
+      packed_double {
+        values: [0.5]
+      }
+    }
+  }
+  read_watermark_ns: 315000006
+  available_watermark_ns: 315000006
+
+### 30 conveyor update and advance: write at a time
+status: 3
+message: A write without participant identity sets no simulation time: write without a time, which the simulation takes at its next input, or write a participant's output through its view
+details:
+trailers:
+  isaacsim-status-code: 0
+response:
+
+### 31 conveyor update and advance: write
+status: 12
+message: The simulation advances its own time; it cannot be advanced by a write
+details:
+trailers:
+  isaacsim-status-code: 7
+response:
+
+### 32 conveyor update and advance: read back
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    attributes: "intensity"
+    columns {
+      packed_float {
+        values: [5]
+      }
+    }
+  }
+  result_sets {
+    attributes: "visibility"
+    columns {
+      packed_token {
+        values: "invisible"
+      }
+    }
+  }
+  read_watermark_ns: 345000006
+  available_watermark_ns: 345000006
+
+### 33 timestamped poses
+status: 0
+message:
+details:
+trailers:
+response:
+  result_sets {
+    simulation_time_ns: 165000009
+    attributes: "xformOp:translate"
+    columns {
+      packed_float3 {
+        values {
+          x: 7
+          y: 8
+          z: 9
+        }
+        values {
+          x: 10
+          y: 11
+          z: 12
+        }
+      }
+    }
+  }
+  result_sets {
+    simulation_time_ns: 255000009
+    attributes: "xformOp:translate"
+    columns {
+      packed_double3 {
+        values {
+          x: 20
+          y: 21
+          z: 22
+        }
+      }
+    }
+  }
+  result_sets {
+    simulation_time_ns: 6
+    attributes: "xformOp:orient"
+    columns {
+      packed_quatf {
+        values {
+          r: 1
+        }
+      }
+    }
+  }
+  result_sets {
+    simulation_time_ns: 165000009
+    attributes: "xformOp:orient"
+    columns {
+      packed_quatf {
+        values {
+          k: 1
+        }
+        values {
+          j: 1
+        }
+      }
+    }
+  }
+  result_sets {
+    simulation_time_ns: 165000009
+    attributes: "physics:reset"
+    columns {
+      packed_bool {
+        values: [true, true]
+      }
+    }
+  }
+  read_watermark_ns: 345000006
+  available_watermark_ns: 345000006

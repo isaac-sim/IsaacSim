@@ -2,7 +2,9 @@ Package: spin
 Version: 0.9.8
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/mvdnes/spin-rs.git
+Homepage: https://crates.io/crates/spin/0.9.8
+
+[LICENSE]
 
 The MIT License (MIT)
 

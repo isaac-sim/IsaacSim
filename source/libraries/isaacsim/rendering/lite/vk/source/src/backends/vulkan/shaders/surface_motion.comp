@@ -1,0 +1,37 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#define OVR_SURFACE_COMPUTE 1
+#define OVR_SURFACE_MOTION 1
+#include "surface_reconstruct.glsl"
+#include "surface_motion_reconstruct.glsl"
+layout(local_size_x=8,local_size_y=8) in;
+struct MotionTransform { mat4 previousClip; uvec4 flags; };
+layout(set=4,binding=4,std430) readonly buffer MotionTransforms {
+    mat4 currentCamera;
+    uvec4 extentGeometry;
+    MotionTransform motionTransforms[];
+};
+layout(set=4,binding=5,std430) writeonly buffer MotionOutput { vec4 motions[]; };
+void main() {
+    uvec2 pixel=gl_GlobalInvocationID.xy;
+    if(any(greaterThanEqual(pixel,extentGeometry.xy))) return;
+    uint at=pixel.y*extentGeometry.x+pixel.x;
+    motions[at]=vec4(0);
+    uvec2 id=texelFetch(surfaceIds,ivec2(pixel),0).xy;
+    if(id.x==0xffffffffu || motionTransforms[surfaceInstanceIndex(id)].flags.x==0u) return;
+    surfaceCamera.viewProjection=currentCamera;
+    surfaceCamera.vertexCount=extentGeometry.z;
+    surfaceCamera.splitVertices=extentGeometry.w;
+    vec4 local,current;
+    if(!motionSurfacePoint(id,vec2(pixel)+.5,currentCamera,local,current))return;
+    vec4 old=motionTransforms[surfaceInstanceIndex(id)].previousClip*local;
+    if(any(isnan(old)) || any(isinf(old)) || old.w<=0) return;
+    vec3 ndc=old.xyz/old.w;
+    if(any(greaterThan(abs(ndc.xy),vec2(1))) || ndc.z<0 || ndc.z>1) return;
+    vec2 previous=(ndc.xy*vec2(.5,-.5)+.5)*vec2(extentGeometry.xy);
+    vec2 position=(current.xy/current.w*vec2(.5,-.5)+.5)*vec2(extentGeometry.xy);
+    motions[at]=vec4(previous-position,ndc.z,1);
+}

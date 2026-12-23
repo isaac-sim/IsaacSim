@@ -20,6 +20,10 @@ import math
 import xml.dom.minidom
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
+from typing import Literal, TypeAlias
+
+from isaacsim.common.logging import Logger
+from isaacsim.common.profiling import ovpc
 
 from .geometry_reader import GeometryData
 from .inertia_utils import InertiaData
@@ -28,7 +32,17 @@ from .link_reader import CollisionData, LinkData, VisualData
 from .material_reader import MaterialData
 from .transform_utils import is_origin_identity
 
+_logger = Logger(__name__)
 
+UrdfVersion: TypeAlias = Literal["1.0", "1.2"]
+SUPPORTED_URDF_VERSIONS: tuple[UrdfVersion, ...] = ("1.0", "1.2")
+URDF_1_0_DEFAULT_EFFORT = 100000.0
+URDF_1_0_DEFAULT_VELOCITY = 100000.0
+
+
+@ovpc.profile(
+    name="urdf_writer.write_urdf", category="isaacsim.asset.exporter.urdf", modes=ovpc.InstrumentationMode.NVTX
+)
 def write_urdf(
     robot_name: str,
     links: list[LinkData],
@@ -37,6 +51,7 @@ def write_urdf(
     output_path: str,
     loop_joints: list[LoopJointData] | None = None,
     postprocess: Callable[[ET.Element], None] | None = None,
+    urdf_version: UrdfVersion = "1.2",
 ) -> None:
     """Write a complete URDF XML file.
 
@@ -49,9 +64,67 @@ def write_urdf(
         loop_joints: Optional loop joint data for closed kinematic chains.
         postprocess: Function that modifies the completed ``<robot>`` element
             before it is written.
+        urdf_version: URDF specification version to emit.
 
+    Raises:
+        ValueError: If ``urdf_version`` is unsupported or required limits are invalid.
     """
-    robot = ET.Element("robot", name=robot_name)
+    if urdf_version not in SUPPORTED_URDF_VERSIONS:
+        raise ValueError(
+            f"Unsupported URDF version '{urdf_version}'. Expected one of: {', '.join(SUPPORTED_URDF_VERSIONS)}."
+        )
+
+    robot = ET.Element("robot", name=robot_name, version=urdf_version)
+
+    omitted_limits = []
+    defaulted_limits = []
+    omitted_extended_limits = []
+    invalid_extended_limits = []
+    for joint in joints:
+        if joint.joint_type not in ("revolute", "prismatic", "continuous"):
+            continue
+        missing = [
+            name
+            for name in ("effort", "velocity")
+            if (value := getattr(joint, f"limit_{name}")) is None or not math.isfinite(value)
+        ]
+        if missing:
+            if urdf_version == "1.0":
+                defaulted_limits.append(f"{joint.name}: {', '.join(missing)}")
+            else:
+                omitted_limits.append(f"{joint.name}: {', '.join(missing)}")
+        authored_extended = [
+            name for name in ("acceleration", "deceleration", "jerk") if getattr(joint, f"limit_{name}") is not None
+        ]
+        if urdf_version == "1.0" and authored_extended:
+            omitted_extended_limits.append(f"{joint.name}: {', '.join(authored_extended)}")
+        invalid_extended = [
+            name
+            for name in ("acceleration", "deceleration", "jerk")
+            if (value := getattr(joint, f"limit_{name}")) is not None and not math.isfinite(value)
+        ]
+        if invalid_extended:
+            invalid_extended_limits.append(f"{joint.name}: {', '.join(invalid_extended)}")
+    if omitted_limits:
+        _logger.warning(
+            "Omitting unavailable joint limits from URDF 1.2; omitted effort and velocity limits default to infinity "
+            f"({'; '.join(omitted_limits)})."
+        )
+    if defaulted_limits:
+        _logger.warning(
+            "Replacing unavailable URDF 1.0 effort and velocity limits with compatibility defaults "
+            f"({'; '.join(defaulted_limits)})."
+        )
+    if omitted_extended_limits:
+        _logger.warning(
+            "Omitting acceleration, deceleration, and jerk limits unsupported by URDF 1.0 "
+            f"({'; '.join(omitted_extended_limits)})."
+        )
+    if urdf_version == "1.2" and invalid_extended_limits:
+        raise ValueError(
+            "Cannot export URDF 1.2: explicitly authored acceleration, deceleration, and jerk limits must be finite "
+            f"and non-negative ({'; '.join(invalid_extended_limits)})."
+        )
 
     non_mesh_mat_names = set()
     for link in links:
@@ -64,10 +137,10 @@ def write_urdf(
             _write_material(robot, mat)
 
     for link in links:
-        _write_link(robot, link)
+        _write_link(robot, link, urdf_version)
 
     for joint in joints:
-        _write_joint(robot, joint)
+        _write_joint(robot, joint, urdf_version)
 
     if loop_joints:
         for lj in loop_joints:
@@ -77,18 +150,13 @@ def write_urdf(
         postprocess(robot)
 
     # Fail before opening the destination, preserving any previous good export.
-    # Missing physical limits cannot be replaced with arbitrary robot dynamics.
     problems = []
     for joint in robot.findall("joint"):
         if joint.get("type") not in ("revolute", "prismatic", "continuous"):
             continue
-        required = ["effort", "velocity"]
-        if joint.get("type") != "continuous":
-            required.extend(("lower", "upper"))
         limit = joint.find("limit")
-        if joint.get("type") == "continuous" and limit is None:
-            continue
-        missing = []
+        invalid = []
+        required = () if joint.get("type") == "continuous" else ("lower", "upper")
         for name in required:
             raw_value = limit.get(name) if limit is not None else None
             try:
@@ -96,15 +164,30 @@ def write_urdf(
             except ValueError:
                 valid = False
             if not valid:
-                missing.append(name)
-        if missing:
-            problems.append(f"{joint.get('name')}: {', '.join(missing)}")
+                invalid.append(name)
+        optional_limits = ["effort", "velocity"]
+        if urdf_version == "1.2":
+            optional_limits.extend(("acceleration", "deceleration", "jerk"))
+        for name in optional_limits:
+            raw_value = limit.get(name) if limit is not None else None
+            if raw_value is None:
+                if urdf_version == "1.0":
+                    invalid.append(name)
+                continue
+            try:
+                valid = math.isfinite(float(raw_value)) and float(raw_value) >= 0.0
+            except ValueError:
+                valid = False
+            if not valid:
+                invalid.append(name)
+        if invalid:
+            problems.append(f"{joint.get('name')}: {', '.join(invalid)}")
     if problems:
         raise ValueError(
-            "Cannot export URDF: missing or non-finite joint limits ("
+            f"Cannot export URDF {urdf_version}: missing required or invalid joint limits ("
             + "; ".join(problems)
-            + "). Author finite physics joint bounds, DriveAPI maxForce or urdf:limit:effort, "
-            "and newton:velocityLimit or urdf:limit:velocity before exporting."
+            + "). Author finite lower and upper bounds for revolute and prismatic joints; emitted optional limits "
+            "must be finite and non-negative."
         )
 
     rough_xml = ET.tostring(robot, encoding="unicode", xml_declaration=False)
@@ -132,12 +215,13 @@ def _write_material(parent: ET.Element, mat: MaterialData) -> None:
         ET.SubElement(mat_elem, "texture", filename=mat.texture_filename)
 
 
-def _write_link(parent: ET.Element, link: LinkData) -> None:
+def _write_link(parent: ET.Element, link: LinkData, urdf_version: UrdfVersion = "1.2") -> None:
     """Write a <link> element with inertial, visual, and collision children.
 
     Args:
         parent: Parent XML element.
         link: Link data to write.
+        urdf_version: URDF specification version to emit.
     """
     link_elem = ET.SubElement(parent, "link", name=link.name)
 
@@ -145,10 +229,10 @@ def _write_link(parent: ET.Element, link: LinkData) -> None:
         _write_inertial(link_elem, link.inertial)
 
     for visual in link.visuals:
-        _write_visual(link_elem, visual)
+        _write_visual(link_elem, visual, urdf_version)
 
     for collision in link.collisions:
-        _write_collision(link_elem, collision)
+        _write_collision(link_elem, collision, urdf_version)
 
 
 def _write_inertial(parent: ET.Element, inertial: InertiaData) -> None:
@@ -177,12 +261,13 @@ def _write_inertial(parent: ET.Element, inertial: InertiaData) -> None:
     )
 
 
-def _write_visual(parent: ET.Element, visual: VisualData) -> None:
+def _write_visual(parent: ET.Element, visual: VisualData, urdf_version: UrdfVersion = "1.2") -> None:
     """Write a <visual> element.
 
     Args:
         parent: Parent XML element.
         visual: Visual data to write.
+        urdf_version: URDF specification version to emit.
     """
     attrs = {}
     if visual.name:
@@ -192,7 +277,7 @@ def _write_visual(parent: ET.Element, visual: VisualData) -> None:
     if not is_origin_identity(visual.origin_xyz, visual.origin_rpy):
         _write_origin(vis_elem, visual.origin_xyz, visual.origin_rpy)
 
-    _write_geometry(vis_elem, visual.geometry)
+    _write_geometry(vis_elem, visual.geometry, urdf_version)
 
     if visual.material_name and visual.geometry and visual.geometry.geom_type != "mesh":
         ET.SubElement(vis_elem, "material", name=visual.material_name)
@@ -200,12 +285,13 @@ def _write_visual(parent: ET.Element, visual: VisualData) -> None:
     _write_source_geometry_breadcrumb(vis_elem, visual.geometry)
 
 
-def _write_collision(parent: ET.Element, collision: CollisionData) -> None:
+def _write_collision(parent: ET.Element, collision: CollisionData, urdf_version: UrdfVersion = "1.2") -> None:
     """Write a <collision> element.
 
     Args:
         parent: Parent XML element.
         collision: Value to use.
+        urdf_version: URDF specification version to emit.
     """
     attrs = {}
     if collision.name:
@@ -215,16 +301,17 @@ def _write_collision(parent: ET.Element, collision: CollisionData) -> None:
     if not is_origin_identity(collision.origin_xyz, collision.origin_rpy):
         _write_origin(col_elem, collision.origin_xyz, collision.origin_rpy)
 
-    _write_geometry(col_elem, collision.geometry)
+    _write_geometry(col_elem, collision.geometry, urdf_version)
     _write_source_geometry_breadcrumb(col_elem, collision.geometry)
 
 
-def _write_geometry(parent: ET.Element, geom: GeometryData | None) -> None:
+def _write_geometry(parent: ET.Element, geom: GeometryData | None, urdf_version: UrdfVersion = "1.2") -> None:
     """Write a <geometry> element.
 
     Args:
         parent: Parent XML element.
         geom: Geometry data to write.
+        urdf_version: URDF specification version to emit.
     """
     if geom is None:
         return
@@ -246,6 +333,28 @@ def _write_geometry(parent: ET.Element, geom: GeometryData | None) -> None:
             length=_fmt(geom.cylinder_length),
         )
 
+    elif geom.geom_type == "capsule":
+        if urdf_version == "1.0":
+            radius = geom.capsule_radius or 0.0
+            cylindrical_length = geom.capsule_length or 0.0
+            source_path = str(geom.source_prim.GetPath()) if geom.source_prim is not None else "<unknown>"
+            _logger.warning(
+                f"Approximating capsule '{source_path}' as a URDF 1.0 cylinder with the same radius and total length."
+            )
+            ET.SubElement(
+                geom_elem,
+                "cylinder",
+                radius=_fmt(radius),
+                length=_fmt(cylindrical_length + 2.0 * radius),
+            )
+        else:
+            ET.SubElement(
+                geom_elem,
+                "capsule",
+                radius=_fmt(geom.capsule_radius),
+                length=_fmt(geom.capsule_length),
+            )
+
     elif geom.geom_type == "mesh":
         mesh_attrs = {"filename": geom.mesh_filename or ""}
         if geom.mesh_scale is not None:
@@ -257,7 +366,7 @@ def _write_source_geometry_breadcrumb(parent_elem: ET.Element, geom: GeometryDat
     """Append an XML comment with original geometry metadata for round-trip.
 
     The importer can parse these ``isaac:source_geometry`` comments to
-    reconstruct the original USD primitive type (e.g. Capsule, Cone).
+    reconstruct the original USD primitive type (currently Cone).
 
     Args:
         parent_elem: Parent XML element.
@@ -298,12 +407,13 @@ def _write_source_joint_breadcrumb(parent_elem: ET.Element, joint: JointData) ->
     parent_elem.append(ET.Comment(f" isaac:source_joint {json.dumps(meta, sort_keys=True)} "))
 
 
-def _write_joint(parent: ET.Element, joint: JointData) -> None:
+def _write_joint(parent: ET.Element, joint: JointData, urdf_version: UrdfVersion = "1.2") -> None:
     """Write a <joint> element.
 
     Args:
         parent: Parent XML element.
         joint: Joint data or USD physics joint to read.
+        urdf_version: URDF specification version to emit.
     """
     joint_elem = ET.SubElement(parent, "joint", name=joint.name, type=joint.joint_type)
 
@@ -324,10 +434,18 @@ def _write_joint(parent: ET.Element, joint: JointData) -> None:
                 limit_attrs["lower"] = _fmt(joint.limit_lower)
             if joint.limit_upper is not None:
                 limit_attrs["upper"] = _fmt(joint.limit_upper)
-        if joint.limit_effort is not None:
-            limit_attrs["effort"] = _fmt(joint.limit_effort)
-        if joint.limit_velocity is not None:
-            limit_attrs["velocity"] = _fmt(joint.limit_velocity)
+        for name in ("effort", "velocity"):
+            value = getattr(joint, f"limit_{name}")
+            if value is not None and math.isfinite(value):
+                limit_attrs[name] = _fmt(value)
+            elif urdf_version == "1.0":
+                default_value = URDF_1_0_DEFAULT_EFFORT if name == "effort" else URDF_1_0_DEFAULT_VELOCITY
+                limit_attrs[name] = _fmt(default_value)
+        if urdf_version == "1.2":
+            for name in ("acceleration", "deceleration", "jerk"):
+                value = getattr(joint, f"limit_{name}")
+                if value is not None and math.isfinite(value):
+                    limit_attrs[name] = _fmt(value)
         if limit_attrs:
             ET.SubElement(joint_elem, "limit", **limit_attrs)
 
@@ -401,7 +519,7 @@ def _write_source_drive_breadcrumb(parent_elem: ET.Element, joint: JointData) ->
     import json
 
     metadata = dict(joint.source_drive)
-    if metadata.get("unauthored_effort"):
+    if metadata.pop("unauthored_effort", False):
         limit = parent_elem.find("limit")
         mimic = parent_elem.find("mimic")
         metadata["unauthored_effort"] = {
@@ -434,7 +552,7 @@ def _write_origin(
     Args:
         parent: Parent XML element.
         xyz: Translation values.
-        rpy: Roll-pitch-yaw rotation values.
+        rpy: Roll-pitch-yaw rotation values in radians.
     """
     origin_attrs = {}
     origin_attrs["xyz"] = " ".join(_fmt(v) for v in xyz)

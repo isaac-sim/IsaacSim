@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Clamp Cobertura line hit counts to the range Sonar supports."""
 
 from __future__ import annotations
 
@@ -12,6 +16,7 @@ HITS_RE = re.compile(r'hits="([0-9]+)"')
 
 
 def clamp_hits(match: re.Match[str]) -> tuple[str, bool]:
+    """Return the hits attribute text, clamped to the Java int range, and whether it was clamped."""
     hits_count = int(match.group(1))
     if hits_count <= MAX_JAVA_INT:
         return match.group(0), False
@@ -20,6 +25,7 @@ def clamp_hits(match: re.Match[str]) -> tuple[str, bool]:
 
 
 def main() -> None:
+    """Rewrite the coverage report in place with clamped hit counts."""
     parser = argparse.ArgumentParser(description="Clamp Cobertura line hit counts to Sonar's supported integer range")
     parser.add_argument("coverage_report", help="Cobertura XML coverage report to update in place")
     args = parser.parse_args()

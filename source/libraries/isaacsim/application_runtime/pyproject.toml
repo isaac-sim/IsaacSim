@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+[build-system]
+requires = ["scikit-build-core>=1.0.3"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "isaacsim-application-runtime"
+dynamic = ["version"]
+description = "Electron runtime for Isaac Sim applications"
+requires-python = "==3.12.*"
+license = "Apache-2.0 AND MIT AND LicenseRef-Electron-Third-Party"
+license-files = ["LICENSE", "licenses/Electron-LICENSE.txt", "licenses/LicenseRef-Electron-Third-Party.txt", "licenses/*.html", "licenses/windows/*.html"]
+
+[[tool.dynamic-metadata]]
+provider = "scikit_build_core.metadata.regex"
+field = "version"
+input = "../../VERSION"
+regex = '^(?P<value>[^\r\n]+)$'
+
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+cmake.version = ">=3.26"
+wheel.cmake = false
+wheel.packages = []
+wheel.platlib = true
+wheel.py-api = "py3"
+wheel.reproducible = true
+# Full notices are included once through project.license-files. CMake installs
+# retain the upstream copies because they do not have wheel metadata.
+wheel.exclude = [
+    "isaacsim/application_runtime/runtime/electron/LICENSE",
+    "isaacsim/application_runtime/runtime/electron/LICENSES.chromium.html",
+]

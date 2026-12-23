@@ -13,5 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from .impl import *
+from typing import TYPE_CHECKING
+
 from .impl import __all__ as __all__
+from .impl import __dir__ as __dir__
+from .impl import __getattr__ as __getattr__
+
+if TYPE_CHECKING:
+    from .impl.api import *

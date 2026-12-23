@@ -1,0 +1,27 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#include "capture_input.glsl"
+#include "capture_state.glsl"
+layout(local_size_x=64) in;
+void main() {
+    uint view=gl_GlobalInvocationID.x;
+    if(view>=capture.info.z)return;
+    bool dirty=capture.regions[view].x!=0u || (capture.info.w&4u)!=0u;
+    // The CPU mask is a conservative superset. Retain clean image contents
+    // unless a changed caster's old or new world bounds reaches this view.
+    for(uint i=0u;!dirty && i<state[changedCount];++i) {
+        uint base=recordBase(state[changedBase+i]);
+        vec4 oldLower=load4(base+32u),oldUpper=load4(base+36u);
+        vec4 lower=load4(base+24u),upper=load4(base+28u);
+        dirty=(oldLower.w!=0 && worldVisible(oldLower,oldUpper,view)) ||
+              (lower.w!=0 && worldVisible(lower,upper,view));
+    }
+    dirty=dirty && capture.regions[view].w!=0u;
+    state[dirtyBase+view]=dirty?1u:0u;
+    uint command=seedBase+view*4u;
+    state[command]=dirty?3u:0u;state[command+1u]=1u;
+    state[command+2u]=state[command+3u]=0u;
+}

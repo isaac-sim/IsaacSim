@@ -28,6 +28,11 @@ VERSION_PATTERN = re.compile(
     r"(\+([0-9]*[a-z][a-z0-9]*|(0|[1-9][0-9]*))(\.([0-9]*[a-z][a-z0-9]*|(0|[1-9][0-9]*)))*)?$"
 )
 REQUIREMENT_NAME_PATTERN = re.compile(r"^(?P<name>[A-Za-z0-9_.-]+)")
+EXTRA_NAME_PATTERN = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+DEPENDENCY_SELECTOR_PATTERN = re.compile(
+    r"(?P<name>[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?)"
+    rf"(?:\[(?P<extras>{EXTRA_NAME_PATTERN.pattern}(?:,{EXTRA_NAME_PATTERN.pattern})*)\])?"
+)
 SHARED_VERSION_PROVIDER_MODULE = "isaacsim_libraries_metadata"
 
 
@@ -67,6 +72,9 @@ def _read_pyproject(path: Path) -> dict:
 
     Returns:
         Parsed TOML document.
+
+    Raises:
+        VersionError: The project metadata cannot be read or is not a table.
     """
     try:
         with path.open("rb") as stream:
@@ -78,17 +86,21 @@ def _read_pyproject(path: Path) -> dict:
     return document
 
 
-def _read_project(path: Path) -> dict:
-    """Read one Python project table.
+def _read_project(path: Path, document: dict) -> dict:
+    """Read one Python project table from an already parsed document.
 
     Args:
         path: Filesystem path to process.
+        document: Parsed Python project document.
 
     Returns:
         The resulting value.
+
+    Raises:
+        VersionError: The project table is missing or is not a table.
     """
     try:
-        project = _read_pyproject(path)["project"]
+        project = document["project"]
     except KeyError as error:
         raise VersionError(f"Cannot read Python project metadata from {path}: missing project table") from error
     if not isinstance(project, dict):
@@ -104,6 +116,9 @@ def _read_version(libraries_root: Path) -> str:
 
     Returns:
         The resulting value.
+
+    Raises:
+        VersionError: The version file cannot be read or does not contain a canonical PEP 440 version.
     """
     version_path = libraries_root / "VERSION"
     try:
@@ -115,18 +130,21 @@ def _read_version(libraries_root: Path) -> str:
     return version
 
 
-def _read_distribution_names(pyprojects: tuple[Path, ...]) -> set[str]:
+def _read_distribution_names(documents: dict[Path, dict]) -> set[str]:
     """Read the normalized names of every standalone distribution.
 
     Args:
-        pyprojects: Discovered Python project files.
+        documents: Parsed Python project documents keyed by file path.
 
     Returns:
         The resulting value.
+
+    Raises:
+        VersionError: A project name is empty or not a string, or a distribution name is duplicated.
     """
     names: set[str] = set()
-    for path in pyprojects:
-        name = _read_project(path).get("name")
+    for path, document in documents.items():
+        name = _read_project(path, document).get("name")
         if not isinstance(name, str) or not name:
             raise VersionError(f"Python project name must be a non-empty string: {path}")
         normalized_name = _normalize_distribution_name(name)
@@ -136,23 +154,31 @@ def _read_distribution_names(pyprojects: tuple[Path, ...]) -> set[str]:
     return names
 
 
-def _read_dynamic_internal_dependencies(path: Path, libraries_root: Path) -> tuple[str, ...]:
-    """Read internal dependency names supplied by the shared-version provider.
+def _read_dynamic_internal_dependencies(
+    path: Path, document: dict, libraries_root: Path
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Read internal dependency selectors supplied by the shared-version provider.
 
     Args:
         path: Python project file to inspect.
+        document: Parsed Python project document.
         libraries_root: Root directory containing the libraries.
 
     Returns:
-        Internal distribution names declared by the provider.
+        Internal distribution names and requested extras declared by the provider.
+
+    Raises:
+        VersionError: Dynamic metadata is malformed, its shared-version provider or dependency selectors are invalid,
+            or a dependency is duplicated or not listed as dynamic.
     """
-    document = _read_pyproject(path)
     project = document.get("project")
     tool = document.get("tool", {})
     entries = tool.get("dynamic-metadata", []) if isinstance(tool, dict) else []
     if not isinstance(project, dict) or not isinstance(entries, list):
         raise VersionError(f"Invalid dynamic Python project metadata: {path}")
-    names: list[str] = []
+    dependencies: list[tuple[str, tuple[str, ...]]] = []
+    fields: set[str] = set()
+    scoped_names: set[tuple[str, str | None, str]] = set()
     for entry in entries:
         if not isinstance(entry, dict):
             raise VersionError(f"Dynamic metadata entries must be tables: {path}")
@@ -163,8 +189,18 @@ def _read_dynamic_internal_dependencies(path: Path, libraries_root: Path) -> tup
         expected_path = (libraries_root / "packaging").resolve()
         if not isinstance(provider_path, str) or (path.parent / provider_path).resolve() != expected_path:
             raise VersionError(f"Shared-version metadata provider must use {expected_path}: {path}")
-        if entry.get("field") != "dependencies":
-            raise VersionError(f"Shared-version metadata provider must target dependencies: {path}")
+        field = entry.get("field")
+        if field not in {"dependencies", "optional-dependencies"}:
+            raise VersionError(
+                f"Shared-version metadata provider must target dependencies or optional-dependencies: {path}"
+            )
+        fields.add(field)
+        extra = entry.get("extra")
+        if field == "optional-dependencies":
+            if not isinstance(extra, str) or EXTRA_NAME_PATTERN.fullmatch(extra) is None:
+                raise VersionError(f"Optional dependencies require a normalized extra name: {path}")
+        elif extra is not None:
+            raise VersionError(f"Only optional dependencies may declare an extra: {path}")
         entry_names = entry.get("names")
         if (
             not isinstance(entry_names, list)
@@ -172,14 +208,58 @@ def _read_dynamic_internal_dependencies(path: Path, libraries_root: Path) -> tup
             or not all(isinstance(name, str) for name in entry_names)
         ):
             raise VersionError(f"Shared-version metadata provider names must be nonempty strings: {path}")
-        names.extend(entry_names)
+        for name in entry_names:
+            match = DEPENDENCY_SELECTOR_PATTERN.fullmatch(name)
+            if match is None:
+                raise VersionError(f"Invalid internal dependency selector {name!r}: {path}")
+            requested_extras = tuple(match["extras"].split(",")) if match["extras"] else ()
+            if len(requested_extras) != len(set(requested_extras)):
+                raise VersionError(f"Requested dependency extras must be unique: {path}")
+            identity = (field, extra, _normalize_distribution_name(match["name"]))
+            if identity in scoped_names:
+                raise VersionError(f"Duplicate shared-version dependency in {path}")
+            scoped_names.add(identity)
+            dependencies.append((match["name"], requested_extras))
     dynamic_fields = project.get("dynamic", [])
-    if names and (not isinstance(dynamic_fields, list) or "dependencies" not in dynamic_fields):
+    if dependencies and (not isinstance(dynamic_fields, list) or not fields.issubset(dynamic_fields)):
         raise VersionError(f"Shared-version dependencies must be listed as dynamic: {path}")
-    normalized_names = [_normalize_distribution_name(name) for name in names]
-    if len(normalized_names) != len(set(normalized_names)):
-        raise VersionError(f"Duplicate shared-version dependency in {path}")
-    return tuple(names)
+    return tuple(dependencies)
+
+
+def _read_declared_extras(path: Path, document: dict) -> set[str]:
+    """Read optional feature names from static metadata and shared-version entries.
+
+    Args:
+        path: Python project file to inspect.
+        document: Parsed Python project document.
+
+    Returns:
+        Declared normalized extra names.
+
+    Raises:
+        VersionError: Optional dependencies or dynamic metadata entries are not tables, or an extra name is not
+            normalized.
+    """
+    optional_dependencies = document["project"].get("optional-dependencies", {})
+    if not isinstance(optional_dependencies, dict):
+        raise VersionError(f"Python optional dependencies must be a table: {path}")
+    extras = set(optional_dependencies)
+    tool = document.get("tool", {})
+    entries = tool.get("dynamic-metadata", []) if isinstance(tool, dict) else []
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+        raise VersionError(f"Dynamic metadata entries must be tables: {path}")
+    for entry in entries:
+        provider = entry.get("provider")
+        if (
+            isinstance(provider, dict)
+            and provider.get("module") == SHARED_VERSION_PROVIDER_MODULE
+            and entry.get("field") == "optional-dependencies"
+            and isinstance(entry.get("extra"), str)
+        ):
+            extras.add(entry["extra"])
+    if any(EXTRA_NAME_PATTERN.fullmatch(extra) is None for extra in extras):
+        raise VersionError(f"Optional dependencies require a normalized extra name: {path}")
+    return extras
 
 
 def check_version_sync(libraries_root: Path) -> str:
@@ -190,16 +270,31 @@ def check_version_sync(libraries_root: Path) -> str:
 
     Returns:
         The resulting value.
+
+    Raises:
+        VersionError: A dependency is malformed, unknown, self-referential, or requests an undeclared extra, or
+            version-synchronized metadata is inconsistent.
     """
     version = _read_version(libraries_root)
-    pyprojects = _find_pyprojects(libraries_root)
-    distribution_names = _read_distribution_names(pyprojects)
-    for path in pyprojects:
-        project = _read_project(path)
+    documents = {path: _read_pyproject(path) for path in _find_pyprojects(libraries_root)}
+    distribution_names = _read_distribution_names(documents)
+    declared_extras = {
+        _normalize_distribution_name(document["project"]["name"]): _read_declared_extras(path, document)
+        for path, document in documents.items()
+    }
+    for path, document in documents.items():
+        project = document["project"]
         project_name = project.get("name")
         dependencies = project.get("dependencies", [])
         if not isinstance(dependencies, list) or not all(isinstance(item, str) for item in dependencies):
             raise VersionError(f"Python project dependencies must be strings: {path}")
+        optional_dependencies = project.get("optional-dependencies", {})
+        for extra_dependencies in optional_dependencies.values():
+            if not isinstance(extra_dependencies, list) or not all(
+                isinstance(item, str) for item in extra_dependencies
+            ):
+                raise VersionError(f"Python optional dependencies must be lists of strings: {path}")
+            dependencies = [*dependencies, *extra_dependencies]
         for dependency in dependencies:
             match = REQUIREMENT_NAME_PATTERN.match(dependency)
             if match is None:
@@ -208,12 +303,17 @@ def check_version_sync(libraries_root: Path) -> str:
                 raise VersionError(
                     f"Internal dependency {dependency} in {path} must use the shared-version metadata provider"
                 )
-        for dependency_name in _read_dynamic_internal_dependencies(path, libraries_root):
+        for dependency_name, requested_extras in _read_dynamic_internal_dependencies(path, document, libraries_root):
             normalized_name = _normalize_distribution_name(dependency_name)
             if normalized_name not in distribution_names:
                 raise VersionError(f"Unknown internal dependency {dependency_name} in {path}")
             if isinstance(project_name, str) and normalized_name == _normalize_distribution_name(project_name):
                 raise VersionError(f"Python project cannot depend on itself through shared-version metadata: {path}")
+            unknown_extras = set(requested_extras) - declared_extras[normalized_name]
+            if unknown_extras:
+                raise VersionError(
+                    f"Unknown extras {', '.join(sorted(unknown_extras))} for internal dependency {dependency_name}: {path}"
+                )
     return version
 
 
@@ -223,6 +323,9 @@ def update_version(libraries_root: Path, version: str) -> None:
     Args:
         libraries_root: Root directory containing the libraries.
         version: Package version.
+
+    Raises:
+        VersionError: The version is not a canonical PEP 440 version, or the resulting metadata is inconsistent.
     """
     if VERSION_PATTERN.fullmatch(version) is None:
         raise VersionError(f"Invalid canonical PEP 440 standalone library version: {version}")

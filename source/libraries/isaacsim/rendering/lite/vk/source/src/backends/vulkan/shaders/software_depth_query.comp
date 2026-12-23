@@ -1,0 +1,178 @@
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_nonuniform_qualifier : require
+#define OVR_SOFTWARE_SET 0
+#include "software_scene.glsl"
+layout(set=1,binding=3) uniform sampler2D textures[];
+#include "sparse_udim.glsl"
+#ifdef OVR_COMMON_MATERIAL_RECORDS
+#include "common_material.glsl"
+#endif
+#ifdef OVR_SOFTWARE_DEPTH_FRAGMENT
+layout(push_constant) uniform Capture { mat4 inverseViewProjection; vec4 extent; } capture;
+#else
+layout(local_size_x=64) in;
+layout(set=2,binding=0,std430) readonly buffer Queries { vec4 query[]; };
+layout(set=2,binding=1,std430) writeonly buffer Results { uvec4 result[]; };
+layout(push_constant) uniform Count { uint queries; } parameters;
+#endif
+
+bool boxHit(SoftwareNode box,vec3 origin,vec3 direction,float maximum) {
+    if(box.valid==0u)return false;
+    float low=0,high=maximum;
+    for(uint axis=0u;axis<3u;++axis) {
+        if(direction[axis]==0) {
+            if(origin[axis]<box.low[axis] || origin[axis]>box.high[axis])return false;
+        } else {
+            float a=(box.low[axis]-origin[axis])/direction[axis];
+            float b=(box.high[axis]-origin[axis])/direction[axis];
+            low=max(low,min(a,b));high=min(high,max(a,b));
+            if(low>high)return false;
+        }
+    }
+    return high>=0 && low<=maximum;
+}
+bool triangleHit(vec3 a,vec3 b,vec3 c,uvec3 triangle,
+                 SoftwareInputInstance instance,uint originalInstance,uint flags,
+                 vec3 origin,vec3 direction,vec3 originDx,vec3 originDy,
+                 float maximum,out float parameter) {
+    vec3 e1=b-a,e2=c-a,q=cross(direction,e2);
+    float det=dot(e1,q);
+    if(det==0 || ((flags&1u)!=0u && ((flags&2u)!=0u?det>=0:det<=0)))return false;
+    vec3 difference=origin-a;
+    float u=dot(difference,q)/det;
+    if(u<0 || u>1)return false;
+    vec3 crossDifference=cross(difference,e1);
+    float v=dot(direction,crossDifference)/det;
+    if(v<0 || u+v>1)return false;
+    parameter=dot(e2,crossDifference)/det;
+    if(!(parameter>=0 && parameter<maximum))return false;
+    // Match the ordinary depth-capture classification: blend materials do
+    // not write depth; cutouts test the selected opacity channel at the hit.
+    if(instance.tint.a<=0 || instance.factors.y<=0)return false;
+    if(instance.factors.z<=0)
+        return instance.factors.y>=.999 && instance.tint.a>=.999 &&
+               instance.extraTextures.z<0 && (flags&8u)==0u;
+    float coverage=instance.factors.y;
+    bool hasCommon=false;
+#ifdef OVR_COMMON_MATERIAL_BINDINGS
+    hasCommon=(flags&4u)!=0u;
+#endif
+    if(hasCommon || instance.extraTextures.z>=0) {
+        uint p=swGeometry[8],stride=swGeometry[9];
+        vec2 ta=vec2(swVertices[p+triangle.x*stride],swVertices[p+triangle.x*stride+1u]);
+        vec2 tb=vec2(swVertices[p+triangle.y*stride],swVertices[p+triangle.y*stride+1u]);
+        vec2 tc=vec2(swVertices[p+triangle.z*stride],swVertices[p+triangle.z*stride+1u]);
+        vec2 uv=ta*(1-u-v)+tb*u+tc*v,uvDx=vec2(0),uvDy=vec2(0);
+#ifdef OVR_SOFTWARE_DEPTH_FRAGMENT
+        // Neighboring orthographic rays differ only in origin. Differentiate
+        // the barycentric solve for both ordinary and shared-record cutouts.
+        float duDx=dot(originDx,q)/det,duDy=dot(originDy,q)/det;
+        float dvDx=dot(direction,cross(originDx,e1))/det;
+        float dvDy=dot(direction,cross(originDy,e1))/det;
+        uvDx=(tb-ta)*duDx+(tc-ta)*dvDx;
+        uvDy=(tb-ta)*duDy+(tc-ta)*dvDy;
+#endif
+#ifdef OVR_COMMON_MATERIAL_BINDINGS
+        if(hasCommon) coverage*=ovrCommonOpacity(ovrCommonCoordinates(uv,uvDx,uvDy),
+                                               ovrCommonMaterialAt(originalInstance));
+        else
+#endif
+        coverage*=ovrSampleGrad(instance.extraTextures.z,uv,uvDx,uvDy,vec4(0))[instance.extraTextures.w];
+    }
+    return coverage>0 && coverage>=instance.factors.z;
+}
+void consider(vec3 a,vec3 b,vec3 c,uvec3 triangle,
+              SoftwareInputInstance instance,uint flags,vec3 origin,vec3 direction,
+              vec3 originDx,vec3 originDy,
+              uint objectIndex,uint firstIndex,inout float best,inout uvec3 winner) {
+    float candidate;
+    uvec4 object=swObject(objectIndex);
+    if(triangleHit(a,b,c,triangle,instance,object.y,flags,origin,direction,
+                   originDx,originDy,best,candidate)) {
+        best=candidate;
+        winner=uvec3(object.y+1u,firstIndex+1u,objectIndex+1u);
+    }
+}
+float nearestDepth(vec4 start,vec4 segment,vec3 originDx,vec3 originDy,
+                   out uvec3 winner) {
+    float best=start.w;
+    winner=uvec3(0);
+    if(swScene[0]!=0u && best>0 && !any(isnan(start)) && !any(isinf(start)) &&
+       !any(isnan(segment.xyz)) && !any(isinf(segment.xyz))) {
+        uint node=0u;
+        while(node!=0xffffffffu) {
+            SoftwareNode box=swSceneNode(node);
+            if(!boxHit(box,start.xyz,segment.xyz,best)) {node=swNext(node);continue;}
+            if(node<swScene[1]) {node=2u*node+1u;continue;}
+            uvec4 object=swObject(box.index);
+            SoftwareMesh mesh=swMesh(object.x);
+            SoftwareInputInstance instance=swInstance(object.y);
+            mat4 inverseTransform=swInverse(box.index);
+            if(inverseTransform[3][3]==0) {
+                // Projective or singular transforms retain the world-triangle
+                // fallback used by the ordinary software visibility query.
+                mat4 transform=instance.transform;
+                uint flags=object.z;
+                if(determinant(mat3(transform))<0)flags^=2u;
+                for(uint triangleIndex=0u;triangleIndex<mesh.count/3u;++triangleIndex) {
+                    uvec3 triangle=swTriangle(mesh,triangleIndex);
+                    vec4 a=transform*vec4(swPosition(triangle.x),1);
+                    vec4 b=transform*vec4(swPosition(triangle.y),1);
+                    vec4 c=transform*vec4(swPosition(triangle.z),1);
+                    if(a.w==0 || b.w==0 || c.w==0)continue;
+                    consider(a.xyz/a.w-swOrigin(),b.xyz/b.w-swOrigin(),c.xyz/c.w-swOrigin(),
+                             triangle,instance,flags,start.xyz,segment.xyz,
+                             originDx,originDy,box.index,
+                             mesh.first+3u*triangleIndex,best,winner);
+                }
+            } else {
+                vec3 localOrigin=(inverseTransform*vec4(start.xyz,1)).xyz;
+                vec3 localDirection=(inverseTransform*vec4(segment.xyz,0)).xyz;
+                vec3 localDx=(inverseTransform*vec4(originDx,0)).xyz;
+                vec3 localDy=(inverseTransform*vec4(originDy,0)).xyz;
+                uint part=0u;
+                while(part!=0xffffffffu) {
+                    SoftwareNode local=swGeometryNode(mesh.node+part);
+                    if(!boxHit(local,localOrigin,localDirection,best)) {
+                        part=swNext(part);continue;
+                    }
+                    if(part<mesh.leaf) {part=2u*part+1u;continue;}
+                    uvec3 triangle=swTriangle(mesh,local.index);
+                    consider(swPosition(triangle.x),swPosition(triangle.y),swPosition(triangle.z),
+                             triangle,instance,object.z,localOrigin,localDirection,
+                             localDx,localDy,box.index,
+                             mesh.first+3u*local.index,best,winner);
+                    part=swNext(part);
+                }
+            }
+            node=swNext(node);
+        }
+    }
+    return best;
+}
+#ifdef OVR_SOFTWARE_DEPTH_FRAGMENT
+void main() {
+    vec2 ndc=vec2(2.0*gl_FragCoord.x/capture.extent.x-1.0,
+                  1.0-2.0*gl_FragCoord.y/capture.extent.y);
+    vec4 begin=capture.inverseViewProjection*vec4(ndc,0.0,1.0);
+    vec4 end=capture.inverseViewProjection*vec4(ndc,1.0,1.0);
+    vec3 nearPoint=begin.xyz/begin.w;
+    vec3 farPoint=end.xyz/end.w;
+    uvec3 winner;
+    gl_FragDepth=nearestDepth(vec4(nearPoint,1.0),vec4(farPoint-nearPoint,0.0),
+                              dFdxFine(nearPoint),dFdyFine(nearPoint),winner);
+}
+#else
+void main() {
+    uint id=gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*64u;
+    if(id>=parameters.queries)return;
+    vec4 start=query[2u*id],segment=query[2u*id+1u];
+    uvec3 winner;
+    float best=nearestDepth(start,segment,vec3(0),vec3(0),winner);
+    result[id]=uvec4(floatBitsToUint(best),winner);
+}
+#endif

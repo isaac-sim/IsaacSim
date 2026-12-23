@@ -1,0 +1,41 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "source.glsl"
+layout(local_size_x=64) in;
+struct Request {uvec4 key,meta;};
+layout(set=0,binding=0,std430) readonly buffer Original {uvec4 original[];};
+layout(set=0,binding=1,std430) readonly buffer Filtered {uvec4 filtered[];};
+layout(set=0,binding=2,std430) readonly buffer Prototypes {Prototype prototypes[];};
+layout(set=0,binding=3,std430) readonly buffer Requests {Request requests[];};
+layout(set=0,binding=4,std430) readonly buffer Results {uvec2 results[];};
+layout(set=0,binding=5,std430) readonly buffer Acceptance {uint accepted[];};
+layout(set=0,binding=6,std430) buffer Counts {uvec4 counts[];};
+layout(push_constant) uniform Limits {uvec4 sizes;} pc;
+shared uint sources[6],low[6],high[6];
+void main() {
+    uint lane=gl_LocalInvocationIndex,id=gl_GlobalInvocationID.x;
+    if(lane<6u){sources[lane]=0u;low[lane]=0u;high[lane]=0u;}barrier();
+    if(id<pc.sizes.x) {
+        uvec4 candidate=original[id];uint reason=0u,weight=0u;
+        if(candidate.y<pc.sizes.y) {
+            Prototype p=prototypes[candidate.y];weight=p.draw.y;
+            if(candidate.w!=0u && p.revision.z==1u) {
+                if(pc.sizes.w!=0u)reason=filtered[id].w==2u?1u:accepted[id]==1u?3u:2u;
+                else if(filtered[id].w==0u)reason=1u;
+                else if(requests[id].meta.y==0u)reason=2u;
+                else if(results[id].x>=pc.sizes.z)reason=3u;
+                else reason=accepted[id]==1u?5u:4u;
+            }
+        }
+        atomicAdd(sources[reason],1u);
+        uint old=atomicAdd(low[reason],weight);if(old>0xffffffffu-weight)atomicAdd(high[reason],1u);
+    }
+    barrier();
+    if(lane<6u && sources[lane]!=0u) {
+        atomicAdd(counts[lane].x,sources[lane]);
+        uint old=atomicAdd(counts[lane].y,low[lane]);
+        atomicAdd(counts[lane].z,high[lane]+uint(old>0xffffffffu-low[lane]));
+    }
+}

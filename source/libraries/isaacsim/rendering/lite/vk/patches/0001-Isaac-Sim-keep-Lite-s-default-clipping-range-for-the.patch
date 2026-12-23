@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: NVIDIA Isaac Sim Team <info@nvidia.com>
+Date: Mon, 7 Dec 2026 14:23:47 -0800
+Subject: [PATCH 1/5] Isaac Sim: keep Lite's default clipping range for the USD
+ fallback
+
+OVStage's default population carries no authored-value provenance, so the
+UsdGeomCamera fallback clippingRange (1, 1e6) is indistinguishable from an
+authored pair; keep Lite's default range for it. A populator could select
+authored values with OVSTAGE_POPULATION_PROPERTY_PREDICATE_IS_AUTHORED.
+
+diff --git a/src/provider/stage/product_settings.cpp b/src/provider/stage/product_settings.cpp
+index dae434a6..00834ca4 100644
+--- a/src/provider/stage/product_settings.cpp
++++ b/src/provider/stage/product_settings.cpp
+@@ -140,7 +140,13 @@ static bool derive_product(Column&& column,
+         // range is still valid there: a far plane beyond float range overflows,
+         // and a near plane can underflow to zero or round onto the far plane.
+         const float near_clip = float(range[0]), far_clip = float(range[1]);
+-        if (std::isfinite(far_clip) && near_clip > 0 && far_clip > near_clip) {
++        // Isaac Sim: OVStage's default population carries no authored-value
++        // provenance (a populator could select authored values with
++        // OVSTAGE_POPULATION_PROPERTY_PREDICATE_IS_AUTHORED), so the USD schema
++        // fallback is indistinguishable from an authored pair; keep Lite's
++        // default range for it.
++        const bool usd_fallback = range[0] == 1.0 && range[1] == 1e6;
++        if (!usd_fallback && std::isfinite(far_clip) && near_clip > 0 && far_clip > near_clip) {
+             out->clipping_range[0] = near_clip;
+             out->clipping_range[1] = far_clip;
+         }

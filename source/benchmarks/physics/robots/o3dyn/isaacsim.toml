@@ -1,0 +1,61 @@
+id = "benchmarks.physics.robots.o3dyn"
+title = "O3dyn Physics Benchmark"
+summary = "Measure warehouse physics and transform publication for rotating O3dyn robots."
+owners = [
+    "isaacsim.client.prims",
+    "isaacsim.client.stage",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+    "isaacsim.performance.benchmarking",
+    "isaacsim.context.usd",
+    "isaacsim.context.physics",
+]
+topics = ["physics"]
+references = ["motion_generation.holonomic_drive", "physics_sensors.joint_state_sensor"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+python_packages = [
+    "numpy==2.5.3",
+    "warp-lang==1.18.0",
+    "usd-exchange==3.1.0",
+    "ovphysx==0.8.1.45833638316",
+    "ovstage==0.4.0.1794520352",
+]
+system = ["python"]
+modules = [
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_usd", surfaces = ["python"] },
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_performance", surfaces = ["python"] },
+    { name = "isaacsim_storage", surfaces = ["python"] },
+]
+
+[[test]]
+name = "smoke"
+path = "test.py"
+timeout_seconds = 300
+stdout_contains = ["Benchmark smoke test passed."]
+
+[[test]]
+name = "participant"
+path = "test.py"
+arguments = ["--driver", "participant"]
+timeout_seconds = 300
+stdout_contains = ["Benchmark smoke test passed."]
+
+[[test]]
+name = "ovphysx"
+path = "test.py"
+arguments = ["--driver", "ovphysx"]
+timeout_seconds = 300
+stdout_contains = ["Benchmark smoke test passed."]

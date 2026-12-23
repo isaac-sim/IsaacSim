@@ -1,0 +1,78 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "falling_cube.render_cube.cpp_python"
+title = "Render a Cube with C++ and Python"
+summary = "Render sampled frames of the falling cube with a camera sensor through the C++ API."
+owners = [
+    "isaacsim.client.prims",
+    "isaacsim.client.stage",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+    "isaacsim.context.local",
+    "isaacsim.sensors.participant",
+    "isaacsim.sensors.rendered",
+    "isaacsim.sensors.outputs",
+    "isaacsim.rendering.full.rtx",
+]
+topics = ["cpp", "physics", "python", "rendering", "usd"]
+
+[build]
+adapter = "cmake"
+targets = ["_render_cube_cpp"]
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+python_packages = ["numpy==2.5.3", "ovsensors==0.2.0.1794902779"]
+system = ["cmake", "cpp", "gpu", "python", "python_development"]
+
+[[requirements.modules]]
+name = "isaacsim_common"
+surfaces = ["native_sdk"]
+
+[[requirements.modules]]
+name = "isaacsim_client"
+surfaces = ["native_sdk", "python"]
+
+[[requirements.modules]]
+name = "isaacsim_context"
+surfaces = ["native_sdk", "python"]
+
+[[requirements.modules]]
+name = "isaacsim_simulation"
+surfaces = ["native_sdk"]
+
+[[requirements.modules]]
+name = "isaacsim_physics"
+surfaces = ["native_sdk"]
+
+[[requirements.modules]]
+name = "isaacsim_physics_engines_physx"
+surfaces = ["native_sdk", "python"]
+
+[[requirements.modules]]
+name = "isaacsim_sensors_outputs"
+surfaces = ["native_sdk"]
+
+[[requirements.modules]]
+name = "isaacsim_sensors_participant"
+surfaces = ["native_sdk"]
+
+[[requirements.modules]]
+name = "isaacsim_sensors_rendered"
+surfaces = ["native_sdk", "python"]
+
+[[requirements.modules]]
+name = "isaacsim_rendering_full_rtx"
+surfaces = ["native_sdk", "python"]
+
+[[test]]
+name = "default"
+path = "test.py"
+# The renderer compiles its shaders on the first run against a cold cache, which takes several
+# minutes more than the steady-state run this example otherwise completes in.
+timeout_seconds = 600
+stdout_contains = ["The cube fell.", "The render followed the simulation."]

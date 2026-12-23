@@ -91,8 +91,8 @@ struct type_caster<isaacsim::common::array::Device>
                     PyErr_Clear(); // Overflowed long long.
                     return false;
                 }
-                // Device's integer constructor casts without validating, so screen the range here:
-                // anything below -1 is not a device, and a value beyond int32_t would wrap.
+                // Accept only -1 for the CPU, although Device maps any negative integer to the CPU,
+                // and screen out values beyond int32_t before narrowing.
                 if (ordinal < -1 || ordinal > std::numeric_limits<int32_t>::max())
                 {
                     return false;

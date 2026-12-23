@@ -2,7 +2,9 @@ Package: winresource
 Version: 0.1.17
 Ecosystem: cargo
 License: MIT
-Homepage: https://github.com/BenjaminRi/winresource
+Homepage: https://crates.io/crates/winresource/0.1.17
+
+[LICENSE]
 
 Copyright 2016 Max Resch
 

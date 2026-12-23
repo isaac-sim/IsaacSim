@@ -32,7 +32,7 @@ def test_run_executes_decorated_target_and_writes_result(tmp_path: Path, capsys:
     document = benchmark.run(work, {"value": 4}, seed=7, output=output)
 
     stdout = capsys.readouterr().out
-    assert stdout.startswith("tests.execution.output: valid")
+    assert stdout.startswith("tests.execution.output: valid, n=1, mean ")
     assert f"Result: {output}" in stdout
     assert document["schema"] == RESULT_SCHEMA
     assert document["benchmark"]["parameters"] == {"value": 4}

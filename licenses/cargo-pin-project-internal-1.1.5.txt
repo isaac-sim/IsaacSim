@@ -1,12 +1,13 @@
 Package: pin-project-internal
 Version: 1.1.5
 Ecosystem: cargo
-License: Apache-2.0
-Homepage: https://github.com/taiki-e/pin-project
+License: Apache-2.0 OR MIT
+Homepage: https://crates.io/crates/pin-project-internal/1.1.5
 
---- Exact-version artifact: pin-project-internal-1.1.5/LICENSE-APACHE ---
+[LICENSE-APACHE]
 
-Apache License
+
+                                 Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
 
@@ -183,8 +184,7 @@ Apache License
 
    END OF TERMS AND CONDITIONS
 
-
---- Exact-version artifact: pin-project-internal-1.1.5/LICENSE-MIT ---
+[LICENSE-MIT]
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated

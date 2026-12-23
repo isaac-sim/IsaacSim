@@ -13,6 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+cmake_minimum_required(VERSION 3.26...4.3)
+
 if(NOT BINARY OR NOT EXISTS "${BINARY}" OR NOT SYMBOLS_FILE OR NOT SYMBOL_PREFIX)
     message(FATAL_ERROR "Exported-symbol check requires BINARY, SYMBOLS_FILE, and SYMBOL_PREFIX")
 endif()

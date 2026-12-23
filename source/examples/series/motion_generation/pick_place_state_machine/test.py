@@ -54,6 +54,45 @@ _SETTLE_TILT = 0.20
 _SETTLE_WINDOW_STEPS = 4
 
 
+class RecordingViewer:
+    """Forward to the example's viewer and copy each new render when the example checks ``alive``.
+
+    Args:
+        viewer: Real viewer used by the example.
+        viewport: Context viewport supplying its frames.
+        frames: Destination for ``(width, height, input_ordinal, pixels)`` tuples.
+    """
+
+    def __init__(self, viewer: Any, viewport: Any, frames: list[tuple[int, int, int, bytes]]) -> None:
+        self.viewer = viewer
+        self.viewport = viewport
+        self.frames = frames
+        self.capture = 0
+
+    def __getattr__(self, name: str) -> Any:
+        """Forward other attributes to the viewer."""
+        return getattr(self.viewer, name)
+
+    def __enter__(self) -> RecordingViewer:
+        """Start the viewer."""
+        self.viewer.start()
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        """Close the viewer."""
+        self.viewer.__exit__(*args)
+
+    @property
+    def alive(self) -> bool:
+        """Copy a newly completed render, then report window liveness."""
+        if self.viewport.read_capture_id() > self.capture:
+            self.capture = self.viewport.read_capture_id()
+            frame = self.viewer.read_frame()
+            pixels = frame.read_pixels()
+            self.frames.append((pixels.shape[1], pixels.shape[0], frame.input_ordinal, pixels.tobytes()))
+        return self.viewer.alive
+
+
 @dataclass(frozen=True, slots=True)
 class _PhysicsStep:
     """Copied commands and measurements from one post-physics callback."""
@@ -73,15 +112,14 @@ class _PhysicsStep:
 class _Observations:
     frames: list[tuple[int, int, int, bytes]] = field(default_factory=list)
     steps: list[_PhysicsStep] = field(default_factory=list)
-    callback_error: Exception | None = None
     finger_indices: tuple[int, int] | None = None
     dof_count: int = 0
 
 
 def _rotate(vector: np.ndarray, orientation: np.ndarray) -> np.ndarray:
     quaternion = orientation / np.linalg.norm(orientation)
-    xyz = quaternion[1:]
-    return vector + 2.0 * (quaternion[0] * np.cross(xyz, vector) + np.cross(xyz, np.cross(xyz, vector)))
+    xyz = quaternion[:3]
+    return vector + 2.0 * (quaternion[3] * np.cross(xyz, vector) + np.cross(xyz, np.cross(xyz, vector)))
 
 
 def _tilt_error(orientation: np.ndarray) -> float:
@@ -90,9 +128,7 @@ def _tilt_error(orientation: np.ndarray) -> float:
 
 
 def _validate_transfer(
-    transfer_index: int,
-    closing_steps: list[_PhysicsStep],
-    released_steps: list[_PhysicsStep],
+    transfer_index: int, closing_steps: list[_PhysicsStep], released_steps: list[_PhysicsStep]
 ) -> _PhysicsStep:
     """Validate one independently identified close/lift/open/place cycle.
 
@@ -103,6 +139,10 @@ def _validate_transfer(
 
     Returns:
         Last measurement in the trailing settled window.
+
+    Raises:
+        RuntimeError: The transfer lacks a finger closure, lift, reopening, sustained grasp proximity, or a trailing
+            settled window at its destination.
     """
     stopped = [
         step
@@ -166,6 +206,10 @@ def _validate_physical_behavior(observations: _Observations) -> None:
 
     Args:
         observations: Commands and measurements captured during the example.
+
+    Raises:
+        RuntimeError: No physics steps were observed, the commands do not span the DOF space, the close and open
+            cycles are unexpected, or the support cube is unstable.
     """
     if not observations.steps or observations.finger_indices is None:
         raise RuntimeError("The test did not observe Franka physics steps.")
@@ -206,111 +250,97 @@ def _validate_physical_behavior(observations: _Observations) -> None:
 
 
 def _validate_rendering(observations: _Observations) -> None:
-    """Validate initial, intermediate, and final copied OVGL frames.
+    """Validate initial, intermediate, and final copied OpenGL frames.
 
     Args:
         observations: Frames captured during the example.
+
+    Raises:
+        RuntimeError: Too few frames were rendered, their dimensions or ordinals changed unexpectedly, or the pixels
+            did not change at task boundaries.
     """
     if len(observations.frames) < 3:
-        raise RuntimeError("OVGL did not render initial, intermediate, and final task frames.")
+        raise RuntimeError("OpenGL did not render initial, intermediate, and final task frames.")
     dimensions = {(width, height) for width, height, _, _ in observations.frames}
     ordinals = [ordinal for _, _, ordinal, _ in observations.frames]
     if len(dimensions) != 1 or ordinals != sorted(ordinals) or len(set(ordinals)) != len(ordinals):
-        raise RuntimeError("OVGL frame dimensions or stage ordinals changed unexpectedly.")
+        raise RuntimeError("OpenGL frame dimensions or stage ordinals changed unexpectedly.")
     initial, intermediate, final = (observations.frames[index][3] for index in (0, len(observations.frames) // 2, -1))
     if initial == intermediate or intermediate == final:
-        raise RuntimeError("OVGL did not render changed pixels at task boundaries.")
+        raise RuntimeError("OpenGL did not render changed pixels at task boundaries.")
 
 
 def main() -> None:
-    """Run the example with test-specific physics and rendering observers."""
-    import isaacsim.core.experimental.utils.stage as compatibility_stage_utils
-    import isaacsim.ovgl_viewport.debug as viewport_api
-    from isaacsim.foundation.objects import Stage
-    from isaacsim.physics.entities import ArticulationEntity, RigidBodyEntity
-    from isaacsim.physics.manager import PhysicsEvent, PhysicsManager
+    """Run the example with test-specific physics and rendering observers.
+
+    Raises:
+        RuntimeError: The robot did not complete two ordered pick-and-place transfers with a stable support cube, or the
+            renderer did not produce consistent frames that change across the task.
+    """
+    from isaacsim.client.prims.physics import Articulation, RigidBody
 
     observations = _Observations()
-    physics_manager = PhysicsManager.get_instance()
     articulation = blocks = None
     finger_indices = hand_link_index = None
 
-    def observe_step(_: Any) -> None:
+    def observe_step(context: Any) -> None:
         nonlocal articulation, blocks, finger_indices, hand_link_index
-        if observations.callback_error is not None:
-            return
-        try:
-            if articulation is None:
-                articulation = ArticulationEntity("ovphysx", _ROBOT_PATH)
-                blocks = RigidBodyEntity("ovphysx", list(_BLOCK_PATHS))
-                dof_names = list(articulation.dof_names)
-                link_names = list(articulation.link_names)
-                finger_indices = tuple(dof_names.index(name) for name in _FINGER_JOINTS)
-                hand_link_index = link_names.index(_TOOL_FRAME)
-                observations.finger_indices = finger_indices
-                observations.dof_count = len(dof_names)
+        if articulation is None:
+            # Observe physics through the finalized simulation context. Planning uses a separate UsdContext.
+            articulation = Articulation(context, _ROBOT_PATH)
+            blocks = RigidBody(context, list(_BLOCK_PATHS))
+            dof_names = list(articulation.dof_names)
+            link_names = list(articulation.link_names)
+            finger_indices = tuple(dof_names.index(name) for name in _FINGER_JOINTS)
+            hand_link_index = link_names.index(_TOOL_FRAME)
+            observations.finger_indices = finger_indices
+            observations.dof_count = len(dof_names)
 
-            positions = articulation.get_dof_positions().numpy().reshape(1, observations.dof_count)
-            velocities = articulation.get_dof_velocities().numpy().reshape(1, observations.dof_count)
-            position_targets = (
-                articulation.get_data("dof-position-targets").numpy().copy().reshape(1, observations.dof_count)
+        positions = articulation.get_dof_positions().numpy().reshape(1, observations.dof_count)
+        velocities = articulation.get_dof_velocities().numpy().reshape(1, observations.dof_count)
+        position_targets = articulation.get_dof_position_targets().numpy().copy().reshape(1, observations.dof_count)
+        link_positions, link_orientations = articulation.get_link_world_poses()
+        hand_position = link_positions.numpy()[0, hand_link_index].astype(np.float64, copy=True)
+        hand_orientation = link_orientations.numpy()[0, hand_link_index]
+        grasp_position = hand_position + _rotate(_HAND_TO_GRASP_POSITION, hand_orientation)
+        block_world_positions, block_world_orientations = blocks.get_world_poses()
+        linear_velocities, angular_velocities = blocks.get_velocities()
+        block_positions = block_world_positions.numpy().astype(np.float64, copy=True)
+        observations.steps.append(
+            _PhysicsStep(
+                index=len(observations.steps),
+                position_targets=position_targets,
+                finger_positions=positions[0, list(finger_indices)].astype(np.float64, copy=True),
+                finger_velocities=velocities[0, list(finger_indices)].astype(np.float64, copy=True),
+                grasp_object_distance=float(np.linalg.norm(grasp_position - block_positions[_MOVING_BLOCK])),
+                block_positions=block_positions,
+                block_orientations=block_world_orientations.numpy().astype(np.float64, copy=True),
+                block_linear_velocities=linear_velocities.numpy().copy().reshape(-1, 3),
+                block_angular_velocities=angular_velocities.numpy().copy().reshape(-1, 3),
             )
-            link_transforms = articulation.get_data("link-transforms").numpy().reshape(1, -1, 7)
-            hand = link_transforms[0, hand_link_index]
-            hand_position = hand[:3].astype(np.float64, copy=True)
-            hand_orientation = hand[[6, 3, 4, 5]]
-            grasp_position = hand_position + _rotate(_HAND_TO_GRASP_POSITION, hand_orientation)
-            block_transforms = blocks.get_data("transforms").numpy().reshape(len(_BLOCK_PATHS), 7)
-            linear_velocities, angular_velocities = blocks.get_velocities()
-            block_positions = block_transforms[:, :3].astype(np.float64, copy=True)
-            observations.steps.append(
-                _PhysicsStep(
-                    index=len(observations.steps),
-                    position_targets=position_targets,
-                    finger_positions=positions[0, list(finger_indices)].astype(np.float64, copy=True),
-                    finger_velocities=velocities[0, list(finger_indices)].astype(np.float64, copy=True),
-                    grasp_object_distance=float(np.linalg.norm(grasp_position - block_positions[_MOVING_BLOCK])),
-                    block_positions=block_positions,
-                    block_orientations=block_transforms[:, [6, 3, 4, 5]].astype(np.float64, copy=True),
-                    block_linear_velocities=linear_velocities.numpy().copy().reshape(-1, 3),
-                    block_angular_velocities=angular_velocities.numpy().copy().reshape(-1, 3),
-                )
-            )
-        except Exception as error:
-            # OvPhysX callback dispatch swallows exceptions, so retain them for the test boundary.
-            observations.callback_error = error
+        )
 
-    real_render = viewport_api.Viewport.render
+    real_viewer = example.Viewer
 
-    def observe_render(viewport: Any) -> Any:
-        frame = real_render(viewport)
-        observations.frames.append((frame.width, frame.height, frame.stage_ordinal, bytes(frame.rgba)))
-        return frame
+    def recording_viewer(*args: Any, **kwargs: Any) -> RecordingViewer:
+        return RecordingViewer(real_viewer(*args, **kwargs), args[0], observations.frames)
 
-    previous_compatibility_id = compatibility_stage_utils.get_default_stage_id()
-    stale_stage = Stage("openusd").create_stage(make_default=False)
-    stale_stage_id = stale_stage.get_stage_id()
-    try:
-        compatibility_stage_utils.set_default_stage_id(stale_stage_id)
-        callback_id = physics_manager.register_callback(observe_step, PhysicsEvent.PHYSICS_POST_STEP)
+    real_run = example._run
+
+    def observed_run(context: Any, planning_context: Any) -> Any:
+        program = real_run(context, planning_context)
         try:
-            with patch.object(viewport_api.Viewport, "render", observe_render):
-                example.main(visible=False)
+            for value in program:
+                yield value
+                observe_step(context)
         finally:
-            physics_manager.deregister_callback(callback_id)
+            program.close()
 
-        if compatibility_stage_utils.get_default_stage_id() != stale_stage_id:
-            raise RuntimeError("The example did not restore the caller's compatibility default stage ID.")
+    with patch.object(example, "Viewer", recording_viewer), patch.object(example, "_run", observed_run):
+        example.main(visible=False)
 
-        if observations.callback_error is not None:
-            raise RuntimeError("Post-physics observation failed.") from observations.callback_error
-        _validate_physical_behavior(observations)
-        _validate_rendering(observations)
-    finally:
-        try:
-            compatibility_stage_utils.set_default_stage_id(previous_compatibility_id)
-        finally:
-            stale_stage.close_stage()
+    _validate_physical_behavior(observations)
+    _validate_rendering(observations)
 
     print("Pick-and-place state-machine example passed.")
     print("Headless rendering smoke test passed.")

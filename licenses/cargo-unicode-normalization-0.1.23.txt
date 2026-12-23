@@ -1,23 +1,12 @@
 Package: unicode-normalization
 Version: 0.1.23
 Ecosystem: cargo
-License: Apache-2.0
-Homepage: https://github.com/unicode-rs/unicode-normalization
+License: MIT/Apache-2.0
+Homepage: https://crates.io/crates/unicode-normalization/0.1.23
 
---- Exact-version artifact: unicode-normalization-0.1.23/COPYRIGHT ---
+[LICENSE-APACHE]
 
-Licensed under the Apache License, Version 2.0
-<LICENSE-APACHE or
-http://www.apache.org/licenses/LICENSE-2.0> or the MIT
-license <LICENSE-MIT or http://opensource.org/licenses/MIT>,
-at your option. All files in the project carrying such
-notice may not be copied, modified, or distributed except
-according to those terms.
-
-
---- Exact-version artifact: unicode-normalization-0.1.23/LICENSE-APACHE ---
-
-Apache License
+                              Apache License
                         Version 2.0, January 2004
                      http://www.apache.org/licenses/
 
@@ -211,7 +200,7 @@ Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-        http://www.apache.org/licenses/LICENSE-2.0
+	http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
@@ -219,8 +208,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-
---- Exact-version artifact: unicode-normalization-0.1.23/LICENSE-MIT ---
+[LICENSE-MIT]
 
 Copyright (c) 2015 The Rust Project Developers
 

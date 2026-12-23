@@ -1,0 +1,16 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+// SPDX-License-Identifier: Apache-2.0
+// Generated from the shared renderer-neutral shader sources. Do not edit.
+#include <ovr/shader/common_records.h>
+#include <string>
+namespace ovr::shader {
+std::string_view commonRecordSource() {
+  return R"ovr_common(@OVR_COMMON_MATERIAL_SOURCE@)ovr_common";
+}
+std::string_view commonArenaSource() {
+  static const std::string source = std::string(commonRecordSource()) +
+    R"ovr_common(@OVR_MATERIAL_ARENA_SOURCE@)ovr_common";
+  return source;
+}
+} // namespace ovr::shader

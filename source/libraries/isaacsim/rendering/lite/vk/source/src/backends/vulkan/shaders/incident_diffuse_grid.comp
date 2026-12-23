@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 460
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+#extension GL_GOOGLE_include_directive : require
+#include "incident_moments.glsl"
+#include "../../../shaders/cluster.h"
+#define OVR_SOFTWARE_SET 1
+#include "software_scene.glsl"
+struct GridReceiver {vec4 position,normal;};
+layout(set=0,binding=0,std430) buffer GridReceivers {GridReceiver receivers[];};
+layout(set=0,binding=1,std430) readonly buffer GridLights {LightRecord lights[];};
+layout(set=0,binding=2,std430) buffer GridRecords {IncidentMoments records[];};
+layout(set=0,binding=3,std430) buffer GridState {uint state[];};
+layout(set=0,binding=4,std430) buffer GridWork {uvec4 dispatch;uint queue[];};
+layout(push_constant) uniform GridParameters {uvec4 counts,control,limits,offsets,scheduling;} job;
+layout(local_size_x=64) in;
+uvec4 loadState(uint p){return uvec4(state[p],state[p+1u],state[p+2u],state[p+3u]);}
+void storeState(uint p,uvec4 v){for(uint k=0u;k<4u;++k)state[p+k]=v[k];}
+uint total(){return state[0]*state[1]*state[2];}
+LightRecord canonical(LightRecord l) {
+    // This private field stores the six canonical vectors; shaping is not part
+    // of its rectangle dependency and loads back as "none".
+    if(l.intensityType.w<=2.5)return LightRecord(vec4(0),vec4(0),vec4(0),vec4(0),vec4(0),vec4(0),
+        vec4(0),vec4(0),vec4(-1,-1,0,0));
+    return LightRecord(l.positionRange,l.intensityType,vec4(l.directionOuter.xyz,0),
+        vec4(0,0,l.params.z,0),vec4(l.axisU.xyz,float(l.axisU.w!=0)),vec4(l.axisV.xyz,0),
+        vec4(0),vec4(0),vec4(-1,-1,0,0));
+}
+void storeLight(uint p,LightRecord l) {
+    vec4 v[6]=vec4[6](l.positionRange,l.intensityType,l.directionOuter,l.params,l.axisU,l.axisV);
+    for(uint k=0u;k<6u;++k)storeState(p+k*4u,floatBitsToUint(v[k]));
+}
+LightRecord loadLight(uint p) {
+    return LightRecord(uintBitsToFloat(loadState(p)),uintBitsToFloat(loadState(p+4u)),
+        uintBitsToFloat(loadState(p+8u)),uintBitsToFloat(loadState(p+12u)),
+        uintBitsToFloat(loadState(p+16u)),uintBitsToFloat(loadState(p+20u)),
+        vec4(0),vec4(0),vec4(-1,-1,0,0));
+}
+bool sourceRelevant(LightRecord l,vec3 p) {
+    vec3 d=l.positionRange.xyz-p;
+    float range2=l.positionRange.w*l.positionRange.w;
+    return l.intensityType.w>2.5 && any(greaterThan(l.intensityType.rgb*l.params.z,vec3(0))) &&
+        range2>0 && dot(d,d)<range2 && dot(-d,l.directionOuter.xyz)>0;
+}
+// Conservative finite receiver/emitter hull. No assumption about world axes,
+// receiver normal, source skew, partial horizons or individual sample hits.
+bool outside(vec3 n,vec3 p,vec3 c,vec3 r) {
+    float magnitude=length(n);
+    if(!(magnitude>1e-12) || !incidentFinite(n))return false;
+    n/=magnitude;
+    float support=dot(n,c-p)+dot(abs(n),r);
+    float scale=dot(abs(n),abs(c)+abs(p)+r);
+    return support < -2e-5*max(1,scale);
+}
+bool affected(vec3 p,LightRecord l,uint at) {
+    uvec4 low=loadState(at),high=loadState(at+4u);
+    if(low.w==0u)return false;
+    if(low.w==2u)return true; // Projective/nonfinite influence: full retirement.
+    vec3 lo=uintBitsToFloat(low.xyz),hi=uintBitsToFloat(high.xyz);
+    if(!incidentFinite(lo) || !incidentFinite(hi) || any(greaterThan(lo,hi)))return true;
+    vec3 c=lo*.5+hi*.5,r=hi*.5-lo*.5;
+    vec3 center=l.positionRange.xyz,u=l.axisU.xyz,v=l.axisV.xyz;
+    vec3 plane=cross(u,v);
+    if(dot(plane,p-center)<0)plane=-plane;
+    // The emitting direction may be slightly tilted relative to its geometric
+    // plane. Cap the finite hull with the actual source plane, not that lobe.
+    if(outside(plane,center,c,r) || outside(-plane,p,c,r))return false;
+    vec3 corners[4]=vec3[4](center-u-v,center+u-v,center+u+v,center-u+v);
+    vec3 inside=p*.5+center*.5;
+    for(uint k=0u;k<4u;++k) {
+        vec3 n=cross(corners[(k+1u)&3u]-corners[k],p-corners[k]);
+        if(dot(n,inside-corners[k])<0)n=-n;
+        if(outside(n,corners[k],c,r))return false;
+    }
+    return true;
+}
+void begin() {
+    state[12]=0u;state[13]=0u;state[15]=0u;state[20]=0u;
+    bool reset=state[3]==0u || (job.control.z&2u)!=0u;
+    state[14]=uint(reset || (job.control.z&1u)!=0u || state[16]!=job.control.x ||
+        state[17]!=job.counts.y || state[18]!=swScene[0]);
+    state[21]=uint(reset);
+    if(swScene[0]>job.limits.y || swScene[0]!=job.scheduling.z) {
+        storeState(0u,uvec4(0));state[20]=1u;return;
+    }
+    if(swScene[0]==0u){storeState(0u,uvec4(0));return;}
+    if(reset) {
+        SoftwareNode root=swSceneNode(0u);
+        vec3 extent=root.high-root.low;
+        float longest=max(max(extent.x,extent.y),extent.z);
+        if(root.valid==0u || !(longest>0) || !incidentFinite(extent)) {
+            storeState(0u,uvec4(0));state[20]=2u;return;
+        }
+        float step=longest/float(job.limits.x-1u);
+        vec3 size=max(extent,vec3(longest*1e-4));
+        uvec3 cells=clamp(uvec3(ceil(size/step))+1u,uvec3(4),uvec3(job.limits.x));
+        storeState(0u,uvec4(cells,1));
+        storeState(4u,floatBitsToUint(vec4(root.low+swOrigin()-(size-extent)*.5,0)));
+        storeState(8u,floatBitsToUint(vec4(size/vec3(cells-1u),0)));
+    }
+    state[16]=job.control.x;state[17]=job.counts.y;state[18]=swScene[0];++state[19];
+}
+void compareObject(uint id) {
+    if(id>=swScene[0] || id>=job.limits.y)return;
+    uvec4 object=swObject(id);SoftwareInputInstance instance=swInstance(object.y);
+    uint at=job.offsets.x+id*32u;
+    uint values[24];
+    for(uint c=0u;c<4u;++c)for(uint r=0u;r<4u;++r)values[c*4u+r]=floatBitsToUint(instance.transform[c][r]);
+    values[16]=floatBitsToUint(instance.tint.a);values[17]=floatBitsToUint(instance.factors.y);
+    values[18]=floatBitsToUint(instance.factors.z);values[19]=uint(instance.extraTextures.z);
+    values[20]=uint(instance.extraTextures.w);values[21]=object.z;values[22]=object.x;values[23]=object.y;
+    bool previous=state[at+31u]!=0u,changed=false;
+    for(uint k=0u;k<24u;++k)changed=changed || state[at+k]!=values[k];
+    SoftwareNode root=swGeometryNode(swMesh(object.x).node);
+    vec3 lo=vec3(0),hi=vec3(0);uint valid=0u;
+    bool affine=instance.transform[0].w==0 && instance.transform[1].w==0 &&
+        instance.transform[2].w==0 && instance.transform[3].w==1;
+    if(root.valid!=0u) {
+        valid=2u;
+        if(affine) {
+            vec3 center=root.low*.5+root.high*.5,radius=root.high*.5-root.low*.5;
+            vec3 world=(instance.transform*vec4(center,1)).xyz;
+            vec3 size=abs(instance.transform[0].xyz)*radius.x+
+                abs(instance.transform[1].xyz)*radius.y+abs(instance.transform[2].xyz)*radius.z;
+            lo=world-size;hi=world+size;
+            vec3 margin=vec3(1e-6)+max(abs(lo),abs(hi))*4e-6;
+            lo-=margin;hi+=margin;
+            if(incidentFinite(lo) && incidentFinite(hi))valid=1u;
+        }
+    }
+    uvec4 low=uvec4(floatBitsToUint(lo),valid),high=uvec4(floatBitsToUint(hi),0);
+    changed=changed || any(notEqual(loadState(at+24u),low)) || any(notEqual(loadState(at+28u).xyz,high.xyz));
+    if(previous && changed) {
+        uint outIndex=job.offsets.y+atomicAdd(state[12],1u)*16u;
+        storeState(outIndex,loadState(at+24u));storeState(outIndex+4u,loadState(at+28u));
+        storeState(outIndex+8u,low);storeState(outIndex+12u,high);
+    }
+    for(uint k=0u;k<24u;++k)state[at+k]=values[k];
+    storeState(at+24u,low);storeState(at+28u,uvec4(high.xyz,1u));
+}
+void compareLight(uint id) {
+    if(id>=job.counts.y)return;
+    uint at=job.offsets.z+id*28u;
+    LightRecord current=canonical(lights[id]),old=loadLight(at);
+    vec4 values[6]=vec4[6](current.positionRange,current.intensityType,current.directionOuter,current.params,current.axisU,current.axisV);
+    bool changed=false;
+    for(uint k=0u;k<6u;++k)changed=changed || any(notEqual(loadState(at+k*4u),floatBitsToUint(values[k])));
+    if(state[at+24u]!=0u && changed) {
+        uint outIndex=job.offsets.w+atomicAdd(state[13],1u)*48u;
+        storeLight(outIndex,old);storeLight(outIndex+24u,current);
+    }
+    storeLight(at,current);state[at+24u]=1u;
+}
+void classify(uint id) {
+    if(id>=total() || state[3]==0u)return;
+    if(state[21]!=0u) {
+        uvec3 cell=uvec3(id%state[0],(id/state[0])%state[1],id/(state[0]*state[1]));
+        receivers[id].position=vec4(uintBitsToFloat(loadState(4u)).xyz+vec3(cell)*uintBitsToFloat(loadState(8u)).xyz,0);
+        receivers[id].normal=vec4(0,0,1,0); // diagnostic only
+    }
+    vec3 p=receivers[id].position.xyz;
+    bool dirty=state[14]!=0u;
+    for(uint k=0u;k<state[13] && !dirty;++k) {
+        uint at=job.offsets.w+k*48u;
+        dirty=sourceRelevant(loadLight(at),p) || sourceRelevant(loadLight(at+24u),p);
+    }
+    if(job.control.x!=0u && !dirty && state[12]>0u) {
+        for(uint source=0u;source<job.counts.y && !dirty;++source) {
+            LightRecord light=lights[source];
+            if(light.axisU.w==0 || !sourceRelevant(light,p))continue;
+            for(uint k=0u;k<state[12] && !dirty;++k) {
+                uint at=job.offsets.y+k*16u;
+                dirty=affected(p,light,at) || affected(p,light,at+8u);
+            }
+        }
+    }
+    if(dirty)records[id].state.y=0u;
+    if(records[id].state.y==0u) {
+        uint at=atomicAdd(state[15],1u);
+        if(at<job.scheduling.x)queue[at]=id;
+    }
+}
+void finalize() {
+    uint count=min(state[15],job.scheduling.x),x=min(count,job.scheduling.y);
+    dispatch=uvec4(x,count==0u?1u:(count+x-1u)/x,1u,count);
+}
+void main() {
+    uint id=gl_GlobalInvocationID.x;
+    if(job.control.w==0u){if(id==0u)begin();}
+    else if(job.control.w==1u)compareObject(id);
+    else if(job.control.w==2u)compareLight(id);
+    else if(job.control.w==3u)classify(id);
+    else if(job.control.w==4u){if(id==0u)finalize();}
+}

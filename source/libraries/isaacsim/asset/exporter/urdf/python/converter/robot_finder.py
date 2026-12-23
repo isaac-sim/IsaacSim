@@ -16,14 +16,15 @@
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass, field
 
+from isaacsim.common.logging import Logger
+from isaacsim.common.profiling import ovpc
 from pxr import Sdf, Usd, UsdGeom, UsdPhysics
 
 from .transform_utils import get_prim_name
 
-_logger = logging.getLogger(__name__)
+_logger = Logger(__name__)
 
 
 @dataclass
@@ -46,17 +47,25 @@ class RobotDescription:
     ordered_joints: list[Usd.Prim] = field(default_factory=list)
     loop_joints: list[Usd.Prim] = field(default_factory=list)
     sites: list[SiteInfo] = field(default_factory=list)
-    joint_parent_child: dict[str, tuple[Sdf.Path, Sdf.Path]] = field(default_factory=dict)
+    joint_parent_child: dict[str, tuple[Sdf.Path | None, Sdf.Path | None]] = field(default_factory=dict)
+    reversed_joints: set[str] = field(default_factory=set)
 
 
+@ovpc.profile(
+    name="robot_finder.find_robot", category="isaacsim.asset.exporter.urdf", modes=ovpc.InstrumentationMode.NVTX
+)
 def find_robot(stage: Usd.Stage, root_prim_path: str | None = None) -> RobotDescription:
     """Discover robot structure from a USD stage.
 
-    Discovery priority:
-    1. User-specified root prim path
-    2. IsaacRobotAPI on default prim or subtree
-    3. ArticulationRootAPI on default prim or subtree
-    4. Stage-wide search for ArticulationRootAPI
+    The robot root prim is the prim at *root_prim_path* if it exists, else the
+    default prim, else the first root prim. The articulation root is the first
+    prim with ``ArticulationRootAPI`` on the robot root or in its subtree, else
+    the first one in the whole stage.
+
+    The stage is modified: if the robot root has a ``Physics`` variant set with
+    no selection, a Physics variant is selected. When the robot schema module is
+    available, ``IsaacRobotAPI`` is applied to the robot root and its robot
+    relationships are populated if they have no targets.
 
     Args:
         stage: USD stage to search.
@@ -66,14 +75,14 @@ def find_robot(stage: Usd.Stage, root_prim_path: str | None = None) -> RobotDesc
         RobotDescription with discovered links and joints.
 
     Raises:
-        ValueError: If no articulated robot is found.
+        ValueError: If the stage has no prims, no ``ArticulationRootAPI`` prim is found, or the
+            articulation has no rigid body links.
     """
     desc = RobotDescription()
 
     root_prim = _resolve_root_prim(stage, root_prim_path)
     desc.root_prim = root_prim
 
-    _select_physics_variant(root_prim)
     _ensure_robot_schema(stage, root_prim)
 
     art_root = _find_articulation_root(root_prim)
@@ -94,7 +103,13 @@ def find_robot(stage: Usd.Stage, root_prim_path: str | None = None) -> RobotDesc
     desc.sites = _collect_sites(links)
     desc.name = get_prim_name(root_prim)
     desc.is_fixed_base = _detect_fixed_base(stage, links[0], joints)
-    desc.joint_parent_child = _build_joint_body_map(stage, joints + desc.loop_joints)
+    joint_body_map = _build_joint_body_map(stage, joints + desc.loop_joints)
+    desc.joint_parent_child, desc.reversed_joints = _orient_joint_body_map(
+        desc.root_link,
+        desc.ordered_links,
+        desc.ordered_joints,
+        joint_body_map,
+    )
 
     return desc
 
@@ -108,6 +123,9 @@ def _resolve_root_prim(stage: Usd.Stage, root_prim_path: str | None) -> Usd.Prim
 
     Returns:
         Resolved root prim.
+
+    Raises:
+        ValueError: If the stage has no default prim and no root prims.
     """
     if root_prim_path:
         path = root_prim_path if root_prim_path.startswith("/") else f"/{root_prim_path}"
@@ -126,38 +144,6 @@ def _resolve_root_prim(stage: Usd.Stage, root_prim_path: str | None) -> Usd.Prim
         return children[0]
 
     raise ValueError("Stage has no prims")
-
-
-def _select_physics_variant(prim: Usd.Prim) -> None:
-    """Ensure a Physics variant is selected if the variant set exists.
-
-    Only sets a selection when none is currently active. Never overrides
-    an existing selection.
-
-    Args:
-        prim: USD prim to read.
-    """
-    vsets = prim.GetVariantSets()
-    if not vsets.HasVariantSet("Physics"):
-        return
-
-    vset = vsets.GetVariantSet("Physics")
-    current = vset.GetVariantSelection()
-    if current:
-        return
-
-    choices = vset.GetVariantNames()
-    lower_map = {c.lower(): c for c in choices}
-    if "physx" in lower_map:
-        vset.SetVariantSelection(lower_map["physx"])
-    elif "physics" in lower_map:
-        vset.SetVariantSelection(lower_map["physics"])
-    elif choices:
-        non_none = [c for c in choices if c.lower() != "none"]
-        if non_none:
-            vset.SetVariantSelection(non_none[0])
-        else:
-            vset.SetVariantSelection(choices[0])
 
 
 def _ensure_robot_schema(stage: Usd.Stage, root_prim: Usd.Prim) -> None:
@@ -183,7 +169,7 @@ def _ensure_robot_schema(stage: Usd.Stage, root_prim: Usd.Prim) -> None:
             PopulateRobotSchemaFromArticulation(stage, root_prim)
             _logger.info(f"Populated robot schema relationships for {root_prim.GetPath()}")
     except ImportError:
-        _logger.debug("robot_schema not available, skipping schema population")
+        _logger.verbose("robot_schema not available, skipping schema population")
 
 
 def _find_articulation_root(prim: Usd.Prim) -> Usd.Prim | None:
@@ -218,12 +204,13 @@ def _find_articulation_root_stage_wide(stage: Usd.Stage) -> Usd.Prim | None:
     return None
 
 
-def _get_joint_body(joint_prim: Usd.Prim, body_index: int) -> Sdf.Path | None:
+def _get_joint_body(joint_prim: Usd.Prim, body_index: int, resolve_rigid_body: bool = False) -> Sdf.Path | None:
     """Get the body relationship target for a joint.
 
     Args:
         joint_prim: USD joint prim to read.
         body_index: Body relationship index to read.
+        resolve_rigid_body: Resolve a descendant target to its nearest rigid-body ancestor.
 
     Returns:
         Joint body target path, or None if absent.
@@ -238,8 +225,36 @@ def _get_joint_body(joint_prim: Usd.Prim, body_index: int) -> Sdf.Path | None:
     if rel:
         targets = rel.GetTargets()
         if targets:
-            return targets[0]
+            target = targets[0]
+            if resolve_rigid_body:
+                return _resolve_rigid_body_path(joint_prim.GetStage(), target)
+            return target
     return None
+
+
+def _resolve_rigid_body_path(stage: Usd.Stage, path: Sdf.Path) -> Sdf.Path:
+    """Resolve a joint target to its nearest rigid-body ancestor.
+
+    USD physics joints may target a descendant frame inside a rigid body. The
+    URDF graph must connect link prims, so retain the authored target only when
+    no rigid-body ancestor exists.
+
+    Args:
+        stage: Stage containing the target prim.
+        path: Authored joint body target path.
+
+    Returns:
+        Nearest rigid-body ancestor path, or the authored path if none exists.
+    """
+    prim = stage.GetPrimAtPath(path)
+    while prim and prim.IsValid():
+        if prim.HasAPI(UsdPhysics.RigidBodyAPI):
+            resolved = prim.GetPath()
+            if resolved != path:
+                _logger.verbose(f"Resolved joint body target {path} to rigid body {resolved}")
+            return resolved
+        prim = prim.GetParent()
+    return path
 
 
 def _discover_articulation(
@@ -268,8 +283,8 @@ def _discover_articulation(
     all_body_paths: set[str] = set()
 
     for j in all_joints:
-        body0 = _get_joint_body(j, 0)
-        body1 = _get_joint_body(j, 1)
+        body0 = _get_joint_body(j, 0, resolve_rigid_body=True)
+        body1 = _get_joint_body(j, 1, resolve_rigid_body=True)
         if body0:
             key = str(body0)
             body_to_joints.setdefault(key, []).append((j, 0))
@@ -284,7 +299,9 @@ def _discover_articulation(
 
     if art_root.IsA(UsdPhysics.Joint):
         root_joint = art_root
-        candidate = _get_joint_body(root_joint, 0) or _get_joint_body(root_joint, 1)
+        candidate = _get_joint_body(root_joint, 0, resolve_rigid_body=True) or _get_joint_body(
+            root_joint, 1, resolve_rigid_body=True
+        )
         if candidate:
             root_link = stage.GetPrimAtPath(candidate)
     elif not art_root.HasAPI(UsdPhysics.RigidBodyAPI):
@@ -296,8 +313,8 @@ def _discover_articulation(
 
         rigid_child_paths: set[str] = set()
         for j in all_joints:
-            body0 = _get_joint_body(j, 0)
-            body1 = _get_joint_body(j, 1)
+            body0 = _get_joint_body(j, 0, resolve_rigid_body=True)
+            body1 = _get_joint_body(j, 1, resolve_rigid_body=True)
             if not body1:
                 continue
             body1_key = str(body1)
@@ -329,7 +346,7 @@ def _discover_articulation(
     root_link_key = str(root_link.GetPath())
 
     if not root_joint:
-        for j, bi in body_to_joints.get(root_link_key, []):
+        for j, _bi in body_to_joints.get(root_link_key, []):
             root_joint = j
             break
 
@@ -363,7 +380,7 @@ def _discover_articulation(
                 visited_joints.add(jk)
 
             other_bi = 1 - bi
-            other_path = _get_joint_body(j, other_bi)
+            other_path = _get_joint_body(j, other_bi, resolve_rigid_body=True)
             if not other_path:
                 continue
             if str(other_path) in visited_links:
@@ -396,8 +413,8 @@ def _detect_fixed_base(stage: Usd.Stage, root_link: Usd.Prim, joints: list[Usd.P
         if not j.IsA(UsdPhysics.FixedJoint):
             continue
 
-        body0 = _get_joint_body(j, 0)
-        body1 = _get_joint_body(j, 1)
+        body0 = _get_joint_body(j, 0, resolve_rigid_body=True)
+        body1 = _get_joint_body(j, 1, resolve_rigid_body=True)
 
         target_is_root = False
         other_body = None
@@ -441,10 +458,70 @@ def _build_joint_body_map(
     """
     result = {}
     for j in joints:
-        body0 = _get_joint_body(j, 0) or _get_joint_body_unchecked(j, 0)
-        body1 = _get_joint_body(j, 1) or _get_joint_body_unchecked(j, 1)
+        body0 = _get_joint_body(j, 0, resolve_rigid_body=True) or _get_joint_body_unchecked(j, 0)
+        body1 = _get_joint_body(j, 1, resolve_rigid_body=True) or _get_joint_body_unchecked(j, 1)
+        if body0:
+            body0 = _resolve_rigid_body_path(stage, body0)
+        if body1:
+            body1 = _resolve_rigid_body_path(stage, body1)
         result[str(j.GetPath())] = (body0, body1)
     return result
+
+
+def _orient_joint_body_map(
+    root_link: Usd.Prim,
+    links: list[Usd.Prim],
+    joints: list[Usd.Prim],
+    joint_body_map: dict[str, tuple[Sdf.Path | None, Sdf.Path | None]],
+) -> tuple[dict[str, tuple[Sdf.Path | None, Sdf.Path | None]], set[str]]:
+    """Orient joint bodies away from the articulation root for URDF export.
+
+    USD joint body relationships are not required to follow parent-to-child
+    order. URDF joints are directional, so traverse the rigid-body tree from
+    the root and swap body paths when the authored ``body1`` is the parent.
+
+    Args:
+        root_link: Root rigid body of the articulation.
+        links: Rigid bodies discovered in the articulation.
+        joints: Non-loop joints discovered in the articulation.
+        joint_body_map: Authored and resolved body paths by joint path.
+
+    Returns:
+        Oriented body paths and paths of joints whose bodies were swapped.
+    """
+    oriented = dict(joint_body_map)
+    reversed_joints: set[str] = set()
+    link_paths = {str(link.GetPath()) for link in links}
+    visited = {str(root_link.GetPath())}
+    pending = list(joints)
+
+    while pending:
+        next_pending = []
+        progress = False
+        for joint in pending:
+            joint_path = str(joint.GetPath())
+            body0, body1 = joint_body_map.get(joint_path, (None, None))
+            body0_path = str(body0) if body0 else None
+            body1_path = str(body1) if body1 else None
+            if body0_path not in link_paths or body1_path not in link_paths:
+                continue
+            if body0_path in visited:
+                if body1_path not in visited:
+                    visited.add(body1_path)
+                    progress = True
+                continue
+            if body1_path in visited:
+                oriented[joint_path] = (body1, body0)
+                reversed_joints.add(joint_path)
+                visited.add(body0_path)
+                progress = True
+                continue
+            next_pending.append(joint)
+        if not progress:
+            break
+        pending = next_pending
+
+    return oriented, reversed_joints
 
 
 def _get_joint_body_unchecked(joint_prim: Usd.Prim, body_index: int) -> Sdf.Path | None:

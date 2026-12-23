@@ -100,18 +100,20 @@ def write_result(result: _BenchmarkResult, path: Path) -> dict[str, Any]:
 
 
 def format_summary(document: dict[str, Any]) -> str:
-    """Return one concise human-readable result summary.
+    """Return a human-readable result summary.
 
     Args:
         document: Structured benchmark result document.
 
     Returns:
-        Single-line benchmark status and duration summary.
+        Status, duration statistics and warmup time on one line, followed by one line per error.
 
     """
-    identifier = document["benchmark"]["id"]
-    status = "valid" if document["status"]["valid"] else "invalid"
-    duration = document["metrics"].get("duration_ms", {}).get("statistics", {}).get("mean")
-    if duration is None:
-        return f"{identifier}: {status}"
-    return f"{identifier}: {status}, mean {duration:.6g} ms"
+    line = f"{document['benchmark']['id']}: {'valid' if document['status']['valid'] else 'invalid'}"
+    stats = document["metrics"].get("duration_ms", {}).get("statistics")
+    if stats:
+        line += f", n={stats['count']}, mean {stats['mean']:.6g} ms, p50 {stats['p50']:.6g} ms"
+        line += f", p99 {stats['p99']:.6g} ms, min {stats['minimum']:.6g} ms, max {stats['maximum']:.6g} ms"
+    if "warmup_ms" in document["lifecycle"]:
+        line += f", warmup {document['lifecycle']['warmup_ms']:.6g} ms"
+    return "\n".join([line, *(f"Error: {error}" for error in document["status"]["errors"])])

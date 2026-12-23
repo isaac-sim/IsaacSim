@@ -1,5 +1,11 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 import os
 import sys
+
+# The repo launchers run Pixi Python after Packman init exports PM_MODULE, the run.py beside packmanapi.py.
+sys.path.append(os.path.dirname(os.environ["PM_MODULE"]))
 
 import packmanapi
 from repoman_bootstrapper import repoman_bootstrap

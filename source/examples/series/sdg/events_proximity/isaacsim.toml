@@ -1,0 +1,59 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id = "sdg.events_proximity"
+title = "Capture on Proximity Events"
+summary = "Save RGB, 2D boxes, labels, and raycast distances when objects enter the near range."
+owners = [
+    "isaacsim.client.prims",
+    "isaacsim.client.stage",
+    "isaacsim.client.utils",
+    "isaacsim.common.system",
+    "isaacsim.context.local",
+    "isaacsim.simulation",
+    "isaacsim.physics.manager",
+    "isaacsim.physics_engines.physx",
+    "isaacsim.physics.registration",
+    "isaacsim.sensors.participant",
+    "isaacsim.sensors.rendered",
+    "isaacsim.sensors.outputs",
+    "isaacsim.rendering.full.rtx",
+]
+topics = ["physics", "python", "rendering", "sensors", "synthetic_data", "usd"]
+
+[build]
+adapter = "none"
+
+[run]
+adapter = "python"
+path = "main.py"
+
+[requirements]
+python_packages = [
+    "numpy==2.5.3",
+    "ovannotators==0.3.0",
+    "ovsensors==0.2.0.1794902779",
+    "warp-lang==1.18.0",
+    "pillow==13.0.0",
+]
+system = ["gpu", "python"]
+modules = [
+    { name = "isaacsim_client", surfaces = ["python"] },
+    { name = "isaacsim_context", surfaces = ["python"] },
+    { name = "isaacsim_simulation", surfaces = ["python"] },
+    { name = "isaacsim_physics", surfaces = ["python"] },
+    { name = "isaacsim_physics_engines_physx", surfaces = ["python"] },
+    { name = "isaacsim_common", surfaces = ["python"] },
+    { name = "isaacsim_sensors_outputs", surfaces = ["python"] },
+    { name = "isaacsim_sensors_participant", surfaces = ["python"] },
+    { name = "isaacsim_sensors_rendered", surfaces = ["python"] },
+    { name = "isaacsim_rendering_full_rtx", surfaces = ["python"] },
+]
+
+[[test]]
+name = "default"
+path = "test.py"
+# A cold renderer shader cache can take several minutes to prepare.
+# Allow for the second run against the same output directory.
+timeout_seconds = 900
+stdout_contains = ["Event capture validation passed."]

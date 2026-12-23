@@ -1,0 +1,26 @@
+#usda 1.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+( subLayers = [@usd/schema.usda@] )
+
+over "GLOBAL" (
+    customData = {
+        string libraryName = "IsaacSensorPublication"
+        string libraryPath = "./"
+        string libraryPrefix = "IsaacSensorPublicationSchema"
+        bool skipCodeGeneration = true
+    }
+) {}
+
+class "IsaacSensorPublicationAPI" (
+    inherits = </APISchemaBase>
+    customData = {
+        string className = "API"
+        token apiSchemaType = "singleApply"
+    }
+    doc = "Capture and publication configuration of a sensor, which applies to any prim type and does not start capture."
+) {
+    bool isaac:sensor:enabled = true (doc = "Enables capture when a consumer honors this setting.")
+    uint isaac:sensor:host = 0 (doc = "Host whose sensor participant serves the sensor: a sensor participant serves the products whose host equals its own.")
+    token isaac:sensor:provider (doc = "Token of the sensor participant provider that serves the sensor, such as a renderer's RENDERER_ID.")
+}

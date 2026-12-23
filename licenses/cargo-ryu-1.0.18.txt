@@ -1,12 +1,12 @@
 Package: ryu
 Version: 1.0.18
 Ecosystem: cargo
-License: Apache-2.0
-Homepage: https://github.com/dtolnay/ryu
+License: Apache-2.0 OR BSL-1.0
+Homepage: https://crates.io/crates/ryu/1.0.18
 
---- Exact-version artifact: ryu-1.0.18/LICENSE-APACHE ---
+[LICENSE-APACHE]
 
-Apache License
+                              Apache License
                         Version 2.0, January 2004
                      http://www.apache.org/licenses/
 
@@ -183,8 +183,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
 END OF TERMS AND CONDITIONS
 
-
---- Exact-version artifact: ryu-1.0.18/LICENSE-BOOST ---
+[LICENSE-BOOST]
 
 Boost Software License - Version 1.0 - August 17th, 2003
 

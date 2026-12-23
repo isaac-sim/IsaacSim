@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import filecmp
-import logging
 import os
 import re
 import shutil
@@ -26,11 +25,12 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
+from isaacsim.common.logging import Logger
 from pxr import Ar, Sdf, Usd, UsdShade
 
 from .transform_utils import get_prim_name, linear_to_srgb
 
-_logger = logging.getLogger(__name__)
+_logger = Logger(__name__)
 
 _ENCODED_UDIM_TOKEN = re.compile(r"%3cudim%3e", re.IGNORECASE)
 _LITERAL_UDIM_TOKEN = re.compile(r"<udim>", re.IGNORECASE)
@@ -141,7 +141,7 @@ def _authoring_layer(source_property: Any, prim: Usd.Prim) -> Sdf.Layer | None:
                 if layer:
                     return layer
         except Exception as exc:
-            _logger.debug(f"Could not inspect texture property stack: {exc}")
+            _logger.verbose(f"Could not inspect texture property stack: {exc}")
 
     stage = prim.GetStage() if prim else None
     return stage.GetRootLayer() if stage else None
@@ -156,10 +156,42 @@ def get_texture_source_attribute(texture_input: UsdShade.Input) -> Usd.Attribute
     Returns:
         Attribute authoring the texture asset, including its authoring layer.
     """
+    return _get_connected_asset_attribute(texture_input, set()) or texture_input.GetAttr()
+
+
+def _get_connected_asset_attribute(texture_input: UsdShade.Input, visited: set[str]) -> Usd.Attribute | None:
+    """Resolve an asset attribute by following input-to-input connections.
+
+    Args:
+        texture_input: Input whose connected asset attribute should be resolved.
+        visited: Property paths already visited while resolving the connection.
+
+    Returns:
+        Connected asset attribute, or None if unavailable.
+    """
+    input_path = str(texture_input.GetAttr().GetPath())
+    if input_path in visited:
+        return None
+    visited.add(input_path)
+
+    for source in _get_sources(texture_input):
+        if not source.source:
+            continue
+        source_input = source.source.GetInput(source.sourceName)
+        if source_input:
+            attribute = _get_connected_asset_attribute(source_input, visited)
+            if attribute:
+                return attribute
+
     for attribute in texture_input.GetValueProducingAttributes():
-        if attribute.GetTypeName() == Sdf.ValueTypeNames.Asset:
+        if (
+            attribute.GetPath() != texture_input.GetAttr().GetPath()
+            and attribute.GetTypeName() == Sdf.ValueTypeNames.Asset
+        ):
             return attribute
-    return texture_input.GetAttr()
+
+    attribute = texture_input.GetAttr()
+    return attribute if attribute.GetTypeName() == Sdf.ValueTypeNames.Asset else None
 
 
 def resolve_texture_paths(value: Any, prim: Usd.Prim, source_property: Any | None = None) -> list[str]:
@@ -400,28 +432,6 @@ def collect_materials(links_data: list[Any], output_dir: str | None = None) -> l
                 seen[visual.material_name] = mat_data
 
     return list(seen.values())
-
-
-def read_material_from_prim(prim: Usd.Prim, output_dir: str | None = None) -> MaterialData | None:
-    """Read material data from a geometry prim's material binding.
-
-    Args:
-        prim: Geometry prim that may have a bound material.
-        output_dir: Directory for copying texture files.
-
-    Returns:
-        MaterialData or None.
-    """
-    binding_api = UsdShade.MaterialBindingAPI(prim)
-    if not binding_api:
-        return None
-
-    bound = binding_api.ComputeBoundMaterial()
-    if not bound or not bound[0]:
-        return None
-
-    material = bound[0]
-    return read_material(material, output_dir)
 
 
 def read_material(material: UsdShade.Material, output_dir: str | None = None) -> MaterialData | None:

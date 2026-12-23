@@ -27,61 +27,73 @@ _MINIMUM_DISTANCE = 0.05
 _WHEEL_VELOCITY_TOLERANCE = 0.35
 
 
-class _ObservedViewport:
-    """Record owned frame data while forwarding to a real viewport.
+class RecordingViewer:
+    """Forward to the example's viewer and copy each new render when the example checks ``alive``.
 
     Args:
-        viewport: Real viewport receiving forwarded calls.
-        frames: Destination for captured frame ordinals and pixels.
+        viewer: Real viewer used by the example.
+        viewport: Context viewport supplying its frames.
+        frames: Destination for ``(width, height, input_ordinal, pixels)`` tuples.
     """
 
-    def __init__(self, viewport: Any, frames: list[tuple[int, bytes]]) -> None:
-        self._viewport = viewport
-        self._frames = frames
+    def __init__(self, viewer: Any, viewport: Any, frames: list[tuple[int, int, int, bytes]]) -> None:
+        self.viewer = viewer
+        self.viewport = viewport
+        self.frames = frames
+        self.capture = 0
 
     def __getattr__(self, name: str) -> Any:
-        return getattr(self._viewport, name)
+        """Forward other attributes to the viewer."""
+        return getattr(self.viewer, name)
 
-    def render(self) -> Any:
-        """Render and retain frame data needed after the viewport closes.
+    def __enter__(self) -> RecordingViewer:
+        """Start the viewer."""
+        self.viewer.start()
+        return self
 
-        Returns:
-            Frame returned by the real viewport.
-        """
-        frame = self._viewport.render()
-        self._frames.append((frame.stage_ordinal, bytes(frame.rgba)))
-        return frame
+    def __exit__(self, *args: Any) -> None:
+        """Close the viewer."""
+        self.viewer.__exit__(*args)
+
+    @property
+    def alive(self) -> bool:
+        """Copy a newly completed render, then report window liveness."""
+        if self.viewport.read_capture_id() > self.capture:
+            self.capture = self.viewport.read_capture_id()
+            frame = self.viewer.read_frame()
+            pixels = frame.read_pixels()
+            self.frames.append((pixels.shape[1], pixels.shape[0], frame.input_ordinal, pixels.tobytes()))
+            if len(self.frames) > 2:
+                del self.frames[1]
+        return self.viewer.alive
 
 
 def main() -> None:
-    """Run the example headlessly and validate its observable behavior."""
-    import isaacsim.ovgl_viewport.debug as viewport_api
+    """Run the example headlessly and validate its observable behavior.
 
-    frames: list[tuple[int, bytes]] = []
+    Raises:
+        RuntimeError: The example does not report exactly one result, the wheel velocities do not track the targets,
+            the robot does not move, or the rendered transforms do not update.
+    """
+    frames: list[tuple[int, int, int, bytes]] = []
     results: list[tuple[np.ndarray, np.ndarray, float]] = []
-    real_viewport = viewport_api.Viewport
+    real_viewer = example.Viewer
     real_report_result = example._report_result
 
-    def observed_viewport(*args: Any, **kwargs: Any) -> _ObservedViewport:
-        return _ObservedViewport(real_viewport(*args, **kwargs), frames)
+    def recording_viewer(*args: Any, **kwargs: Any) -> RecordingViewer:
+        return RecordingViewer(real_viewer(*args, **kwargs), args[0], frames)
 
     def observed_report_result(
-        robot: Any,
-        initial_position: np.ndarray,
-        wheel_indices: np.ndarray,
-        commanded_wheel_velocities: np.ndarray,
+        robot: Any, initial_position: np.ndarray, wheel_indices: np.ndarray, commanded_wheel_velocities: np.ndarray
     ) -> tuple[np.ndarray, float]:
         measured_wheel_velocities, distance = real_report_result(
-            robot,
-            initial_position,
-            wheel_indices,
-            commanded_wheel_velocities,
+            robot, initial_position, wheel_indices, commanded_wheel_velocities
         )
         results.append((measured_wheel_velocities, commanded_wheel_velocities, distance))
         return measured_wheel_velocities, distance
 
     with (
-        patch.object(viewport_api, "Viewport", observed_viewport),
+        patch.object(example, "Viewer", recording_viewer),
         patch.object(example, "_report_result", observed_report_result),
     ):
         example.main(visible=False)
@@ -89,16 +101,12 @@ def main() -> None:
     if len(results) != 1:
         raise RuntimeError("The holonomic-drive example did not report exactly one result.")
     measured_wheel_velocities, commanded_wheel_velocities, distance = results[0]
-    if not np.allclose(
-        measured_wheel_velocities,
-        commanded_wheel_velocities,
-        atol=_WHEEL_VELOCITY_TOLERANCE,
-    ):
+    if not np.allclose(measured_wheel_velocities, commanded_wheel_velocities, atol=_WHEEL_VELOCITY_TOLERANCE):
         raise RuntimeError("Kaya's measured wheel velocities did not track the holonomic-drive controller targets.")
     if distance < _MINIMUM_DISTANCE:
         raise RuntimeError("The holonomic-drive robot did not move.")
-    if len(frames) < 2 or frames[-1][0] <= frames[0][0] or frames[-1][1] == frames[0][1]:
-        raise RuntimeError("OVGL did not render the holonomic-drive transform updates.")
+    if len(frames) < 2 or frames[-1][2] <= frames[0][2] or frames[-1][3] == frames[0][3]:
+        raise RuntimeError("OpenGL did not render the holonomic-drive transform updates.")
     print("Holonomic drive example passed.")
     print("Headless holonomic-drive rendering test passed.")
 

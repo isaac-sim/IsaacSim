@@ -62,10 +62,12 @@ enum class InitializeResult : int
  * @param[in] usdIdentifier Numeric USD stage-cache identifier, such as `"123"`, or `nullptr` or an empty string when
  *                          unavailable. The value is interpreted as an identifier, not as a file path.
  * @return `InitializeResult::eOk` when every participating initialization callback succeeds,
- *         `InitializeResult::eFailed` when initialization fails without an observed cleanup problem, or
+ *         `InitializeResult::eFailed` when initialization fails without an observed cleanup problem, including when no
+ *         simulation is active as the call dispatches, or
  *         `InitializeResult::eFailedDirty` when cleanup fails or its status cannot be determined.
  *
- * @note The OV PhysX backend reads `ovstage` at ordinal 1. Populate that ordinal when using this backend.
+ * @note When the PhysX backend is active, populate ordinal 1 of `ovstage`; that backend reads the stage at that
+ *       ordinal.
  * @note Exceptions raised by backend initialization or rollback callbacks are converted to a failure result.
  */
 ISAACSIM_PHYSICS_MANAGER_API InitializeResult initialize(void* ovstage, const char* usdIdentifier);
@@ -84,14 +86,15 @@ ISAACSIM_PHYSICS_MANAGER_API InitializeResult initialize(void* ovstage, const ch
 ISAACSIM_PHYSICS_MANAGER_API bool close();
 
 /**
- * @brief Gets the USD stage identifier reported by the first active backend that exposes the query.
+ * @brief Gets the USD stage identifier reported by an active backend that exposes the query.
  *
- * @return The value reported by the first active backend that exposes the query, or `0` if none does. A value of `0`
- *         may also represent an attached caller-owned stage without a StageCache identifier.
+ * @return The value reported by an active backend that exposes the query, or `0` if none does. When several do, which
+ *         one answers is unspecified. A value of `0` may also represent an attached caller-owned stage without a
+ *         StageCache identifier.
  *
  * @note Exceptions raised by the selected backend query callback propagate to the caller.
  */
-ISAACSIM_PHYSICS_MANAGER_API long getAttachedStage();
+ISAACSIM_PHYSICS_MANAGER_API int64_t getAttachedStage();
 
 /**
  * @brief Starts an asynchronous simulation step on every active physics backend.
@@ -157,7 +160,7 @@ ISAACSIM_PHYSICS_MANAGER_API bool checkResults();
 ISAACSIM_PHYSICS_MANAGER_API bool publishTransformsToStage();
 
 /**
- * @brief Forces every active physics backend to process buffered scene changes.
+ * @brief Asks every active physics backend to process buffered scene changes; a backend may ignore the request.
  *
  * Use this function when a later edit depends on an earlier buffered edit. For example, flush after adding a prim and
  * before redirecting an existing relationship to that prim.
@@ -191,6 +194,8 @@ ISAACSIM_PHYSICS_MANAGER_API bool isChangeTrackingPaused(registration::Simulatio
 /**
  * @brief Subscribes to contact-report events from physics backends.
  *
+ * The subscription is made on every registered simulation that supports it, active or not.
+ *
  * @param[in] onEvent Callback invoked when a contact report is available.
  * @return A subscription identifier for use with `unsubscribePhysicsContactReportEvents()`, or
  *         `registration::g_kInvalidSubscriptionId` if no backend accepted the subscription.
@@ -217,23 +222,26 @@ ISAACSIM_PHYSICS_MANAGER_API registration::SubscriptionId subscribePhysicsContac
 ISAACSIM_PHYSICS_MANAGER_API void unsubscribePhysicsContactReportEvents(registration::SubscriptionId subscriptionId);
 
 /**
- * @brief Gets the configured simulation frequency for a physics scene.
+ * @brief Gets the simulation frequency the backend reports for a physics scene.
+ * @details Backends may ignore @p stageId and @p scenePath and report a fixed rate.
  *
  * @param[in] simulationId Identifier of the simulation to query.
  * @param[in] stageId USD stage-cache identifier containing the scene.
  * @param[in] scenePath Encoded USD path of the physics scene, or `0` to query the first available scene.
- * @return The configured number of simulation steps per second, or `0` if the simulation is unknown or does not
+ * @return The reported number of simulation steps per second, or `0` if the simulation is unknown or does not
  *         expose the query.
  *
  * @note Exceptions raised by the selected backend query callback propagate to the caller.
  * @note The simulation may be queried while inactive, but it must remain registered.
  */
 ISAACSIM_PHYSICS_MANAGER_API uint32_t getSimulationTimeStepsPerSecond(registration::SimulationId simulationId,
-                                                                      long stageId,
+                                                                      int64_t stageId,
                                                                       registration::PathToken scenePath);
 
 /**
- * @brief Gets a simulation's monotonically increasing step timestamp.
+ * @brief Gets a simulation's step timestamp.
+ *
+ * The timestamp increases with each step; a backend may reset it when a stage is attached or initialized.
  *
  * @param[in] simulationId Identifier of the simulation to query.
  * @return The current simulation timestamp, or `0` if the simulation is unknown or does not expose the query.
@@ -259,6 +267,8 @@ ISAACSIM_PHYSICS_MANAGER_API uint64_t getSimulationStepCount(registration::Simul
 
 /**
  * @brief Subscribes to events before or after each physics step.
+ *
+ * The subscription is made on every registered simulation that supports it, active or not.
  *
  * @param[in] preStep `true` to invoke the callback before each step; `false` to invoke it after each step.
  * @param[in] order Callback priority. Lower values run before higher values.
@@ -299,7 +309,9 @@ ISAACSIM_PHYSICS_MANAGER_API void unsubscribePhysicsOnStepEvents(registration::S
  *                       nonzero. Its contents are defined only when the function returns `true`.
  * @return `true` if the backend completed the capability query and populated `isCapable`; otherwise, `false`.
  *
- * @note Exceptions raised by the selected backend query callback propagate to the caller.
+ * @note Exceptions raised by the selected backend query callback propagate to the caller. A callback registered from
+ *       Python instead reports its Python exceptions, and malformed return values, as unraisable and returns `false`;
+ *       when it succeeds, schema names its result list does not cover are reported as unsupported.
  * @note The simulation may be queried while inactive, but it must remain registered.
  */
 ISAACSIM_PHYSICS_MANAGER_API bool isCapableOfSimulating(registration::SimulationId simulationId,
