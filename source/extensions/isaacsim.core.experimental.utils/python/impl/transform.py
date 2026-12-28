@@ -634,10 +634,12 @@ def quaternion_to_euler_angles(
     quaternion_flat = quaternion.reshape((batch_size, 4))
     output = wp.empty(shape=(batch_size, 3), dtype=quaternion.dtype, device=quaternion.device)
 
+    # cos(pitch) below which roll and yaw are no longer separately observable at the input precision
+    gimbal_lock_tolerance = 3.5e-4 if quaternion.dtype == wp.float32 else 1.0e-6
     wp.launch(
         _wk_quaternion_to_euler_angles,
         dim=batch_size,
-        inputs=[quaternion_flat, output, degrees, extrinsic],
+        inputs=[quaternion_flat, output, degrees, extrinsic, gimbal_lock_tolerance],
         device=quaternion.device,
     )
 
@@ -1180,6 +1182,7 @@ def _wk_quaternion_to_euler_angles(
     output: wp.array(ndim=2),
     degrees: bool,
     extrinsic: bool,
+    gimbal_lock_tolerance: float,
 ) -> None:
     """Convert quaternion to Euler angles using Warp kernel.
 
@@ -1191,6 +1194,7 @@ def _wk_quaternion_to_euler_angles(
         output: Output array for Euler angles with shape (batch_size, 3).
         degrees: Whether to return angles in degrees.
         extrinsic: Whether to use extrinsic convention (ZYX) or intrinsic convention (XYZ).
+        gimbal_lock_tolerance: Value of cos(pitch) at or below which the gimbal lock branch is used.
     """
     i = wp.tid()
 
@@ -1231,15 +1235,15 @@ def _wk_quaternion_to_euler_angles(
         # For extrinsic ZYX convention: R = Rz(yaw) * Ry(pitch) * Rx(roll)
         # Output order is [X, Y, Z] = [roll, pitch, yaw]
 
-        # pitch = -asin(m20)
-        m20_clamped = wp.clamp(m20, -one, one)
-        pitch = -wp.asin(m20_clamped)
+        # cos(pitch) from the first column, m00 = cos(pitch) * cos(yaw) and m10 = cos(pitch) * sin(yaw).
+        # cos(asin(m20)) is not usable for this: a float32 m20 one rounding step below 1 gives 3.5e-4.
+        cos_pitch = wp.sqrt(m00 * m00 + m10 * m10)
+        pitch = wp.atan2(-m20, cos_pitch)
 
         # Check for gimbal lock (pitch near +/- 90 degrees)
-        cos_pitch = wp.cos(pitch)
-        threshold = zero + output.dtype(1e-6)
+        threshold = zero + output.dtype(gimbal_lock_tolerance)
 
-        if wp.abs(cos_pitch) > threshold:
+        if cos_pitch > threshold:
             # Normal case: no gimbal lock
             roll = wp.atan2(m21, m22)
             yaw = wp.atan2(m10, m00)
@@ -1256,14 +1260,13 @@ def _wk_quaternion_to_euler_angles(
         # For intrinsic XYZ convention: R = Rx(roll) * Ry(pitch) * Rz(yaw)
         # Output order is [X, Y, Z] = [roll, pitch, yaw]
 
-        # pitch = asin(m02)
-        m02_clamped = wp.clamp(m02, -one, one)
-        pitch = wp.asin(m02_clamped)
+        # cos(pitch) from the first row, m00 = cos(pitch) * cos(yaw) and m01 = -cos(pitch) * sin(yaw)
+        cos_pitch = wp.sqrt(m00 * m00 + m01 * m01)
+        pitch = wp.atan2(m02, cos_pitch)
 
-        cos_pitch = wp.cos(pitch)
-        threshold = zero + output.dtype(1e-6)
+        threshold = zero + output.dtype(gimbal_lock_tolerance)
 
-        if wp.abs(cos_pitch) > threshold:
+        if cos_pitch > threshold:
             roll = wp.atan2(-m12, m22)
             # For intrinsic XYZ, yaw uses m00 in the denominator (not m11)
             yaw = wp.atan2(-m01, m00)
