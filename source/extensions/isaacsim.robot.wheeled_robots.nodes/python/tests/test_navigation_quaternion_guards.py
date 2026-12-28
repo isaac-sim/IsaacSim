@@ -189,3 +189,50 @@ class TestNavigationQuaternionGuards(ogts.OmniGraphTestCase):
         angular_velocity = og.Controller(og.Controller.attribute("outputs:angularVelocity", stanley_node)).get()
         self.assertTrue(np.isfinite(linear_velocity))
         self.assertTrue(np.isfinite(angular_velocity))
+
+    async def test_stanley_control_applies_control_gain(self) -> None:
+        """StanleyControlPID should scale its cross-track steering correction by the control gain (gains[0])."""
+        wheel_base, step, velocity_gain, steering_limit = 0.4132, 1.0 / 6.0, 0.1, 0.0872665
+        max_velocity, speed, offset = 1.5, 1.0, 0.01
+        # straight path along +x; the robot follows it at 1 m/s, 1 cm to its right, so the heading error is zero
+        num_points = 51
+        path_arrays = np.concatenate(
+            [np.ones(num_points), np.linspace(0.0, 5.0, num_points), np.zeros(num_points), np.zeros(num_points)]
+        )
+        graph, [stanley_node], _, _ = og.Controller.edit(
+            {"graph_path": "/ActionGraph"},
+            {
+                og.Controller.Keys.CREATE_NODES: [
+                    ("StanleyControlPID", "isaacsim.robot.wheeled_robots.StanleyControlPID"),
+                ],
+                og.Controller.Keys.SET_VALUES: [
+                    ("StanleyControlPID.inputs:currentPosition", [1.0, -offset, 0.0]),
+                    ("StanleyControlPID.inputs:currentOrientation", [0.0, 0.0, 0.0, 1.0]),
+                    ("StanleyControlPID.inputs:currentSpeed", [speed, 0.0, 0.0]),
+                    ("StanleyControlPID.inputs:reachedGoal", [False, False]),
+                    ("StanleyControlPID.inputs:pathArrays", path_arrays.tolist()),
+                    ("StanleyControlPID.inputs:target", [5.0, 0.0, 0.0]),
+                    ("StanleyControlPID.inputs:targetChanged", True),
+                    ("StanleyControlPID.inputs:thresholds", [0.1, 0.1]),
+                    ("StanleyControlPID.inputs:maxVelocity", max_velocity),
+                    ("StanleyControlPID.inputs:wheelBase", wheel_base),
+                    ("StanleyControlPID.inputs:step", step),
+                ],
+            },
+        )
+
+        gains_attribute = og.Controller.attribute("inputs:gains", stanley_node)
+        angular_velocity_attribute = og.Controller.attribute("outputs:angularVelocity", stanley_node)
+
+        angular_velocities = []
+        for control_gain in (0.5, 1.0, 2.0, 4.0):
+            og.Controller.set(gains_attribute, [control_gain, velocity_gain, steering_limit])
+            await og.Controller.evaluate(graph)
+            angular_velocities.append(og.Controller(angular_velocity_attribute).get())
+
+        # The cross-track correction is atan2(gain * offset, speed), which stays below the steering limit here,
+        # so each doubling of the gain has to steer harder back toward the path.
+        self.assertLess(np.arctan2(4.0 * offset, speed), steering_limit)
+        self.assertGreater(angular_velocities[0], 0.0)
+        for smaller, larger in zip(angular_velocities, angular_velocities[1:]):
+            self.assertGreater(larger, 1.5 * smaller)

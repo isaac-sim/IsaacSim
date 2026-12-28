@@ -163,7 +163,7 @@ class OgnStanleyControlPID:
         if not state.rotate_only:  # if driving & steering is needed
             ai = pid_control(state.sp[state.target_idx], stanley_state.v, Kp) / state.s  # linear acceleration
             di, state.target_idx = stanley_control(
-                stanley_state, state.rx, state.ry, state.ryaw, state.target_idx, K
+                stanley_state, state.rx, state.ry, state.ryaw, state.target_idx, k=K
             )  # delta rot and path array index closest to current pos/rot
 
             stanley_state.update(
