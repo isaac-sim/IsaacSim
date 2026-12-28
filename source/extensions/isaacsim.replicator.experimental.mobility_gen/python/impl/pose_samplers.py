@@ -58,7 +58,9 @@ class PoseSampler:
             The sampled 2D pose.
         """
         pose_px = self.sample_px(occupancy_map)
-        world_pt = occupancy_map.pixel_to_world(Point2d(pose_px.x, pose_px.y))
+        # Convert the center of the sampled cell. Its corner lies on the boundary with the neighboring cells,
+        # where rounding can make the occupancy map look the pose up in a neighbor that is not freespace.
+        world_pt = occupancy_map.pixel_to_world(Point2d(pose_px.x + 0.5, pose_px.y + 0.5))
         return Pose2d(world_pt.x, world_pt.y, pose_px.theta)
 
 

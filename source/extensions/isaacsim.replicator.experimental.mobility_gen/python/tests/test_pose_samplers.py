@@ -22,6 +22,7 @@ from unittest.mock import patch
 
 import numpy as np
 import omni.kit.test
+from isaacsim.replicator.experimental.mobility_gen.impl.occupancy_map import OccupancyMap, OccupancyMapDataValue
 
 # ---------------------------------------------------------------------------
 # Load GridPoseSampler from source without the isaacsim package installed.
@@ -56,6 +57,7 @@ class Pose2d:
 _globs = {"OccupancyMap": object, "Point2d": Point2d, "Pose2d": Pose2d}
 exec(compile(_STRIPPED, "pose_samplers.py", "exec"), _globs)
 GridPoseSampler = _globs["GridPoseSampler"]
+UniformPoseSampler = _globs["UniformPoseSampler"]
 
 
 # ---------------------------------------------------------------------------
@@ -142,3 +144,24 @@ class TestGridPoseSamplerBlockContainment(omni.kit.test.AsyncTestCase):
         fixed[y_min : y_min + bsz, x_min : x_min + bsz] = True
         n = np.count_nonzero(fixed)
         self.assertEqual(n, bsz * bsz, f"Fixed mask should cover {bsz*bsz} px, got {n}.")
+
+
+class TestPoseSamplerWorldPoseInFreespace(omni.kit.test.AsyncTestCase):
+    """A pose sampled in world coordinates must lie in the freespace cell it was sampled from."""
+
+    SIZE = 81
+
+    def _single_free_cell_map(self, index: int) -> OccupancyMap:
+        """Build an occupied map whose only free cell is at (row index, column index)."""
+        data = np.full((self.SIZE, self.SIZE), OccupancyMapDataValue.OCCUPIED, dtype=np.uint8)
+        data[index, index] = OccupancyMapDataValue.FREESPACE
+        return OccupancyMap(data=data, resolution=0.05, origin=(0.0, 0.0, 0.0))
+
+    async def test_sampled_world_pose_is_in_freespace(self) -> None:
+        """The occupancy map must report the pose sampled from its only free cell as freespace."""
+        for sampler in (UniformPoseSampler(), GridPoseSampler(1.0)):
+            for index in range(1, self.SIZE - 1):
+                with self.subTest(sampler=type(sampler).__name__, cell=index):
+                    omap = self._single_free_cell_map(index)
+                    pose = sampler.sample(omap)
+                    self.assertTrue(omap.check_world_point_in_freespace(pose))
