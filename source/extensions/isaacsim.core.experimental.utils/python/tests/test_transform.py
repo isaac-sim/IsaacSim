@@ -704,6 +704,30 @@ class TestTransform(omni.kit.test.AsyncTestCase):
         # Check 90 deg Z rotation gives [0, 0, pi/2]
         self.assertTrue(np.allclose(result_np[3, 2], np.pi / 2, atol=self.tolerance))
 
+    async def test_quaternion_to_euler_angles_gimbal_lock_float32(self) -> None:
+        """Test float32 quaternions at pitch = +/-90 degrees convert to angles of the same rotation."""
+        angles = np.arange(-180.0, 180.0, 15.0)
+        euler_angles = np.array(
+            [[roll, pitch, yaw] for pitch in (90.0, -90.0) for roll in angles for yaw in angles],
+            dtype=np.float32,
+        )
+
+        for extrinsic in (True, False):
+            quaternion = transform_utils.euler_angles_to_quaternion(euler_angles, degrees=True, extrinsic=extrinsic)
+            self.assertEqual(quaternion.dtype, wp.float32)
+
+            result = transform_utils.quaternion_to_euler_angles(quaternion, degrees=True, extrinsic=extrinsic)
+            self.assertEqual(result.dtype, wp.float32)
+
+            # Roll and yaw are not unique at gimbal lock, so compare the rotations they describe
+            expected = transform_utils.quaternion_to_rotation_matrix(quaternion).numpy()
+            rebuilt = transform_utils.euler_angles_to_rotation_matrix(result, degrees=True, extrinsic=extrinsic).numpy()
+            self.assertTrue(
+                np.allclose(rebuilt, expected, atol=1e-4),
+                f"extrinsic={extrinsic}: worst matrix error {np.abs(rebuilt - expected).max()}",
+            )
+            self.assertTrue(np.allclose(np.abs(result.numpy()[:, 1]), 90.0, atol=1e-3))
+
     # ----------------------------------------------------------------
     # look_at_quaternion
     # ----------------------------------------------------------------
