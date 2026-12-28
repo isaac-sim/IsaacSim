@@ -239,7 +239,7 @@ class RandomAccelerationScenario(MobilityGenScenario):
         super().__init__(robot, occupancy_map)
         self.pose_sampler = GridPoseSampler(robot.random_action_grid_pose_sampler_grid_size)
         self.is_alive = True
-        self.collision_occupancy_map = occupancy_map.buffered(robot.occupancy_map_collision_radius)
+        self.collision_occupancy_map = occupancy_map.buffered_meters(robot.occupancy_map_collision_radius)
 
     def reset(self) -> None:
         """Reset the robot to a new random pose and initialize the scenario state.
@@ -331,7 +331,7 @@ class RandomPathFollowingScenario(MobilityGenScenario):
         self.pose_sampler = UniformPoseSampler()
         self.is_alive = True
         self.target_path = Buffer()
-        self.collision_occupancy_map = occupancy_map.buffered(robot.occupancy_map_collision_radius)
+        self.collision_occupancy_map = occupancy_map.buffered_meters(robot.occupancy_map_collision_radius)
         self._omap_base_image = occupancy_map.ros_image().convert("RGBA")
 
     def _vector_angle(self, w: np.ndarray, v: np.ndarray) -> float:
