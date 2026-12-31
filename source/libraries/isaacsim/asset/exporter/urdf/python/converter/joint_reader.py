@@ -578,8 +578,9 @@ def _read_dynamics(joint_prim: Usd.Prim, jd: JointData, actuator_map: dict[str, 
     """Read passive joint dynamics (damping, friction).
 
     Damping and friction are passive joint physical properties (GAP in
-    UsdPhysics).  Only ``urdf:`` custom attrs and MuJoCo passive joint
-    attrs (``mjc:damping``, ``mjc:frictionloss``) are valid sources.
+    UsdPhysics).  Only ``newton:damping`` and ``newton:friction``,
+    ``urdf:`` custom attrs and MuJoCo passive joint attrs
+    (``mjc:damping``, ``mjc:frictionloss``) are valid sources.
     DriveAPI values are actuation data and belong in the
     ``isaac:source_drive`` breadcrumb, not here.
 
@@ -588,12 +589,26 @@ def _read_dynamics(joint_prim: Usd.Prim, jd: JointData, actuator_map: dict[str, 
         jd: Joint data to populate.
         actuator_map: Mapping from joint prim paths to actuator prims.
     """
-    damping = _get_float_attr(joint_prim, "urdf:dynamics:damping")
+    stage = joint_prim.GetStage()
+    length = UsdGeom.GetStageMetersPerUnit(stage)
+    is_rotational = jd.joint_type != "prismatic"
+    effort_scale = UsdPhysics.GetStageKilogramsPerUnit(stage) * length ** (2 if is_rotational else 1)
+    velocity_scale = math.radians(1) if is_rotational else length
+
+    newton_damping = joint_prim.GetAttribute("newton:damping")
+    if newton_damping.HasAuthoredValue():
+        damping = newton_damping.Get() * effort_scale / velocity_scale
+    else:
+        damping = _get_float_attr(joint_prim, "urdf:dynamics:damping")
     if damping is None:
         damping = _get_float_attr(joint_prim, "mjc:damping")
     jd.dynamics_damping = damping
 
-    friction = _read_urdf_attr_or_physx(joint_prim, "urdf:dynamics:friction", _read_physx_friction)
+    newton_friction = joint_prim.GetAttribute("newton:friction")
+    if newton_friction.HasAuthoredValue():
+        friction = newton_friction.Get() * effort_scale
+    else:
+        friction = _read_urdf_attr_or_physx(joint_prim, "urdf:dynamics:friction", _read_physx_friction)
     if friction is None:
         friction = _get_float_attr(joint_prim, "mjc:frictionloss")
     jd.dynamics_friction = friction
@@ -1018,6 +1033,7 @@ def _expand_multi_dof_joint(
         else:
             jd.limit_effort = _get_float_attr(joint_prim, "urdf:limit:effort")
         jd.limit_velocity = _read_joint_velocity_limit(joint_prim, is_rotational=is_rot)
+        _read_dynamics(joint_prim, jd)
         _read_extended_urdf_limits(joint_prim, jd)
         if is_rot and low == -math.inf and high == math.inf:
             jd.joint_type = "continuous"
