@@ -889,6 +889,14 @@ class NewtonStage:
         writes into existing state/control buffers do not require invalidation.
         """
         self._graph = None
+
+    def notify_inertial_properties_changed(self) -> None:
+        """Notify the solver that body mass, inertia or center of mass have changed."""
+        import newton
+
+        if self.solver is not None:
+            self.invalidate_graph()
+            self.solver.notify_model_changed(newton.ModelFlags.BODY_INERTIAL_PROPERTIES)
         self._graph_key = None
         self._kernels_compiled = False
 

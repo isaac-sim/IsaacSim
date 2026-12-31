@@ -770,6 +770,7 @@ class NewtonArticulationView:
             outputs=[self._convert_to_warp(self._coms)],
             device=str(self._frontend.device),
         )
+        self._newton_stage.notify_inertial_properties_changed()
 
     @_no_profile
     def get_dof_positions(self, copy: bool = copy_data) -> Any:
@@ -1187,6 +1188,7 @@ class NewtonArticulationView:
             outputs=[self._model.body_inv_mass],
             device=str(self._frontend.device),
         )
+        self._newton_stage.notify_inertial_properties_changed()
 
     @_no_profile
     def set_inertias(self, data: Any, indices: Any, indices_mask: Any | None = None) -> None:
@@ -1224,6 +1226,7 @@ class NewtonArticulationView:
             outputs=[self._model.body_inv_inertia],
             device=str(self._frontend.device),
         )
+        self._newton_stage.notify_inertial_properties_changed()
 
     @ovpc.profile(
         name="NewtonArticulationView.set_dof_positions",

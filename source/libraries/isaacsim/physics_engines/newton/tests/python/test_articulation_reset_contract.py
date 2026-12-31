@@ -18,6 +18,7 @@ from isaacsim.physics_engines.newton.impl.solver_config import SolverConfig
 from isaacsim.physics_engines.newton.impl.tensors.articulation_view import NewtonArticulationView
 from isaacsim.physics_engines.newton.impl.tensors.backend import NewtonSimView
 from isaacsim.physics_engines.newton.impl.tensors.entity_factories import _NewtonSimulationContext, _WarpFrontendShim
+from isaacsim.physics_engines.newton.impl.tensors.rigid_body_view import NewtonRigidBodyView
 from isaacsim.physics_engines.runtime import setup
 from isaacsim_test import SIMULATION_STAGE_HEADER
 
@@ -301,3 +302,45 @@ def test_masked_subset_view_preserves_other_model_articulations(
             assert not np.array_equal(stage.state_0.body_q.numpy(), before_q) or not np.array_equal(
                 stage.state_0.body_qd.numpy(), before_qd
             )
+
+
+@pytest.mark.parametrize("kind", ["articulation", "rigid-body"])
+@pytest.mark.parametrize("name", ["masses", "inertias", "coms"])
+def test_inertial_property_write_changes_dynamics(newton_solver: SolverConfig, name: str, kind: str) -> None:
+    """A mass, inertia or center-of-mass write changes the motion of the next step.
+
+    Args:
+        newton_solver: Shared Newton solver matrix.
+        name: Inertial property to write.
+        kind: Tensor view used for the write.
+    """
+    with _articulations(newton_solver) as (stage, articulations):
+        bodies = NewtonRigidBodyView(
+            NewtonSimView(stage).create_rigid_body_view(["/R1/Base", "/R1/Link"]), _WarpFrontendShim("cpu")
+        )
+        view, rows = (articulations, [1]) if kind == "articulation" else (bodies, [0, 1])
+        values = getattr(view, f"get_{name}")().numpy().copy()
+        mass, inertia, com_z = 1.0, 0.1, 0.0
+        if name == "masses":
+            values[:] = mass = 2.0
+        elif name == "inertias":
+            inertia = 0.4
+            values[:] = (np.eye(3) * inertia).ravel()
+        else:
+            values[..., 2] = com_z = 0.5
+        getattr(view, f"set_{name}")(
+            wp.array(values, dtype=wp.float32, device="cpu"), wp.array(rows, dtype=wp.int32, device="cpu")
+        )
+
+        # Both links get the same load, so they move together without joint forces.
+        origins = bodies.get_transforms().numpy()[:, :3]
+        loads = ([[1.0, 0.0, 0.0]] * 2, [[0.0, 1.0, 0.0]] * 2, origins)
+        bodies.apply_forces_and_torques_at_position(
+            *(wp.array(load, dtype=wp.float32, device="cpu") for load in loads),
+            wp.array([0, 1], dtype=wp.int32, device="cpu"),
+        )
+        dt = 0.01
+        stage.step(dt)
+
+        expected = [dt / mass, 0, 0, 0, dt * (1.0 - com_z) / inertia, 0]
+        np.testing.assert_allclose(bodies.get_velocities().numpy(), [expected, expected], rtol=1e-2, atol=1e-4)

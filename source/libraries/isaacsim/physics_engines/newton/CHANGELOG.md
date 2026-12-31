@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Mass, inertia and center-of-mass writes through articulation and rigid-body views now change the motion
+  computed by the MuJoCo and Featherstone solvers, not only the values read back.
+
 ## [7.0.0a2] - 2026-12-21
 
 ### Added
