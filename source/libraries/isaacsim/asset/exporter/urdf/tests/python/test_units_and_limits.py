@@ -72,6 +72,8 @@ class TestUnitsAndLimits(unittest.TestCase):
                 joint.CreateLowerLimitAttr(-90)
                 joint.CreateUpperLimitAttr(90)
                 joint.GetPrim().CreateAttribute("newton:velocityLimit", Sdf.ValueTypeNames.Float).Set(180)
+                joint.GetPrim().CreateAttribute("newton:damping", Sdf.ValueTypeNames.Float).Set(0.1 / unit**2)
+                joint.GetPrim().CreateAttribute("newton:friction", Sdf.ValueTypeNames.Float).Set(0.5 / unit**2)
                 UsdPhysics.DriveAPI.Apply(joint.GetPrim(), "angular").CreateMaxForceAttr(5 / unit**2)
                 stage.GetRootLayer().Save()
                 # Exercise stage reopening and the public conversion entry point.
@@ -87,6 +89,9 @@ class TestUnitsAndLimits(unittest.TestCase):
                 self.assertAlmostEqual(float(limit.get("lower")), -math.pi / 2, places=5)
                 self.assertAlmostEqual(float(limit.get("effort")), 5)
                 self.assertAlmostEqual(float(limit.get("velocity")), math.pi, places=5)
+                dynamics = xml.find("./joint[@name='hinge']/dynamics")
+                self.assertAlmostEqual(float(dynamics.get("damping")), math.degrees(0.1), places=5)
+                self.assertAlmostEqual(float(dynamics.get("friction")), 0.5, places=5)
                 inertial = xml.find("./link[@name='child']/inertial")
                 self.assertAlmostEqual(float(inertial.find("origin").get("xyz").split()[0]), 0.1)
                 self.assertAlmostEqual(float(inertial.find("inertia").get("ixx")), 0.02)
@@ -439,7 +444,7 @@ class TestUnitsAndLimits(unittest.TestCase):
                 self.assertEqual(parsed.returncode, 0, parsed.stdout + parsed.stderr)
 
     def test_expanded_axis_effort_units(self) -> None:
-        """Expanded angular and linear axes retain their authored effort in SI units."""
+        """Expanded angular and linear axes retain their authored effort and dynamics in SI units."""
         stage = Usd.Stage.CreateInMemory()
         UsdGeom.SetStageMetersPerUnit(stage, 0.01)
         UsdPhysics.SetStageKilogramsPerUnit(stage, 2.0)
@@ -450,6 +455,8 @@ class TestUnitsAndLimits(unittest.TestCase):
             limit.CreateHighAttr(10)
             UsdPhysics.DriveAPI.Apply(prim, token).CreateMaxForceAttr(100)
         prim.CreateAttribute("newton:velocityLimit", Sdf.ValueTypeNames.Float).Set(180)
+        prim.CreateAttribute("newton:damping", Sdf.ValueTypeNames.Float).Set(5)
+        prim.CreateAttribute("newton:friction", Sdf.ValueTypeNames.Float).Set(100)
         joints, _ = _expand_multi_dof_joint(
             prim, JointData(name="joint", joint_type="d6", parent_link="a", child_link="b")
         )
@@ -458,6 +465,10 @@ class TestUnitsAndLimits(unittest.TestCase):
         self.assertAlmostEqual(axes["joint_transZ"].limit_effort, 2.0)
         self.assertAlmostEqual(axes["joint_rotX"].limit_velocity, math.pi)
         self.assertAlmostEqual(axes["joint_transZ"].limit_velocity, 1.8)
+        self.assertAlmostEqual(axes["joint_rotX"].dynamics_damping, math.degrees(0.001))
+        self.assertAlmostEqual(axes["joint_transZ"].dynamics_damping, 10)
+        self.assertAlmostEqual(axes["joint_rotX"].dynamics_friction, 0.02)
+        self.assertAlmostEqual(axes["joint_transZ"].dynamics_friction, 2)
 
     def test_unauthored_units_use_usd_centimeter_default(self) -> None:
         """Unauthored stage units remain centimeters rather than being guessed as meters."""

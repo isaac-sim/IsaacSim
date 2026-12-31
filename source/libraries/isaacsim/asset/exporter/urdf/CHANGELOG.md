@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Joint damping and friction authored as `newton:damping` and `newton:friction`, as the URDF and MJCF importers
+  write them, are exported in `<dynamics>`.
+
 ## [7.0.0a2] - 2026-12-21
 
 ### Added
